@@ -65,7 +65,9 @@ OpenWrt 下的双核心透明代理 LuCI 插件与软件包套件，支持切换
 ./dae/build_dae_core.sh aarch64_generic
 ```
 
-当 `dae/files/dae.bin` 已存在时，`dae/Makefile` 直接打包预编译二进制；若不存在，则自动回退到 OpenWrt 原生 `GoBinPackage` 源码编译路径（PGO 使用上游自带的 `default.pgo`）。
+`dae/Makefile` 与 `honk` 采用同一模型：始终打包 `dae/files/dae.bin`，文件已存在时直接使用（CI 与 release 就是这条路径），不存在时由 `build_dae_core.sh` 在构建主机上现编（需要上面的工具链与网络）。
+OpenWrt 构建树内不再保留 `bpf-headers` / `GoBinPackage` 的源码路径，因此选中 `dae` 不会再改动固件的 BPF 工具链配置——这正是 issue #16 里 `include/bpf.mk:82: *** ERROR: LLVM/clang version too old. Minimum required: 12, found: .` 的成因（`/invalid/clang` 表示构建树没有选中 LLVM 工具链）。
+从裸仓库编固件时，建议先执行上面的命令生成 `dae/files/dae.bin`，或直接安装 release 里的 `.ipk` / `.apk`。
 
 ### 3. 编译 OpenWrt 包
 
