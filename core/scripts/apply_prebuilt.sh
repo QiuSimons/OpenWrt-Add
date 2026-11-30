@@ -104,8 +104,12 @@ for entry in "${PACKAGES[@]}"; do
     [ -d "$pdir" ] || die "缺少预编译产物: $pdir（prebuild 与 apply 的包清单不同步）"
     if [ "$kind" = rust ]; then
       [ -f "$pdir/$binname" ] || die "缺少预编译二进制: $pdir/$binname"
-    else
+    elif grep -q 'golang-package.mk' "$mk"; then
       compgen -G "$pdir/*" >/dev/null || die "预编译目录为空: $pdir"
+    else
+      for b in ${binname//,/ }; do
+        [ -f "$pdir/$b" ] || die "缺少预编译二进制: $pdir/$b"
+      done
     fi
   fi
 
@@ -123,7 +127,24 @@ else:
     src = re.sub(r'^(PKG_BUILD_DEPENDS:?=[^\n]*?)\brust/host\b[ \t]*', r'\1', src, flags=re.M)
     src = re.sub(r'(\$\(eval\s+\$\(call\s+RustBinPackage[^\)]*\)\))', r'# \1 (disabled for prebuilt)', src)
 
-if kind == 'go':
+if kind == 'go' and 'golang-package.mk' not in src:
+    # 不走 golang-package.mk 的 Go 包（如 dae）：二进制由包自己的
+    # Package/*/install 从 $(PKG_INSTALL_DIR)/bin 取，不经过 GoPackage。
+    pdir_name = pname if pname else '$(PKG_NAME)'
+    installs = "\n".join(
+        f"\t$(INSTALL_BIN) {prebuilt}/{pdir_name}/bin/{b} $(PKG_INSTALL_DIR)/bin/{b}"
+        for b in binname.split(','))
+    block = f"""
+# --- {marker} ---
+PKG_BUILD_DEPENDS:=
+define Build/Compile
+	$(INSTALL_DIR) $(PKG_INSTALL_DIR)/bin
+{installs}
+endef
+Build/InstallDev:=
+# --- end {marker} ---
+"""
+elif kind == 'go':
     pdir_name = pname if pname else '$(PKG_NAME)'
     block = f"""
 # --- {marker} ---
