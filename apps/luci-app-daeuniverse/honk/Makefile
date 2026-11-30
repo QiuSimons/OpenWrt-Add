@@ -33,8 +33,8 @@ define Package/honk
 endef
 
 define Package/honk/description
-  honk is an eBPF-based transparent proxy core with native API and dae-compatible syntax.
-  This package installs the honk-core binary for use with luci-app-daeuniverse.
+  honk is an eBPF transparent proxy core with a native API and dae-compatible syntax.
+  The package installs /usr/bin/honk-core for luci-app-daeuniverse.
 endef
 
 define Package/honk/config

@@ -36,7 +36,7 @@ esac
 echo "==> Updating embedded Doona dashboard..."
 echo "Target directory: $TARGET_DIR"
 
-# Fetch latest release tag (no GitHub REST API)
+# Latest release tag from the releases page.
 LATEST_TAG=""
 RELEASES_HTML="$(curl -fsSL -A "Mozilla/5.0 (X11; Linux x86_64)" --retry 3 --connect-timeout 10 "https://github.com/${UPSTREAM_REPO}/releases" 2>/dev/null || true)"
 if [ -n "$RELEASES_HTML" ]; then
@@ -86,7 +86,7 @@ echo "Downloading $DOWNLOAD_URL ..."
 CURL_DOWN_OPTS=(-fsSL -A "Mozilla/5.0 (X11; Linux x86_64)" --retry 5 --retry-delay 2 --connect-timeout 15)
 
 if ! curl "${CURL_DOWN_OPTS[@]}" -o "$ARCHIVE_FILE" "$DOWNLOAD_URL" || [ ! -s "$ARCHIVE_FILE" ]; then
-    # Try alternative format ONLY if the asset URL was inferred (not confirmed by upstream assets HTML)
+    # Only an inferred asset URL may be retried with the other tag format.
     if [ -z "$ASSET_PATH" ]; then
         ALT_URL=""
         if [ "$IS_LITE" -eq 1 ]; then
