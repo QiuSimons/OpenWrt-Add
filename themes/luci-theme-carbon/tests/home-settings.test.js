@@ -58,6 +58,11 @@ function settings({ tree = menu({ dashboard: custom }), enabled = false, writabl
 	return { subject, nodes, writes };
 }
 
+test('settings omits the device traffic source control', async () => {
+	const f = settings(); f.subject.render(await f.subject.load());
+	assert.equal(f.nodes.some(n => n.attrs.id === 'carbon-traffic-source'), false);
+});
+
 test('settings shows an off-by-default switch only for a custom firmware homepage with overview access', async () => {
 	for (const [tree, shown] of [[menu(), false], [menu({ dashboard: custom }), true], [menu({ status: { satisfied: false }, dashboard: custom }), false]]) {
 		const f = settings({ tree }); f.subject.render(await f.subject.load());

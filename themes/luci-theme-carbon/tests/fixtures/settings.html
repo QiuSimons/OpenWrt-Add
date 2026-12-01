@@ -39,7 +39,6 @@ const requests = [];
 const stubs = {
 	view: { extend: (o) => o }, rpc: { declare: ({ method }) => async (...args) => {
 		requests.push({ method, args });
-		if (method === 'set_traffic_source' && window.trafficSave) return window.trafficSave();
 		return data;
 	}, getSessionID: () => 'test' },
 	poll: { add() {} }, ui: { menu: { flushCache() {} } }, request: {}
