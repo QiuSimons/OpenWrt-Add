@@ -3,6 +3,8 @@
 const path = ARGV[0], lang = ARGV[1] ?? 'en', login = ARGV[2] == 'login';
 const scope = {
 	ubus: { call: (obj, method, args) => {
+		if (obj == 'uci' && method == 'get' && args.config == 'carbon' && args.section == 'home' && args.option == 'enabled')
+			return { value: ARGV[6] };
 		if (obj == 'uci' && method == 'get' && args.config == 'carbon' && args.section == 'traffic' && args.option == 'source')
 			return { value: ARGV[3] };
 		if (obj == 'uci' && method == 'get' && args.config == 'carbon' && args.section == 'dashboard')

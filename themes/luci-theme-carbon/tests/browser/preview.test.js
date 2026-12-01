@@ -1922,6 +1922,55 @@ test('settings page: buttons, links, fields and status text share one centre lin
 	}
 });
 
+test('settings page: traffic source uses the Carbon picker and saves the selected value', async () => {
+	for (const [width, appearance] of [[1200, 'light'], [390, 'dark'], [320, 'light']]) {
+		const { page, context, errors } = await open('/src/tests/fixtures/settings.html', { width, appearance });
+		try {
+			await page.waitForSelector('body[data-ready]');
+			const input = page.locator('#carbon-traffic-source');
+			assert.equal(await input.getAttribute('aria-haspopup'), 'listbox');
+			await input.press('ArrowDown');
+			const list = page.getByRole('listbox');
+			assert.equal(await list.getByRole('option', { selected: true }).count(), 1);
+			const box = await list.boundingBox();
+			assert.ok(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= 900);
+			await list.press('End');
+			await list.press('Enter');
+			assert.equal(await input.innerText(), 'nftables');
+			assert.equal(await input.evaluate(el => el === document.activeElement), true);
+			await page.evaluate(() => { window.trafficSave = () => new Promise(resolve => { window.finishTrafficSave = resolve; }); });
+			const field = input.locator('..'), save = field.locator('.cbi-button-save');
+			await save.click();
+			assert.equal(await input.isDisabled(), true, 'cannot change selection while saving');
+			assert.equal(await save.isDisabled(), true);
+			assert.deepEqual(await page.evaluate(() => requests.at(-1)), { method: 'set_traffic_source', args: ['nftables'] });
+			await page.evaluate(() => window.finishTrafficSave({}));
+			await page.waitForFunction(() => !document.getElementById('carbon-traffic-source').disabled);
+			assert.match(await field.locator('.cb-update-note').innerText(), /已保存/);
+			await input.click();
+			await list.press('Escape');
+			assert.equal(await list.count(), 0);
+			assert.equal(await input.innerText(), 'nftables', 'Escape preserves selection');
+			assert.deepEqual(errors, []);
+		} finally { await context.close(); }
+	}
+	for (const query of ['?readonly', '?native&readonly', '?native']) {
+		const { page, context, errors } = await open('/src/tests/fixtures/settings.html' + query);
+		try {
+			await page.waitForSelector('body[data-ready]');
+			const input = page.locator('#carbon-traffic-source');
+			assert.equal(await input.isDisabled(), query.includes('readonly'));
+			if (query.includes('native')) assert.equal(await input.evaluate(el => el.tagName), 'SELECT');
+			if (query === '?native') {
+				await input.selectOption('nftables');
+				await input.locator('..').locator('.cbi-button-save').click();
+				assert.deepEqual(await page.evaluate(() => requests.at(-1)), { method: 'set_traffic_source', args: ['nftables'] });
+			}
+			assert.deepEqual(errors, []);
+		} finally { await context.close(); }
+	}
+});
+
 test('settings page: the mirror explanation lives in a ? toggletip', async () => {
 	for (const width of [1200, 390]) {
 		const { page, context, errors } = await open('/src/tests/fixtures/settings.html', { width, height: 900 });
@@ -2425,4 +2474,23 @@ test('slow topologyWired RPC does not block overview clients, CPU or traffic ren
 		assert.equal(await page.locator('.cb-topology .cb-topo-wired .cb-topo-row', { hasText: 'lan1' }).count(), 1, 'per-port wired mode upgrades once topologyWired resolves');
 		assert.deepEqual(errors, []);
 	} finally { await context.close(); }
+});
+
+test('overview dashboard and long LuCI status badges fit narrow phones', async () => {
+	for (const width of [320, 390]) {
+		const { page, context, errors } = await open('/src/preview/index.html?lang=en', { width, height: 844 });
+		try {
+			await dashboardReady(page);
+			assert.equal(await page.locator('#cb-dashboard + #view').count(), 1, 'Carbon sits above the original overview');
+			await page.evaluate(() => {
+				const bar = document.getElementById('indicators');
+				bar.replaceChildren(...['Refreshing', 'Unsaved Changes: 1'].map(text => {
+					const badge = document.createElement('span'); badge.dataset.indicator = 'test'; badge.textContent = text; return badge;
+				}));
+			});
+			const bounds = await page.evaluate(() => ({ width: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth }));
+			assert.ok(bounds.scroll <= bounds.width, JSON.stringify(bounds));
+			assert.deepEqual(errors, []);
+		} finally { await context.close(); }
+	}
 });

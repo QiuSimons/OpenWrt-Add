@@ -8,6 +8,7 @@
 /* a form field with its button and status message on one centred line */
 .cb-update .cb-update-field { display: flex; align-items: center; gap: .5rem .75rem; flex-wrap: wrap; }
 .cb-update .cb-update-field > input { flex: 0 1 22rem; min-width: 0; margin: 0; }
+.cb-update .cb-update-field > .cb-lb { flex: 0 1 16rem; min-width: 0; max-width: 100%; height: 34px; }
 .cb-update .cb-update-note { color: var(--cb-text-2); font-size: 13px; overflow-wrap: anywhere; }
 
 /* Release notes: scoped Markdown typography, with local overflow on phones. */
