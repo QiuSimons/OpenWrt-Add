@@ -80,7 +80,7 @@ function dashboard(b) {
 	self.wireRo = {};
 	/* a poll's painting, minus everything but what decides on layout */
 	[ 'paintHead', 'paintHealth', 'paintHero', 'paintSystem', 'paintChart', 'paintRadios', 'paintClients',
-		'paintTalkers', 'paintSsids', 'paintWireguard', 'paintPorts', 'paintDrawer', 'paintLive' ].forEach(k => { self[k] = () => {}; });
+		'paintTalkers', 'paintSsids', 'paintWireguard', 'paintPorts', 'paintUpnp', 'paintDrawer', 'paintLive' ].forEach(k => { self[k] = () => {}; });
 	self.scheduleWires = () => { throw new Error('a poll must not schedule a wire redraw'); };
 	self.drawWires = () => { throw new Error('a poll must not measure the wires'); };
 	return self;
@@ -223,6 +223,34 @@ test('the Ports tile: off with one port and nothing moves for it; laid out once 
 	const moved = wired.slice(0, -2).concat('ports', wired.slice(-2, -1));
 	assert.deepEqual(self.layouts['wide-wired'].map(e => e.id), moved);
 	assert.deepEqual(self.lay.list.map(e => e.id), moved);
+}));
+
+/* and so is the UPnP tile (#185): off until LuCI's UPnP status answers, and then laid out once */
+test('the UPnP tile: off without LuCI\'s UPnP status and nothing moves for it; laid out once when it answers', () => withBrowser(b => {
+	const self = dashboard(b), upnp = self.tiles.upnp, off = [];
+	upnp.classList.toggle = (c, on) => { if (c === 'vt-cell-off') off.push(on); };
+	const places = () => layout.TILES.filter(id => id !== 'upnp').map(id => [ id, self.tiles[id].style['--c'], self.tiles[id].style['--w'], self.tiles[id].style['--y'] ]);
+	self.m = { wired: false, wg: true, portsTile: true };
+	self.paint();
+	b.frame();
+	assert.deepEqual([ off, self.lay.upnp, self.lay.list.map(e => e.id).includes('upnp'), upnp.style['--y'] ], [ [ true ], false, false, undefined ]);
+	const before = places();
+	for (let k = 0; k < 3; k++) { b.advance(5000); self.paint(); }
+	assert.equal(b.frames.length, 0, 'polls without it lay nothing out');
+
+	/* a poll brings the first answer (noteUpnp sets m.upnp): one layout, the tile on, under the WireGuard tile and as wide */
+	self.m = { wired: false, wg: true, portsTile: true, upnp: true };
+	self.paint();
+	assert.equal(b.frames.length, 1, 'the tile set changed');
+	b.frame();
+	assert.deepEqual([ off.slice(-1), self.lay.upnp, upnp.style['--c'], upnp.style['--w'] ], [ [ false ], true, '0', '2' ]);
+	assert.equal(parseFloat(upnp.style['--y']), parseFloat(self.tiles.wg.style['--y']) + 200 + 14);
+	assert.deepEqual(self.lay.list.map(e => e.id), [ 'hero', 'chart', 'radios', 'clients', 'sys', 'talk', 'ssids', 'wg', 'upnp', 'ports' ]);
+	/* the tiles before it in their places; the Ports tile one tile lower, under it */
+	assert.deepEqual(places().filter(p => p[0] !== 'ports'), before.filter(p => p[0] !== 'ports'));
+	assert.equal(parseFloat(self.tiles.ports.style['--y']), parseFloat(upnp.style['--y']) + 200 + 14);
+	for (let k = 0; k < 3; k++) { b.advance(5000); self.paint(); }
+	assert.equal(b.frames.length, 0, 'and the polls after it lay nothing out');
 }));
 
 test('the network path: a poll with the same radios and SSIDs updates the nodes in place', () => {

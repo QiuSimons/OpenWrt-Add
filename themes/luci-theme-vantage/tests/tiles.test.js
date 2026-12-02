@@ -22,7 +22,8 @@ const VIEW_SRC = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'ut
 /* ---------------------------------------------------------- the view */
 
 const REPLIES = {};
-const UI = {};
+/* LuCI's menu without the UPnP page (a poll asks it: askUpnp) */
+const UI = { menu: { load: () => Promise.resolve(null) } };
 const POLL = { on: true, active() { return this.on; } };
 
 class FNode {
@@ -192,6 +193,39 @@ test('contract: items of the form only, at most eight, one a label; units, rates
 	assert.deepEqual(model.tile({ v: 1, title: 'T', items: late.slice(1) }).items.map(x => x.label), [ 'a' ], 'the 32nd is looked at');
 });
 
+test('contract: a list (#188) instead of a value: rows of one to three texts, eight shown of the first 32, one list a tile', () => {
+	const read = (x, more) => model.tile({ v: 1, title: 'T', items: [ Object.assign({ label: 'Devices' }, x) ].concat(more || []) }).items;
+	const row = i => [ 'host' + i, '192.0.2.' + i, '2001:db8::' + i ];
+	assert.deepEqual(read({ rows: [ row(1), [ 'printer' ] ] }), [
+		{ label: 'Devices', value: null, text: null, unit: '', rate: false, max: null, level: null, trend: false, rows: [ row(1), [ 'printer' ] ], more: 0 }
+	]);
+	/* a row: an array whose first text shows; its second and third where they show, nothing past them */
+	assert.deepEqual(read({ rows: [ 'host', [ '' ], [ '\u200d', 'x' ], [ 7 ], null, {}, [ 'a', 'b', 'c', 'd' ], [ 'e', '', 7, 'f' ], [ 'g', ' ', 'h'.repeat(60) ] ] })[0].rows,
+		[ [ 'a', 'b', 'c' ], [ 'e' ], [ 'g', 'h'.repeat(47) + '…' ] ]);
+	/* eight shown, the rest counted: the rows of the form among the first 32, and every entry past it */
+	const many = n => Array.from({ length: n }, (_, i) => row(i));
+	assert.deepEqual(read({ rows: many(8) })[0].more, 0);
+	assert.deepEqual(read({ rows: many(30) })[0].rows, many(8));
+	assert.deepEqual([ 9, 30, 32, 33, 500 ].map(n => read({ rows: many(n) })[0].more), [ 1, 22, 24, 25, 492 ]);
+	assert.equal(read({ rows: many(10).concat([ 'x', 'y' ]) })[0].more, 2, 'one not of the form is no row');
+	/* a total: believed from the rows sent up to 10^6, as a whole number */
+	assert.deepEqual([ 40, 10, 9, 7, 1e6, 1e6 + 1, 12.5, '40', -1 ].map(total => read({ rows: many(10), total })[0].more), [ 32, 2, 2, 2, 999992, 2, 2, 2, 2 ]);
+	assert.equal(read({ rows: many(3), total: 3 })[0].more, 0);
+	/* no list without a row to show; never a rate; a unit only of the list */
+	for (const x of [ { rows: [] }, { rows: [ [], [ ' ' ], 'a' ] }, { rows: 'a' }, { rows: { 0: [ 'a' ] } }, { rows: [ [ 'a' ] ], rate: true }, { rows: [ [ 'a' ] ], unit: 'px' } ])
+		assert.deepEqual(read(x).filter(i => i.rows), [], JSON.stringify(x));
+	assert.deepEqual(read({ rows: 'a', value: 3 }), [], 'rows that are no list are no list, and no value either');
+	/* rows win over a value or a text; value, unit, level, max and trend are not a list's */
+	assert.deepEqual(read({ rows: [ [ 'a' ] ], value: 3, text: 't', unit: '%', max: 5, level: 'err', trend: true }),
+		[ { label: 'Devices', value: null, text: null, unit: '', rate: false, max: null, level: null, trend: false, rows: [ [ 'a' ] ], more: 0 } ]);
+	/* one list a tile: a second is left out alone, and its label is free for an item */
+	assert.deepEqual(read({ rows: [ [ 'a' ] ] }, [ { label: 'Other', rows: [ [ 'b' ] ] }, { label: 'Other', value: 1 }, { label: 'devices', rows: [ [ 'c' ] ] } ]).map(x => [ x.label, x.value ]), [ [ 'Devices', null ], [ 'Other', 1 ] ]);
+	assert.deepEqual(read({ rows: [] }, [ { label: 'Other', rows: [ [ 'b' ] ] } ]).map(x => x.rows), [ [ [ 'b' ] ] ], 'an empty list takes no place');
+	/* it counts among the eight items */
+	const items = model.tile({ v: 1, title: 'T', items: [ { label: 'L', rows: [ [ 'a' ] ] } ].concat(Array.from({ length: 9 }, (_, i) => ({ label: 'n' + i, value: i }))) }).items;
+	assert.deepEqual(items.map(x => x.label), [ 'L', 'n0', 'n1', 'n2', 'n3', 'n4', 'n5', 'n6' ]);
+});
+
 test('contract: state and icon from fixed lists; every within 5-300 s; a page only as a LuCI menu path', () => {
 	const t = x => model.tile(Object.assign({ v: 1, title: 'T' }, x));
 	assert.deepEqual([ t({}).state, t({}).icon, t({}).every, t({}).page, t({}).note ], [ null, 'pulse', null, null, null ]);
@@ -237,10 +271,10 @@ test('layout: a page without providers lays out as before; every layout stays in
 	const menu = fs.readFileSync(path.join(ROOT, 'luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js'), 'utf8');
 	const ut = fs.readFileSync(path.join(ROOT, 'luci-theme-vantage/ucode/template/themes/vantage/header.ut'), 'utf8');
 	const forms = [ /^const VIEW_LAYOUT = \/(.+)\/;$/m.exec(menu)[1], /const form = \/(.+)\/;/.exec(ut)[1] ].map(s => new RegExp(s));
-	const full = layout.encode(layout.defaults('wide', false, true, true, [ 'xabcdefg', 'xdns', 'xmodem', 'xsqm' ]));
-	assert.equal(full.split(' ').length, 12, 'nine of its own and three');
+	const full = layout.encode(layout.defaults('wide', false, true, true, [ 'xabcdefg', 'xdns', 'xmodem', 'xsqm' ], true));
+	assert.equal(full.split(' ').length, 13, 'ten of its own and three');
 	for (const f of forms) assert.ok(f.test(full), full);
-	assert.ok(layout.TILES.length + layout.EXTRA_MAX <= 12, 'a tile more needs the theme\'s form widened, in its script and its template together');
+	assert.ok(layout.TILES.length + layout.EXTRA_MAX <= 13, 'a tile more needs the theme\'s form widened, in its script and its template together');
 });
 
 test('layout: arranging keeps the stored entry of a provider not there now, while there is room for it', () => {
@@ -716,6 +750,51 @@ test('the page keeps the dashboard\'s reading of an answer, never the answer: a 
 	assert.equal(a.dns.data.items.length, 5, 'its four, and one of the forty long labels: cut alike, one a label');
 }));
 
+test('a list (#188) is drawn as text: its label looked up, its rows as they came, "+n more" for the rest', () => withDom(() => {
+	const saved = global._;
+	const de = { 'Devices': 'Geräte', 'laptop': 'Klapprechner', '+%d more': '+%d weitere' };
+	global._ = s => Object.prototype.hasOwnProperty.call(de, s) ? de[s] : s;
+	try {
+		const evil = '<img src=x onerror=alert(1)>';
+		const rows = [ [ 'laptop', '192.0.2.10', '2001:db8::10' ], [ evil, 'javascript:alert(1)' ], [ 'phone' ] ];
+		const self = page({ abc: ans({ v: 1, title: 'T', items: [ { label: 'Up', value: 3 }, { label: 'Devices', rows, total: 12 } ] }) });
+		const tile = self.tiles.xabc;
+		const list = tile.find('vt-ext-list');
+		assert.equal(list.length, 1);
+		assert.equal(list[0].find('vt-label')[0].textContent, 'Geräte');
+		const ul = list[0].find('vt-ext-rows')[0];
+		assert.equal(ul.tag, 'ul');
+		assert.deepEqual(ul.children.map(li => [ li.tag, li.children.map(s => [ s.getAttribute('class'), s.textContent ]) ]), [
+			[ 'li', [ [ 'vt-ext-row-main', 'laptop' ], [ 'vt-ext-row-sub', '192.0.2.10' ], [ 'vt-ext-row-sub', '2001:db8::10' ] ] ],
+			[ 'li', [ [ 'vt-ext-row-main', evil ], [ 'vt-ext-row-sub', 'javascript:alert(1)' ] ] ],
+			[ 'li', [ [ 'vt-ext-row-main', 'phone' ] ] ]
+		], 'a value, even one that is a word LuCI translates');
+		assert.equal(list[0].children[2].textContent, '+9 weitere');
+		const nodes = tile.all();
+		assert.ok(nodes.every(n => n.innerHTML === undefined), 'no markup');
+		assert.ok(nodes.every(n => !Object.keys(n.attrs).some(a => /^(on|href|src|style)/.test(a))), 'no handler, link or style');
+		/* the item beside it is drawn as before; all shown: no "more" */
+		assert.deepEqual(tile.find('vt-ext-val').map(v => v.textContent), [ '3' ]);
+		const all = page({ abc: ans({ v: 1, title: 'T', items: [ { label: 'Devices', rows } ] }) });
+		assert.deepEqual(all.tiles.xabc.find('vt-ext-list')[0].children.map(n => n.tag), [ 'span', 'ul' ]);
+		/* the next answer draws the new rows; the list keys no rate and no line */
+		self.noteTiles(self.m, { abc: ans({ v: 1, title: 'T', items: [ { label: 'Devices', rows: [ [ 'tv' ] ] } ] }, { at: 1e12 + 10e3 }) }, 1e12 + 10e3);
+		self.paintTiles();
+		assert.deepEqual(tile.find('vt-ext-row').map(li => li.textContent), [ 'tv' ]);
+		assert.deepEqual([ Object.keys(self.st.ext.abc.rates), Object.keys(self.st.ext.abc.hist) ], [ [], [] ]);
+	} finally { global._ = saved; }
+}));
+
+test('a list from the poll to the model: rows of megabytes leave the page a few kilobytes', () => tilePolls(async c => {
+	c.acl = dump({ 'vantage.tile.abc': [ 'status' ] });
+	const big = 'x'.repeat(1 << 20);
+	c.answer.abc = () => Promise.resolve({ v: 1, title: 'T', items: [ { label: 'Devices', total: 1e9, rows: Array.from({ length: 5000 }, () => [ big, big, big, big ]) } ] });
+	const a = await c.poll(0);
+	const kept = JSON.stringify(c.self.tileState) + JSON.stringify(c.self.tileAnswers());
+	assert.ok(kept.length < 4096, kept.length + ' characters kept');
+	assert.deepEqual(a.abc.data.items.map(x => [ x.rows.length, x.rows[0].length, Array.from(x.rows[0][0]).length, x.more ]), [ [ 8, 3, 48, 4992 ] ], 'a total past 10^6 is not believed');
+}));
+
 test('a trend is drawn between the lowest and the highest value of its window: levels in dBm make a line, not a flat one', () => withDom(() => {
 	const at = k => 1e12 + k * 15e3;
 	const ys = (values, unit) => {
@@ -901,6 +980,8 @@ test('example provider: its ACL group grants its one call to read, and nothing e
 	/* the stand-ins answer the contract, and nothing but status */
 	assert.ok(model.tile(tiles.transform('vantage.tile.dns', 'status').result[1]));
 	assert.ok(model.tile(tiles.transform('vantage.tile.modem', 'status').result[1]));
+	/* the modem's cells show the list (#188): three rows of five */
+	assert.deepEqual(model.tile(tiles.modemStatus(Date.now() / 1000)).items.filter(x => x.rows).map(x => [ x.label, x.rows.length, x.rows[0].length, x.more ]), [ [ 'Neighbour cells', 3, 3, 2 ] ]);
 	assert.deepEqual(tiles.transform('vantage.tile.dns', 'set').result, [ 3 ]);
 	assert.equal(tiles.transform('vantage.tile.x', 'status').error.code, -32000);
 });

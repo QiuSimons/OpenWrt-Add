@@ -6,6 +6,18 @@ use aya::programs::tc::{
     NlOptions, SchedClassifier, SchedClassifierLinkId, TcAttach, TcAttachType, qdisc_add_clsact,
 };
 use std::ffi::CString;
+use std::io;
+
+#[derive(Clone, Copy)]
+enum AttachBackend {
+    Tcx,
+    Netlink,
+}
+
+struct Attachment {
+    id: SchedClassifierLinkId,
+    backend: AttachBackend,
+}
 
 fn load_classifier(bpf: &mut aya::Ebpf, prog_name: &str) -> Result<(), Box<dyn std::error::Error>> {
     let prog: &mut SchedClassifier = bpf
@@ -21,7 +33,7 @@ fn attach_tcx_or_netlink(
     c_iface: &CString,
     attach_type: TcAttachType,
     log_success: bool,
-) -> Result<SchedClassifierLinkId, Box<dyn std::error::Error>> {
+) -> Result<Attachment, Box<dyn std::error::Error>> {
     let type_name = match attach_type {
         TcAttachType::Ingress => "ingress",
         TcAttachType::Egress => "egress",
@@ -38,7 +50,10 @@ fn attach_tcx_or_netlink(
             if log_success {
                 println!("flowcone: {} attached via TCX (last)", type_name);
             }
-            Ok(id)
+            Ok(Attachment {
+                id,
+                backend: AttachBackend::Tcx,
+            })
         }
         Err(e) => {
             if log_success {
@@ -58,7 +73,10 @@ fn attach_tcx_or_netlink(
             if log_success {
                 println!("flowcone: {} attached via netlink clsact", type_name);
             }
-            Ok(id)
+            Ok(Attachment {
+                id,
+                backend: AttachBackend::Netlink,
+            })
         }
     }
 }
@@ -68,7 +86,7 @@ fn attach_classifier(
     prog_name: &str,
     iface: &str,
     attach_type: TcAttachType,
-    previous: &mut Option<SchedClassifierLinkId>,
+    previous: &mut Option<Attachment>,
     force_new: bool,
     log_success: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -78,15 +96,15 @@ fn attach_classifier(
         .try_into()?;
 
     // Reuse existing link if valid and interface instance has not changed.
-    let old_link = previous
-        .take()
-        .and_then(|link_id| prog.take_link(link_id).ok());
-    if let Some(link) = old_link
-        && !force_new
-        && let Ok(new_id) = prog.attach_to_link(link)
-    {
-        *previous = Some(new_id);
-        return Ok(());
+    if let Some(old) = previous.take() {
+        let backend = old.backend;
+        if let Ok(link) = prog.take_link(old.id)
+            && !force_new
+            && let Ok(id) = prog.attach_to_link(link)
+        {
+            *previous = Some(Attachment { id, backend });
+            return Ok(());
+        }
     }
 
     let c_iface = CString::new(iface)?;
@@ -108,7 +126,7 @@ fn attach_new_classifier(
     prog_name: &str,
     iface: &str,
     attach_type: TcAttachType,
-) -> Result<SchedClassifierLinkId, Box<dyn std::error::Error>> {
+) -> Result<Attachment, Box<dyn std::error::Error>> {
     let prog: &mut SchedClassifier = bpf
         .program_mut(prog_name)
         .ok_or_else(|| format!("program {} not found", prog_name))?
@@ -117,12 +135,34 @@ fn attach_new_classifier(
     attach_tcx_or_netlink(prog, &c_iface, attach_type, false)
 }
 
-fn detach_classifier(bpf: &mut aya::Ebpf, prog_name: &str, id: SchedClassifierLinkId) {
+fn detach_classifier(bpf: &mut aya::Ebpf, prog_name: &str, attachment: Attachment) {
     if let Some(prog) = bpf.program_mut(prog_name)
         && let Ok(prog) = TryInto::<&mut SchedClassifier>::try_into(prog)
     {
-        let _ = prog.take_link(id);
+        let _ = prog.take_link(attachment.id);
     }
+}
+
+fn forget_missing_netlink(
+    bpf: &mut aya::Ebpf,
+    prog_name: &str,
+    attachment: &mut Option<Attachment>,
+    healthy: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if !healthy
+        && matches!(
+            attachment.as_ref().map(|a| a.backend),
+            Some(AttachBackend::Netlink)
+        )
+    {
+        let prog: &mut SchedClassifier = bpf
+            .program_mut(prog_name)
+            .ok_or_else(|| format!("program {prog_name} not found"))?
+            .try_into()?;
+        let old = attachment.take().unwrap();
+        std::mem::forget(prog.take_link(old.id)?);
+    }
+    Ok(())
 }
 
 fn tcx_is_tail(
@@ -133,6 +173,163 @@ fn tcx_is_tail(
     let c_iface = CString::new(iface)?;
     let (_, programs) = SchedClassifier::query_tcx(&c_iface, attach_type)?;
     Ok(programs.last().map(|p| p.id() == prog_id).unwrap_or(false))
+}
+
+fn invalid_dump() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid TC filter dump")
+}
+
+fn nl_attr(mut bytes: &[u8], kind: u16) -> io::Result<Option<&[u8]>> {
+    let mut found = None;
+    while !bytes.is_empty() {
+        if bytes.len() < 4 {
+            return Err(invalid_dump());
+        }
+        let len = u16::from_ne_bytes(bytes[..2].try_into().unwrap()) as usize;
+        let ty = u16::from_ne_bytes(bytes[2..4].try_into().unwrap()) & 0x3fff;
+        if len < 4 || len > bytes.len() {
+            return Err(invalid_dump());
+        }
+        if ty == kind {
+            found = Some(&bytes[4..len]);
+        }
+        bytes = &bytes[((len + 3) & !3).min(bytes.len())..];
+    }
+    Ok(found)
+}
+
+// A matching ID is valid only after the dump completes without errors.
+fn read_filter_dump(
+    mut bytes: &[u8],
+    ifindex: u32,
+    parent: u32,
+    prog_id: u32,
+    found: &mut bool,
+) -> io::Result<bool> {
+    while !bytes.is_empty() {
+        if bytes.len() < 16 {
+            return Err(invalid_dump());
+        }
+        let len = u32::from_ne_bytes(bytes[..4].try_into().unwrap()) as usize;
+        if len < 16 || len > bytes.len() {
+            return Err(invalid_dump());
+        }
+        let msg = &bytes[..len];
+        let ty = u16::from_ne_bytes(msg[4..6].try_into().unwrap());
+        let flags = u16::from_ne_bytes(msg[6..8].try_into().unwrap());
+        let seq = u32::from_ne_bytes(msg[8..12].try_into().unwrap());
+        if seq != 1 || flags & 0x10 != 0 {
+            // NLM_F_DUMP_INTR
+            return Err(invalid_dump());
+        }
+        match ty {
+            2 | 3 => {
+                // NLMSG_ERROR / NLMSG_DONE
+                if len != 16 || ty == 2 {
+                    let code = msg.get(16..20).ok_or_else(invalid_dump)?;
+                    let code = i32::from_ne_bytes(code.try_into().unwrap());
+                    if code != 0 {
+                        return Err(io::Error::from_raw_os_error(
+                            code.checked_neg().ok_or_else(invalid_dump)?,
+                        ));
+                    }
+                }
+                if ty == 3 {
+                    return Ok(true);
+                }
+            }
+            44 => {
+                // RTM_NEWTFILTER: nlmsghdr + tcmsg + attributes
+                if len < 36 {
+                    return Err(invalid_dump());
+                }
+                let index = u32::from_ne_bytes(msg[20..24].try_into().unwrap());
+                let filter_parent = u32::from_ne_bytes(msg[28..32].try_into().unwrap());
+                if index == ifindex && filter_parent == parent
+                    && nl_attr(&msg[36..], 1)? == Some(b"bpf\0") // TCA_KIND
+                    && let Some(options) = nl_attr(&msg[36..], 2)? // TCA_OPTIONS
+                    && let Some(id) = nl_attr(options, 11)?
+                // TCA_BPF_ID
+                {
+                    let id: [u8; 4] = id.try_into().map_err(|_| invalid_dump())?;
+                    *found |= u32::from_ne_bytes(id) == prog_id;
+                }
+            }
+            4 => return Err(invalid_dump()), // NLMSG_OVERRUN
+            _ => {}
+        }
+        bytes = &bytes[((len + 3) & !3).min(bytes.len())..];
+    }
+    Ok(false)
+}
+
+fn netlink_is_attached(
+    iface: &str,
+    attach_type: TcAttachType,
+    prog_id: u32,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    use rustix::net::{
+        AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, connect,
+        netlink::SocketAddrNetlink, send, socket_with, sockopt,
+    };
+    let ifindex = crate::netlink::get_ifindex(iface)
+        .ok_or_else(|| format!("cannot resolve interface {iface}"))?;
+    // TC_H_MAKE(TC_H_CLSACT, TC_H_MIN_INGRESS / TC_H_MIN_EGRESS).
+    let parent: u32 = match attach_type {
+        TcAttachType::Ingress => 0xfffffff2,
+        TcAttachType::Egress => 0xfffffff3,
+    };
+    let sock = socket_with(
+        AddressFamily::NETLINK,
+        SocketType::RAW,
+        SocketFlags::CLOEXEC,
+        None,
+    )?;
+    connect(&sock, &SocketAddrNetlink::new(0, 0))?;
+    sockopt::set_socket_timeout(
+        &sock,
+        sockopt::Timeout::Recv,
+        Some(std::time::Duration::from_secs(1)),
+    )?;
+    let mut req = [0u8; 36];
+    req[..4].copy_from_slice(&36u32.to_ne_bytes());
+    req[4..6].copy_from_slice(&46u16.to_ne_bytes()); // RTM_GETTFILTER
+    req[6..8].copy_from_slice(&0x301u16.to_ne_bytes()); // REQUEST | DUMP
+    req[8..12].copy_from_slice(&1u32.to_ne_bytes());
+    req[20..24].copy_from_slice(&ifindex.to_ne_bytes());
+    req[28..32].copy_from_slice(&parent.to_ne_bytes());
+    loop {
+        match send(&sock, &req, SendFlags::empty()) {
+            Ok(n) if n == req.len() => break,
+            Ok(_) => return Err(invalid_dump().into()),
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let mut found = false;
+    let mut buf = vec![0u8; 8192];
+    loop {
+        let n = crate::netlink::recv_netlink_msg(&sock, &mut buf, RecvFlags::empty())?;
+        if n == 0 {
+            return Err(invalid_dump().into());
+        }
+        if read_filter_dump(&buf[..n], ifindex, parent, prog_id, &mut found)? {
+            return Ok(found);
+        }
+    }
+}
+
+fn attachment_is_healthy(
+    iface: &str,
+    attachment: Option<&Attachment>,
+    attach_type: TcAttachType,
+    prog_id: u32,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    match attachment.map(|link| link.backend) {
+        Some(AttachBackend::Tcx) => tcx_is_tail(iface, attach_type, prog_id),
+        Some(AttachBackend::Netlink) => netlink_is_attached(iface, attach_type, prog_id),
+        None => Ok(false),
+    }
 }
 
 fn load_target_slots(
@@ -164,8 +361,8 @@ fn load_target_slots(
 pub(crate) struct DataPlane {
     bpf: aya::Ebpf,
     iface: String,
-    ingress: Option<SchedClassifierLinkId>,
-    egress: Option<SchedClassifierLinkId>,
+    ingress: Option<Attachment>,
+    egress: Option<Attachment>,
     ingress_ids: [u32; 2],
     egress_ids: [u32; 2],
     active: usize,
@@ -376,34 +573,43 @@ impl DataPlane {
         let iface = self.iface.clone();
         let in_id = self.ingress_ids[self.active];
         let out_id = self.egress_ids[self.active];
-        let ingress_tail = match tcx_is_tail(&iface, TcAttachType::Ingress, in_id) {
-            Ok(v) => v,
-            Err(e) => {
-                if verbose {
-                    eprintln!("flowcone: TCX ingress order query skipped: {}", e);
-                }
-                return Ok(());
-            }
-        };
-        let egress_tail = match tcx_is_tail(&iface, TcAttachType::Egress, out_id) {
-            Ok(v) => v,
-            Err(e) => {
-                if verbose {
-                    eprintln!("flowcone: TCX egress order query skipped: {}", e);
-                }
-                return Ok(());
-            }
-        };
+        let ingress_tail =
+            attachment_is_healthy(&iface, self.ingress.as_ref(), TcAttachType::Ingress, in_id)
+                .map_err(|e| format!("ingress attachment query: {e}"))?;
+        let egress_tail =
+            attachment_is_healthy(&iface, self.egress.as_ref(), TcAttachType::Egress, out_id)
+                .map_err(|e| format!("egress attachment query: {e}"))?;
         if ingress_tail && egress_tail {
             return Ok(());
         }
+        // Stale Netlink handles own no fd. Drop would delete a replacement
+        // filter if the kernel reused the priority/handle after qdisc removal.
+        let (in_name, out_name) = self.disp_names();
+        forget_missing_netlink(&mut self.bpf, in_name, &mut self.ingress, ingress_tail)?;
+        forget_missing_netlink(&mut self.bpf, out_name, &mut self.egress, egress_tail)?;
         if verbose {
             println!(
-                "flowcone: TCX dispatcher no longer last (ingress_last={}, egress_last={}), rotating A/B",
+                "flowcone: dispatcher missing or no longer last (ingress_ok={}, egress_ok={}), rotating A/B",
                 ingress_tail, egress_tail
             );
         }
-        self.rotate(verbose)
+        self.rotate(verbose)?;
+        let ingress_ok = attachment_is_healthy(
+            &iface,
+            self.ingress.as_ref(),
+            TcAttachType::Ingress,
+            self.ingress_ids[self.active],
+        )?;
+        let egress_ok = attachment_is_healthy(
+            &iface,
+            self.egress.as_ref(),
+            TcAttachType::Egress,
+            self.egress_ids[self.active],
+        )?;
+        if !ingress_ok || !egress_ok {
+            return Err("dispatcher pair not healthy after reattachment".into());
+        }
+        Ok(())
     }
 
     pub(crate) fn detach(&mut self) {
@@ -420,5 +626,215 @@ impl DataPlane {
 impl Drop for DataPlane {
     fn drop(&mut self) {
         self.detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn attr(kind: u16, payload: &[u8]) -> Vec<u8> {
+        let len = 4 + payload.len();
+        let mut bytes = vec![0; (len + 3) & !3];
+        bytes[..2].copy_from_slice(&(len as u16).to_ne_bytes());
+        bytes[2..4].copy_from_slice(&kind.to_ne_bytes());
+        bytes[4..len].copy_from_slice(payload);
+        bytes
+    }
+
+    fn message(kind: u16, flags: u16, payload: &[u8]) -> Vec<u8> {
+        let len = 16 + payload.len();
+        let mut bytes = vec![0; (len + 3) & !3];
+        bytes[..4].copy_from_slice(&(len as u32).to_ne_bytes());
+        bytes[4..6].copy_from_slice(&kind.to_ne_bytes());
+        bytes[6..8].copy_from_slice(&flags.to_ne_bytes());
+        bytes[8..12].copy_from_slice(&1u32.to_ne_bytes());
+        bytes[16..len].copy_from_slice(payload);
+        bytes
+    }
+
+    fn filter(ifindex: u32, parent: u32, id: u32) -> Vec<u8> {
+        let mut tcmsg = vec![0; 20];
+        tcmsg[4..8].copy_from_slice(&ifindex.to_ne_bytes());
+        tcmsg[12..16].copy_from_slice(&parent.to_ne_bytes());
+        tcmsg.extend(attr(1, b"bpf\0"));
+        tcmsg.extend(attr(2, &attr(11, &id.to_ne_bytes())));
+        message(44, 2, &tcmsg)
+    }
+
+    #[test]
+    fn netlink_dump_requires_correct_direction_interface_and_program() {
+        let mut found = false;
+        let mut dump = filter(2, 0xfffffff2, 42);
+        dump.extend(filter(1, 0xfffffff3, 42));
+        dump.extend(filter(1, 0xfffffff2, 43));
+        dump.extend(message(3, 2, &0i32.to_ne_bytes()));
+        assert!(read_filter_dump(&dump, 1, 0xfffffff2, 42, &mut found).unwrap());
+        assert!(!found);
+        let mut dump = filter(1, 0xfffffff2, 42);
+        dump.extend(message(3, 2, &0i32.to_ne_bytes()));
+        assert!(read_filter_dump(&dump, 1, 0xfffffff2, 42, &mut found).unwrap());
+        assert!(found);
+    }
+
+    #[test]
+    fn netlink_dump_requires_completion_even_after_match() {
+        let mut found = false;
+        assert!(
+            !read_filter_dump(&filter(1, 0xfffffff2, 42), 1, 0xfffffff2, 42, &mut found).unwrap()
+        );
+        assert!(found);
+        for kind in [2, 3] {
+            let err = read_filter_dump(
+                &message(kind, 2, &(-1i32).to_ne_bytes()),
+                1,
+                0xfffffff2,
+                42,
+                &mut found,
+            )
+            .unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(1));
+        }
+        assert!(
+            read_filter_dump(
+                &message(3, 0x12, &0i32.to_ne_bytes()),
+                1,
+                0xfffffff2,
+                42,
+                &mut found
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn netlink_dump_rejects_truncated_messages_and_attributes() {
+        let valid = filter(1, 0xfffffff2, 42);
+        for end in 1..valid.len() {
+            assert!(read_filter_dump(&valid[..end], 1, 0xfffffff2, 42, &mut false).is_err());
+        }
+        let mut corrupt = valid.clone();
+        corrupt[36..38].copy_from_slice(&3u16.to_ne_bytes());
+        assert!(read_filter_dump(&corrupt, 1, 0xfffffff2, 42, &mut false).is_err());
+        let mut corrupt = valid;
+        corrupt[48..50].copy_from_slice(&u16::MAX.to_ne_bytes());
+        assert!(read_filter_dump(&corrupt, 1, 0xfffffff2, 42, &mut false).is_err());
+    }
+
+    #[test]
+    fn netlink_missing_interface_is_an_error() {
+        assert!(
+            netlink_is_attached("flowcone-missing-interface", TcAttachType::Ingress, 42).is_err()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires disposable network namespace and root"]
+    fn netlink_qdisc_rebuild_recovers_both_directions() {
+        let iface = std::env::var("FLOWCONE_TEST_IFACE")
+            .expect("set FLOWCONE_TEST_IFACE to the disposable test interface");
+        assert!(
+            iface.starts_with("fc-"),
+            "expected a disposable fc-* interface"
+        );
+        let ifindex = crate::netlink::get_ifindex(&iface).expect("test interface must exist");
+        let run_tc = |operation: &str| {
+            let output = std::process::Command::new("tc")
+                .args(["qdisc", operation, "dev", &iface, "clsact"])
+                .output()
+                .expect("tc must be installed");
+            assert!(
+                output.status.success(),
+                "tc qdisc {operation}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        let bpf = crate::load_ebpf_object(None, true, true, aya::VerifierLogLevel::DEBUG)
+            .expect("load the real embedded BPF object");
+        let mut plane = DataPlane::load(bpf, &iface).expect("load dispatcher and target programs");
+        run_tc("add");
+        let c_iface = CString::new(iface.as_str()).unwrap();
+        let (in_name, out_name) = plane.disp_names();
+        for (name, direction) in [
+            (in_name, TcAttachType::Ingress),
+            (out_name, TcAttachType::Egress),
+        ] {
+            // Exercise clsact even when TCX is available.
+            let prog: &mut SchedClassifier =
+                plane.bpf.program_mut(name).unwrap().try_into().unwrap();
+            let id = prog
+                .attach(
+                    &c_iface,
+                    TcAttach::Netlink {
+                        parent: direction.into(),
+                        options: NlOptions::default(),
+                    },
+                )
+                .expect("attach forced Netlink dispatcher");
+            let attachment = Some(Attachment {
+                id,
+                backend: AttachBackend::Netlink,
+            });
+            match direction {
+                TcAttachType::Ingress => plane.ingress = attachment,
+                TcAttachType::Egress => plane.egress = attachment,
+            }
+        }
+        for (direction, id) in [
+            (TcAttachType::Ingress, plane.ingress_ids[0]),
+            (TcAttachType::Egress, plane.egress_ids[0]),
+        ] {
+            assert!(netlink_is_attached(&iface, direction, id).unwrap());
+        }
+        plane
+            .ensure_last(true)
+            .expect("healthy fallback pair must pass inspection");
+        assert_eq!(plane.active, 0, "a healthy fallback pair must not rotate");
+
+        run_tc("del");
+        run_tc("add");
+        assert_eq!(crate::netlink::get_ifindex(&iface), Some(ifindex));
+        for (direction, id) in [
+            (TcAttachType::Ingress, plane.ingress_ids[0]),
+            (TcAttachType::Egress, plane.egress_ids[0]),
+        ] {
+            assert!(!netlink_is_attached(&iface, direction, id).unwrap());
+        }
+        plane
+            .ensure_last(true)
+            .expect("recover after same-ifindex qdisc recreation");
+        assert_eq!(plane.active, 1, "missing fallback pair must rotate");
+        let active = plane.active;
+        for (direction, link, id) in [
+            (
+                TcAttachType::Ingress,
+                plane.ingress.as_ref(),
+                plane.ingress_ids[active],
+            ),
+            (
+                TcAttachType::Egress,
+                plane.egress.as_ref(),
+                plane.egress_ids[active],
+            ),
+        ] {
+            assert!(link.is_some());
+            assert!(attachment_is_healthy(&iface, link, direction, id).unwrap());
+        }
+        plane
+            .ensure_last(true)
+            .expect("recovered pair must remain healthy");
+        assert_eq!(
+            plane.active, active,
+            "healthy recovery must not rotate again"
+        );
+        plane.detach();
+        run_tc("del");
+    }
+
+    #[test]
+    fn netlink_empty_loopback_dump() {
+        for direction in [TcAttachType::Ingress, TcAttachType::Egress] {
+            assert!(!netlink_is_attached("lo", direction, u32::MAX).unwrap());
+        }
     }
 }

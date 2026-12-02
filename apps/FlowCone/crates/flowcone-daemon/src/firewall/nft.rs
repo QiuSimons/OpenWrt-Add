@@ -274,6 +274,19 @@ pub(crate) fn ensure_generic_sets(tables: &[GenericTable]) -> bool {
     true
 }
 
+// fw4 includes do not cover the separate NAT6 table.
+pub(crate) fn nat6_postrouting_chains(chains: &[NftBaseChain]) -> Vec<&NftBaseChain> {
+    chains
+        .iter()
+        .filter(|c| {
+            c.family == "ip6"
+                && c.table == "nat"
+                && c.hook == "postrouting"
+                && c.chain_type == "nat"
+        })
+        .collect()
+}
+
 fn strip_nfproto(rule: String, token: &str) -> String {
     rule.replacen(token, "", 1)
 }
@@ -935,6 +948,56 @@ table ip6 nat { # handle 11
             .expect("ip forward rule");
         assert!(!ip_fwd_rule.contains("ip6 saddr"));
         assert!(ip_fwd_rule.contains("ip saddr @flowcone_fwd4"));
+    }
+
+    #[test]
+    fn test_fw4_nat6_exemption_is_scoped_and_renewable() {
+        let chains = [
+            chain("inet", "fw4", "srcnat", "postrouting", "nat"),
+            chain("ip6", "nat", "prerouting", "prerouting", "nat"),
+            chain("ip6", "nat", "postrouting", "postrouting", "nat"),
+            chain("ip6", "other", "postrouting", "postrouting", "nat"),
+        ];
+        let src = nat6_postrouting_chains(&chains);
+        assert_eq!(src.len(), 1);
+        let tables = collect_generic_tables(&src, &[], false, true);
+        assert_eq!(tables.len(), 1);
+        let table = &tables[0];
+        assert_eq!((&*table.family, &*table.table), ("ip6", "nat"));
+        assert!(table.src_v6);
+        assert!(!table.src_v4 && !table.fwd_v4 && !table.fwd_v6);
+
+        let script = build_generic_insert_script(
+            "wan6-test",
+            &src,
+            &[],
+            false,
+            true,
+            0x800000,
+            0x8000,
+            0x8000,
+        );
+        assert_eq!(script.lines().count(), 1);
+        assert!(script.starts_with("insert rule ip6 nat postrouting oifname \"wan6-test\" "));
+        assert!(script.contains("meta l4proto udp ip6 saddr @flowcone_v6"));
+        assert!(script.contains("meta mark & 0x8000 != 0x8000"));
+        assert!(script.contains("counter return comment \"flowcone\""));
+        assert!(!script.contains("masquerade"));
+        assert!(!script.contains("meta nfproto"));
+
+        // The rule alone does not bypass NAT: the source set is renewed with
+        // finite-lived elements. Disabling IPv6 installs no exemption or renewal.
+        let live = build_liveness_script("ip6", "nat", false, false, true, false, true);
+        assert!(live.contains(&format!("2000::/3 timeout {}s", LIVENESS_TIMEOUT_SEC)));
+        assert!(live.contains(&format!("fc00::/7 timeout {}s", LIVENESS_TIMEOUT_SEC)));
+        assert!(live.contains("flush set ip6 nat flowcone_v6"));
+        let disabled = build_liveness_script("ip6", "nat", false, false, false, false, true);
+        assert!(!disabled.contains("add element"));
+        assert!(collect_generic_tables(&src, &[], false, false).is_empty());
+        assert!(
+            build_generic_insert_script("wan6-test", &src, &[], false, false, 0x800000, 0, 0,)
+                .is_empty()
+        );
     }
 
     #[test]

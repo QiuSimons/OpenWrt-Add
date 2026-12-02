@@ -89,6 +89,18 @@ test('form chrome: never stands between LuCI nodes, never changes their text', (
 	   through nextElementSibling */
 	assert.deepEqual(field.match(placing), [ 'appendChild' ]);
 	assert.match(field, /row\.appendChild\(this\.helpToggle\(/);
+	/* a description with a control or a LuCI widget in it is no help text:
+	   folded to one line, its buttons were cut in half (#184). A hidden
+	   input alone (a form's bookkeeping) does not make it one */
+	assert.ok(src.includes("\nconst HELP_NOT = 'input:not([type=\"hidden\"]), select, textarea, button, .btn, .cbi-button, .cbi-dropdown, .cbi-dynlist';\n"));
+	assert.ok(field.includes("\t\tif (desc.querySelector(HELP_NOT)) return;\n\t\tconst row = "));
+	/* a page or section intro too; one folded before a view put a control
+	   into it loses the fold's marks, or it would stay cut with no button */
+	assert.ok(intro.includes("\t\tif (!desc.textContent.trim() || desc.querySelector(HELP_NOT)) {\n\t\t\tdesc.removeAttribute('data-v-help');\n\t\t\tdesc.removeAttribute('data-v-end');\n\t\t\treturn;\n\t\t}\n\t\tdesc.insertBefore("));
+	/* and the box of a button a view removed is closed, never asked for its parent */
+	assert.ok(src.includes("\tdecorateForms() {\n\t\t/* a view that rewrote a description took its (i) with it: the box\n\t\t   that button opened has nothing to belong to */\n\t\tif (this.helpBtn && !this.helpBtn.isConnected) this.closeHelp(false);\n"));
+	assert.ok(src.includes("\t\t\tif (intro && intro.matches('.cbi-map-descr, .cbi-section-descr') && intro.contains(ev.target)) return;\n"));
+	assert.ok(src.includes("window.setTimeout(() => { if (btn.isConnected) this.openHelp(btn, desc, false, false); }, this.helpBtn ? 0 : 120);"));
 	/* intro help goes inside the description, never beside it: ui.tabs finds
 	   a tab menu as its pane group's previous sibling */
 	assert.deepEqual(intro.match(placing), [ 'insertBefore' ]);
@@ -513,7 +525,7 @@ test('Appearance: the templates and the login page read the same keys, in the sa
 	const table = /\nconst LOOK = (\{[\s\S]*?\n\});\n/.exec(src);
 	assert.ok(table, 'found LOOK');
 	const LOOK = new Function('THEME_KEY', 'LOGIN_KEY', 'BACKDROP_KEY', 'return ' + table[1])('vantage.theme', 'vantage.login', 'vantage.backdrop.v1');
-	assert.deepEqual(Object.keys(LOOK), [ 'theme', 'login', 'backdrop', 'power', 'unfocused', 'brand', 'units' ]);
+	assert.deepEqual(Object.keys(LOOK), [ 'theme', 'login', 'backdrop', 'power', 'unfocused', 'brand', 'units', 'rates' ]);
 	assert.ok(header.includes("look('brand', [ 'none', 'hostname', 'model' ])"), 'the template keeps the same brand values');
 	assert.ok(header.includes("look('units', [ 'bits', 'bytes' ])"), 'the template keeps the same units values');
 	assert.ok(header.includes("look('theme', 'vantage.theme.own', 'vantage.theme', [ 'auto', 'light', 'dark' ])"));
@@ -548,6 +560,19 @@ test('Appearance: the templates and the login page read the same keys, in the sa
 	assert.ok(src.includes("const UNITS_EVENT = 'vantage:units';"));
 	assert.ok(src.indexOf('this.backdropGroup(),') < src.indexOf("this.appearGroup('vt-units'") && src.indexOf("this.appearGroup('vt-units'") < src.indexOf("this.appearGroup('vt-power'"),
 		'Speed units sits between the network path\'s background and Low-power router');
+	/* Client rates (#178): handed over the same way; the dashboard reads the attribute at each step of its lane */
+	assert.ok(header.includes("look('rates', [ '5', '2' ])"), 'the template keeps the same rates values');
+	assert.ok(header.includes("look('rates', 'vantage.rates.own', 'vantage.rates', [ '5', '2' ])"), 'this browser\'s pick, before the first paint');
+	assert.ok(!/rates/.test(login) && !/rates/.test(loginJs), 'the login page has no use for it');
+	assert.equal(src.split('this.applyRates();').length, 3, 'applied when the page opens and when another tab picks');
+	assert.ok(src.includes("else if (name === 'rates') root.setAttribute('data-vt-look-rates', value);"), 'a saved pick becomes the page\'s');
+	assert.ok(src.includes("'vt-rates': this.ratesPref()"), 'the panel shows the pick in force');
+	assert.equal(src.split("'vt-rates': 'rates'").length, 2, 'a failed save can be tried again');
+	assert.ok(src.indexOf("this.appearGroup('vt-units'") < src.indexOf('this.ratesGroup(),') && src.indexOf('this.ratesGroup(),') < src.indexOf("this.appearGroup('vt-power'"),
+		'Client rates sits between Speed units and Low-power router');
+	const app = fs.readFileSync(path.join(T, '../luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js'), 'utf8');
+	assert.ok(app.includes("root.getAttribute('data-vt-rates') === '2'"), 'the dashboard reads the attribute this sets, and the faster value');
+	assert.ok(src.includes("this.root.setAttribute('data-vt-rates', v);"));
 	assert.ok(src.includes("'vt-unfocused': this.unfocusedPref()"), 'the panel shows the pick in force');
 	for (const [ name, k ] of Object.entries(LOOK)) {
 		assert.match(k.own, /^vantage\.[a-z]+\.own$/, name);
@@ -560,6 +585,7 @@ test('Appearance: the templates and the login page read the same keys, in the sa
 	assert.deepEqual(LOOK.unfocused.ok, [ 'still', 'moving' ], 'nothing moves without the focus unless picked');
 	assert.deepEqual(LOOK.brand.ok, [ 'none', 'hostname', 'model' ], 'nothing next to the logo unless picked');
 	assert.deepEqual(LOOK.units.ok, [ 'bits', 'bytes' ], 'traffic reads in bits unless picked');
+	assert.deepEqual(LOOK.rates.ok, [ '5', '2' ], 'clients are rated every 5 s unless picked');
 	assert.ok(!login.includes('vt-look-brand'), 'the login page shows no device name');
 	/* saved in config vantage_theme, section appearance, and nowhere else */
 	assert.deepEqual([ ...src.matchAll(/callLook(?:Set|Commit|Revert)\(([^)]*?)[,)]/g) ].map(m => m[1]), [ "'vantage_theme'", "'vantage_theme'", "'vantage_theme'", "'vantage_theme'" ]);
@@ -769,10 +795,10 @@ test('Customize: the theme, the template and the dashboard keep the same chart s
 	assert.ok(header.includes(`const form = ${form};`) && header.includes('match(v, form)'), 'the template reads what the theme writes');
 	const re = new Function('return ' + form)();
 	/* every tile of every default layout, shown and hidden, fits the form and comes back:
-	   without and with the WireGuard tile, without and with the Ports tile */
+	   without and with the WireGuard tile, the Ports tile and the UPnP tile */
 	for (const tier of [ 'wide', 'mid', 'narrow' ]) for (const wired of [ false, true ]) {
-		for (const hide of [ false, true ]) for (const wg of [ false, true ]) for (const ports of [ false, true ]) {
-			const list = layout.compact(layout.defaults(tier, wired, wg, ports).map(e => Object.assign({}, e, { hide })));
+		for (const hide of [ false, true ]) for (const wg of [ false, true ]) for (const ports of [ false, true ]) for (const upnp of [ false, true ]) {
+			const list = layout.compact(layout.defaults(tier, wired, wg, ports, [], upnp).map(e => Object.assign({}, e, { hide })));
 			const text = layout.encode(list);
 			assert.match(text, re, text);
 			const k = layout.key(tier, wired), opt = layout.option(k);
@@ -783,15 +809,15 @@ test('Customize: the theme, the template and the dashboard keep the same chart s
 	}
 	/* the longest tile name still fits */
 	for (const id of layout.TILES) assert.match(`${id}:0:1`, re, id);
-	/* a layout holds twelve entries: the nine tiles there are, and room for three more before the form must grow again */
-	const all = layout.defaults('wide', false, true, true);
+	/* a layout holds thirteen entries: the ten tiles there are, and room for three more before the form must grow again */
+	const all = layout.defaults('wide', false, true, true, [], true);
 	assert.equal(all.length, layout.TILES.length);
-	assert.ok(layout.TILES.length <= 12, 'a tile more than the form takes: widen VIEW_LAYOUT and the template\'s form together');
+	assert.ok(layout.TILES.length <= 13, 'a tile more than the form takes: widen VIEW_LAYOUT and the template\'s form together');
 	const entries = n => Array.from({ length: n }, (x, i) => i < all.length ? layout.encode([ all[i] ]) : 'hero:0:1:h').join(' ');
-	for (let n = 1; n <= 12; n++) assert.match(entries(n), re, n + ' entries');
-	assert.doesNotMatch(entries(13), re, 'a thirteenth entry is no layout');
-	assert.doesNotMatch(entries(12) + ' ', re);
-	assert.ok(form.endsWith('){0,11})$/'), 'one entry and up to eleven more');
+	for (let n = 1; n <= 13; n++) assert.match(entries(n), re, n + ' entries');
+	assert.doesNotMatch(entries(14), re, 'a fourteenth entry is no layout');
+	assert.doesNotMatch(entries(13) + ' ', re);
+	assert.ok(form.endsWith('){0,12})$/'), 'one entry and up to twelve more');
 	/* a failed save can be done again: only one under way stops a repeat */
 	assert.match(src, /pending\[name\] === value && !failed\[name\]/);
 	assert.match(src, /'click', \(\) => \{ if \(input\.checked && \(this\.lookFailed \|\| \{\}\)\[look\]\) set\(o\[0\]\)/);
@@ -1309,7 +1335,7 @@ test('daily update check: this browser\'s alone: never saved for every browser, 
 	/* it is not one of the looks: setLook, the router's attributes and the other-tab sync never see it */
 	const table = /\nconst LOOK = (\{[\s\S]*?\n\});\n/.exec(src);
 	const LOOK = new Function('THEME_KEY', 'LOGIN_KEY', 'BACKDROP_KEY', 'return ' + table[1])('vantage.theme', 'vantage.login', 'vantage.backdrop.v1');
-	assert.deepEqual(Object.keys(LOOK), [ 'theme', 'login', 'backdrop', 'power', 'unfocused', 'brand', 'units' ]);
+	assert.deepEqual(Object.keys(LOOK), [ 'theme', 'login', 'backdrop', 'power', 'unfocused', 'brand', 'units', 'rates' ]);
 	assert.doesNotMatch(JSON.stringify(LOOK), /update/);
 	const setPref = src.slice(src.indexOf('\tsetUpdatePref(pref) {'), src.indexOf('\tupdateGroup() {'));
 	assert.doesNotMatch(setPref, /setLook|lookWrite|callLook|LOOK_SYNC/);
@@ -1328,6 +1354,33 @@ test('daily update check: this browser\'s alone: never saved for every browser, 
 	for (const f of [ 'ucode/template/themes/vantage/header.ut', 'ucode/template/themes/vantage/sysauth.ut', 'ucode/template/themes/vantage/footer.ut', 'htdocs/luci-static/vantage/login.js', 'root/etc/config/vantage_theme',
 		'root/usr/share/rpcd/acl.d/luci-theme-vantage.json', 'root/etc/uci-defaults/30_luci-theme-vantage' ])
 		assert.doesNotMatch(fs.readFileSync(path.join(T, f), 'utf8'), /update/i, f);
+});
+
+/* Client rates (#178): 5 s first, what goes faster said under it, a pick
+   saved for every browser where the login may and set on the page at once */
+test('Appearance: Client rates: every 5 s unless picked, what is faster said, saved like the others', async () => {
+	const b = updateBrowser();
+	const p = await b.page('yes');
+	const set = p.shell.ratesGroup();
+	assert.equal(set.children[0].textContent, 'Client rates');
+	assert.deepEqual(set.all().filter(e => e.tagName === 'INPUT').map(e => [ e.attrs.type, e.attrs.name, e.attrs.value ]), [ [ 'radio', 'vt-rates', '5' ], [ 'radio', 'vt-rates', '2' ] ], '5 s comes first');
+	assert.deepEqual(set.all().filter(e => e.tagName === 'SPAN').map(e => e.textContent), [ 'Every 5 s', 'Every 2 s' ]);
+	const help = set.all().find(e => e.tagName === 'P');
+	assert.match(help.textContent, /^Every 2 s for this router's Wi-Fi clients and hosts alone on a port; per-device traffic reads every 2 s where it can\. Other rates as often as their source reads them\. Low-power router turns it off\.$/);
+	assert.equal(set.getAttribute('aria-describedby'), help.getAttribute('id'), 'the help belongs to the group');
+	assert.equal(p.shell.ratesPref(), '5', 'nothing picked: 5 s');
+	const two = set.all().find(e => e.tagName === 'INPUT' && e.attrs.value === '2');
+	two.checked = true;
+	two.fire('change');
+	assert.equal(p.shell.root.getAttribute('data-vt-rates'), '2', 'on the page at once');
+	await b.settle();
+	assert.deepEqual(b.saved.map(c => c.slice(0, 3)), [ [ 'uci', 'revert', 'vantage_theme' ], [ 'uci', 'set', 'vantage_theme' ], [ 'uci', 'commit', 'vantage_theme' ] ]);
+	assert.deepEqual(b.saved[1][4], { rates: '2' }, 'that pick alone');
+	assert.equal(p.shell.root.getAttribute('data-vt-look-rates'), '2', 'the router\'s now');
+	/* a value of no known form, from the router or this browser, is the default */
+	const q = await updateBrowser({ 'vantage.rates': '1' }).page('no');
+	q.shell.root.setAttribute('data-vt-look-rates', '0.5');
+	assert.equal(q.shell.ratesPref(), '5');
 });
 
 /* the theme's clock: a pulse CSS cancelled since the last step (the dot's
@@ -1587,4 +1640,43 @@ test('daily update check: a page left open, or loaded out of view, checks when i
 	const l = await login.page();
 	await l.show(false); await l.show(true);
 	assert.equal(login.asked.length, 0);
+});
+
+test('scripts: no regular expression looks behind (Safari before 16.4 cannot read a file that has one)', () => {
+	/* docs/INSTALL.md names Safari 16.2 as the oldest: one lookbehind and
+	   the whole file is a syntax error there, the menu with it. Every
+	   packaged script and the theme's templates (their inline scripts);
+	   the two characters are refused in a comment too */
+	const root = path.join(__dirname, '..');
+	const files = [];
+	const walk = (dir, ext) => {
+		for (const e of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
+			if (e.isDirectory()) walk(dir + '/' + e.name, ext);
+			else if (ext.test(e.name)) files.push(dir + '/' + e.name);
+		}
+	};
+	for (const pkg of fs.readdirSync(root).filter(d => /^luci-(theme|app)-vantage/.test(d) && fs.existsSync(path.join(root, d, 'htdocs'))))
+		walk(pkg + '/htdocs', /\.js$/);
+	walk('luci-theme-vantage/ucode/template', /\.ut$/);
+	assert.ok(files.length >= 13 && files.includes('luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js') &&
+		files.includes('luci-theme-vantage/ucode/template/themes/vantage/sysauth.ut'));
+	for (const f of files)
+		assert.doesNotMatch(fs.readFileSync(path.join(root, f), 'utf8'), /\(\?<[=!]/, f);
+});
+
+test('technical(): a cell of addresses, counters, rates or durations, units and all', () => {
+	/* the pattern takes the character before a unit with it (no
+	   lookbehind) and technical() puts it back */
+	const start = src.indexOf('const UNITS = '), end = src.indexOf('\n}\n', src.indexOf('function technical(text) {')) + 3;
+	assert.ok(start > 0 && end > start);
+	const code = src.slice(start, end);
+	assert.match(code, /^const UNITS = \/\(\^\|\[\^A-Za-z\]\)\(\?:/);
+	assert.ok(code.includes("\tconst rest = t.replace(UNITS, '$1');\n"));
+	const technical = new Function(code + '\nreturn technical;')();
+	for (const yes of [ '10 dBm', '-80 dBm', '12.5 Mbit/s', '1.2 MiB/s', '866.7 Mbit/s, 80 MHz', '5 GHz', '20 MHz', '1d 2h 3m 4s', '5m3s', '5ms', '15 ms',
+		'MCS 11 NSS 2', 'HE80', '3 pkts', '1024 bytes', '00:00:5e:00:53:01', '192.0.2.1/24', '2001:db8::1', '0x1f', '100%', '5 s 3 ms', '40 kB', '7 min' ])
+		assert.equal(technical(yes), true, yes);
+	/* a unit's letters inside a word are no unit, and words are no numbers */
+	for (const no of [ 'eth0', 'phy0-ap0', 'Harbor 5', '5 dBmx', 'ms', '', 'abc', 'Channel 36', 'WPA3', '5 seconds', 'x'.repeat(121) + '1' ])
+		assert.equal(technical(no), false, no);
 });

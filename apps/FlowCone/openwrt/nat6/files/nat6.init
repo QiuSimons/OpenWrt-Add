@@ -141,12 +141,8 @@ start() {
 	nft add table ip6 nat 2>/dev/null
 	nft add chain ip6 nat prerouting '{ type nat hook prerouting priority 0; }' 2>/dev/null
 	nft add chain ip6 nat postrouting '{ type nat hook postrouting priority 100; }' 2>/dev/null
-	if [ "$fc_v6" = "1" ]; then
-		# FlowCone owns ULA UDP fullcone/NAT66; keep nat6 for ULA TCP/ICMP only.
-		nft add rule ip6 nat postrouting oifname "$device" ip6 saddr fc00::/7 meta l4proto != udp masquerade comment "flowcone-nat6-partial" 2>/dev/null
-	else
-		nft add rule ip6 nat postrouting oifname "$device" masquerade 2>/dev/null
-	fi
+	# FlowCone manages the temporary UDP exemption.
+	nft add rule ip6 nat postrouting oifname "$device" masquerade 2>/dev/null
 	signal_flowcone_resync
 	logger -p notice -t network -s "nat6: IPv6 NAT is ready"
 }
@@ -157,7 +153,9 @@ stop() {
 	if [ -s "$NAT6_ROUTE_FILE" ]; then
 		local rt_gw="" rt_dev=""
 		IFS='|' read -r rt_gw rt_dev < "$NAT6_ROUTE_FILE"
-		[ -n "$rt_gw" ] && [ -n "$rt_dev" ] && ip -6 r del default via "$rt_gw" dev "$rt_dev" metric 2048 2>/dev/null || true
+		if [ -n "$rt_gw" ] && [ -n "$rt_dev" ]; then
+			ip -6 r del default via "$rt_gw" dev "$rt_dev" metric 2048 2>/dev/null || true
+		fi
 		rm -f "$NAT6_ROUTE_FILE"
 	fi
 	uci -q batch <<-EOF >/dev/null

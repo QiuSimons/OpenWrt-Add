@@ -2,7 +2,7 @@
 /* A second line to the internet (--multiwan): beside the recorded uplink
    (or --wired's wan), a backup WAN with a default route of a higher
    metric, as plain failover and mwan3 leave it, to develop the network
-   path's other lines. Works on top of --wired and --big.
+   path's other lines. Works on top of --wired, --routed and --big.
 
    Replies are rewritten after the store (and --wired / --big) answered:
      network.interface dump   SYNTHETIC 'wanb' (dhcp, eth9) with an IPv4

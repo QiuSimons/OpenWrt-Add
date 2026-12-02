@@ -20,7 +20,8 @@ const model = load('vantage.model');
 const fmt = load('vantage.fmt');
 
 const REPLIES = {};
-const UI = {};
+/* LuCI's menu without the UPnP page (a poll asks it: askUpnp) */
+const UI = { menu: { load: () => Promise.resolve(null) } };
 /* as LuCI's rpc.js answers a declare: a ubus status other than 0 rejects
    only with reject set, else it is the expected default ({}); a JSON-RPC
    error (-32000 no object, -32002 access denied) always rejects */
@@ -255,8 +256,11 @@ test('traffic view: a read given twice keeps its rates; a failed call keeps them
 	assert.deepEqual(stuck.listRate(printer), { rx: 1600, tx: 16000 });
 	/* a slow plugin's every (2 minutes) or this page's slow poll (Low-power router, 30 s): the same read is usual that long */
 	const slow = page(m, [ ANSWER(1000, 0, { every: 120000 }), ANSWER(121000, 1, { every: 120000 }) ]);
-	now += 240000;
-	slow.noteTraffic(ANSWER(121000, 1, { every: 120000 }));
+	/* the same read at each of this page's polls, 5 s apart (no poll at all that long is a gap: below) */
+	for (let k = 0; k < 48; k++) {
+		now += 5000;
+		slow.noteTraffic(ANSWER(121000, 1, { every: 120000 }));
+	}
 	assert.notEqual(slow.listRate(printer), null, 'twice a slow every: kept');
 	now += 1;
 	slow.noteTraffic(ANSWER(121000, 1, { every: 120000 }));
@@ -280,6 +284,30 @@ test('traffic view: a read given twice keeps its rates; a failed call keeps them
 	/* accounting off: no rate, and the details say why */
 	const off = page(m, [ ANSWER(1000, 0, { acct: false, hosts: [] }) ]);
 	assert.ok(details(off, printer).includes('Not counted per device on a shared portConnection accounting is off on this router: per-device traffic counts nothing'));
+}));
+
+/* A hidden tab (no poll runs) or a poll that ran late: no answer for 30 s.
+   The first one after it is judged by the times before it: the last are
+   out of date, so it is a base, not a rate over the gap; the next one
+   gives a rate of its own */
+test('traffic view: after 30 s without an answer, the first one is a base, not a rate over the gap; the next gives one', t => withFakeDom(() => {
+	const saved = Date.now;
+	let now = 1e12;
+	Date.now = () => now;
+	t.after(() => { Date.now = saved; });
+	const m = routerModel(null), printer = host(m, PRINTER);
+	const self = page(m, [ ANSWER(1000, 0) ]);
+	now += 5000;
+	self.noteTraffic(ANSWER(6000, 1));
+	assert.deepEqual(self.listRate(printer), { rx: 1600, tx: 16000 });
+	/* 30 s without a call; meanwhile the printer moved ten times as much as before */
+	now += 30000;
+	self.noteTraffic(ANSWER(36000, 61));
+	assert.equal(self.listRate(printer), null, 'a base: not 16 and 160 kbit/s averaged over the 30 s');
+	assert.equal(live(self, printer).textContent, fmt.DASH);
+	now += 5000;
+	self.noteTraffic(ANSWER(41000, 62));
+	assert.deepEqual(self.listRate(printer), { rx: 1600, tx: 16000 }, 'the next: a rate over its own 5 s');
 }));
 
 /* Without the package or its group: what view.test.js checks for a shared port, and the very same list cells and details */

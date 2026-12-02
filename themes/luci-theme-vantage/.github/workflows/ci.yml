@@ -87,7 +87,7 @@ jobs:
             -DCMAKE_C_FLAGS=-Wno-error=discarded-qualifiers \
             -DUBUS_SUPPORT=OFF -DUCI_SUPPORT=OFF -DULOOP_SUPPORT=OFF -DRTNL_SUPPORT=OFF \
             -DNL80211_SUPPORT=OFF -DRESOLV_SUPPORT=OFF -DDIGEST_SUPPORT=OFF \
-            -DLOG_SUPPORT=OFF -DSOCKET_SUPPORT=OFF -DZLIB_SUPPORT=OFF
+            -DLOG_SUPPORT=OFF -DSOCKET_SUPPORT=ON -DZLIB_SUPPORT=OFF
           cmake --build "$RUNNER_TEMP/ucode-build" -j"$(nproc)"
           cmake --install "$RUNNER_TEMP/ucode-build"
           echo "UCODE=$RUNNER_TEMP/ucode/bin/ucode" >> "$GITHUB_ENV"

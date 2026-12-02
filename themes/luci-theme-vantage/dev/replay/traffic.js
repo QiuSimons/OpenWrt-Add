@@ -8,8 +8,11 @@
    the group not held (server.js), as on a router without the package.
 
      luci.vantage.traffic hosts   SYNTHETIC, in the plugin's own form:
-                                  one read every 5 s, shared by every
-                                  call in between (at: ms since the
+                                  one read every 5 s (2 s or 30 s where
+                                  the theme's Client rates or Low-power
+                                  router says so for every browser: the
+                                  window server.js hands over), shared by
+                                  every call in between (at: ms since the
                                   replay started), counters that only
                                   grow, by MAC: a rate per host from a
                                   hash of its MAC, a fifth of them idle,
@@ -51,9 +54,10 @@ function seedOf(mac) {
 	return h;
 }
 
-/* the answer for these wired hosts at ms since the start */
-function answer(hosts, ms) {
-	const at = Math.floor(ms / EVERY) * EVERY, t = at / 1000, seen = new Set(), out = [];
+/* the answer for these wired hosts at ms since the start, a read every `every` ms (EVERY) */
+function answer(hosts, ms, every) {
+	every = every || EVERY;
+	const at = Math.floor(ms / every) * every, t = at / 1000, seen = new Set(), out = [];
 	for (const h of hosts) {
 		const mac = h && typeof h.mac === 'string' ? h.mac.toLowerCase() : null;
 		if (!mac || seen.has(mac)) continue;
@@ -64,16 +68,16 @@ function answer(hosts, ms) {
 		out.push({ mac, rx: 4e6 + bytes(down / 8, seed, t), tx: 3e7 + bytes(down, seed + 1, t) });
 	}
 	out.sort((a, b) => a.mac < b.mac ? -1 : 1);
-	return { v: 1, at, took: 4, every: EVERY, slow: false, low: false, acct: true, entries: 24 * out.length + 40, partial: false,
+	return { v: 1, at, took: 4, every, slow: false, low: every === 30000, acct: true, entries: 24 * out.length + 40, partial: false,
 		offloaded: 0, hw: 0, zeroed: 0, dropped: 0, hosts: out.slice(0, 512) };
 }
 
-/* wired: luci.vantage wired's reply as the replay sends it ({ result }).
-   Returns the reply to send */
-function transform(object, method, args, wired) {
+/* wired: luci.vantage wired's reply as the replay sends it ({ result });
+   every: the window the plugin reads by. Returns the reply to send */
+function transform(object, method, args, wired, every) {
 	if (object !== 'luci.vantage.traffic' || method !== 'hosts') return { error: { code: -32601, message: 'Method not found' } };
 	const w = wired && Array.isArray(wired.result) && wired.result[0] === 0 && wired.result[1] ? wired.result[1] : {};
-	return { result: [ 0, answer(Array.isArray(w.hosts) ? w.hosts : [], Date.now() - T0) ] };
+	return { result: [ 0, answer(Array.isArray(w.hosts) ? w.hosts : [], Date.now() - T0, every) ] };
 }
 
 module.exports = { acl, answer, transform, EVERY };

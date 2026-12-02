@@ -18,6 +18,6 @@ test('version: what the dashboard and the theme show is their Makefile\'s', () =
 });
 
 test('version: the packages of a release carry one version', () => {
-	for (const pkg of [ 'luci-theme-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-traffic' ])
+	for (const pkg of [ 'luci-theme-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-traffic', 'luci-app-vantage-tailscale' ])
 		assert.equal(pkgVersion(pkg), pkgVersion('luci-app-vantage'), pkg);
 });

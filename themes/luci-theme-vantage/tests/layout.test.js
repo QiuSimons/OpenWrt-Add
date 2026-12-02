@@ -76,8 +76,8 @@ test('normalize: junk, unknown and duplicate tiles are dropped; widths clamped',
 	const hero = n[layout.indexOf(n, 'hero')], talk = n[layout.indexOf(n, 'talk')];
 	assert.deepEqual([ hero.c, hero.w ], [ 1, 3 ], 'raised to the path minimum, kept inside the grid');
 	assert.deepEqual([ talk.c, talk.w ], [ 0, 1 ]);
-	/* (the WireGuard tile only with a tunnel, the Ports tile only with ports: below) */
-	assert.deepEqual(ids(n).slice().sort(), layout.TILES.filter(id => id !== 'wg' && id !== 'ports').sort(), 'every tile present once');
+	/* (the WireGuard tile only with a tunnel, the Ports tile only with ports: below; the UPnP tile only with LuCI's UPnP status: upnp.test.js) */
+	assert.deepEqual(ids(n).slice().sort(), layout.TILES.filter(id => id !== 'wg' && id !== 'ports' && id !== 'upnp').sort(), 'every tile present once');
 });
 
 test('normalize: tiles missing from a stored layout return after their default neighbour', () => {
@@ -121,7 +121,7 @@ test('the WireGuard tile: only with a tunnel; without one every layout is as it 
 	assert.deepEqual(layout.normalize(stored, 'wide', false), layout.normalize(stored.slice(1), 'wide', false), 'as if it were not named');
 	const n = layout.normalize(stored, 'wide', false, true);
 	assert.deepEqual(n[0], { id: 'wg', c: 0, w: 4, hide: false }, 'and with one: where the viewer put it');
-	assert.equal(ids(n).length, layout.TILES.length - 1, 'every tile but Ports, which needs ports');
+	assert.equal(ids(n).length, layout.TILES.length - 2, 'every tile but Ports, which needs ports, and UPnP, which needs LuCI\'s UPnP status');
 	/* hidden with a tunnel: it stays hidden */
 	assert.deepEqual(layout.normalize([ { id: 'hero', c: 0, w: 4 }, { id: 'wg', c: 0, w: 2, hide: true } ], 'wide', false, true).filter(e => e.hide).map(e => e.id), [ 'wg' ]);
 });
@@ -174,9 +174,9 @@ test('the Ports tile: only with ports; without them every layout is as it was', 
 		assert.deepEqual(layout.defaults('mid', wired, false, true).slice(-1), [ { id: 'ports', c: 0, w: 2, hide: false } ]);
 		assert.deepEqual(layout.defaults('narrow', wired, false, true).slice(-1), [ { id: 'ports', c: 0, w: 1, hide: false } ]);
 	}
-	/* every tile there is: nine with Wi-Fi, a tunnel and ports */
+	/* every tile there is but UPnP's: nine with Wi-Fi, a tunnel and ports; ten with UPnP's status too */
 	assert.deepEqual(ids(layout.defaults('wide', false, true, true)), [ 'hero', 'chart', 'radios', 'clients', 'sys', 'talk', 'ssids', 'wg', 'ports' ]);
-	assert.deepEqual(ids(layout.defaults('wide', false, true, true)).slice().sort(), layout.TILES.slice().sort());
+	assert.deepEqual(ids(layout.defaults('wide', false, true, true, [], true)).slice().sort(), layout.TILES.slice().sort());
 	assert.equal(layout.available('radios', true, true, true), false, 'Wi-Fi tiles need Wi-Fi, with ports too');
 	/* it may be one column wide and is not stretched to fill a slot: its cells wrap */
 	assert.equal(layout.minW('ports', 'wide'), 1);

@@ -66,16 +66,34 @@ impl FirewallManager {
             .unwrap_or_default();
 
         if has_table_inet_fw4() {
-            let old_generic = std::mem::take(&mut self.generic_tables);
-            cleanup_obsolete_generic_sets(&old_generic, &[]);
+            let base_chains = get_existing_base_chains();
+            let nat6_chains = nat6_postrouting_chains(&base_chains);
+            let generic_tables = collect_generic_tables(&nat6_chains, &[], false, enable_v6);
             if !ensure_fw4_sets() {
                 eprintln!("flowcone: error: could not create fw4 liveness sets");
                 return false;
             }
-            let body =
+            if !ensure_generic_sets(&generic_tables) {
+                cleanup_obsolete_generic_sets(&generic_tables, &self.generic_tables);
+                eprintln!("flowcone: error: could not create NAT6 liveness sets");
+                return false;
+            }
+            let mut body =
                 build_fw4_insert_script(iface, enable_v4, enable_v6, mark, bypass_mask, bypass_val);
-            let ok = nft_apply_with_fallback(&deletes, &body, "inet fw4 rule sync");
+            body.push_str(&build_generic_insert_script(
+                iface,
+                &nat6_chains,
+                &[],
+                false,
+                enable_v6,
+                mark,
+                bypass_mask,
+                bypass_val,
+            ));
+            let ok = nft_apply_with_fallback(&deletes, &body, "fw4 and NAT6 rule sync");
             if ok {
+                let old_generic = std::mem::replace(&mut self.generic_tables, generic_tables);
+                cleanup_obsolete_generic_sets(&old_generic, &self.generic_tables);
                 let native_includes = use_chain_pre();
                 let set_file_ok = native_includes && write_fw4_set_definitions();
                 let chain_pre_ok = set_file_ok
@@ -99,6 +117,7 @@ impl FirewallManager {
                     self.report_layer(2, "live fw4 rules (reload is recovered by SIGHUP)", verbose);
                 }
             } else {
+                cleanup_obsolete_generic_sets(&generic_tables, &self.generic_tables);
                 eprintln!("flowcone: error: fw4 firewall sync failed");
             }
             if verbose {
@@ -206,13 +225,24 @@ impl FirewallManager {
         verbose: bool,
     ) -> bool {
         match self.last_layer {
-            1 | 2 => refresh_fw4_liveness(
-                &mut self.liveness_nl,
-                enable_v4,
-                enable_v6,
-                is_v6_masq,
-                verbose,
-            ),
+            1 | 2 => {
+                let mut ok = refresh_fw4_liveness(
+                    &mut self.liveness_nl,
+                    enable_v4,
+                    enable_v6,
+                    is_v6_masq,
+                    verbose,
+                );
+                if !self.generic_tables.is_empty() {
+                    ok &= refresh_generic_liveness(
+                        &mut self.liveness_nl,
+                        &self.generic_tables,
+                        is_v6_masq,
+                        verbose,
+                    );
+                }
+                ok
+            }
             3 => refresh_generic_liveness(
                 &mut self.liveness_nl,
                 &self.generic_tables,

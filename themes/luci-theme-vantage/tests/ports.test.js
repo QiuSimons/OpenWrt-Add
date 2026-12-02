@@ -599,7 +599,7 @@ function loadView() {
 	const stubs = {
 		view: { extend: p => p },
 		rpc: { declare: o => function(...args) { const f = REPLIES[o.object + ' ' + o.method]; return f ? f(...args) : Promise.resolve(null); } },
-		poll: { active() { return true; } }, ui: {}, dom: {}
+		poll: { active() { return true; } }, ui: { menu: { load: () => Promise.resolve(null) } }, dom: {}
 	};
 	const params = [], values = [];
 	for (const m of src.matchAll(/^'require ([\w.-]+)(?: as (\w+))?';$/gm)) {

@@ -402,6 +402,13 @@ test('Appearance saved for every browser: only values the theme knows reach the 
 	assert.equal(units(renderLogin({ path: ADMIN, look: { units: 'bytes' } }).html), undefined, 'the login page does not carry it');
 	for (const odd of [ HOSTILE, 'Bytes', ' bytes', 'octets', '' ])
 		assert.equal(units(renderPage({ path: ADMIN, authed: true, look: { units: odd } }).html), '', `header units ${JSON.stringify(odd)}`);
+	/* Client rates (#178): how often the dashboard rates its clients; the login page has no use for it */
+	const rates = html => attrOf(html, 'html', 'data-vt-look-rates');
+	assert.equal(rates(renderPage({ path: ADMIN, authed: true, look: { rates: '2' } }).html), '2');
+	assert.equal(rates(renderPage({ path: ADMIN, look: { rates: '2' } }).html), '', 'not on a page without a login');
+	assert.equal(rates(renderLogin({ path: ADMIN, look: { rates: '2' } }).html), undefined, 'the login page does not carry it');
+	for (const odd of [ HOSTILE, '1', ' 2', '2s', '0.5', '' ])
+		assert.equal(rates(renderPage({ path: ADMIN, authed: true, look: { rates: odd } }).html), '', `header rates ${JSON.stringify(odd)}`);
 	assert.deepEqual(looks(renderPage({ path: ADMIN, authed: true, look }).html),
 		{ 'data-vt-look-theme': 'dark', 'data-vt-look-login': 'stars', 'data-vt-look-backdrop': 'none', 'data-vt-look-brand': 'hostname' });
 	for (const odd of [ HOSTILE, 'Dark', ' dark', 'stars ', [ 'dark' ], {}, 1, '' ]) {
@@ -416,9 +423,9 @@ test('Appearance saved for every browser: only values the theme knows reach the 
 	const mine = renderPage({ path: ADMIN, authed: true, look: lay }).html;
 	assert.equal(view(mine, 'chart'), 'log');
 	assert.equal(view(mine, 'layout'), 'wide=hero:0:4 chart:0:2:h;mid=default;narrow_wired=sys:0:1');
-	/* twelve tiles at most: twelve pass, thirteen (below) do not */
-	const twelve = Array(12).fill('hero:0:1').join(' ');
-	assert.equal(view(renderPage({ path: ADMIN, authed: true, look: { layout_wide: twelve } }).html, 'layout'), 'wide=' + twelve);
+	/* thirteen tiles at most: thirteen pass, fourteen (below) do not */
+	const thirteen = Array(13).fill('hero:0:1').join(' ');
+	assert.equal(view(renderPage({ path: ADMIN, authed: true, look: { layout_wide: thirteen } }).html, 'layout'), 'wide=' + thirteen);
 	for (const o of [ renderPage({ path: [ 'admin', 'x' ], authed: false, look: lay }).html ]) {
 		assert.equal(view(o, 'chart'), '', 'anonymous');
 		assert.equal(view(o, 'layout'), '', 'anonymous');
@@ -432,7 +439,7 @@ test('Appearance saved for every browser: only values the theme knows reach the 
 	for (const odd of [ HOSTILE, 'Compact', ' compact', 'compact ', 'cards', 'compact"', [ 'compact' ], {}, 1, '' ])
 		assert.equal(view(renderPage({ path: ADMIN, authed: true, look: { path: odd } }).html, 'path'), '', `path ${JSON.stringify(odd)}`);
 	for (const odd of [ HOSTILE, 'hero:0:4;mid=x', 'hero:0:4"', 'Hero:0:4', 'hero:9:9', 'hero:0:4 ', ' hero:0:4', 'hero', 'default x',
-		Array(13).fill('hero:0:1').join(' '), 'x'.repeat(9) + ':0:1', [ 'hero:0:4' ], {}, 1, '' ]) {
+		Array(14).fill('hero:0:1').join(' '), 'x'.repeat(9) + ':0:1', [ 'hero:0:4' ], {}, 1, '' ]) {
 		const page = renderPage({ path: ADMIN, authed: true, look: { chart: odd, layout_wide: odd } }).html;
 		assert.equal(view(page, 'chart'), '', `chart ${JSON.stringify(odd)}`);
 		assert.equal(view(page, 'layout'), '', `layout ${JSON.stringify(odd)}`);

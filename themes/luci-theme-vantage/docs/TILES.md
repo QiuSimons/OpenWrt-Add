@@ -59,7 +59,7 @@ answer without `v: 1` or without a title is no answer: the tile says
 
 ```
 { v: 1, title, icon?, state?, note?, every?, page?, items: [ item ] }
-item: { label, value | text, unit?, rate?, max?, level?, trend? }
+item: { label, value | text | rows, unit?, rate?, max?, level?, trend?, total? }
 ```
 
 | Field | What it may be | What the dashboard does with it |
@@ -78,6 +78,8 @@ item: { label, value | text, unit?, rate?, max?, level?, trend? }
 | `label` | text, 1 to 32 characters | Required; one item a label (the first, compared without case). Looked up in LuCI's catalogues. |
 | `value` | a number between −10¹⁵ and 10¹⁵ | Written out by its unit, in the dashboard's own formats. |
 | `text` | text, up to 48 characters | Instead of a value: shown as it came, not translated (it is a value, such as an operator's name). |
+| `rows` | a list of rows, each a list of 1 to 3 texts of up to 48 characters | Instead of a value or a text, since 1.3.0 ([#188](https://github.com/anothaDev/luci-theme-vantage/issues/188)): a list across the tile, each row's first text over its others (an address, a state), shown as they came, not translated. One list a tile: a second is left out. The first 8 rows are shown, of the first 32 looked at, and "+n more" for the rest. A row whose first text has nothing to see is left out, a second or third text with nothing to see is dropped, and a list without a row to show is left out. No `rate`; `max`, `level` and `trend` do nothing to it. |
+| `total` | a whole number, from the rows sent up to 10⁶ | With `rows`: how many there are in all, where you send fewer (the first ones). "+n more" is that less the rows shown; without it (or with another number), the rows you sent of the form, and every entry past the 32nd, which is not looked at. |
 | `unit` | `''` (a count), `%`, `ms`, `s` (a duration), `dBm`, `dB`, `MHz`, `B` (bytes) or `bit/s` | `''` if left out; any other unit drops the item. `bit/s` follows the speed unit picked under Appearance. |
 | `rate` | `true` | The value is a counter (0 or more, unit `''` or `B`): the tile shows its rate between two answers, `/s` for a count and traffic for bytes. |
 | `max` | a number above 0 | A thin meter, value of max. Not with `rate`. |
@@ -131,7 +133,9 @@ the Clients list), so that no provider passes for one of the
 dashboard's tiles. Under Customize, and for screen readers, the tile is
 "title (id)". The tag comes from the object's name, never from your
 answer. Then the dot and the link, the note, and the items in a grid,
-each a label over its value with its meter or its line.
+each a label over its value with its meter or its line; a list takes
+the grid's whole width, its label over its rows, side by side where the
+tile is wide and one under another where it is not.
 
 The tile is laid out like the others, as `x<id>` (`xdns`): one column
 wide at the end of the right-hand column by default, moved, resized or
@@ -153,9 +157,16 @@ address) is looked up anew with every answer and may, rarely, come out
 as the translation of some other string. A label is also how the tile
 knows an item from one answer to the next (its rate and its line): a
 label that changes starts the item over. Data goes in a value, or in
-`text`, which is shown as it came.
+`text` or `rows`, which are shown as they came.
 
 ## A complete example
+
+`luci-app-vantage-tailscale` in this repository is a provider of the
+other form, for data that a daemon has to be asked for: a small service
+of its own (ucode under procd) asks tailscaled for one thing, its
+status, while someone looks at the tile, publishes
+`vantage.tile.tailnet` on ubus and answers from memory, with a list of
+the devices online (`rows`).
 
 `dev/replay/tiles/` holds an example provider: the DNS numbers dnsmasq
 keeps, from its ubus `metrics`. `tests/tiles.test.js` runs it with ucode
@@ -317,5 +328,5 @@ Two traps on the way there (from a provider's field report, #129):
 - The dashboard cannot verify that `status` has no side effects.
 - The ACL is read once a page: a provider installed or granted while
   the dashboard is open shows after a reload.
-- No actions, tables of many rows, free-form charts, colours or markup:
-  numbers and short texts, drawn by the dashboard.
+- No actions, tables, free-form charts, colours or markup: numbers,
+  short texts and one list of 8 rows, drawn by the dashboard.

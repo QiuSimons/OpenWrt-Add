@@ -8,7 +8,7 @@ Nothing is forwarded anywhere; there is no upstream.
         [--theme-dir <pkg>/htdocs/luci-static/<name>] [--theme <name>] \
         [--templates <pkg>/ucode/template] [--rootfs <device rootfs dump>] \
         [--app-dir <luci-app package dir>]... [--keep-uniwrt] [--no-synthetic] \
-        [--demo] [--wired | --big] [--dsa] [--multiwan] [--fullvpn] [--aps] [--wg] [--tiles] [--traffic] [--lang <lang>] [--fixtures <dir>]...
+        [--demo] [--wired | --routed | --big] [--dsa] [--multiwan] [--fullvpn] [--aps] [--wg] [--upnp] [--tiles] [--traffic] [--lang <lang>] [--fixtures <dir>]...
 
 Open <http://127.0.0.1:8025/>. Any username/password logs in; the session
 lasts until the replay restarts (log in again after a restart).
@@ -242,6 +242,24 @@ Firewall → Overview) has every part to show. `--multiwan`'s line joins
 its wan zone, and so does `vpn` with `--fullvpn`. Combine it with
 `--demo` as usual.
 
+## A router without bridges (`--routed`)
+
+Serves the recorded access point as a router whose networks sit on
+adapters of their own, without a bridge or Wi-Fi (`routed.js`, #178):
+`lan` (static, `192.0.2.1/24`) on `eth0`, `lan1` (static,
+`198.51.100.1/24`) on `eth2` and `wan` (PPPoE on `eth1`, its session
+`pppoe-wan`) replace the recorded interfaces, and `eth0`, `eth1`, `eth2`
+(ports with their link modes, like `--wired`'s) and `pppoe-wan` the
+recorded devices, with counters growing with the clock. With no bridge
+there is no forwarding database: `luci.vantage wired` answers no hosts
+and, as `neighbours`, five hosts on `eth0` and three on `eth2`, each
+confirmed under five minutes ago, as the plugin reads the kernel's
+neighbour tables; the host hints give them names and addresses. The
+firewall config is `--wired`'s, with `lan1` in the lan zone. It cannot be
+combined with `--wired` or `--big`; `--multiwan` and `--aps` add to it.
+Addresses and MACs are documentation values, names invented. Combine it
+with `--demo` as usual.
+
 ## A DSA switch (`--dsa`)
 
 With `--wired`, makes `lan1` and `lan2` the ports of a switch chip under
@@ -284,7 +302,7 @@ which stays part of that line. Its counters grow with the clock, about
 30 Mbit/s down and 4 Mbit/s up; `eth9` is a port like `--wired`'s, so
 the recorded access point has two with it, and the Ports tile.
 Combine it with `--wired` (a router
-without Wi-Fi) or `--big`; addresses are documentation values.
+without Wi-Fi), `--routed` or `--big`; addresses are documentation values.
 
 ## A full-tunnel VPN (`--fullvpn`)
 
@@ -337,6 +355,29 @@ that has the object answers as before (`addons.sh`). Keys are hashes of
 a label, addresses documentation values, names invented. Combine it with
 the other modes.
 
+## UPnP port maps (`--upnp`)
+
+Answers `luci.upnp get_status` as luci-app-upnp's rpcd plugin does on a
+router where clients asked miniupnpd for eight port maps, to work on the
+dashboard's UPnP tile (`upnp.js`): a game console (UDP and TCP 3074, an
+hour's lease), a NAS (TCP and UDP 51413 without an end, TCP 32400, and
+UDP 9308 that no lease line names, so without a description or an end),
+a VPN client through NAT-PMP and a camera on TCP 8443 to its port 443.
+The reply has the plugin's own form (`{ rules: [ ... ] }`, `expires` the
+lease's end less now, below zero for a map without one, `host_hint`
+where the host hints name the address). The first three devices are
+the replay's own hosts with a name and an address in the host hints, so
+that the dashboard names them as elsewhere (`--wired`, `--big`); without
+such hosts (the recording in `--demo`) documentation addresses no hint
+names. Leases run down and are renewed. The package's menu entry
+(Services → UPnP IGD & PCP) is added as installing it adds it, since the
+dashboard asks only where the login's menu has that page; the page's own
+view is not there (`addons.sh` has it). Without `--upnp` the object is
+absent and luci-app-upnp's group is not held, as on a device without the
+package, so the dashboard asks for nothing; a recording or a
+`--fixtures` plugin that has the object answers as before (`addons.sh`).
+Descriptions are invented. Combine it with the other modes.
+
 ## Provider tiles (`--tiles`)
 
 Answers two providers of dashboard tiles another package would install
@@ -345,20 +386,42 @@ Answers two providers of dashboard tiles another package would install
 plugin that reads dnsmasq's ubus metrics, and its own ACL group), over
 synthetic dnsmasq counters, and `vantage.tile.modem`, a stand-in for a
 mobile backup line (signal with levels, band and operator as text, its
-traffic). The session holds a group for each, so the dashboard finds them
-in its ACL. Without `--tiles` no group grants them and the objects are
+traffic, and the cells it hears as a list, #188). The session holds a
+group for each, so the dashboard finds them in its ACL. Without `--tiles` no group grants them and the objects are
 absent, as on a router without a provider package; a `--fixtures` plugin
 that answers a `vantage.tile.*` object answers it in either case (its
 grant comes from an `--app-dir`'s ACL file). Numbers and names are
 invented. Combine it with the other modes. The contract, and how to try
 a provider of your own here: [`docs/TILES.md`](../../docs/TILES.md).
 
+## Tailscale tile (`--fixtures dev/replay/fixtures/tailscale`)
+
+luci-app-vantage-tailscale's tile (#188) without a tailscaled: with the
+package as `--app-dir` (its ACL group) and this fixtures directory, the
+session holds `vantage-tile-tailnet` and `vantage.tile.tailnet status`
+answers `tile.json`: what the add-on's module makes of `status.json`, a
+status in the shape tailscaled's LocalAPI answers (a router that serves
+a subnet and sends its traffic through an exit node, eleven peers, eight
+online, one health warning, and a device of someone the router is shared
+to, which the tile leaves out as `tailscale status` does). `tests/tailscale.test.js` keeps the two
+alike. Addresses are documentation values, names invented. Combine it
+with `--tiles` for three providers.
+
+```sh
+node dev/replay/server.js --mirror ../vantage-mirror --port 8106 --demo \
+    --theme-dir luci-theme-vantage/htdocs/luci-static/vantage --theme vantage \
+    --app-dir luci-app-vantage --app-dir luci-app-vantage-tailscale \
+    --fixtures dev/replay/fixtures/tailscale
+```
+
 ## Per-device traffic (`--traffic`)
 
 Answers `luci.vantage.traffic hosts` as luci-app-vantage-traffic's rpcd
 plugin does on a router (#110, experimental), to work on the dashboard's
 rate through the router for hosts that share a port (`traffic.js`): one
-read every 5 s, shared by every call in between, with byte counters that
+read every 5 s (2 s or 30 s where the theme's Client rates or Low-power
+router says so for every browser, as the plugin reads them), shared by
+every call in between, with byte counters that
 only grow for each wired host the replay's own `luci.vantage wired` lists
 (as the other modes made it), a rate per host from a hash of its MAC and
 a fifth of them idle. The session holds the package's group. Without
@@ -472,6 +535,7 @@ mirror and consistent within a run:
 | bridge ids (`8000.<mac>`), bare 12 digits after `mac`/`bssid`, a known MAC's last three bytes after `_`/`-` (`ESP_xxxxxx`), EUI-64 identifiers (`a65e60fffe112233`, colon form), solicited-node groups | the matching demo MAC / identifier |
 | DUIDs in text (`DUID ...`, `duid=`, `client-id`) | `0004 00005e0053xx...` |
 | a recorded RPC error (its message and data are the device's own text) | the code is kept, the message is `Recorded error`, the data is dropped |
+| UPnP port maps (`luci.upnp get_status`): `host_hint`; `descr`, the text a client's software chose for its map | a client name, like other clients' (none where it is too short or a generic word to map); `Port map <n>`, one per original, in that reply only (miniupnpd's own `NAT-PMP <port> <proto>` is kept); internal addresses like all others |
 | `Serial :` lines, `SerialNumber:`, `serial=`/`sn=` in text | zeros |
 | uci free text (default-deny): any string under an option not known to be technical (`description`, `notes`, firewall rule `name`, uhttpd `commonname`/`location`/`organization`, NTP servers outside `*.pool.ntp.org`/`*.openwrt.org`, ...) unless it looks technical itself | `<option>-<n>` or `host<n>.example.net`, also where the same text appears elsewhere (nft comments, logs); fw4's default rule names and the `luci` config are kept |
 

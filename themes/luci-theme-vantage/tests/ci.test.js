@@ -267,10 +267,10 @@ test('sdk-build.sh --sign: a complete set only, checked before the key is read a
 	const { spawnSync } = require('child_process');
 	const crypto = require('crypto');
 	const mkTmp = require('./tmpdir');
-	const PKGS = [ 'luci-theme-vantage', 'luci-app-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-traffic' ];
+	const PKGS = [ 'luci-theme-vantage', 'luci-app-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-traffic', 'luci-app-vantage-tailscale' ];
 	const NAMES = PKGS.map(p => p + '-1.0.0-r1.apk').concat('luci-i18n-vantage-de-1.0.0-r1.apk');
 
-	/* a repository with the script, four packages (one translated) and a build of them in dist/ */
+	/* a repository with the script, five packages (one translated) and a build of them in dist/ */
 	const setup = () => {
 		const repo = mkTmp('vantage-sign-test-'), stub = path.join(repo, '.stub');
 		const put = (rel, text, mode) => { fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true }); fs.writeFileSync(path.join(repo, rel), text, { mode: mode || 0o644 }); };

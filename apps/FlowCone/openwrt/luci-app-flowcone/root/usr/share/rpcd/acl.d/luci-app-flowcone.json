@@ -6,7 +6,7 @@
 				"/etc/init.d/nat6": [ "stat" ]
 			},
 			"ubus": {
-				"luci.flowcone": [ "*" ]
+				"luci.flowcone": [ "status" ]
 			},
 			"uci": [ "flowcone", "firewall" ]
 		},

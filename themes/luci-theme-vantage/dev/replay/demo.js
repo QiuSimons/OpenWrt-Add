@@ -53,6 +53,11 @@
                     active). Channel and power data stay as recorded.
     time zone      -> UTC (zonename), UTC0 (timezone); getTimezones marks
                     UTC active
+    UPnP port maps  (luci.upnp get_status) host_hint as a client name;
+                    descr, the text a client's software chose, -> "Port
+                    map <n>" (one per original, in that reply only; the
+                    "NAT-PMP <port> <proto>" miniupnpd writes itself is
+                    kept); addresses as everywhere
     SSH key fingerprints (SHA256:/MD5: in logs) -> a fixed placeholder
     serial numbers (serial, serial_number, sn keys) are removed; "Serial :"
     lines, SerialNumber: and serial=/sn= pairs in text are zeroed
@@ -75,6 +80,10 @@
 const checker = require('../../security-tests/check_private_addresses');
 
 const REDACTED = '<redacted>';
+/* luci-app-upnp's status call, and the descriptions miniupnpd writes
+   itself for NAT-PMP and PCP maps: only its words and numbers */
+const UPNP_CTX = 'luci.upnp get_status';
+const UPNP_OWN_DESCR = /^(NAT-PMP|PCP) (\d{1,5} (tcp|udp)|(tcp|udp) \d{1,5})$/i;
 const AP_HOSTNAME = 'vantage-ap';
 const DEMO_COUNTRY = 'US';
 const DEMO_ZONENAME = 'UTC', DEMO_TIMEZONE = 'UTC0';
@@ -185,6 +194,7 @@ class Pseudonymiser {
 		this.sectionTypes = new Map();   /* 'config\0sid' -> type */
 		this.freeform = new Map();       /* real free text (uci) -> placeholder */
 		this.freeCount = new Map();
+		this.upnpDescrs = new Map();     /* real UPnP map description -> placeholder */
 	}
 
 	/* every value this pseudonymiser produces (kept as is when seen again) */
@@ -306,6 +316,7 @@ class Pseudonymiser {
 		else if (key === 'name' && /^(luci-rpc (getHostHints|getDHCPLeases)|dhcp ipv[46]leases|uci dhcp)$/.test(ctx)) this.name(x, 'host');
 		else if ((key === 'ifname' || key === 'device' || key === 'l3_device') && /^[A-Za-z0-9_.@-]{1,32}$/.test(x)) this.structNames.add(x);
 		else if (ctx === 'network.rrdns lookup') this.name(x, 'fqdn');
+		else if (ctx === UPNP_CTX && key === 'host_hint') this.name(x, 'host');
 		else if (key === 'signature') {
 			const m = /(?:^|[|,:])wps:([^|,]{1,64})/.exec(x);
 			if (m) this.name(m[1], 'device');
@@ -313,6 +324,18 @@ class Pseudonymiser {
 		else if (/duid/i.test(key || '') && /^[0-9a-f]{8,}$/i.test(x)) this.duid(x);
 		else if (key === 'country' && /^[A-Z]{2}$/.test(x) && x !== '00' && x !== 'ZZ' && x !== DEMO_COUNTRY) this.countries.add(x);
 		else if (key === 'data' && ctx === 'file read /proc/sys/kernel/hostname') this.name(x, 'ap');
+	}
+
+	/* a UPnP map's description (luci.upnp get_status): free text a
+	   client's software chose, which may hold a user's or a machine's
+	   name, so one neutral text per original. Only in that reply: as a
+	   literal everywhere it would also replace the common words such a
+	   text is made of */
+	upnpDescr(real) {
+		const v = real.trim();
+		if (!v || UPNP_OWN_DESCR.test(v)) return real;
+		if (!this.upnpDescrs.has(v)) this.upnpDescrs.set(v, 'Port map ' + (this.upnpDescrs.size + 1));
+		return this.upnpDescrs.get(v);
 	}
 
 	/* uci free text found by learnFreeform(): one placeholder per original,
@@ -582,6 +605,10 @@ class Pseudonymiser {
 			return out;
 		}
 		if (typeof x !== 'string') return x;
+		if (ctx === UPNP_CTX && key === 'descr') return this.upnpDescr(x);
+		/* a host hint the mapping could not take as a name (too short, a
+		   generic word) is none */
+		if (ctx === UPNP_CTX && key === 'host_hint') return this.names.get(x.trim().replace(/\.$/, '').toLowerCase()) || null;
 		if (key === 'country' && this.countries.has(x)) return DEMO_COUNTRY;
 		if (key === 'zonename') return DEMO_ZONENAME;
 		if (key === 'timezone') return DEMO_TIMEZONE;

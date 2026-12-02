@@ -1,0 +1,76 @@
+{
+	"v": 1,
+	"title": "Tailscale",
+	"icon": "lock",
+	"every": 10,
+	"state": "warn",
+	"items": [
+		{
+			"label": "Peers online",
+			"value": 8,
+			"max": 11
+		},
+		{
+			"label": "Warnings",
+			"value": 1,
+			"level": "warn"
+		},
+		{
+			"label": "DERP region",
+			"text": "fra"
+		},
+		{
+			"label": "Subnet routes",
+			"text": "192.0.2.0/24"
+		},
+		{
+			"label": "Exit node",
+			"text": "avocet"
+		},
+		{
+			"label": "Devices online",
+			"rows": [
+				[
+					"heron",
+					"198.51.100.1",
+					"2001:db8:7a::1"
+				],
+				[
+					"198.51.100.19",
+					"2001:db8:7a::13"
+				],
+				[
+					"avocet",
+					"198.51.100.14",
+					"2001:db8:7a::e"
+				],
+				[
+					"curlew",
+					"198.51.100.15",
+					"2001:db8:7a::f"
+				],
+				[
+					"godwit",
+					"198.51.100.18",
+					"2001:db8:7a::12"
+				],
+				[
+					"kestrel",
+					"198.51.100.11",
+					"2001:db8:7a::b"
+				],
+				[
+					"merlin",
+					"198.51.100.17",
+					"2001:db8:7a::11"
+				],
+				[
+					"osprey",
+					"198.51.100.12",
+					"2001:db8:7a::c"
+				]
+			],
+			"total": 9
+		}
+	]
+}

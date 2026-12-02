@@ -4,10 +4,10 @@
 
 | Version | OpenWrt | Supported |
 |---|---|---|
-| 1.2.x | 25.12 | Yes |
-| 1.2.x | 24.10 | Yes |
-| 1.2.x | 23.05 and older | No (untested) |
-| 1.1.x and older | any | No: update to 1.2 |
+| 1.3.x | 25.12 | Yes |
+| 1.3.x | 24.10 | Yes |
+| 1.3.x | 23.05 and older | No (untested) |
+| 1.2.x and older | any | No: update to 1.3 |
 
 Fixes go into the latest release. Only the newest release is supported.
 
@@ -25,7 +25,8 @@ without any details of the problem.
 Please include:
 
 - the affected package (`luci-theme-vantage`, `luci-app-vantage`,
-  `luci-app-vantage-aps`, `luci-app-vantage-traffic` or the dev tooling)
+  `luci-app-vantage-aps`, `luci-app-vantage-traffic`,
+  `luci-app-vantage-tailscale` or the dev tooling)
   and version, and your
   OpenWrt version
 - what an attacker can do, and what they need first (logged in or not,
@@ -61,6 +62,13 @@ In scope:
   address of either end), the call answered without its permission, its
   state in `/var/run/vantage-traffic` readable by another account, or
   the add-on writing anything else on the device
+- the optional Tailscale tile (`luci-app-vantage-tailscale`): its
+  service (which runs as root) changing anything of Tailscale's, sending
+  tailscaled anything but its one status request, a caller's input
+  reaching tailscaled, passing on the login link, a key, an endpoint or
+  text of another device's choosing, the tile answered without its
+  permission, another account able to publish its object, or the add-on
+  writing anything on the device
 - packaging: the install and removal scripts, file permissions
 - the dev tooling that handles recorded device data (`dev/replay/`),
   for example real identifiers leaking into demo output or the

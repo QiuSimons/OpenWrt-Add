@@ -13,7 +13,9 @@
      vantage.tile.modem status   SYNTHETIC, no plugin behind it: a mobile
                                  backup line's signal (dBm and dB with
                                  levels), its band and operator as text,
-                                 and the bytes it moved
+                                 the bytes it moved, and the cells it
+                                 hears as a list (#188): three rows of
+                                 five
 
    ACL: the groups the session holds with --tiles, as rpcd grants them to
    root: the example's own file, and one for the modem in the same form.
@@ -74,7 +76,12 @@ function modemStatus(now) {
 			{ label: 'SINR', value: sinr, unit: 'dB' },
 			{ label: 'Band', text: 'B3 · 1800 MHz' },
 			{ label: 'Operator', text: 'Example Mobile' },
-			{ label: 'Traffic', value: Math.round(2e5 * t), unit: 'B', rate: true }
+			{ label: 'Traffic', value: Math.round(2e5 * t), unit: 'B', rate: true },
+			{ label: 'Neighbour cells', total: 5, rows: [
+				[ 'PCI 214', 'B3 · 1800 MHz', '−' + (104 + Math.round(3 * Math.sin(t / 200))) + ' dBm' ],
+				[ 'PCI 87', 'B20 · 800 MHz', '−109 dBm' ],
+				[ 'PCI 301', 'B1 · 2100 MHz', '−112 dBm' ]
+			] }
 		]
 	};
 }

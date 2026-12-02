@@ -118,7 +118,7 @@ test('verify_built_apk: Makefile parsing and generated scripts', () => {
 	assert.equal(V.parseMakefile(floor('rpcd (>=$(PKG_VERSION))'), 'M').minDepends, 'rpcd');
 	for (const bad of [ 'wget (>=$(PKG_VERSION))', 'rpcd (>=1.0)', 'rpcd (=$(PKG_VERSION))', 'rpcd', 'rpcd (>=$(PKG_VERSION)), luci-base (>=$(PKG_VERSION))', '' ])
 		assert.throws(() => V.parseMakefile(floor(bad), 'M'), /LUCI_EXTRA_DEPENDS is not/, bad);
-	for (const name of [ 'luci-theme-vantage', 'luci-app-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-traffic' ]) {
+	for (const name of [ 'luci-theme-vantage', 'luci-app-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-traffic', 'luci-app-vantage-tailscale' ]) {
 		const real = V.parseMakefile(fs.readFileSync(path.join(ROOT, name, 'Makefile'), 'utf8'), name);
 		assert.equal(real.name, name);
 		/* the add-ons come with the dashboard, which brings luci-base */
@@ -390,7 +390,8 @@ test('dashboard: it ships exactly these root files, two of them run on the devic
 test('dashboard and add-ons: nothing is installed from a directory the file lists do not cover', () => {
 	for (const pkg of [ 'luci-app-vantage', 'luci-app-vantage-aps' ])
 		assert.deepEqual(fs.readdirSync(path.join(ROOT, pkg)).sort(), [ 'Makefile', 'htdocs', 'po', 'root' ], pkg);
-	assert.deepEqual(fs.readdirSync(path.join(ROOT, 'luci-app-vantage-traffic')).sort(), [ 'Makefile', 'po', 'root' ]);
+	for (const pkg of [ 'luci-app-vantage-traffic', 'luci-app-vantage-tailscale' ])
+		assert.deepEqual(fs.readdirSync(path.join(ROOT, pkg)).sort(), [ 'Makefile', 'po', 'root' ], pkg);
 });
 
 /* luci-app-vantage-traffic (#110, experimental): an executable rpcd
@@ -443,6 +444,92 @@ test('traffic postrm: removes its state directory, that and nothing else, and ha
 	assert.deepEqual(run([ '1.1.2-r1' ], { PKG_UPGRADE: '1' }), { state: false, beside: 'kept', hup: null });
 	/* building an image: nothing */
 	assert.deepEqual(run([ 'remove' ], { IPKG_INSTROOT: '/build/root' }), { state: true, beside: 'kept', hup: null });
+});
+
+/* luci-app-vantage-tailscale (#188): a service, its module, its init
+   script and the tile's ACL group; a removal script that has rpcd let go
+   of that group. The service runs as root, procd's default, which may
+   publish its object without a rule of ubusd's: the package brings none
+   (/usr/share/acl.d), and nothing of it signals ubusd, whose second read
+   of its rules works from freed memory in OpenWrt 24.10 and 25.12 */
+const TAILSCALE = path.join(ROOT, 'luci-app-vantage-tailscale');
+test('tailscale: it ships exactly its service, module, init script and the tile\'s ACL file, no ubusd rule; nothing else depends on it', () => {
+	const files = tree(path.join(TAILSCALE, 'root'), path.join(TAILSCALE, 'root'));
+	assert.deepEqual(files, [
+		'etc/init.d/vantage-tailnet',
+		'usr/libexec/vantage/tailnet',
+		'usr/share/rpcd/acl.d/vantage-tile-tailnet.json',
+		'usr/share/ucode/vantage/tailnet.uc'
+	]);
+	for (const f of files) {
+		const st = fs.lstatSync(path.join(TAILSCALE, 'root', f)), must = /^(etc\/init\.d|usr\/libexec)\//.test(f);
+		assert.ok(st.isFile(), f + ' is a plain file');
+		assert.equal((st.mode & 0o111) !== 0, must, f + (must ? ' must be executable' : ' must not be executable'));
+	}
+	assert.ok(!fs.existsSync(path.join(TAILSCALE, 'root/usr/share/acl.d')), 'no rule of ubusd\'s');
+	const mk = V.parseMakefile(fs.readFileSync(path.join(TAILSCALE, 'Makefile'), 'utf8'), 'luci-app-vantage-tailscale/Makefile');
+	/* not tailscale: the tile says when it is not running */
+	assert.deepEqual(mk.depends, [ 'luci-app-vantage', 'ucode', 'ucode-mod-socket', 'ucode-mod-ubus', 'ucode-mod-uloop' ]);
+	assert.equal(mk.minDepends, 'luci-app-vantage');
+	assert.deepEqual(Object.keys(mk.script).filter(k => mk.script[k] != null), [ 'postrm' ], 'no install script of its own: luci.mk\'s');
+	assert.equal(mk.basename, 'vantage-tailscale', 'language packages luci-i18n-vantage-tailscale-<lang>');
+	/* strictly optional: no other package names it */
+	for (const pkg of [ 'luci-theme-vantage', 'luci-app-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-traffic' ])
+		assert.doesNotMatch(fs.readFileSync(path.join(ROOT, pkg, 'Makefile'), 'utf8'), /tailscale|tailnet/, pkg);
+});
+
+test('tailscale: the init script runs the service, as root (no user of its own), and nothing else: no signal to ubusd', () => {
+	const init = fs.readFileSync(path.join(TAILSCALE, 'root/etc/init.d/vantage-tailnet'), 'utf8');
+	assert.ok(init.startsWith('#!/bin/sh /etc/rc.common\n'));
+	/* the whole script, comments aside: a command anywhere else runs as root at boot, at stop or on every upgrade */
+	assert.deepEqual(init.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#')), [
+		'START=99',
+		'USE_PROCD=1',
+		'start_service() {',
+		'procd_open_instance',
+		'procd_set_param command /usr/libexec/vantage/tailnet',
+		'procd_set_param file /usr/libexec/vantage/tailnet /usr/share/ucode/vantage/tailnet.uc',
+		'procd_set_param respawn 3600 5 5',
+		'procd_set_param stderr 1',
+		'procd_close_instance',
+		'}'
+	]);
+	/* run, with procd's helpers and killall the test's */
+	const dir = tmp(), log = path.join(dir, 'log');
+	fs.mkdirSync(path.join(dir, 'bin'));
+	fs.writeFileSync(path.join(dir, 'bin', 'killall'), '#!/bin/sh\necho "killall $*" >> "$LOG"\n', { mode: 0o755 });
+	fs.writeFileSync(path.join(dir, 'run.sh'), [ 'procd_open_instance() { echo open >> "$LOG"; }', 'procd_close_instance() { echo close >> "$LOG"; }',
+		'procd_set_param() { echo "param $*" >> "$LOG"; }', init, 'start_service', '' ].join('\n'));
+	const r = spawnSync('/bin/sh', [ path.join(dir, 'run.sh') ], { env: { PATH: path.join(dir, 'bin') + ':' + process.env.PATH, LOG: log }, encoding: 'utf8' });
+	assert.equal(r.status, 0, r.stderr);
+	assert.equal(fs.readFileSync(log, 'utf8'), 'open\nparam command /usr/libexec/vantage/tailnet\n' +
+		'param file /usr/libexec/vantage/tailnet /usr/share/ucode/vantage/tailnet.uc\nparam respawn 3600 5 5\nparam stderr 1\nclose\n');
+	/* `file`: every program file of the service, each a file of the package */
+	for (const f of [ '/usr/libexec/vantage/tailnet', '/usr/share/ucode/vantage/tailnet.uc' ]) assert.ok(fs.statSync(path.join(TAILSCALE, 'root', f)).isFile(), f);
+	const svc = fs.readFileSync(path.join(TAILSCALE, 'root/usr/libexec/vantage/tailnet'), 'utf8');
+	assert.deepEqual([ ...svc.matchAll(/^import .* from '([^']+)';$/gm) ].map(m => m[1]).filter(m => !/^(uloop|ubus)$/.test(m)), [ 'vantage.tailnet' ], 'the one module of its own it loads');
+});
+
+/* its postrm, run as the package managers run it, with killall the test's */
+test('tailscale postrm: has rpcd let go of the tile\'s group on a removal, not on an upgrade; never signals ubusd; removes nothing', () => {
+	const mk = V.parseMakefile(fs.readFileSync(path.join(TAILSCALE, 'Makefile'), 'utf8'), 'tailscale');
+	const POSTRM = mk.script.postrm;
+	assert.doesNotMatch(POSTRM, /\brm\b/, 'it wrote nothing: nothing to remove');
+	assert.doesNotMatch(POSTRM, /ubusd/, 'no signal to ubusd');
+	const run = (args, env) => {
+		const dir = tmp(), log = path.join(dir, 'killall.log');
+		fs.mkdirSync(path.join(dir, 'bin'));
+		fs.writeFileSync(path.join(dir, 'bin', 'killall'), '#!/bin/sh\necho "$*" >> "$KILLALL_LOG"\n', { mode: 0o755 });
+		fs.writeFileSync(path.join(dir, 'postrm'), POSTRM + '\n', { mode: 0o755 });
+		const r = spawnSync('sh', [ path.join(dir, 'postrm'), ...args ], { env: Object.assign({ PATH: path.join(dir, 'bin') + ':' + process.env.PATH, KILLALL_LOG: log }, env), encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr);
+		return fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
+	};
+	assert.deepEqual(run([ 'remove' ]), [ '-HUP rpcd' ]);
+	assert.deepEqual(run([ '1.2.2-r1' ]), [ '-HUP rpcd' ]);
+	assert.deepEqual(run([ 'upgrade', '1.2.3-r1' ]), []);
+	assert.deepEqual(run([ '1.2.2-r1' ], { PKG_UPGRADE: '1' }), []);
+	assert.deepEqual(run([ 'remove' ], { IPKG_INSTROOT: '/build/root' }), []);
 });
 
 test('add-on: the collector starts only with an access point paired and dbclient there', () => {

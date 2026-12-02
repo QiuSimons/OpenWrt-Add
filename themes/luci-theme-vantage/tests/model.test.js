@@ -1169,6 +1169,19 @@ test('build: with every line down, the network the uplink falls back to keeps it
 	], 'its hosts; what still answers on the dead line\'s port is upstream as before');
 });
 
+test('build: a station\'s network is its SSID\'s, as a wired host has its own (#178)', () => {
+	const ap = (ifname, ssid, network) => ({ ifname, config: { ssid, mode: 'ap', network } });
+	const m = model.build(bridgeless({
+		wifi: { radio0: { up: true, config: { band: '5g', channel: '36', htmode: 'HE80' }, interfaces: [
+			ap('phy0-ap0', 'Home', [ 'lan', 'lan1' ]), ap('phy0-ap1', 'Guest', [ 'guest' ]), ap('phy0-ap2', 'Odd', [ 7 ]), ap('phy0-ap3', 'None', undefined) ] } },
+		assoc: { 'phy0-ap0': [ { mac: '00:00:5E:00:53:71', signal: -50 } ], 'phy0-ap1': [ { mac: '00:00:5E:00:53:72', signal: -50 } ],
+			'phy0-ap2': [ { mac: '00:00:5E:00:53:73', signal: -50 } ], 'phy0-ap3': [ { mac: '00:00:5E:00:53:74', signal: -50 } ] }
+	}));
+	assert.deepEqual(m.clients.map(c => [ c.ssid, c.network ]), [ [ 'Home', 'lan' ], [ 'Guest', 'guest' ], [ 'Odd', null ], [ 'None', null ] ],
+		'the first it names; none where it names no network or no name');
+	assert.deepEqual(m.wiredHosts.map(h => [ h.port, h.network ]), [ [ 'eth0', 'lan' ], [ 'eth0', 'lan' ], [ 'eth2', 'lan1' ] ]);
+});
+
 test('build: neighbours are listed only on a network this device has a fixed address on (#178)', () => {
 	const on = (iface, extra) => { const r = bridgeless(extra); r.ifaces[1] = Object.assign(r.ifaces[1], iface); return rows(model.build(r)).filter(x => x[1] === 'eth2').length; };
 	assert.equal(on({}), 1, 'static, up, no default route');
@@ -1615,6 +1628,8 @@ test('a network\'s VLAN interfaces: their stations are the network\'s clients, a
 	assert.deepEqual(m.clients.map(c => [ c.mac, c.ssid, c.ifname, c.vlanIf ]), [
 		[ '00:00:5e:00:53:01', 'Home', 'phy0-ap0', null ], [ '00:00:5e:00:53:05', 'Home', 'phy0-ap0', 'wlan0.1' ], [ '00:00:5e:00:53:06', 'Home', 'phy0-ap0', 'vl-iot' ]
 	], 'under its network; one named for a network that does not list it is nobody\'s');
+	assert.deepEqual(m.clients.map(c => [ c.network, c.groupNet ]), [ [ 'lan', null ], [ null, 'iot' ], [ null, null ] ],
+		'on a VLAN\'s interface no network; the groups\' guess from its first address in one, none without one (#178)');
 	const cam = m.clients[1];
 	assert.deepEqual([ cam.name, cam.ips, cam.caps.he, cam.wmm, cam.rxBytes, cam.txBytes, cam.signal ], [ 'camera', [ '198.51.100.5', '192.0.2.105' ], true, true, 100, 200, -55 ],
 		'an address on any network of this device, what hostapd knows of it, its own counters');
@@ -2822,4 +2837,57 @@ test('build: a paired access point\'s station shows the link it reports, each wa
 	/* no link at all: the rates alone, as before #155 */
 	const none = built({});
 	assert.deepEqual([ none.rx.mhz, none.rx.detail, none.tx.mhz, none.rx.rate ], [ null, '', null, 72200 ]);
+});
+
+/* #178: the list groups clients by network, a paired access point's too. What network they are on there its report does not
+   say; their address does, where the host hints give one in a subnet of this device's networks. A guess for the groups
+   only (groupNet): their entries name no network, as before */
+test('build: the groups put a paired access point\'s clients, and a station on a VLAN\'s interface, under the network their address is in (#178)', () => {
+	const guest = { interface: 'guest', up: true, l3_device: 'br-guest', device: 'br-guest', 'ipv4-address': [ { address: '198.51.100.1', mask: 24 } ], route: [] };
+	const base = router(null);
+	const m = model.build(router({ aps: [ ap(AP1, 'ap-hall', report({ stations: report().stations.concat([ { mac: '00:00:5e:00:53:22', ifname: 'phy0-ap0', signal: -50 } ]) })) ] }, {
+		ifaces: base.ifaces.concat([ guest ]),
+		hints: Object.assign({}, base.hints, { '00:00:5E:00:53:22': { name: 'visitor', ipaddrs: [ '2001:db8::22', '198.51.100.22' ] }, '00:00:5E:00:53:41': { ipaddrs: [ '198.51.100.41' ] } })
+	}));
+	assert.deepEqual(m.clients.map(c => [ c.name, !!c.ap, c.network, c.groupNet ]), [ [ 'laptop', false, 'lan', null ], [ 'phone', true, undefined, 'lan' ], [ 'visitor', true, undefined, 'guest' ] ],
+		'by the subnet that holds its IPv4 address; this device\'s own by their SSID\'s network');
+	assert.deepEqual(m.wiredHosts.filter(h => h.ap).map(h => [ h.mac, h.network, h.groupNet ]), [ [ '00:00:5e:00:53:41', null, 'guest' ], [ '00:00:5e:00:53:42', null, null ] ],
+		'no network of its own, as in 1.2.3; without an address not even a guess');
+	/* one this device hears on its own bridge: the network it hears it on, whatever its address */
+	const heard = model.build(router({ aps: [ ap(AP1, 'ap-hall', report()) ] }, {
+		ifaces: base.ifaces.concat([ guest ]), fdb: base.fdb.concat([ { mac: '00:00:5e:00:53:21', port: 'lan1', bridge: 'br-lan', seen: 1 } ]),
+		hints: Object.assign({}, base.hints, { '00:00:5E:00:53:21': { name: 'phone', ipaddrs: [ '198.51.100.21' ] } })
+	}));
+	assert.deepEqual(heard.clients.filter(c => c.ap).map(c => [ c.name, c.network, c.groupNet ]), [ [ 'phone', undefined, 'lan' ] ]);
+	/* a station on a VLAN's interface (#164): the network of its address; with none, not known */
+	const vlan = model.build(router(null, {
+		ifaces: base.ifaces.concat([ guest ]),
+		wifi: { radio0: { up: true, config: { band: '5g', channel: '36', htmode: 'HE80' }, interfaces: [ { ifname: 'phy0-ap0', config: { ssid: 'Home', mode: 'ap', network: [ 'lan' ] }, vlans: [ 'wlan0.20' ] } ] } },
+		assoc: { 'phy0-ap0': [], 'wlan0.20': [ { mac: '00:00:5E:00:53:22', signal: -50 }, { mac: '00:00:5E:00:53:23', signal: -50 } ] },
+		hints: Object.assign({}, base.hints, { '00:00:5E:00:53:22': { ipaddrs: [ '198.51.100.22' ] } })
+	}));
+	assert.deepEqual(vlan.clients.map(c => [ c.mac, c.vlanIf, c.network, c.groupNet ]), [ [ '00:00:5e:00:53:22', 'wlan0.20', null, 'guest' ], [ '00:00:5e:00:53:23', 'wlan0.20', null, null ] ]);
+});
+
+test('build: the groups\' guess from an address takes the longest prefix of a network that is up, whatever the dump\'s order; a tie is not known (#178)', () => {
+	const net = (name, address, mask, up) => ({ interface: name, up: up !== false, l3_device: 'br-' + name, device: 'br-' + name, 'ipv4-address': [ { address, mask } ], route: [] });
+	const base = router(null);
+	const guess = (extra, order) => {
+		const nets = order === 'reversed' ? extra.slice().reverse() : extra;
+		const r = router({ aps: [ ap(AP1, 'ap-hall', report({ stations: [],
+			wired: [ { mac: '00:00:5e:00:53:41', port: 'lan3' }, { mac: '00:00:5e:00:53:42', port: 'lan3' }, { mac: '00:00:5e:00:53:43', port: 'lan3' } ] })) ] }, {
+			ifaces: [ base.ifaces[1] ].concat(nets),
+			hints: Object.assign({}, base.hints, { '00:00:5E:00:53:41': { ipaddrs: [ '192.0.2.140' ] }, '00:00:5E:00:53:42': { ipaddrs: [ '192.0.2.10' ] }, '00:00:5E:00:53:43': { ipaddrs: [ '198.51.100.9' ] } })
+		});
+		return model.build(r).wiredHosts.filter(h => h.ap).map(h => h.groupNet);
+	};
+	/* 192.0.2.0/24 on one network and 192.0.2.128/25 on another */
+	const nested = [ net('lan', '192.0.2.1', 24), net('cams', '192.0.2.129', 25), net('iot', '198.51.100.1', 24) ];
+	assert.deepEqual(guess(nested), [ 'cams', 'lan', 'iot' ], 'the longest prefix that holds it');
+	assert.deepEqual(guess(nested, 'reversed'), [ 'cams', 'lan', 'iot' ], 'whatever the order of the dump');
+	/* two networks with the same prefix: not known, in either order */
+	const twice = [ net('lan', '192.0.2.1', 24), net('other', '192.0.2.2', 24), net('iot', '198.51.100.1', 24) ];
+	assert.deepEqual([ guess(twice), guess(twice, 'reversed') ], [ [ null, null, 'iot' ], [ null, null, 'iot' ] ]);
+	/* a network that is down holds nothing */
+	assert.deepEqual(guess([ net('lan', '192.0.2.1', 24), net('cams', '192.0.2.129', 25, false), net('iot', '198.51.100.1', 24) ]), [ 'lan', 'lan', 'iot' ]);
 });

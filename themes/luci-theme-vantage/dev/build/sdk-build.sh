@@ -11,10 +11,11 @@
 # SDK image. The SDK entrypoint is openwrt/gh-action-sdk's, pinned by hash.
 # The SDK image is pinned by digest (table below). Every package is checked
 # by security-tests/verify_built_apk.js before anything reaches
-# dist/<release>/, which then holds exactly the four packages, one language
+# dist/<release>/, which then holds exactly the five packages, one language
 # package per po/<lang>/ directory of each (luci-i18n-vantage-<lc>,
 # luci-i18n-vantage-aps-<lc>, luci-i18n-vantage-traffic-<lc>,
-# luci-i18n-vantage-theme-<lc>), SHA256SUMS and BUILDINFO. Exits 0 only when
+# luci-i18n-vantage-tailscale-<lc>, luci-i18n-vantage-theme-<lc>),
+# SHA256SUMS and BUILDINFO. Exits 0 only when
 # all of them were built, verified and hashed.
 #
 # --sign signs the package index of a dist/<release>/ that a build left: a
@@ -72,7 +73,7 @@ case ${1:-} in
 	;;
 esac
 release=${1:-25.12.6}
-packages="luci-theme-vantage luci-app-vantage luci-app-vantage-aps luci-app-vantage-traffic"
+packages="luci-theme-vantage luci-app-vantage luci-app-vantage-aps luci-app-vantage-traffic luci-app-vantage-tailscale"
 
 die() { echo "sdk-build: $*" >&2; exit 2; }
 
@@ -161,7 +162,7 @@ fi
 [ "$mode" != sign ] || [ -n "$keysrc" ] || die "--sign needs VANTAGE_SIGN_KEY (a key file, or - for the key on standard input)"
 
 # Package file names of this format, as the source tree $1 defines them,
-# added to the array `expected`: main_names the four packages; lang_names
+# added to the array `expected`: main_names the five packages; lang_names
 # their language packages, the way luci.mk derives them: one per po/<lang>/
 # directory whose <lang> has a LUCI_LANG entry in the list $2 (the SDK's
 # luci.mk, or the commit's copy of its list, dev/i18n/luci-languages.mk),

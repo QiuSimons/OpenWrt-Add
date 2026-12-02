@@ -15,11 +15,14 @@ const mkTmp = require('./tmpdir');
    zero-on-read) from zero; follow an address the neighbour table does not
    give a host yet so that it does not count whole later; cap entries and
    hosts; say when accounting is off and when entries are offloaded; share
-   one read among all callers for 5 s (30 s with Low-power router), one at
-   a time; stop reading the table after its time budget and wait longer
-   after a slow read; know an entry a read did not see when one sees it
-   again, for a while, within what it reads back (any the read before
-   saw; past that, from 64 KiB, or any a partial read missed); keep its
+   one read among all callers for 5 s (2 s with Client rates every 2 s,
+   30 s with Low-power router, which wins), one at a time; stop reading
+   the table after its time budget and wait longer after a slow read;
+   know an entry a read did not see when one sees it again, for a while,
+   within what it reads back (any the read before saw, any a read saw in
+   the last 9 s; past that, from 64 KiB, or any a partial read missed),
+   so that rates from its answers stay true across a switch of window;
+   keep its
    files to itself (0700, 0600), refuse a directory it did not make and a
    state it did not write, and give no answer without the state it comes
    from; and hand out nothing but MACs and byte counts. The lean parse
@@ -87,7 +90,7 @@ function pluginCopy(src, dir, uid) {
 		[ CLOCK_FN, 'function now_ms() {\n\tglobal.CLOCK.reads++;\n\tlet t = global.CLOCK.t;\n\tglobal.CLOCK.t += global.CLOCK.step;\n\treturn t;\n}' ],
 		[ DISPATCH, "global.STUB = json(readfile(STUB));\nglobal.STUB.dumps = 0;\nglobal.STUB.uci = 0;\nglobal.CLOCK = { t: NOW, step: STEP, reads: 0 };\n" +
 			"if (ARGV[0] == 'test-parse')\n\tprint(sprintf('%J\\n', map(json(readfile(INPUT)), (l) => { let e = []; return [ parse(l, e) ? e : null, parse_slow(l) ]; })));\n" +
-			"else if (ARGV[0] == 'test-const')\n\tprint(sprintf('%J\\n', { MAX_STATE, MAX_KEY, MAX_ENTRIES, MAX_HOSTS, KEEP_MS, KEEP_BYTES }));\n" +
+			"else if (ARGV[0] == 'test-const')\n\tprint(sprintf('%J\\n', { MAX_STATE, MAX_KEY, MAX_ENTRIES, MAX_HOSTS, KEEP_MS, KEEP_BYTES, SEEN_MS }));\n" +
 			"else if (ARGV[0] == 'test-largest') {\n" + LARGEST + "}\n" +
 			'else ' + DISPATCH ]
 	];
@@ -108,7 +111,7 @@ function setup(source, uid) {
 /* the plugin run as rpcd runs it: argv, what it printed, what the stubs saw */
 function exec(dir, argv, o) {
 	o = o || {};
-	fs.writeFileSync(path.join(dir, 'stub.json'), JSON.stringify({ neigh: o.neigh || {}, power: o.power == null ? null : o.power, short: o.short || null }));
+	fs.writeFileSync(path.join(dir, 'stub.json'), JSON.stringify({ neigh: o.neigh || {}, power: o.power == null ? null : o.power, rates: o.rates == null ? null : o.rates, short: o.short || null }));
 	const r = spawnSync(UCODE, [ '-L', STUBS, '-D', 'STUB=' + path.join(dir, 'stub.json'), '-D', 'NOW=' + (o.now || 0), '-D', 'STEP=' + (o.step || 0),
 		'-D', 'INPUT=' + path.join(dir, 'input.json'), path.join(dir, 'plugin.uc') ].concat(argv), { encoding: 'utf8', maxBuffer: 64 << 20, input: '{ "ubus_rpc_session": "x" }' });
 	const seen = r.stderr.trim().split('\n').pop();
@@ -482,6 +485,21 @@ test('traffic plugin: one read serves every caller for 5 s, 30 s with Low-power 
 	assert.equal(r[1].uci, 0, 'the Low-power option is read only for a read');
 });
 
+/* Client rates every 2 s (#178), saved for every browser: a read serves
+   2 s, less a tenth of it for the jitter of polls 2 s apart (500 ms is a
+   quarter there), so reads stay nine tenths of every apart, as at 5 s */
+test('traffic plugin: with Client rates every 2 s, one read serves every caller for 2 s less a tenth; Low-power router wins; any other value is 5 s', { skip: NO_UCODE }, () => {
+	const t = [ line(at(OUT, { ob: 1000, rb: 5000 })) ], two = { rates: '2' }, low = { rates: '2', power: 'low' };
+	const r = calls([ call(t, 1000, two), call(t, 2799, two), call(t, 2800, two), call(t, 4600, two),
+		call(t, 10000, low), call(t, 39499, low), call(t, 39500, low),
+		call(t, 69500, { rates: '1' }), call(t, 73999, { rates: '1' }), call(t, 74500, { rates: 'fast' }) ]);
+	assert.deepEqual(r.map(x => x.reply.at), [ 1000, 1000, 2800, 4600, 10000, 10000, 39500, 69500, 69500, 74500 ]);
+	assert.deepEqual(r.map(x => [ x.reply.every, x.reply.low, x.reply.slow ]).filter((x, i) => [ 0, 2, 3, 4, 6, 7, 9 ].includes(i)),
+		[ [ 2000, false, false ], [ 2000, false, false ], [ 2000, false, false ], [ 30000, true, false ], [ 30000, true, false ], [ 5000, false, false ], [ 5000, false, false ] ]);
+	assert.deepEqual(r.map(x => x.uci), [ 2, 0, 2, 2, 1, 0, 1, 2, 0, 2 ], 'both options for a read, Low-power router first and alone when on');
+	assert.deepEqual(r.map(x => x.dumps), [ 2, 0, 2, 2, 2, 0, 2, 2, 0, 2 ], 'a shared answer reads nothing');
+});
+
 test('traffic plugin: the table is read for 2 s at most; a slow read lengthens the wait before the next', { skip: NO_UCODE }, () => {
 	/* each look at the clock: 10 ms on. Two looks before the table, then one every 64 entries: the 199th is past 2 s */
 	const big = table(16000, 100, 0), neigh = neighOf(100);
@@ -500,6 +518,42 @@ test('traffic plugin: the table is read for 2 s at most; a slow read lengthens t
 	assert.deepEqual([ quick[0].reply.partial, quick[0].reply.slow, quick[0].reply.every ], [ false, false, 5000 ]);
 	const stuck = calls([ call(big, 0, { neigh, step: 13000 }) ]);
 	assert.deepEqual([ stuck[0].reply.entries, stuck[0].reply.took, stuck[0].reply.every ], [ 64, 39000, 120000 ]);
+});
+
+/* At 2 s the same rule: a read too slow for it (383 ms at 2,000 entries
+   on the ARM access point) serves ten times as long, and says so; the
+   next read nine tenths of that later */
+test('traffic plugin: with Client rates every 2 s, a slow read lengthens the wait by the same rule, and the answer says what it read by', { skip: NO_UCODE }, () => {
+	const neigh = neighOf(100), two = { rates: '2', neigh };
+	/* 2,000 entries, 10 ms each look at the clock: two before the table, one every 64 entries, one after */
+	const dir = setup(), [ slow ] = calls([ call(table(2000, 100, 0), 0, Object.assign({ step: 10 }, two)) ], dir);
+	const { took, every } = slow.reply;
+	assert.deepEqual([ took, every, slow.reply.slow, slow.reply.partial ], [ 330, 3300, true, false ], 'a tenth of one core: not every 2 s');
+	const next = calls([ call(table(2000, 100, 1), every - every / 10 - 1, two), call(table(2000, 100, 1), every - every / 10, two) ], dir);
+	assert.deepEqual(next.map(x => x.reply.at), [ 0, every - every / 10 ], 'shared until nine tenths of its every');
+	assert.equal(sum(next[1], 'rx') - sum(slow, 'rx'), 2000 * 100, 'and counted as ever');
+	/* a quick one: 2 s */
+	const [ quick ] = calls([ call(table(2000, 100, 0), 0, Object.assign({ step: 1 }, two)) ]);
+	assert.deepEqual([ quick.reply.took, quick.reply.every, quick.reply.slow ], [ 33, 2000, false ]);
+});
+
+/* The plugin's counters only grow, by what each entry carried since the
+   read before, whatever the window: a rate from two answers, by their
+   at (model.rates), is true across a switch of the window between them,
+   both ways, as the dashboard takes it */
+test('traffic plugin: rates from its answers are true across a switch between 5 s and 2 s, both ways', { skip: NO_UCODE }, () => {
+	const model = require('./luci-stub').load('vantage.model');
+	/* a host sending 1000 bytes a second and receiving 3000 */
+	const t = ms => [ line(at(OUT, { ob: 1000 + ms, rb: 3 * (1000 + ms) })), line(at(NEW, { ob: 10, rb: 20 })) ];
+	/* a 5 s answer serves 4.5 s whatever the pick: the first 2 s read after one comes then */
+	const plan = [ [ 0, '5' ], [ 5000, '2' ], [ 7000, '2' ], [ 9000, '5' ], [ 14000, '5' ], [ 18500, '2' ], [ 20500, '2' ], [ 22300, '2' ] ];
+	const r = calls(plan.map(([ ms, rates ]) => call(t(ms), ms, { rates })));
+	assert.deepEqual(r.map(x => [ x.reply.at, x.reply.every ]), [ [ 0, 5000 ], [ 5000, 2000 ], [ 7000, 2000 ], [ 9000, 5000 ], [ 14000, 5000 ], [ 18500, 2000 ], [ 20500, 2000 ], [ 22300, 2000 ] ],
+		'a read at each: the window the answer before set, then the one in force');
+	let prev = null;
+	const rates = r.map(x => { const h = model.trafficHosts(x.reply), out = model.rates(prev, h.counters, h.at); prev = out.next; return out.rates[M1] || null; });
+	assert.equal(rates[0], null);
+	for (let i = 1; i < rates.length; i++) assert.deepEqual(rates[i], { rx: 8000, tx: 24000 }, 'step ' + i + ': 1000 and 3000 bytes a second, over its own span');
 });
 
 /* ---------------------------------------- entries a read did not see */
@@ -551,6 +605,46 @@ test('traffic plugin: an entry one whole read missed counts once, whatever its s
 	assert.deepEqual(missed(q, 3 * q - 1, 2), { mac: M1, rx: 2 * q + 100, tx: 2 * (3 * q - 1) + 500 },
 		'twice running, a byte less: forgotten, and what it had carried counted again, once: KEEP_BYTES - 1 at most');
 	assert.deepEqual(missed(1, 2, 2), { mac: M1, rx: 2 + 100, tx: 4 + 500 }, 'a lookup: a few bytes twice');
+});
+
+/* An entry the reads missed is forgotten by time, not by how many reads
+   missed it: kept while the read before saw it or a read saw it less than
+   SEEN_MS (9 s) ago. At 5 s and 30 s that is the read before alone, as
+   before; at 2 s, the reads of the last 9 s, so a smaller entry missed
+   by two reads running costs nothing there (forgotten after two reads at
+   5 s, it would weigh 2.5 times as much in a 2 s step) */
+test('traffic plugin: an entry missed by one read counts once at every window; by two, once at 2 s, twice by less than KEEP_BYTES at 5 s and 30 s', { skip: NO_UCODE }, () => {
+	const { SEEN_MS } = limits(), other = at(NEW, { ob: 10, rb: 20 }), ob = 1000, rb = 3000;
+	assert.equal(SEEN_MS, 2 * (5000 - 500), 'two reads at 5 s, as close as they come');
+	/* reads `ms` apart with these picks (one list each), the entry seen by the first and the last */
+	const missed = (ms, reads, picks) => {
+		const list = [ call([ line(at(OUT, { ob, rb })), line(other) ], 0, picks[0]) ];
+		for (let i = 1; i <= reads; i++) list.push(call([ line(other) ], ms * i, picks[Math.min(i, picks.length - 1)]));
+		list.push(call([ line(at(OUT, { ob: ob + 100, rb: rb + 500 })), line(other) ], ms * (reads + 1), picks[picks.length - 1]));
+		const all = calls(list);
+		assert.deepEqual(all.map(x => x.reply.at), list.map(c => c.now), 'a read at each call');
+		return of(all.pop(), M1);
+	};
+	const once = { mac: M1, rx: ob + 100, tx: rb + 500 }, twice = { mac: M1, rx: 2 * ob + 100, tx: 2 * rb + 500 };
+	const FIVE = [ {} ], TWO = [ { rates: '2' } ], LOW = [ { power: 'low' } ];
+	for (const [ name, ms, picks ] of [ [ '5 s', 5000, FIVE ], [ '2 s', 2000, TWO ], [ '30 s', 30000, LOW ] ])
+		assert.deepEqual(missed(ms, 1, picks), once, name + ': missed by one read, counted once');
+	assert.deepEqual(missed(5000, 2, FIVE), twice, '5 s: missed by two reads running, forgotten: what it had carried counted again');
+	assert.deepEqual(missed(30000, 2, LOW), twice, '30 s: likewise');
+	assert.deepEqual(missed(2000, 2, TWO), once, '2 s: two reads running are 4 s: kept, counted once');
+	assert.deepEqual(missed(2000, 4, TWO), once, '2 s: four reads, 8 s: kept');
+	assert.deepEqual(missed(2000, 5, TWO), twice, '2 s: five reads, 10 s, no read saw it for 9 s: forgotten, as by two reads at 5 s');
+	/* the window switched between the reads that missed it: the time counts,
+	   not the window. Steps: [ ms, picks, 1 or 2 where the read sees it ] */
+	const run = steps => {
+		const all = calls(steps.map(([ ms, picks, sees ]) => call(sees ? [ line(at(OUT, sees === 2 ? { ob: ob + 100, rb: rb + 500 } : { ob, rb })), line(other) ] : [ line(other) ], ms, picks)));
+		assert.deepEqual(all.map(x => x.reply.at), steps.map(s => s[0]), 'a read at each call');
+		return of(all.pop(), M1);
+	};
+	assert.deepEqual(run([ [ 0, {}, 1 ], [ 5000, { rates: '2' } ], [ 7000, { rates: '2' } ], [ 9000, { rates: '2' }, 2 ] ]), once,
+		'5 s, then 2 s: missed by two reads within 9 s, kept');
+	assert.deepEqual(run([ [ 0, { rates: '2' }, 1 ], [ 2000, {} ], [ 7000, {} ], [ 12000, {} ], [ 17000, {}, 2 ] ]), twice,
+		'2 s, then 5 s: no read saw it for 12 s, nor the read before: forgotten');
 });
 
 test('traffic plugin: every entry the read before saw is kept, at the most entries a read takes, and the state is read back', { skip: NO_UCODE }, () => {
@@ -799,7 +893,7 @@ test('traffic benchmark: its counting and state code is the plugin\'s, byte for 
 		return m[0];
 	};
 	for (const name of [ 'now_ms', 'count', 'kv', 'zone', 'parse', 'parse_slow', 'norm', 'add', 'feed', 'put', 'entry_ok', 'load_state', 'save_state' ]) assert.equal(block(bench, name), block(plugin, name), name);
-	for (const c of [ 'MAX_ENTRIES', 'MAX_HOSTS', 'MAX_KEY', 'MAX_STATE', 'STOP_MS', 'CHECK_EVERY', 'KEEP_MS', 'KEEP_BYTES', 'PROTO', 'RE_MAC' ])
+	for (const c of [ 'MAX_ENTRIES', 'MAX_HOSTS', 'MAX_KEY', 'MAX_STATE', 'STOP_MS', 'CHECK_EVERY', 'KEEP_MS', 'KEEP_BYTES', 'SEEN_MS', 'PROTO', 'RE_MAC' ])
 		assert.equal(new RegExp('^const ' + c + ' = [^\\n]*(\\n\\t[^\\n]*)*', 'm').exec(bench)[0], new RegExp('^const ' + c + ' = [^\\n]*(\\n\\t[^\\n]*)*', 'm').exec(plugin)[0], c);
 	assert.doesNotMatch(bench, /^import .*'(rtnl|uci|ubus)'/m, 'only what a stock OpenWrt has: ucode and its fs module');
 });

@@ -230,7 +230,7 @@ footer a { color: var(--text-2); }
 		<ul class="facts">
 			<li><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>Free software, GPL-3.0-or-later</li>
 			<li><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>Any target: architecture-independent</li>
-			<li><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>No CDNs or web fonts</li>
+			<li><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>Fonts and icons served by your router</li>
 		</ul>
 	</div>
 
@@ -253,7 +253,7 @@ footer a { color: var(--text-2); }
 		<div class="wrap">
 			<div class="sec-head">
 				<h2 id="features-h">What you get</h2>
-				<p>Two packages. Installed on its own, the dashboard works under any LuCI theme; with both, it goes with the Vantage theme. The theme is useful without the dashboard. Two optional add-ons bring in your other access points and, as an experiment, the traffic of devices that share a port.</p>
+				<p>Two packages. Installed on its own, the dashboard works under any LuCI theme; with both, it goes with the Vantage theme. The theme is useful without the dashboard. Three optional add-ons bring in your other access points, as an experiment the traffic of devices that share a port, and a tile with your Tailscale network.</p>
 			</div>
 			<ul class="highlights">
 				<li class="card">
@@ -294,12 +294,12 @@ footer a { color: var(--text-2); }
 				<li class="card">
 					<div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5.5c0 4.3 3 7.7 7 9.5 4-1.8 7-5.2 7-9.5V6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="m9 12 2.2 2.2L15.5 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
 					<h3>Read-only by design</h3>
-					<p>Apart from device names and a device's “Don't warn about its signal” mark, which the router validates, the dashboard's permissions grant read methods only: no <code>file.exec</code>, and never Wi-Fi keys. The one program they can start is <code>ethtool -S</code> for the device's own switch ports.</p>
+					<p>Apart from device names and a device's “Don't warn about its signal” mark, which the router validates, the dashboard's permissions grant read methods only: no <code>file.exec</code>, and never Wi-Fi keys. The two programs they can start, <code>ethtool -S</code> and <code>swconfig … get mib</code>, read the counters of the device's own switch ports.</p>
 				</li>
 				<li class="card">
 					<div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M4 7.5 12 12l8-4.5M12 12v9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></div>
 					<h3>Small and self-contained</h3>
-					<p>System fonts and self-drawn icons; nothing loads from the internet unless you click Check for updates or switch the daily check on, so the UI works offline. Architecture-independent packages for every target, from signed apk and opkg repositories.</p>
+					<p>System fonts, one fixed-width font of its own and self-drawn icons; nothing loads from the internet unless you click Check for updates or switch the daily check on, so the UI works offline. Architecture-independent packages for every target, from signed apk and opkg repositories.</p>
 				</li>
 			</ul>
 		</div>

@@ -1551,7 +1551,45 @@ fn rewrite_frag_v4_egress_first(
     let id = iph.id;
     let more = (u16::from_be(iph.frag_off) & 0x2000) != 0;
     let old_sport = udph.src_port;
-    let wan_id = alloc_wan_ip_id();
+    let wan_id = if more {
+        let key = FragKey4 {
+            epoch: cfg.frag_epoch,
+            src: src_ip,
+            dst: dst_ip,
+            id,
+            proto: IPPROTO_UDP,
+            _pad: 0,
+        };
+        let now = now_sec();
+        let v_ptr = match FRAG_OUT_V4.get_ptr_mut(&key) {
+            Some(ptr) => ptr,
+            None => {
+                let value = FragValue4 {
+                    ip: cfg.wan_ip4,
+                    wan_id: alloc_wan_ip_id(),
+                    _pad: 0,
+                    last_seen: now,
+                };
+                // Concurrent first fragments must use the same published ID.
+                let _ = FRAG_OUT_V4.insert(&key, &value, BPF_NOEXIST);
+                let Some(ptr) = FRAG_OUT_V4.get_ptr_mut(&key) else {
+                    return TC_ACT_SHOT;
+                };
+                ptr
+            }
+        };
+        let value = unsafe { *v_ptr };
+        if value.ip != cfg.wan_ip4 {
+            return TC_ACT_SHOT;
+        }
+        // TTL expires orphan tails, not the ID reused by duplicate first fragments.
+        unsafe {
+            (*v_ptr).last_seen = now;
+        }
+        value.wan_id
+    } else {
+        alloc_wan_ip_id()
+    };
     let new_id = u16::to_be(wan_id);
 
     iph.src_addr = cfg.wan_ip4;
@@ -1563,23 +1601,6 @@ fn rewrite_frag_v4_egress_first(
         return TC_ACT_SHOT;
     }
 
-    if more {
-        let key = FragKey4 {
-            epoch: cfg.frag_epoch,
-            src: src_ip,
-            dst: dst_ip,
-            id,
-            proto: IPPROTO_UDP,
-            _pad: 0,
-        };
-        let value = FragValue4 {
-            ip: cfg.wan_ip4,
-            wan_id,
-            _pad: 0,
-            last_seen: now_sec(),
-        };
-        let _ = FRAG_OUT_V4.insert(&key, &value, BPF_ANY);
-    }
     TC_ACT_UNSPEC
 }
 
@@ -1653,7 +1674,8 @@ pub fn flowcone_frag_v4_egress(ctx: TcContext) -> i32 {
         };
         let v = unsafe { *v_ptr };
         if now.saturating_sub(v.last_seen) > FRAG_TIMEOUT_SEC {
-            let _ = FRAG_OUT_V4.remove(&key);
+            // A concurrent first fragment may already have refreshed this key.
+            // Drop this stale observation without deleting the refreshed entry.
             return TC_ACT_SHOT;
         }
         unsafe {
