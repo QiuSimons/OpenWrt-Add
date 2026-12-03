@@ -1,5 +1,9 @@
 //! TCX data plane loading, attachment and A/B dispatcher rotation.
 
+#[cfg(test)]
+#[path = "data_plane_gc_tests.rs"]
+mod game_gc_tests;
+
 use aya::maps::{MapData, ProgramArray};
 use aya::programs::links::LinkOrder;
 use aya::programs::tc::{
@@ -165,15 +169,70 @@ fn forget_missing_netlink(
     Ok(())
 }
 
-fn tcx_is_tail(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AttachmentStatus {
+    Missing,
+    Present,
+    Last,
+}
+
+impl AttachmentStatus {
+    fn is_attached(self) -> bool {
+        self != Self::Missing
+    }
+}
+
+fn tcx_status_from_ids(ids: impl Iterator<Item = u32>, prog_id: u32) -> AttachmentStatus {
+    let mut status = AttachmentStatus::Missing;
+    for id in ids {
+        status = if id == prog_id {
+            AttachmentStatus::Last
+        } else if status.is_attached() {
+            AttachmentStatus::Present
+        } else {
+            AttachmentStatus::Missing
+        };
+    }
+    status
+}
+
+fn tcx_status(
     iface: &str,
     attach_type: TcAttachType,
     prog_id: u32,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<AttachmentStatus, Box<dyn std::error::Error>> {
     let c_iface = CString::new(iface)?;
     let (_, programs) = SchedClassifier::query_tcx(&c_iface, attach_type)?;
-    Ok(programs.last().map(|p| p.id() == prog_id).unwrap_or(false))
+    Ok(tcx_status_from_ids(
+        programs.iter().map(|p| p.id()),
+        prog_id,
+    ))
 }
+
+/// A failed tail repair is safe only if both active dispatchers are still
+/// confirmed attached. Query errors cannot establish that guarantee.
+#[derive(Debug)]
+pub(crate) struct AttachmentError {
+    source: Box<dyn std::error::Error>,
+    pub(crate) pair_healthy: bool,
+}
+
+impl AttachmentError {
+    pub(crate) fn new(source: Box<dyn std::error::Error>, pair_healthy: bool) -> Self {
+        Self {
+            source,
+            pair_healthy,
+        }
+    }
+}
+
+impl std::fmt::Display for AttachmentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.source, f)
+    }
+}
+
+impl std::error::Error for AttachmentError {}
 
 fn invalid_dump() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid TC filter dump")
@@ -319,17 +378,31 @@ fn netlink_is_attached(
     }
 }
 
+fn attachment_status(
+    iface: &str,
+    attachment: Option<&Attachment>,
+    attach_type: TcAttachType,
+    prog_id: u32,
+) -> Result<AttachmentStatus, Box<dyn std::error::Error>> {
+    match attachment.map(|link| link.backend) {
+        Some(AttachBackend::Tcx) => tcx_status(iface, attach_type, prog_id),
+        Some(AttachBackend::Netlink) => Ok(if netlink_is_attached(iface, attach_type, prog_id)? {
+            AttachmentStatus::Last
+        } else {
+            AttachmentStatus::Missing
+        }),
+        None => Ok(AttachmentStatus::Missing),
+    }
+}
+
+#[cfg(test)]
 fn attachment_is_healthy(
     iface: &str,
     attachment: Option<&Attachment>,
     attach_type: TcAttachType,
     prog_id: u32,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    match attachment.map(|link| link.backend) {
-        Some(AttachBackend::Tcx) => tcx_is_tail(iface, attach_type, prog_id),
-        Some(AttachBackend::Netlink) => netlink_is_attached(iface, attach_type, prog_id),
-        None => Ok(false),
-    }
+    Ok(attachment_status(iface, attachment, attach_type, prog_id)? == AttachmentStatus::Last)
 }
 
 fn load_target_slots(
@@ -569,24 +642,61 @@ impl DataPlane {
         Ok(())
     }
 
-    pub(crate) fn ensure_last(&mut self, verbose: bool) -> Result<(), Box<dyn std::error::Error>> {
-        let iface = self.iface.clone();
-        let in_id = self.ingress_ids[self.active];
-        let out_id = self.egress_ids[self.active];
-        let ingress_tail =
-            attachment_is_healthy(&iface, self.ingress.as_ref(), TcAttachType::Ingress, in_id)
-                .map_err(|e| format!("ingress attachment query: {e}"))?;
-        let egress_tail =
-            attachment_is_healthy(&iface, self.egress.as_ref(), TcAttachType::Egress, out_id)
-                .map_err(|e| format!("egress attachment query: {e}"))?;
+    fn pair_status(
+        &self,
+    ) -> Result<(AttachmentStatus, AttachmentStatus), Box<dyn std::error::Error>> {
+        let ingress = attachment_status(
+            &self.iface,
+            self.ingress.as_ref(),
+            TcAttachType::Ingress,
+            self.ingress_ids[self.active],
+        )
+        .map_err(|e| format!("ingress attachment query: {e}"))?;
+        let egress = attachment_status(
+            &self.iface,
+            self.egress.as_ref(),
+            TcAttachType::Egress,
+            self.egress_ids[self.active],
+        )
+        .map_err(|e| format!("egress attachment query: {e}"))?;
+        Ok((ingress, egress))
+    }
+
+    pub(crate) fn ensure_last(&mut self, verbose: bool) -> Result<(), AttachmentError> {
+        self.repair_tail(verbose).map_err(|source| {
+            // Rotation keeps the old pair on failure, but it may already have
+            // lost either direction. Re-query presence, not tail position,
+            // before permitting nft bypass to remain active.
+            let pair_healthy = self
+                .pair_status()
+                .map(|(ingress, egress)| ingress.is_attached() && egress.is_attached())
+                .unwrap_or(false);
+            AttachmentError::new(source, pair_healthy)
+        })
+    }
+
+    fn repair_tail(&mut self, verbose: bool) -> Result<(), Box<dyn std::error::Error>> {
+        let (ingress, egress) = self.pair_status()?;
+        let ingress_tail = ingress == AttachmentStatus::Last;
+        let egress_tail = egress == AttachmentStatus::Last;
         if ingress_tail && egress_tail {
             return Ok(());
         }
         // Stale Netlink handles own no fd. Drop would delete a replacement
         // filter if the kernel reused the priority/handle after qdisc removal.
         let (in_name, out_name) = self.disp_names();
-        forget_missing_netlink(&mut self.bpf, in_name, &mut self.ingress, ingress_tail)?;
-        forget_missing_netlink(&mut self.bpf, out_name, &mut self.egress, egress_tail)?;
+        forget_missing_netlink(
+            &mut self.bpf,
+            in_name,
+            &mut self.ingress,
+            ingress.is_attached(),
+        )?;
+        forget_missing_netlink(
+            &mut self.bpf,
+            out_name,
+            &mut self.egress,
+            egress.is_attached(),
+        )?;
         if verbose {
             println!(
                 "flowcone: dispatcher missing or no longer last (ingress_ok={}, egress_ok={}), rotating A/B",
@@ -594,19 +704,8 @@ impl DataPlane {
             );
         }
         self.rotate(verbose)?;
-        let ingress_ok = attachment_is_healthy(
-            &iface,
-            self.ingress.as_ref(),
-            TcAttachType::Ingress,
-            self.ingress_ids[self.active],
-        )?;
-        let egress_ok = attachment_is_healthy(
-            &iface,
-            self.egress.as_ref(),
-            TcAttachType::Egress,
-            self.egress_ids[self.active],
-        )?;
-        if !ingress_ok || !egress_ok {
+        let (ingress, egress) = self.pair_status()?;
+        if ingress != AttachmentStatus::Last || egress != AttachmentStatus::Last {
             return Err("dispatcher pair not healthy after reattachment".into());
         }
         Ok(())
@@ -632,6 +731,28 @@ impl Drop for DataPlane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tcx_presence_survives_a_later_classifier_but_not_removal() {
+        // A later classifier requires tail rotation, but the old dispatcher
+        // still processes packets if rotation fails. Removing it is unsafe.
+        assert_eq!(
+            tcx_status_from_ids([11, 42].into_iter(), 42),
+            AttachmentStatus::Last
+        );
+        assert_eq!(
+            tcx_status_from_ids([11, 42, 99].into_iter(), 42),
+            AttachmentStatus::Present
+        );
+        assert_eq!(
+            tcx_status_from_ids([11, 99].into_iter(), 42),
+            AttachmentStatus::Missing
+        );
+        assert_eq!(
+            tcx_status_from_ids([].into_iter(), 42),
+            AttachmentStatus::Missing
+        );
+    }
 
     fn attr(kind: u16, payload: &[u8]) -> Vec<u8> {
         let len = 4 + payload.len();
@@ -826,6 +947,46 @@ mod tests {
         assert_eq!(
             plane.active, active,
             "healthy recovery must not rotate again"
+        );
+        // Lose only egress, then make the next ingress dispatcher impossible
+        // to attach. This must report a broken pair despite retained ingress.
+        let (_, out_name) = plane.disp_names();
+        let missing = plane.egress.take().unwrap();
+        detach_classifier(&mut plane.bpf, out_name, missing);
+        let next = active ^ 1;
+        let next_in = if next == 0 {
+            "flowcone_tcx_ingress_a"
+        } else {
+            "flowcone_tcx_ingress_b"
+        };
+        let prog: &mut SchedClassifier =
+            plane.bpf.program_mut(next_in).unwrap().try_into().unwrap();
+        prog.unload().expect("inject dispatcher attach failure");
+        let error = plane.ensure_last(true).expect_err("repair must fail");
+        assert!(
+            !error.pair_healthy,
+            "retained ingress cannot justify nft bypass"
+        );
+        assert_eq!(
+            plane.active, active,
+            "failed rotation must retain the active slot"
+        );
+        let (ingress, egress) = plane.pair_status().unwrap();
+        assert!(ingress.is_attached());
+        assert_eq!(egress, AttachmentStatus::Missing);
+
+        load_classifier(&mut plane.bpf, next_in).expect("remove injected failure");
+        let prog: &mut SchedClassifier =
+            plane.bpf.program_mut(next_in).unwrap().try_into().unwrap();
+        // Reloading changes the kernel program ID; restore the test's cache.
+        plane.ingress_ids[next] = prog.info().unwrap().id();
+        plane
+            .ensure_last(true)
+            .expect("retry must restore the pair");
+        let (ingress, egress) = plane.pair_status().unwrap();
+        assert_eq!(
+            (ingress, egress),
+            (AttachmentStatus::Last, AttachmentStatus::Last)
         );
         plane.detach();
         run_tc("del");

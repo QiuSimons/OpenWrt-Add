@@ -632,4 +632,190 @@ mod tests {
             .args(["delete", "table", "inet", "flowcone_nl_test"])
             .output();
     }
+
+    // Read the actual NFT_MSG_GETSETELEM reply, including INTERVAL_END and
+    // timeout attributes which nft's pretty printer combines into ranges.
+    fn dump_test_elements(set: &str) -> Vec<(u32, Option<u64>)> {
+        fn attrs(mut bytes: &[u8]) -> Vec<(u16, &[u8])> {
+            let mut out = Vec::new();
+            while bytes.len() >= 4 {
+                let len = u16::from_ne_bytes(bytes[..2].try_into().unwrap()) as usize;
+                assert!(len >= 4 && len <= bytes.len());
+                let kind = u16::from_ne_bytes(bytes[2..4].try_into().unwrap()) & 0x3fff;
+                out.push((kind, &bytes[4..len]));
+                let step = (len + 3) & !3;
+                if step > bytes.len() {
+                    break;
+                }
+                bytes = &bytes[step..];
+            }
+            out
+        }
+        let mut req = NetlinkBatch::new();
+        req.buf.clear();
+        req.buf.resize(20, 0);
+        req.push_nla_str(NFTA_SET_ELEM_LIST_TABLE, "flowcone_expiry_test");
+        req.push_nla_str(NFTA_SET_ELEM_LIST_SET, set);
+        let len = req.buf.len() as u32;
+        req.buf[..4].copy_from_slice(&len.to_ne_bytes());
+        req.buf[4..6].copy_from_slice(&(((NFNL_SUBSYS_NFTABLES as u16) << 8) | 13).to_ne_bytes());
+        req.buf[6..8].copy_from_slice(&(NLM_F_REQUEST | 0x300).to_ne_bytes());
+        req.buf[8..12].copy_from_slice(&101u32.to_ne_bytes());
+        req.buf[16] = NFPROTO_INET;
+        let mut client = NetlinkLivenessClient::new();
+        let sock = client.ensure_socket().unwrap();
+        send(sock, &req.buf, SendFlags::empty()).unwrap();
+        let mut out = Vec::new();
+        let mut buf = [0u8; 16384];
+        loop {
+            let (n, _) = recv(sock, &mut buf[..], RecvFlags::empty()).unwrap();
+            let mut offset = 0;
+            while offset + 16 <= n {
+                let len = u32::from_ne_bytes(buf[offset..offset + 4].try_into().unwrap()) as usize;
+                let kind = u16::from_ne_bytes(buf[offset + 4..offset + 6].try_into().unwrap());
+                assert!(len >= 16 && offset + len <= n);
+                if kind == 3 {
+                    return out;
+                } // NLMSG_DONE
+                assert_ne!(kind, NLMSG_ERROR, "raw set dump rejected");
+                for (kind, data) in attrs(&buf[offset + 20..offset + len]) {
+                    if kind != NFTA_SET_ELEM_LIST_ELEMENTS {
+                        continue;
+                    }
+                    for (_, elem) in attrs(data) {
+                        let mut flags = 0;
+                        let mut timeout = None;
+                        for (kind, value) in attrs(elem) {
+                            match kind {
+                                NFTA_SET_ELEM_FLAGS => {
+                                    flags = u32::from_be_bytes(value.try_into().unwrap())
+                                }
+                                NFTA_SET_ELEM_TIMEOUT => {
+                                    timeout = Some(u64::from_be_bytes(value.try_into().unwrap()))
+                                }
+                                _ => {}
+                            }
+                        }
+                        out.push((flags, timeout));
+                    }
+                }
+                offset += (len + 3) & !3;
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an isolated network namespace, nft, ip, and 16 seconds"]
+    fn test_liveness_interval_expiry_kernel_lookup() {
+        use super::super::nft::{SET_FWD4, SET_FWD6, SET_V4, SET_V6, nft_apply, nft_output};
+        use std::net::UdpSocket;
+        let command = |args: &[&str]| {
+            let out = std::process::Command::new("ip")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        command(&["link", "set", "lo", "up"]);
+        command(&["addr", "add", "10.0.0.1/32", "dev", "lo"]);
+        command(&["-6", "addr", "add", "fd00::1/128", "dev", "lo", "nodad"]);
+        command(&["-6", "addr", "add", "2001:db8::1/128", "dev", "lo", "nodad"]);
+        let mut script = String::from("add table inet flowcone_expiry_test\n");
+        for (set, ty, source) in [
+            (SET_V4, "ipv4_addr", "ip saddr 10.0.0.1"),
+            (SET_FWD4, "ipv4_addr", "ip saddr 10.0.0.1"),
+            (SET_V6, "ipv6_addr", "ip6 saddr { fd00::1, 2001:db8::1 }"),
+            (SET_FWD6, "ipv6_addr", "ip6 saddr { fd00::1, 2001:db8::1 }"),
+        ] {
+            let ip = if ty == "ipv4_addr" { "ip" } else { "ip6" };
+            script.push_str(&format!("add set inet flowcone_expiry_test {set} {{ type {ty}; flags interval,timeout; gc-interval 1h; }}\nadd chain inet flowcone_expiry_test {set} {{ type filter hook output priority 0; }}\nadd rule inet flowcone_expiry_test {set} meta l4proto udp {source} {ip} saddr @{set} counter return comment \"live\"\nadd rule inet flowcone_expiry_test {set} meta l4proto udp {source} counter return comment \"fallback\"\n"));
+        }
+        nft_apply(&script).unwrap();
+        let spec = LivenessRefreshSpec {
+            family_proto: NFPROTO_INET,
+            table: "flowcone_expiry_test",
+            src_v4: true,
+            fwd_v4: true,
+            src_v6: true,
+            fwd_v6: true,
+            is_v6_masq: true,
+        };
+        refresh_liveness_netlink(&spec).unwrap();
+        for set in [SET_V4, SET_FWD4, SET_V6, SET_FWD6] {
+            let raw = dump_test_elements(set);
+            eprintln!("before expiry {set}: {raw:?}");
+            assert!(
+                raw.iter()
+                    .any(|(flags, timeout)| *flags == 0 && *timeout == Some(15000))
+            );
+            if set == SET_V4 || set == SET_V6 {
+                assert!(raw.iter().any(
+                    |(flags, timeout)| *flags == NFT_SET_ELEM_INTERVAL_END && timeout.is_none()
+                ));
+            }
+        }
+        let probe = || {
+            for addr in ["10.0.0.1:0", "[fd00::1]:0", "[2001:db8::1]:0"] {
+                let socket = UdpSocket::bind(addr).unwrap();
+                let dest = socket.local_addr().unwrap();
+                socket.send_to(b"probe", dest).unwrap();
+                let mut buf = [0; 5];
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                assert_eq!(socket.recv(&mut buf).unwrap(), 5);
+            }
+        };
+        probe();
+        let before = nft_output(&["list", "table", "inet", "flowcone_expiry_test"]).unwrap();
+        assert!(
+            before
+                .lines()
+                .filter(|l| l.contains("comment \"fallback\""))
+                .all(|l| l.contains("packets 0")),
+            "{before}"
+        );
+        assert!(
+            before
+                .lines()
+                .filter(|l| l.contains("comment \"live\""))
+                .all(|l| !l.contains("packets 0")),
+            "{before}"
+        );
+        std::thread::sleep(Duration::from_secs(16));
+        for set in [SET_V4, SET_FWD4, SET_V6, SET_FWD6] {
+            eprintln!("after expiry {set}: {:?}", dump_test_elements(set));
+        }
+        let expired = nft_output(&["list", "table", "inet", "flowcone_expiry_test"]).unwrap();
+        eprintln!("after expiry list:\n{expired}");
+        assert!(!expired.contains("elements ="), "{expired}");
+        probe();
+        let after = nft_output(&["list", "table", "inet", "flowcone_expiry_test"]).unwrap();
+        assert!(
+            after
+                .lines()
+                .filter(|l| l.contains("comment \"fallback\""))
+                .all(|l| !l.contains("packets 0")),
+            "{after}"
+        );
+        let live = |s: &str| {
+            s.lines()
+                .filter(|l| l.contains("comment \"live\""))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(live(&before), live(&after));
+        refresh_liveness_netlink(&spec).unwrap();
+        probe();
+        assert!(
+            nft_output(&["list", "table", "inet", "flowcone_expiry_test"])
+                .unwrap()
+                .contains("elements =")
+        );
+        nft_apply("delete table inet flowcone_expiry_test\n").unwrap();
+    }
 }

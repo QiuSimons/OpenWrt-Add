@@ -17,6 +17,42 @@ pub const RESERVED_PORT_BIT: u16 = 1;
 pub const DEFAULT_SHORT_LIVED_TIMEOUT_SEC: u32 = 5;
 
 pub const PER_CPU_PORT_CACHE_CAP: usize = 4;
+pub const ALLOC_RETRY_BACKOFF_NS: u64 = 100_000_000;
+pub const ALLOC_RETRY_EPOCH_V4_INDEX: u32 = 0;
+pub const ALLOC_RETRY_EPOCH_V6_INDEX: u32 = 1;
+
+/// Per-CPU, per-family cooldown after a complete allocator scan found no port.
+/// A changed family epoch invalidates the deadline after pool reclamation.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AllocationBackoff {
+    pub epoch: u64,
+    pub retry_after_ns: u64,
+}
+
+#[cfg(not(target_arch = "bpf"))]
+unsafe impl aya::Pod for AllocationBackoff {}
+
+impl AllocationBackoff {
+    #[inline(always)]
+    pub const fn after_full_scan_failure(epoch: u64, now_ns: u64) -> Self {
+        Self {
+            epoch,
+            retry_after_ns: now_ns.saturating_add(ALLOC_RETRY_BACKOFF_NS),
+        }
+    }
+
+    /// A zero deadline or changed epoch needs no clock read.
+    #[inline(always)]
+    pub const fn needs_time(&self, epoch: u64) -> bool {
+        self.retry_after_ns != 0 && self.epoch == epoch
+    }
+
+    #[inline(always)]
+    pub const fn suppresses(&self, epoch: u64, now_ns: u64) -> bool {
+        self.needs_time(epoch) && now_ns < self.retry_after_ns
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,7 +166,7 @@ macro_rules! impl_binding_meta {
     };
 }
 
-#[repr(C)]
+#[repr(C, align(8))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BindingValue4 {
     pub ip: u32,
@@ -138,6 +174,8 @@ pub struct BindingValue4 {
     /// Bit 0: `BINDING_FLAG_SHORT_LIVED`; bits 1..=15: reservation epoch.
     pub meta: u16,
     pub last_seen: u32,
+    /// Atomically paired with last_seen. Only the successful owner may unlink.
+    pub lease_state: u32,
 }
 
 impl_binding_meta!(BindingValue4);
@@ -156,17 +194,92 @@ pub struct EndpointKey6 {
 #[cfg(not(target_arch = "bpf"))]
 unsafe impl aya::Pod for EndpointKey6 {}
 
-#[repr(C)]
+#[repr(C, align(8))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BindingValue6 {
     pub ip: [u8; 16],
     pub port: u16,
     /// Bit 0: `BINDING_FLAG_SHORT_LIVED`; bits 1..=15: reservation epoch.
     pub meta: u16,
+    pub _pad: u32,
     pub last_seen: u32,
+    pub lease_state: u32,
 }
 
 impl_binding_meta!(BindingValue6);
+
+pub const LEASE_PHASE_MASK: u32 = 3;
+pub const LEASE_ACTIVE: u32 = 0;
+pub const LEASE_PENDING: u32 = 1;
+pub const LEASE_RETIRED: u32 = 2;
+/// Authoritative timeout class, changed atomically with the clock.
+pub const LEASE_LONG_LIVED: u32 = 4;
+
+/// Native layout of the adjacent last_seen / lease_state words on both hosts
+/// and BPF. No timestamp bits are stolen, so monotonic-time wrap is unchanged.
+#[inline(always)]
+pub const fn pack_lease(last_seen: u32, state: u32) -> u64 {
+    let t = last_seen.to_ne_bytes();
+    let s = state.to_ne_bytes();
+    u64::from_ne_bytes([t[0], t[1], t[2], t[3], s[0], s[1], s[2], s[3]])
+}
+
+#[inline(always)]
+pub const fn lease_seen(word: u64) -> u32 {
+    let b = word.to_ne_bytes();
+    u32::from_ne_bytes([b[0], b[1], b[2], b[3]])
+}
+
+#[inline(always)]
+pub const fn lease_state(word: u64) -> u32 {
+    let b = word.to_ne_bytes();
+    u32::from_ne_bytes([b[4], b[5], b[6], b[7]])
+}
+
+#[inline(always)]
+pub const fn lease_phase(word: u64) -> u32 {
+    lease_state(word) & LEASE_PHASE_MASK
+}
+
+#[inline(always)]
+pub const fn lease_with_phase(word: u64, phase: u32) -> u64 {
+    pack_lease(
+        lease_seen(word),
+        (lease_state(word) & !LEASE_PHASE_MASK) | phase,
+    )
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct GcRequest {
+    pub ip: [u8; 16],
+    /// Internal endpoint port, in network byte order.
+    pub port: u16,
+    /// Public port, in host byte order.
+    pub external_port: u16,
+    pub family: u32,
+    pub now: u32,
+    pub timeout: u32,
+}
+
+#[cfg(not(target_arch = "bpf"))]
+unsafe impl aya::Pod for GcRequest {}
+
+pub const GC_KEEP: u32 = 0;
+/// An outbound node was removed without reclaiming an inbound port.
+pub const GC_REMOVED: u32 = 1;
+pub const GC_RETRY: u32 = 2;
+/// Internal collector result after inbound deletion and bitmap release.
+/// The daemon normalizes this to GC_REMOVED for callers while tracking the
+/// reclaimed family separately, so outbound-only cleanup cannot wake allocators.
+pub const GC_PORT_REMOVED: u32 = 3;
+
+/// Binding creation/rebuild and first-fragment publication read this gate.
+/// Established unfragmented flows and valid fragment tails do not.
+pub const BINDING_GATE_OPEN: u32 = 0;
+pub const BINDING_GATE_CLOSED: u32 = 1;
+/// A targeted retirement hint, including an outbound tombstone with port zero.
+pub const SESSION_EVENT_RETIRED: u16 = 0x4000;
 
 #[cfg(not(target_arch = "bpf"))]
 unsafe impl aya::Pod for BindingValue6 {}
@@ -333,6 +446,7 @@ pub fn is_routable_internal_ipv6(addr: &[u8; 16], allow_all_internal: bool) -> b
 
 pub const MAX_BINDINGS: u32 = 65536;
 pub const FRAG_MAP_ENTRIES: u32 = 4096;
+pub const FRAG_TIMEOUT_SEC: u32 = 10;
 pub const SESSION_EVENT_RINGBUF_BYTES: u32 = 524_288;
 pub const PORT_STATE_ENTRIES: u32 = 65536;
 pub const PORT_BITMAP_SLOTS: u32 = 512;
@@ -624,6 +738,11 @@ pub unsafe fn ipv6_fragment_offset(
 }
 
 #[cfg(test)]
+mod bitmap_model_tests;
+#[cfg(test)]
+mod lease_model_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use core::mem::{align_of, size_of};
@@ -765,18 +884,91 @@ mod tests {
     }
 
     #[test]
+    fn allocation_backoff_zero_state_needs_no_clock() {
+        let backoff = AllocationBackoff::default();
+        for epoch in [0, 1, u64::MAX] {
+            assert!(!backoff.needs_time(epoch));
+            assert!(!backoff.suppresses(epoch, 0));
+        }
+    }
+
+    #[test]
+    fn allocation_backoff_deadline_and_epoch_invalidation() {
+        let failed_at = 5_000_000_000;
+        let backoff = AllocationBackoff::after_full_scan_failure(7, failed_at);
+        let deadline = failed_at + ALLOC_RETRY_BACKOFF_NS;
+        assert!(backoff.needs_time(7));
+        for now in [failed_at, deadline - 1] {
+            assert!(backoff.suppresses(7, now));
+            assert!(!backoff.needs_time(8));
+            assert!(!backoff.suppresses(8, now));
+        }
+        assert!(!backoff.suppresses(7, deadline));
+        assert!(!backoff.suppresses(7, deadline + 1));
+        // An epoch advanced during a scan also invalidates that scan's failure.
+        let failure_after_reclaim = AllocationBackoff::after_full_scan_failure(7, deadline);
+        assert!(!failure_after_reclaim.suppresses(8, deadline));
+    }
+
+    #[test]
+    fn allocation_backoff_retries_are_bounded_without_epoch_progress() {
+        for failed_at in [0, 1, 9_999_999_999, u64::MAX - 1, u64::MAX] {
+            let backoff = AllocationBackoff::after_full_scan_failure(3, failed_at);
+            assert!(backoff.retry_after_ns >= failed_at);
+            assert!(backoff.retry_after_ns - failed_at <= ALLOC_RETRY_BACKOFF_NS);
+            assert!(!backoff.suppresses(3, backoff.retry_after_ns));
+        }
+
+        let mut backoff = AllocationBackoff::after_full_scan_failure(3, 0);
+        // A burst of suppressed requests must not slide the retry deadline.
+        for now in (0..ALLOC_RETRY_BACKOFF_NS).step_by(1_000_000) {
+            assert!(backoff.suppresses(3, now));
+        }
+        assert!(!backoff.suppresses(3, ALLOC_RETRY_BACKOFF_NS));
+        // Only another complete, failed scan starts the next bounded interval.
+        backoff = AllocationBackoff::after_full_scan_failure(3, ALLOC_RETRY_BACKOFF_NS);
+        assert!(backoff.suppresses(3, 2 * ALLOC_RETRY_BACKOFF_NS - 1));
+        assert!(!backoff.suppresses(3, 2 * ALLOC_RETRY_BACKOFF_NS));
+    }
+
+    #[test]
+    fn allocation_backoff_families_and_cpus_are_isolated() {
+        let v4 = ALLOC_RETRY_EPOCH_V4_INDEX as usize;
+        let v6 = ALLOC_RETRY_EPOCH_V6_INDEX as usize;
+        let mut epochs = [11, 22];
+        let mut cpus = [[AllocationBackoff::default(); 2]; 2];
+        cpus[0][v4] = AllocationBackoff::after_full_scan_failure(epochs[v4], 100);
+        assert!(cpus[0][v4].suppresses(epochs[v4], 101));
+        assert!(!cpus[0][v6].suppresses(epochs[v6], 101));
+        assert!(!cpus[1][v4].suppresses(epochs[v4], 101));
+
+        cpus[0][v6] = AllocationBackoff::after_full_scan_failure(epochs[v6], 100);
+        cpus[1][v4] = AllocationBackoff::after_full_scan_failure(epochs[v4], 100);
+        epochs[v4] += 1;
+        assert!(!cpus[0][v4].suppresses(epochs[v4], 101));
+        assert!(!cpus[1][v4].suppresses(epochs[v4], 101));
+        assert!(cpus[0][v6].suppresses(epochs[v6], 101));
+    }
+
+    #[test]
     fn test_shared_pod_layouts() {
         use core::mem::offset_of;
+        fn assert_pod<T: aya::Pod>() {}
+        assert_pod::<AllocationBackoff>();
+        assert_eq!(size_of::<AllocationBackoff>(), 16);
+        assert_eq!(align_of::<AllocationBackoff>(), 8);
+        assert_eq!(offset_of!(AllocationBackoff, epoch), 0);
+        assert_eq!(offset_of!(AllocationBackoff, retry_after_ns), 8);
         assert_eq!(size_of::<EndpointKey4>(), 8);
         assert_eq!(align_of::<EndpointKey4>(), 4);
-        assert_eq!(size_of::<BindingValue4>(), 12);
-        assert_eq!(align_of::<BindingValue4>(), 4);
+        assert_eq!(size_of::<BindingValue4>(), 16);
+        assert_eq!(align_of::<BindingValue4>(), 8);
         assert_eq!(offset_of!(BindingValue4, port), 4);
         assert_eq!(offset_of!(BindingValue4, meta), 6);
         assert_eq!(size_of::<EndpointKey6>(), 20);
         assert_eq!(align_of::<EndpointKey6>(), 2);
-        assert_eq!(size_of::<BindingValue6>(), 24);
-        assert_eq!(align_of::<BindingValue6>(), 4);
+        assert_eq!(size_of::<BindingValue6>(), 32);
+        assert_eq!(align_of::<BindingValue6>(), 8);
         assert_eq!(offset_of!(BindingValue6, port), 16);
         assert_eq!(offset_of!(BindingValue6, meta), 18);
         assert_eq!(size_of::<SessionEvent4>(), 12);
@@ -947,12 +1139,40 @@ mod tests {
     }
 
     #[test]
+    fn lease_layout_and_full_timestamp_range() {
+        use core::mem::{align_of, offset_of, size_of};
+        assert_eq!(size_of::<BindingValue4>(), 16);
+        assert_eq!(size_of::<BindingValue6>(), 32);
+        assert_eq!(align_of::<BindingValue4>(), 8);
+        assert_eq!(align_of::<BindingValue6>(), 8);
+        assert_eq!(offset_of!(BindingValue4, last_seen) % 8, 0);
+        assert_eq!(offset_of!(BindingValue6, last_seen) % 8, 0);
+        assert_eq!(
+            offset_of!(BindingValue4, lease_state),
+            offset_of!(BindingValue4, last_seen) + 4
+        );
+        assert_eq!(
+            offset_of!(BindingValue6, lease_state),
+            offset_of!(BindingValue6, last_seen) + 4
+        );
+        assert_eq!(size_of::<GcRequest>(), 32);
+        for timestamp in [0, 1, u32::MAX - 1, u32::MAX] {
+            let lease = pack_lease(timestamp, 12 | LEASE_ACTIVE);
+            let retired = lease_with_phase(lease, LEASE_RETIRED);
+            assert_eq!(lease_seen(retired), timestamp);
+            assert_eq!(lease_state(retired), 12 | LEASE_RETIRED);
+            assert_eq!(lease_phase(retired), LEASE_RETIRED);
+        }
+    }
+
+    #[test]
     fn test_binding_meta_epoch_and_short_lived_flag() {
         let mut v4 = BindingValue4 {
             ip: 0x0a000001,
             port: 1234,
             meta: pack_binding_meta(true, 4),
             last_seen: 100,
+            lease_state: LEASE_ACTIVE,
         };
         assert!(v4.is_short_lived());
         assert!(binding_matches_reserved(4, v4.reserved_meta()));
@@ -971,7 +1191,9 @@ mod tests {
             ip: [0; 16],
             port: 5678,
             meta: pack_binding_meta(true, 10),
+            _pad: 0,
             last_seen: 200,
+            lease_state: LEASE_ACTIVE,
         };
         assert!(v6.is_short_lived());
         assert!(binding_matches_reserved(10, v6.reserved_meta()));

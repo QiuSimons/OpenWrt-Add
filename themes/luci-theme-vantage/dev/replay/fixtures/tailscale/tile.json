@@ -71,6 +71,24 @@
 				]
 			],
 			"total": 9
+		},
+		{
+			"label": "Routes from other devices",
+			"rows": [
+				[
+					"198.51.100.128/25",
+					"curlew"
+				],
+				[
+					"2001:db8:42::/48",
+					"curlew"
+				],
+				[
+					"198.51.100.64/26",
+					"kestrel"
+				]
+			],
+			"total": 3
 		}
 	]
 }

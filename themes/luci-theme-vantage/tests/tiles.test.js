@@ -193,7 +193,7 @@ test('contract: items of the form only, at most eight, one a label; units, rates
 	assert.deepEqual(model.tile({ v: 1, title: 'T', items: late.slice(1) }).items.map(x => x.label), [ 'a' ], 'the 32nd is looked at');
 });
 
-test('contract: a list (#188) instead of a value: rows of one to three texts, eight shown of the first 32, one list a tile', () => {
+test('contract: a list (#188) instead of a value: rows of one to three texts, eight shown of the first 32, two lists a tile', () => {
 	const read = (x, more) => model.tile({ v: 1, title: 'T', items: [ Object.assign({ label: 'Devices' }, x) ].concat(more || []) }).items;
 	const row = i => [ 'host' + i, '192.0.2.' + i, '2001:db8::' + i ];
 	assert.deepEqual(read({ rows: [ row(1), [ 'printer' ] ] }), [
@@ -218,8 +218,9 @@ test('contract: a list (#188) instead of a value: rows of one to three texts, ei
 	/* rows win over a value or a text; value, unit, level, max and trend are not a list's */
 	assert.deepEqual(read({ rows: [ [ 'a' ] ], value: 3, text: 't', unit: '%', max: 5, level: 'err', trend: true }),
 		[ { label: 'Devices', value: null, text: null, unit: '', rate: false, max: null, level: null, trend: false, rows: [ [ 'a' ] ], more: 0 } ]);
-	/* one list a tile: a second is left out alone, and its label is free for an item */
-	assert.deepEqual(read({ rows: [ [ 'a' ] ] }, [ { label: 'Other', rows: [ [ 'b' ] ] }, { label: 'Other', value: 1 }, { label: 'devices', rows: [ [ 'c' ] ] } ]).map(x => [ x.label, x.value ]), [ [ 'Devices', null ], [ 'Other', 1 ] ]);
+	/* two lists a tile (#194; one before 1.3.1): a third is left out alone, and its label is free for an item */
+	assert.deepEqual(read({ rows: [ [ 'a' ] ] }, [ { label: 'Other', rows: [ [ 'b' ] ] }, { label: 'Third', rows: [ [ 'c' ] ] }, { label: 'Third', value: 1 }, { label: 'devices', rows: [ [ 'd' ] ] } ])
+		.map(x => [ x.label, x.value, x.rows || null ]), [ [ 'Devices', null, [ [ 'a' ] ] ], [ 'Other', null, [ [ 'b' ] ] ], [ 'Third', 1, null ] ]);
 	assert.deepEqual(read({ rows: [] }, [ { label: 'Other', rows: [ [ 'b' ] ] } ]).map(x => x.rows), [ [ [ 'b' ] ] ], 'an empty list takes no place');
 	/* it counts among the eight items */
 	const items = model.tile({ v: 1, title: 'T', items: [ { label: 'L', rows: [ [ 'a' ] ] } ].concat(Array.from({ length: 9 }, (_, i) => ({ label: 'n' + i, value: i }))) }).items;

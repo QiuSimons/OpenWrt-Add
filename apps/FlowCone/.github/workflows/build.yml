@@ -254,13 +254,25 @@ jobs:
       - name: Clear existing release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+        shell: bash
         run: |
-          gh release view "$RELEASE_TAG" >/dev/null 2>&1 || exit 0
-          for asset in $(gh release view "$RELEASE_TAG" --json assets -q '.assets[].name'); do
-            echo "Deleting $asset"
-            gh release delete-asset "$RELEASE_TAG" "$asset" --yes
-          done
+          set -euo pipefail
+          if assets=$(gh release view "$RELEASE_TAG" --json assets -q '.assets[].name' 2>&1); then
+            while IFS= read -r asset; do
+              [ -n "$asset" ] || continue
+              echo "Deleting $asset"
+              gh release delete-asset "$RELEASE_TAG" "$asset" --yes
+            done <<< "$assets"
+          elif [ "$assets" = "release not found" ]; then
+            # A missing/inaccessible repository can also return 404; do not hide it.
+            gh api "repos/$GH_REPO" --silent
+            echo "Release $RELEASE_TAG does not exist yet; no assets to clear."
+          else
+            printf '::error::Failed to inspect release %s: %s\n' "$RELEASE_TAG" "$assets" >&2
+            exit 1
+          fi
 
       - name: Create or update GitHub release
         uses: softprops/action-gh-release@v3

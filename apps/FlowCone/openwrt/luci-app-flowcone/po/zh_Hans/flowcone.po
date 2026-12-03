@@ -4,8 +4,8 @@ msgstr "Content-Type: text/plain; charset=UTF-8\n"
 msgid "FlowCone"
 msgstr "FlowCone"
 
-msgid "RFC 4787 Full-Cone NAT based on eBPF and TCX."
-msgstr "基于 eBPF 和 TCX 的 RFC 4787 全锥型 NAT。"
+msgid "UDP Full-Cone NAT based on eBPF and TCX (RFC 4787 EIM/EIF; hairpin unsupported; out-of-order fragments not guaranteed)."
+msgstr "基于 eBPF 和 TCX 的 UDP 全锥型 NAT（RFC 4787 EIM/EIF；不支持回流，不保证乱序分片处理）。"
 
 msgid "Status"
 msgstr "状态"

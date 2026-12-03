@@ -81,8 +81,8 @@ add-ons to it) plus offline tooling. No npm, no
    (wireless data comes from the plugin's `wireless` method; LuCI's own
    groups, such as `luci-base-network-status`, can); reverse DNS
    sits in its own optional group (`luci-app-vantage-rdns`); the names
-   group (`luci-app-vantage-names`) grants the plugin's `set_alias` and
-   `set_quiet`, which validate and write `/etc/config/vantage` themselves,
+   group (`luci-app-vantage-names`) grants the plugin's `set_alias`,
+   `set_port` and `set_quiet`, which validate and write `/etc/config/vantage` themselves,
    and reading that config. No group of the app grants uci writes; the theme's own group
    (`luci-theme-vantage`) writes `/etc/config/vantage_theme` and nothing
    else. No `file.exec`. The plugin's name rules must match

@@ -391,6 +391,21 @@ test('VM sweep: log viewers keep their size on touch and wrap on phones; the fil
 	assert.match(bodyOf((s) => s === '#content_syslog > div:has(> :is(input, select)) > *'), /margin:\s*0\s*!important/);
 });
 
+test('a wrapped System or Kernel Log grows to its text, so Scroll to tail and head reach its ends (#195)', () => {
+	/* LuCI gives the log a row per line and its buttons scroll the page past
+	   it: wrapped into those rows, the box scrolled inside and the page
+	   stopped at its middle */
+	const wraps = themeRules.filter((r) => r.sel.includes('.vt-main textarea[readonly]') && /white-space:\s*pre-wrap/.test(r.body));
+	assert.ok(wraps.length);
+	for (const w of wraps)
+		assert.ok(themeRules.some((r) => r.media === w.media && r.sel.includes('#content_syslog > textarea') && /field-sizing:\s*content/.test(r.body)), 'the log wraps but keeps its rows: ' + w.media);
+	/* only the log: Diagnostics' output and an app's log (LuCI 24.10's
+	   LogreadBox, 25 rows that follow the tail) keep their rows */
+	for (const r of themeRules)
+		if (/field-sizing:\s*content/.test(r.body))
+			for (const s of r.sel) assert.ok(!/textarea/.test(s) || s === '#content_syslog > textarea', 'another text box grows: ' + s);
+});
+
 test('VM sweep: phone cards: one inset, empty cells go, wide columns and zone forwards span the card, lone buttons stay buttons', () => {
 	assert.match(phoneOf((s) => s === ':is(.vt-main, .modal) .table .tr > .td:nth-child(n)'), /padding:\s*4px var\(--card-px\)/);
 	assert.match(phoneOf((s) => s === ':is(.vt-main, .modal) .table .tr > .td[data-title]:empty'), /display:\s*none/);

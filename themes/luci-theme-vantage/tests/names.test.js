@@ -214,3 +214,26 @@ test('quietSet: quiet sections only, normalised MACs, at most QUIET_MAX', () => 
 	assert.equal(Object.keys(names.quietSet(many)).length, names.QUIET_MAX);
 	assert.equal(Object.keys(names.quietSet(null)).length, 0);
 });
+
+test('portMap: port sections only, a device name and a station\'s name, first wins, at most PORT_MAX', () => {
+	const p = names.portMap([
+		{ '.type': 'port', device: 'lan3', name: '  Upstairs   access point ', icon: 'ap' },
+		{ '.type': 'port', device: 'lan3', name: 'Second for lan3' },
+		{ '.type': 'port', device: 'lan4', name: 'Desk switch', icon: 'no-such-icon' },
+		{ '.type': 'port', device: 'eth0', name: 'Printer', icon: 'printer' },
+		{ '.type': 'port', device: 'lan 5', name: 'Space in the device' },
+		{ '.type': 'port', device: 'lan6', name: 'x'.repeat(49) },
+		{ '.type': 'port', device: 'lan7', name: '' },
+		{ '.type': 'port', name: 'No device' },
+		{ '.type': 'client', device: 'lan8', name: 'A client section' },
+		null, 'x'
+	]);
+	assert.deepEqual(Object.keys(p), [ 'lan3', 'lan4', 'eth0' ]);
+	assert.deepEqual(p.lan3, { name: 'Upstairs access point', icon: 'ap' }, 'checked as a station\'s name: spaces collapse');
+	assert.deepEqual(p.lan4, { name: 'Desk switch', icon: null }, 'an icon it does not know is none');
+	assert.equal(p.eth0.icon, 'printer', 'a station\'s icon');
+	const many = [];
+	for (let i = 0; i < 100; i++) many.push({ '.type': 'port', device: 'lan' + i, name: 'Port ' + i });
+	assert.equal(Object.keys(names.portMap(many)).length, names.PORT_MAX);
+	assert.equal(Object.keys(names.portMap(null)).length, 0);
+});

@@ -57,7 +57,8 @@ const status = edit => { const s = clone(STATUS); if (edit) edit(s); return s; }
    eight of eleven peers online, one with a host name that is no DNS label
    and no MagicDNS name, and shrike, online, a device of someone this
    router is shared to, which the tile leaves out): this router first,
-   then the peers by name */
+   then the peers by name; then the subnets curlew and kestrel route,
+   not offline plover's nor shrike's */
 const RUNNING = {
 	v: 1, title: 'Tailscale', icon: 'lock', every: 10, state: 'warn',
 	items: [
@@ -75,7 +76,8 @@ const RUNNING = {
 			[ 'kestrel', '198.51.100.11', '2001:db8:7a::b' ],
 			[ 'merlin', '198.51.100.17', '2001:db8:7a::11' ],
 			[ 'osprey', '198.51.100.12', '2001:db8:7a::c' ]
-		] }
+		] },
+		{ label: 'Routes from other devices', total: 3, rows: [ [ '198.51.100.128/25', 'curlew' ], [ '2001:db8:42::/48', 'curlew' ], [ '198.51.100.64/26', 'kestrel' ] ] }
 	]
 };
 const answer = (state, note) => ({ v: 1, title: 'Tailscale', icon: 'lock', every: 10, state, note, items: [] });
@@ -167,10 +169,11 @@ test('tailscale read: one GET of the LocalAPI\'s status, as tailscale\'s client 
 	assert.equal(r.conns.length, 1, 'one connection');
 	assert.equal(r.conns[0].data, REQUEST, 'that request and nothing else: no body, no Origin or Referer');
 	noSecrets(r.out);
-	/* the dashboard reads it all: the list's eight rows, "+2 more" */
+	/* the dashboard reads it all: the devices' eight rows, "+1 more", and the routes' three */
 	const d = model.tile(r.reply);
-	assert.deepEqual(d.items.map(x => x.label), [ 'Peers online', 'Warnings', 'DERP region', 'Subnet routes', 'Exit node', 'Devices online' ]);
+	assert.deepEqual(d.items.map(x => x.label), [ 'Peers online', 'Warnings', 'DERP region', 'Subnet routes', 'Exit node', 'Devices online', 'Routes from other devices' ]);
 	assert.deepEqual([ d.items[5].rows.length, d.items[5].more, d.state, d.note ], [ 8, 1, 'warn', null ]);
+	assert.deepEqual([ d.items[6].rows.length, d.items[6].more ], [ 3, 0 ]);
 });
 
 test('tailscale read: logged out with a login link waiting, stopped, waiting for approval, starting, a state it does not know: the state in words, no link', { skip: NO_SOCKET }, async () => {
@@ -361,6 +364,39 @@ test('tailscale tile: a device of someone this router is shared to (ShareeNode) 
 	assert.deepEqual(item(notShared, 'Devices online').rows[1], [ 'aardvark', '198.51.100.99', '2001:db8:7a::99' ]);
 	/* the fixture has one: shrike, online */
 	assert.ok(Object.values(STATUS.Peer).some(p => p.ShareeNode === true && p.Online === true && p.HostName === 'shrike'));
+});
+
+/* #194: the subnets other devices route for the tailnet, a second list
+   after the devices: each prefix over the name of the device that serves
+   it, the devices by name and a device's routes as it lists them. Of
+   peers that are online only, as the devices' list; never a sharee's,
+   an exit route or what is no prefix; and a name only where the device
+   has one of the form (else its address, else the prefix alone) */
+test('tailscale tile: the subnets other devices route, each over its device\'s name; online peers\' only, eight sent and the rest counted', { skip: NO_SOCKET }, () => {
+	const peer = (o) => Object.assign({ ID: 'n' + o.DNSName, Online: true, TailscaleIPs: [ '198.51.100.40' ] }, o);
+	const [ none, some, many ] = tiles([
+		{ status: status(s => { for (const p of Object.values(s.Peer)) delete p.PrimaryRoutes; }) },
+		{ status: status(s => { delete s.ExitNodeStatus; s.Peer = {
+			a: peer({ DNSName: 'wren.ts.net.', PrimaryRoutes: [ '203.0.113.64/26', '0.0.0.0/0', '::/0', 'x/8', '2001:db8:9::/48' ] }),
+			b: peer({ DNSName: 'Dove.ts.net.', PrimaryRoutes: [ '203.0.113.0/26' ] }),
+			c: peer({ DNSName: 'gone.ts.net.', Online: false, PrimaryRoutes: [ '203.0.113.128/26' ] }),
+			d: peer({ DNSName: 'guest.other.ts.net.', ShareeNode: true, PrimaryRoutes: [ '203.0.113.192/26' ] }),
+			e: peer({ DNSName: '', HostName: '<img src=x onerror=alert(1)>', PrimaryRoutes: [ '2001:db8:8::/48' ] }),
+			f: peer({ DNSName: '', HostName: '<b>', TailscaleIPs: [], PrimaryRoutes: [ '2001:db8:7::/48' ] }),
+			g: peer({ DNSName: 'idle.ts.net.', PrimaryRoutes: null })
+		}; }) },
+		{ status: status(s => { delete s.ExitNodeStatus; s.Peer = { a: peer({ DNSName: 'wren.ts.net.', PrimaryRoutes: Array.from({ length: 12 }, (_, i) => '203.0.113.' + i * 16 + '/28') }) }; }) }
+	]);
+	assert.equal(item(none, 'Routes from other devices'), undefined, 'no list without one');
+	assert.deepEqual(item(none, 'Subnet routes'), { label: 'Subnet routes', text: '192.0.2.0/24' }, 'this router\'s own stay where they were');
+	assert.deepEqual(item(some, 'Routes from other devices'), { label: 'Routes from other devices', total: 5, rows: [
+		[ '2001:db8:7::/48' ], [ '2001:db8:8::/48', '198.51.100.40' ], [ '203.0.113.0/26', 'Dove' ], [ '203.0.113.64/26', 'wren' ], [ '2001:db8:9::/48', 'wren' ] ] });
+	for (const bad of [ '203.0.113.128/26', '203.0.113.192/26', 'gone', 'guest', '<', '0.0.0.0/0' ]) assert.ok(!JSON.stringify(item(some, 'Routes from other devices')).includes(bad), bad);
+	/* the last of a tile's items, after the devices: a dashboard before 1.3.1 keeps its first list */
+	assert.deepEqual(some.items.slice(-2).map(x => x.label), [ 'Devices online', 'Routes from other devices' ]);
+	assert.deepEqual([ item(many, 'Routes from other devices').rows.length, item(many, 'Routes from other devices').total ], [ 8, 12 ]);
+	/* the dashboard takes both lists, and counts what the second did not send */
+	assert.deepEqual(model.tile(many).items.filter(x => x.rows).map(x => [ x.label, x.rows.length, x.more ]), [ [ 'Devices online', 2, 0 ], [ 'Routes from other devices', 8, 4 ] ]);
 });
 
 /* ------------------------------------------------------ the service */

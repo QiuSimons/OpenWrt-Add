@@ -70,22 +70,15 @@ pub(crate) fn recv_netlink_msg(
     loop {
         let peek_flags = flags | RecvFlags::PEEK | RecvFlags::TRUNC;
         match recv(sock, &mut buf[..], peek_flags) {
-            Ok((needed, _)) => {
-                if needed == 0 {
-                    // Drain empty read cleanly.
-                    loop {
-                        match recv(sock, &mut buf[..], flags) {
-                            Ok((n, _)) => return Ok(n),
-                            Err(Errno::INTR) => continue,
-                            Err(e) => return Err(e),
-                        }
-                    }
-                }
+            // rustix returns (bytes copied, datagram length). With MSG_TRUNC
+            // only the second value can exceed the current buffer length.
+            Ok((_, needed)) => {
                 if needed > buf.len() {
                     buf.resize(needed, 0);
                 }
-                match recv(sock, &mut buf[..], flags) {
-                    Ok((n, _)) => return Ok(n),
+                match recv(sock, &mut buf[..], flags | RecvFlags::TRUNC) {
+                    Ok((n, full_len)) if n == full_len => return Ok(n),
+                    Ok(_) => return Err(Errno::NOBUFS),
                     Err(Errno::INTR) => continue,
                     Err(e) => return Err(e),
                 }
@@ -94,6 +87,58 @@ pub(crate) fn recv_netlink_msg(
             Err(e) => return Err(e),
         }
     }
+}
+
+/// Validate one datagram from an exclusive dump socket before accepting its
+/// completion. Both RTM_GETADDR and INET_DIAG must reject partial snapshots.
+/// An empty DONE payload is accepted for older kernels; modern DONE carries an
+/// i32 status followed, optionally, by extended-ack attributes.
+pub(crate) fn parse_dump_datagram(
+    mut bytes: &[u8],
+    seq: u32,
+    mut message: impl FnMut(u16, &[u8]) -> Result<(), Errno>,
+) -> Result<bool, Errno> {
+    const NLM_F_DUMP_INTR: u16 = 0x10;
+    const NLMSG_OVERRUN: u16 = 4;
+    let mut done = false;
+    if bytes.is_empty() {
+        return Err(Errno::INVAL);
+    }
+    while !bytes.is_empty() {
+        if done || bytes.len() < 16 {
+            return Err(Errno::INVAL);
+        }
+        let len = read_u32_ne(bytes, 0) as usize;
+        if len < 16 || len > bytes.len() || read_u32_ne(bytes, 8) != seq {
+            return Err(Errno::INVAL);
+        }
+        if read_u16_ne(bytes, 6) & NLM_F_DUMP_INTR != 0 {
+            return Err(Errno::INTR);
+        }
+        let kind = read_u16_ne(bytes, 4);
+        let payload = &bytes[16..len];
+        match kind {
+            NLMSG_DONE | NLMSG_ERROR => {
+                if !payload.is_empty() || kind == NLMSG_ERROR {
+                    if payload.len() < 4 {
+                        return Err(Errno::INVAL);
+                    }
+                    let code = i32::from_ne_bytes(payload[..4].try_into().unwrap());
+                    if code != 0 {
+                        let errno = code.checked_neg().filter(|n| *n > 0).ok_or(Errno::INVAL)?;
+                        return Err(Errno::from_raw_os_error(errno));
+                    }
+                }
+                done = kind == NLMSG_DONE;
+            }
+            NLMSG_OVERRUN => return Err(Errno::NOBUFS),
+            _ => message(kind, payload)?,
+        }
+        // The final message need not include alignment padding.
+        let aligned = ((len + 3) & !3).min(bytes.len());
+        bytes = &bytes[aligned..];
+    }
+    Ok(done)
 }
 
 /// One local address of an interface, as reported by RTM_GETADDR.
@@ -149,93 +194,84 @@ fn dump_iface_addrs(ifindex: u32, family: u8) -> Result<Vec<IfaceAddr>, NetlinkE
         }
     }
 
-    let mut addrs = Vec::new();
     let mut buf = vec![0u8; 8192];
+    recv_iface_addrs(&sock, &mut buf, ifindex, family)
+}
+
+fn recv_iface_addrs(
+    sock: &OwnedFd,
+    buf: &mut Vec<u8>,
+    ifindex: u32,
+    family: u8,
+) -> Result<Vec<IfaceAddr>, NetlinkError> {
+    let mut addrs = Vec::new();
     loop {
-        let n = recv_netlink_msg(&sock, &mut buf, RecvFlags::empty())
-            .map_err(|_| NetlinkError::Recv)?;
-        if n == 0 {
-            break;
-        }
-
-        let mut offset = 0;
-        while offset + 16 <= n {
-            let nlmsg_len = read_u32_ne(&buf, offset) as usize;
-            let nlmsg_type = read_u16_ne(&buf, offset + 4);
-            if nlmsg_len < 16 || offset + nlmsg_len > n {
-                return Err(NetlinkError::Protocol);
+        let n = recv_netlink_msg(sock, buf, RecvFlags::empty()).map_err(|_| NetlinkError::Recv)?;
+        let done = parse_dump_datagram(&buf[..n], 1, |kind, payload| {
+            if kind != RTM_NEWADDR {
+                return Ok(());
             }
-
-            if nlmsg_type == NLMSG_ERROR {
-                if offset + 20 <= n {
-                    let errno = i32::from_ne_bytes([
-                        buf[offset + 16],
-                        buf[offset + 17],
-                        buf[offset + 18],
-                        buf[offset + 19],
-                    ]);
-                    if errno == 0 {
-                        offset += (nlmsg_len + 3) & !3;
-                        continue;
+            if payload.len() < 8 {
+                return Err(Errno::INVAL);
+            }
+            let ifa_family = payload[0];
+            let mut flags = payload[2] as u32;
+            let scope = payload[3];
+            if (family != 0 && ifa_family != family) || read_u32_ne(payload, 4) != ifindex {
+                return Ok(());
+            }
+            let mut attrs = &payload[8..];
+            let mut local = None;
+            let mut address = None;
+            while !attrs.is_empty() {
+                if attrs.len() < 4 {
+                    return Err(Errno::INVAL);
+                }
+                let len = read_u16_ne(attrs, 0) as usize;
+                let kind = read_u16_ne(attrs, 2);
+                if len < 4 || len > attrs.len() {
+                    return Err(Errno::INVAL);
+                }
+                if kind == IFA_FLAGS {
+                    if len < 8 {
+                        return Err(Errno::INVAL);
+                    }
+                    flags = read_u32_ne(attrs, 4);
+                } else if kind == IFA_ADDRESS || kind == IFA_LOCAL {
+                    let addr_len = match ifa_family {
+                        AF_INET => 4,
+                        AF_INET6 => 16,
+                        _ => return Ok(()),
+                    };
+                    if len != 4 + addr_len {
+                        return Err(Errno::INVAL);
+                    }
+                    let mut addr = [0; 16];
+                    addr[..addr_len].copy_from_slice(&attrs[4..len]);
+                    if kind == IFA_LOCAL {
+                        local = Some(addr);
+                    } else {
+                        address = Some(addr);
                     }
                 }
-                return Err(NetlinkError::Protocol);
+                let aligned = ((len + 3) & !3).min(attrs.len());
+                attrs = &attrs[aligned..];
             }
-            if nlmsg_type == NLMSG_DONE {
-                return Ok(addrs);
+            if let Some(addr) = local.or(address) {
+                addrs.push(IfaceAddr {
+                    family: ifa_family,
+                    flags,
+                    scope,
+                    addr,
+                });
             }
-            if nlmsg_type == RTM_NEWADDR && offset + 24 <= n {
-                let ifa_family = buf[offset + 16];
-                let mut flags = buf[offset + 18] as u32;
-                let ifa_scope = buf[offset + 19];
-                let ifa_index = read_u32_ne(&buf, offset + 20);
-                if (family == 0 || ifa_family == family) && ifa_index == ifindex {
-                    let mut rta_offset = offset + 24;
-                    let end = offset + nlmsg_len;
-                    let mut local = None;
-                    let mut address = None;
-                    while rta_offset + 4 <= end {
-                        let rta_len = read_u16_ne(&buf, rta_offset) as usize;
-                        let rta_type = read_u16_ne(&buf, rta_offset + 2);
-                        if rta_len < 4 || rta_offset + rta_len > end {
-                            break;
-                        }
-                        let payload = rta_offset + 4;
-                        let payload_len = rta_len - 4;
-                        if rta_type == IFA_FLAGS && payload_len >= 4 {
-                            flags = read_u32_ne(&buf, payload);
-                        } else if rta_type == IFA_ADDRESS || rta_type == IFA_LOCAL {
-                            let mut addr = [0u8; 16];
-                            let len = payload_len.min(16);
-                            addr[..len].copy_from_slice(&buf[payload..payload + len]);
-                            if rta_type == IFA_LOCAL {
-                                local = Some(addr);
-                            } else {
-                                address = Some(addr);
-                            }
-                        }
-                        rta_offset += (rta_len + 3) & !3;
-                    }
-                    if let Some(addr) = local.or(address) {
-                        addrs.push(IfaceAddr {
-                            family: ifa_family,
-                            flags,
-                            scope: ifa_scope,
-                            addr,
-                        });
-                    }
-                }
-            }
-
-            let aligned_len = (nlmsg_len + 3) & !3;
-            if aligned_len == 0 || offset + aligned_len > n {
-                break;
-            }
-            offset += aligned_len;
+            Ok(())
+        })
+        .map_err(|_| NetlinkError::Protocol)?;
+        if done {
+            return Ok(addrs);
         }
     }
-
-    Ok(addrs)
 }
 
 /// Pick the global IPv4 address of an interface.

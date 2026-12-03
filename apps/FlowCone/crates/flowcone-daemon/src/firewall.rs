@@ -27,6 +27,8 @@ pub(crate) struct FirewallConfig<'a> {
 pub(crate) struct FirewallManager {
     generic_tables: Vec<GenericTable>,
     last_layer: u8,
+    paused_v4: bool,
+    paused_v6: bool,
     liveness_nl: netlink::NetlinkLivenessClient,
 }
 
@@ -35,6 +37,8 @@ impl FirewallManager {
         Self {
             generic_tables: Vec::new(),
             last_layer: u8::MAX,
+            paused_v4: false,
+            paused_v6: false,
             liveness_nl: netlink::NetlinkLivenessClient::new(),
         }
     }
@@ -217,6 +221,65 @@ impl FirewallManager {
         ok
     }
 
+    /// Revoke the affected family's source and forward exemptions before BPF
+    /// is disabled. This changes new conntrack decisions; existing bindings
+    /// retain their decisions until conntrack removes them.
+    pub(crate) fn suspend_liveness(&mut self, v4: bool, v6: bool) -> bool {
+        self.suspend_liveness_with(v4, v6, nft_apply)
+    }
+
+    fn suspend_liveness_with(
+        &mut self,
+        v4: bool,
+        v6: bool,
+        mut apply: impl FnMut(&str) -> Result<(), String>,
+    ) -> bool {
+        let mut script = String::new();
+        let mut flush =
+            |family: &str, table: &str, src4: bool, fwd4: bool, src6: bool, fwd6: bool| {
+                for (enabled, name) in [
+                    (v4 && src4, SET_V4),
+                    (v4 && fwd4, SET_FWD4),
+                    (v6 && src6, SET_V6),
+                    (v6 && fwd6, SET_FWD6),
+                ] {
+                    if enabled {
+                        script.push_str(&format!("flush set {family} {table} {name}\n"));
+                    }
+                }
+            };
+        match self.last_layer {
+            1 | 2 => flush("inet", "fw4", true, true, true, true),
+            4 => flush("inet", "flowcone", true, true, true, true),
+            _ => {}
+        }
+        for table in &self.generic_tables {
+            flush(
+                &table.family,
+                &table.table,
+                table.src_v4,
+                table.fwd_v4,
+                table.src_v6,
+                table.fwd_v6,
+            );
+        }
+        if !script.is_empty()
+            && let Err(e) = apply(&script)
+        {
+            eprintln!("flowcone: error: could not suspend firewall liveness: {e}");
+            return false;
+        }
+        // Publish the mask only after the whole kernel transaction succeeds.
+        self.paused_v4 |= v4;
+        self.paused_v6 |= v6;
+        true
+    }
+
+    pub(crate) fn resume_liveness(&mut self) {
+        self.paused_v4 = false;
+        self.paused_v6 = false;
+    }
+
     pub(crate) fn refresh_liveness(
         &mut self,
         enable_v4: bool,
@@ -224,6 +287,8 @@ impl FirewallManager {
         is_v6_masq: bool,
         verbose: bool,
     ) -> bool {
+        let enable_v4 = enable_v4 && !self.paused_v4;
+        let enable_v6 = enable_v6 && !self.paused_v6;
         match self.last_layer {
             1 | 2 => {
                 let mut ok = refresh_fw4_liveness(
@@ -237,6 +302,8 @@ impl FirewallManager {
                     ok &= refresh_generic_liveness(
                         &mut self.liveness_nl,
                         &self.generic_tables,
+                        enable_v4,
+                        enable_v6,
                         is_v6_masq,
                         verbose,
                     );
@@ -246,6 +313,8 @@ impl FirewallManager {
             3 => refresh_generic_liveness(
                 &mut self.liveness_nl,
                 &self.generic_tables,
+                enable_v4,
+                enable_v6,
                 is_v6_masq,
                 verbose,
             ),
@@ -294,5 +363,89 @@ impl FirewallManager {
         if verbose {
             println!("flowcone: cleaned firewall rules");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_suspend_failure_preserves_pause_state() {
+        let mut manager = FirewallManager::new();
+        manager.last_layer = 4;
+        manager.paused_v6 = true;
+        let mut calls = 0;
+        assert!(!manager.suspend_liveness_with(true, false, |script| {
+            calls += 1;
+            assert_eq!(
+                script,
+                "flush set inet flowcone flowcone_v4\nflush set inet flowcone flowcone_fwd4\n"
+            );
+            Err("transaction rejected".into())
+        }));
+        assert_eq!(calls, 1);
+        assert!(!manager.paused_v4);
+        assert!(manager.paused_v6);
+        assert!(manager.suspend_liveness_with(true, false, |_| Ok(())));
+        assert!(manager.paused_v4 && manager.paused_v6);
+        manager.resume_liveness();
+        assert!(!manager.paused_v4 && !manager.paused_v6);
+        let mut empty = FirewallManager::new();
+        assert!(empty.suspend_liveness_with(true, true, |_| panic!("no rules to flush")));
+    }
+
+    #[test]
+    #[ignore = "requires an isolated network namespace with CAP_NET_ADMIN"]
+    fn test_suspend_generic_kernel_transaction_and_refresh_masks() {
+        const TABLE: &str = "flowcone_pause_test";
+        let mut manager = FirewallManager::new();
+        manager.last_layer = 3;
+        manager.generic_tables.push(GenericTable {
+            family: "inet".into(),
+            table: TABLE.into(),
+            src_v4: true,
+            fwd_v4: true,
+            src_v6: true,
+            fwd_v6: true,
+        });
+        nft_apply("add table inet flowcone_pause_test\nadd set inet flowcone_pause_test flowcone_v4 { type ipv4_addr; flags interval,timeout; }\nadd set inet flowcone_pause_test flowcone_fwd4 { type ipv4_addr; flags interval,timeout; }\n").unwrap();
+        assert!(manager.refresh_liveness(true, false, false, true));
+        let set_live = |set: &str| {
+            nft_output(&["list", "set", "inet", TABLE, set])
+                .unwrap()
+                .contains("elements =")
+        };
+        // The late missing IPv6 set must reject both earlier IPv4 flushes.
+        assert!(!manager.suspend_liveness(true, true));
+        assert!(!manager.paused_v4 && !manager.paused_v6);
+        assert!(set_live(SET_V4) && set_live(SET_FWD4));
+        assert!(ensure_generic_sets(&manager.generic_tables));
+        assert!(manager.refresh_liveness(true, true, false, true));
+        assert!(manager.suspend_liveness(true, false));
+        assert!(!set_live(SET_V4) && !set_live(SET_FWD4));
+        nft_apply("flush set inet flowcone_pause_test flowcone_v6\nflush set inet flowcone_pause_test flowcone_fwd6\n").unwrap();
+        assert!(manager.refresh_liveness(true, true, false, true));
+        assert!(!set_live(SET_V4) && !set_live(SET_FWD4));
+        assert!(set_live(SET_V6) && set_live(SET_FWD6));
+        manager.resume_liveness();
+        assert!(manager.refresh_liveness(true, true, false, true));
+        assert!(set_live(SET_V4) && set_live(SET_FWD4));
+        nft_apply("delete table inet flowcone_pause_test\n").unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires an isolated network namespace with CAP_NET_ADMIN"]
+    fn test_refresh_missing_tables_reports_failure_without_probe() {
+        let mut nl = netlink::NetlinkLivenessClient::new();
+        assert!(!refresh_fw4_liveness(&mut nl, true, false, false, true));
+        assert!(!refresh_standalone_liveness(
+            &mut nl, true, false, false, true
+        ));
+        // No active family means no kernel state is required.
+        assert!(refresh_fw4_liveness(&mut nl, false, false, false, true));
+        assert!(refresh_standalone_liveness(
+            &mut nl, false, false, false, true
+        ));
     }
 }

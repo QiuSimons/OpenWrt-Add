@@ -171,19 +171,27 @@ pub(crate) fn parse_args_from<I: IntoIterator<Item = String>>(
     }
     if cfg.iface.len() >= 16 {
         return Err(format!(
-            "Interface name '{}' exceeds Linux IFNAMSIZ (15 chars)",
+            "Interface name '{}' exceeds Linux IFNAMSIZ (15 bytes)",
             cfg.iface
         ));
     }
-    if !cfg
+    // Linux dev_valid_name(): IFNAMSIZ is measured in bytes, and isspace()
+    // includes vertical tab (unlike Rust's is_ascii_whitespace()).
+    if cfg
         .iface
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+        .bytes()
+        .any(|b| matches!(b, 0 | b'/' | b':') || b.is_ascii_whitespace() || b == 0x0b)
     {
         return Err(format!(
             "Interface name '{}' contains invalid characters",
             cfg.iface
         ));
+    }
+    // nft's text lexer cannot encode a double quote. Escaping a final '*' also
+    // strips all backslashes, so that combination cannot name the device exactly.
+    // Other names, including literal '+', are quoted by the firewall generator.
+    if cfg.iface.contains('"') || (cfg.iface.ends_with('*') && cfg.iface.contains('\\')) {
+        return Err("Interface name cannot be represented exactly in nftables text: double quotes and backslashes combined with a final '*' are unsupported".to_string());
     }
     if !cfg.enable_v4 && !cfg.enable_v6 {
         return Err(
@@ -200,13 +208,10 @@ pub(crate) fn parse_args_from<I: IntoIterator<Item = String>>(
             cfg.min_port, cfg.max_port
         ));
     }
-    if cfg.timeout_sec == 0 {
-        return Err("Invalid --timeout: expected a non-zero timeout".to_string());
-    }
     if cfg.timeout_sec < 120 {
-        eprintln!(
-            "flowcone: warning: --timeout {}s is below RFC 4787 recommended 120s",
-            cfg.timeout_sec
+        return Err(
+            "Invalid --timeout: RFC 4787 requires at least 120s for general UDP mappings"
+                .to_string(),
         );
     }
     if cfg.timeout_sec > 604_800 {
@@ -226,7 +231,7 @@ pub(crate) fn parse_args_from<I: IntoIterator<Item = String>>(
 }
 
 pub(crate) fn print_help() {
-    println!("FlowCone — Dual-Stack RFC 4787 Full-Cone NAT for Linux");
+    println!("FlowCone — Dual-Stack UDP Full-Cone NAT for Linux");
     println!("Usage: flowcone [OPTIONS]");
     println!();
     println!("Options:");
@@ -236,7 +241,7 @@ pub(crate) fn print_help() {
     println!("      --enable-v6 <1|0>      Enable IPv6 Full-Cone NAT (auto-adaptive, default: 0)");
     println!("      --min-port <PORT>      Port pool start (default: 1024)");
     println!("      --max-port <PORT>      Port pool end (default: 65535)");
-    println!("      --timeout <SEC>        Binding timeout in seconds (default: 120)");
+    println!("      --timeout <SEC>        Binding timeout in seconds (120..604800, default: 120)");
     println!("      --interval <SEC>       Expiry scheduler tick in seconds (default: 5)");
     println!("      --bypass-mark <VAL[/MASK]> Mark filter to bypass FlowCone (e.g. 0x1/0x1)");
     println!("      --mark <VAL>           Inbound DNAT mark (default: 0x00800000)");
@@ -273,13 +278,21 @@ mod tests {
     }
 
     #[test]
-    fn test_timeout_minimum() {
-        assert!(Config::default().timeout_sec >= 120);
-        assert!(matches!(
-            parse_args_from(vec!["flowcone".into(), "--timeout".into(), "30".into()]),
-            Ok(CliAction::Run(_))
-        ));
-        assert!(parse_args_from(vec!["flowcone".into(), "--timeout".into(), "0".into()]).is_err());
+    fn test_timeout_bounds() {
+        assert_eq!(Config::default().timeout_sec, 120);
+        for timeout in ["0", "30", "119", "604801"] {
+            assert!(
+                parse_args_from(vec!["flowcone".into(), "--timeout".into(), timeout.into()])
+                    .is_err(),
+                "accepted timeout {timeout}"
+            );
+        }
+        for timeout in [120, 604_800] {
+            assert!(matches!(
+                parse_args_from(vec!["flowcone".into(), "--timeout".into(), timeout.to_string()]),
+                Ok(CliAction::Run(cfg)) if cfg.timeout_sec == timeout
+            ));
+        }
     }
 
     #[test]
@@ -297,25 +310,49 @@ mod tests {
 
     #[test]
     fn test_iface_validation() {
-        assert!(matches!(
-            parse_args_from(vec!["flowcone".into(), "-i".into(), "wan".into()]),
-            Ok(CliAction::Run(_))
-        ));
-        assert!(matches!(
-            parse_args_from(vec!["flowcone".into(), "-i".into(), "eth0.1".into()]),
-            Ok(CliAction::Run(_))
-        ));
-        assert!(parse_args_from(vec!["flowcone".into(), "-i".into(), ".".into()]).is_err());
-        assert!(parse_args_from(vec!["flowcone".into(), "-i".into(), "..".into()]).is_err());
-        assert!(
-            parse_args_from(vec![
-                "flowcone".into(),
-                "-i".into(),
-                "too_long_interface_name".into()
-            ])
-            .is_err()
-        );
-        assert!(parse_args_from(vec!["flowcone".into(), "-i".into(), "wan;drop".into()]).is_err());
+        for iface in [
+            "wan",
+            "eth0.1",
+            "wan+1",
+            "wan;drop",
+            "wan\\1",
+            "wan\\",
+            "wan*",
+            "w*an",
+            "网口",
+            "123456789012345",
+            "网网网网网",
+            "wan\u{1}",
+        ] {
+            assert!(matches!(
+                parse_args_from(vec!["flowcone".into(), "--iface".into(), iface.into()]),
+                Ok(CliAction::Run(cfg)) if cfg.iface == iface
+            ));
+        }
+        for iface in [
+            "",
+            ".",
+            "..",
+            "1234567890123456",
+            "wan/1",
+            "wan:1",
+            "wan 1",
+            "wan\t1",
+            "wan\r1",
+            "wan\u{b}1",
+            "wan\u{c}1",
+            "wan\n1",
+            "wan\0",
+            "wan\"1",
+            "wan\\*",
+            "w\\an*",
+            "网网网网网a",
+        ] {
+            assert!(
+                parse_args_from(vec!["flowcone".into(), "--iface".into(), iface.into()]).is_err(),
+                "accepted interface {iface:?}"
+            );
+        }
     }
 
     #[test]

@@ -82,7 +82,7 @@ return view.extend({
 		var m, s, o;
 
 		m = new form.Map('flowcone', _('FlowCone'),
-			_('RFC 4787 Full-Cone NAT based on eBPF and TCX.'));
+			_('UDP Full-Cone NAT based on eBPF and TCX (RFC 4787 EIM/EIF; hairpin unsupported; out-of-order fragments not guaranteed).'));
 
 		s = m.section(form.NamedSection, '_status');
 		s.render = function () {

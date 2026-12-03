@@ -274,10 +274,11 @@ everywhere: theme dir `vantage`, media URL `/luci-static/vantage`, uci
   and is not used, and where LuCI's view cannot draw a rule the step
   shows no conditions); the System and Kernel Log filters
   are wrapping rows, and the log (a read-only viewer) keeps its own text
-  size on touch and wraps on phones. Phone cards use one inset for every
-  cell, hide empty cells, and give LuCI's wide columns (descriptions,
-  addresses) the card's width. A tooltip is never clipped by the box
-  that holds it and is sized to its text.
+  size on touch and wraps on phones, where it grows to its text so that
+  LuCI's Scroll to tail and Scroll to head reach its ends. Phone cards
+  use one inset for every cell, hide empty cells, and give LuCI's wide
+  columns (descriptions, addresses) the card's width. A tooltip is never
+  clipped by the box that holds it and is sized to its text.
 - **LuCI 24.10** markup is supported where it differs, detected by
   markup, never by version: Status → Overview's bare section headings
   (header row, memory and storage meters) and named table sections whose
@@ -473,6 +474,17 @@ text around it so it looks the same size.
   source tag is the only hint. An alias always wins. A named device
   that is not connected is not lost from view: the Clients tile lists it
   under Offline, where its name can be changed or removed too.
+- **Port names**: a `port` section of `/etc/config/vantage` (device,
+  name, icon; at most 64, checked as an alias is) names what a port leads
+  to, such as an access point that can't be paired. It is set in the
+  port's details, which its cell of the Ports tile opens, and which a
+  wired host's details lead to by their Port line: the form a device's
+  name has, for a login that may name things, stored by the plugin
+  (`luci.vantage set_port`). The name
+  replaces the device's in the network path, the Ports tile (not a swconfig
+  chip's ports) and the wired filter, and finds its hosts in the search;
+  the device stays in the tooltip. The icon `ap` gives the port's box a
+  paired access point's look.
 - **Insight over decoration**: per-client experience score with a reason,
   Wi-Fi generation badges and legacy-client flags, top talkers by live
   throughput, new/recently-gone clients, busiest radio; each insight links
@@ -730,9 +742,13 @@ text around it so it looks the same size.
   is what comes from the internet, as the line shows it. Error, drop and
   collision counters since boot show only where they are not zero, a
   line each in the cell and the same words in its tooltip, which also
-  gives the duplex and what the port itself received and sent. A port
-  with hosts opens the Clients tile's wired list on them, as its node on
-  the path does. An access point with one port has no tile: that port
+  gives the duplex and what the port itself received and sent. A port's
+  cell opens its details: the same in full, the wired hosts learned on
+  it (each opens its own details; one control shows them in the Clients
+  tile's wired list, as the port's node on the path does) and its name.
+  A swconfig chip's port lists the hosts of its VLAN's device and has no
+  name; that device has, in the details a host on it leads to. An access
+  point with one port has no tile: that port
   is on the path already, as the uplink's.
   The ports are read from `network.device status`, which the poll has
   anyway; the one call added is for a DSA switch's own counters (below).
@@ -1083,8 +1099,8 @@ text around it so it looks the same size.
   `luci-app-vantage-rdns` (read, optional): `network.rrdns lookup`, kept
   apart because its caller chooses the DNS server and port; the view
   checks the grant and skips reverse DNS without it.
-  `luci-app-vantage-names` (write): `luci.vantage set_alias` and
-  `set_quiet` only; no group of the app grants uci writes. `luci-theme-vantage` (write): uci
+  `luci-app-vantage-names` (write): `luci.vantage set_alias`, `set_port`
+  and `set_quiet` only; no group of the app grants uci writes. `luci-theme-vantage` (write): uci
   `set`, `commit` and `revert` on `/etc/config/vantage_theme`. The firewall overview's menu entry depends on
   LuCI's `luci-app-firewall` group, whose holder already reads and
   changes `firewall`; it reads that config with `uci get` (and the
@@ -1260,7 +1276,11 @@ text around it so it looks the same size.
   48 code points without control, bidi or invisible characters, refused
   over 1152 bytes before it is decoded, icon from
   the fixed list), keeps one section per MAC, refuses a new name past 512,
-  and writes and commits config `vantage` only. `set_quiet({mac, quiet})`
+  and writes and commits config `vantage` only. `set_port({device, name,
+  icon})` (#196) does the same for a port by its device's name (a name
+  of the kernel's form, 1 to 15 characters, never looked up), its icon
+  one of that list or `ap`: one `port` section a device, a new one
+  refused past 64, through the same code. `set_quiet({mac, quiet})`
   (#110) keeps one `quiet` section per unicast MAC while `quiet` is true
   and none when false, refuses a new one past 512, and likewise writes
   and commits config `vantage` only. The plugin's regular expressions
@@ -1837,7 +1857,10 @@ any provider's.
   advertised ones awaiting approval, which only the prefs hold),
   `ExitNodeOption` (offered and approved) and `Relay` (its home DERP
   region), `ExitNodeStatus` (the exit node in use, by its name, and
-  whether it is online), and each peer's name, addresses and `Online`.
+  whether it is online), and each peer's name, addresses, `Online` and
+  `PrimaryRoutes` (#194: the subnets an online peer routes, each over
+  the peer's name, in a second list after the devices; what the peer
+  serves, whatever this router's accept-routes setting).
   A peer with `ShareeNode` (a device of someone outside the tailnet this
   router is shared to, which `tailscale status` hides) is left out
   before anything is counted, named or listed.
@@ -2168,7 +2191,7 @@ measured on few devices so far.
   interface), limited to `get_clients`/`get_status`. No group of the app
   grants a uci write or reads Wi-Fi keys (LuCI's own groups can, such as
   `luci-base-network-status`); the only writes are the plugin's
-  `set_alias` and `set_quiet`, whose validation `tests/plugin.test.js`
+  `set_alias`, `set_port` and `set_quiet`, whose validation `tests/plugin.test.js`
   checks against the view's and the replay's.
 - Provider tiles (experimental, above): the dashboard calls only
   `vantage.tile.<id> status`, without arguments, for ids its session's

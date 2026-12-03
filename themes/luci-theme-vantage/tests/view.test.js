@@ -209,6 +209,13 @@ test('wired hosts: the path counts those downstream only; filters, search and so
 	assert.deepEqual(hosts.filter(h => self.matches(h)).map(h => h.mac.slice(-2)), [ '03' ]);
 	self.ui.filter = 'lan2';
 	assert.deepEqual(hosts.filter(h => self.matches(h)).map(h => h.mac.slice(-2)), [ '01' ]);
+	/* a named port (config port): its chip goes by the name, and the name finds its hosts */
+	self.portNames = load('vantage.names').portMap([ { '.type': 'port', device: 'lan1', name: 'Upstairs access point' } ]);
+	assert.deepEqual(self.filterDefs().map(d => d.slice(0, 2))[2], [ 'port:lan1', 'Upstairs access point' ]);
+	self.ui.filter = 'upstairs';
+	assert.deepEqual(hosts.filter(h => self.matches(h)).map(h => h.mac.slice(-2)), [ '02', '03' ]);
+	self.portNames = null;
+	self.ui.filter = '';
 
 	assert.equal(self.portRate(hosts[0]).tx, 3000, 'alone on its port: the port\'s traffic is its own');
 	assert.equal(self.portRate(hosts[1]), null, 'a shared port\'s traffic is nobody\'s');
@@ -1389,6 +1396,42 @@ test('no Wi-Fi: the path has the Wired branch too, even beside a network called 
 	/* a port that comes or goes rebuilds the path */
 	hosts.push(host('06', 'lan7'));
 	assert.notEqual(self.heroKey(), key);
+});
+
+test('a named port (config port) shows its name in the path, its device in the tooltip; named as an access point, it looks like a paired one', t => {
+	const self = Object.create(view);
+	const host = (mac, port) => ({ mac: '00:00:5e:00:53:' + mac, name: mac, nameSource: 'mac', port, shared: false, speed: null, gateway: false });
+	const wan = LINE('wan', 'eth1', 10);
+	self.m = { wired: true, networks: [ { name: 'wired', dev: 'br-wired', up: true } ],
+		radios: [], ssids: [], wiredHosts: [ host('01', 'lan5'), host('02', 'lan5'), host('03', 'lan6') ], device: { model: 'Router', uptime: 1 }, uplink: wan, uplinks: [ wan ] };
+	self.st = { uplinkRate: null, devRates: {} };
+	self.el = { path: { childNodes: [], classList: { toggle() {} }, setAttribute() {}, getAttribute() { return null; }, insertBefore(c) { return c; } }, wires: {}, flows: {} };
+	const plain = self.heroKey();
+	self.portNames = load('vantage.names').portMap([
+		{ '.type': 'port', device: 'lan5', name: 'Upstairs access point', icon: 'ap' },
+		{ '.type': 'port', device: 'lan6', name: 'Desk switch' }
+	]);
+	const key = self.heroKey();
+	assert.notEqual(key, plain, 'an icon given or taken away rebuilds the path');
+	self.portNames.lan6 = { name: 'Renamed switch', icon: null };
+	assert.equal(self.heroKey(), key, 'a new name alone repaints in place');
+	self.portNames.lan6 = { name: 'Desk switch', icon: null };
+	const savedL = global.L;
+	global.L = { url: () => '/network' };
+	t.after(() => { if (savedL === undefined) delete global.L; else global.L = savedL; });
+	withDom(() => {
+		const bare = global.E;
+		global.E = (...args) => Object.assign(bare(...args), { getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }, setAttribute(k, v) { this.attrs[k] = v; } });
+		self.buildHeroNodes(key);
+		self.updateHero();
+		const [ ap, sw ] = self.hero.radios.filter(b => b.id === ':wired')[0].ssids;
+		assert.deepEqual([ ap.name.textContent, sw.name.textContent ], [ 'Upstairs access point', 'Desk switch · 03' ], 'the name in place of the device');
+		assert.match(ap.el.getAttribute('title'), /^Show the devices on lan5/, 'the device stays in the tooltip');
+		assert.equal(ap.el.getAttribute('class'), 'vt-node vt-node-ssid vt-node-port-ap');
+		assert.equal(sw.el.getAttribute('class'), 'vt-node vt-node-ssid');
+		assert.equal(ap.el.children.filter(c => c.attrs && c.attrs.class === 'vt-node-ico').length, 1, 'an icon where one is named');
+		assert.equal(sw.el.children.filter(c => c.attrs && c.attrs.class === 'vt-node-ico').length, 0);
+	});
 });
 
 test('other lines: the uplink drawer shows the line asked for, its rates and route metric', () => {
@@ -3960,6 +4003,9 @@ function portsTile(o, self) {
 	o = o || {};
 	self = self || Object.assign(Object.create(dview), { st: { devRates: Object.create(null) }, el: { ports: new PNode('div'), portsSum: new PNode('span') }, shown: [] });
 	self.showWired = function(port) { this.shown.push(port); };
+	/* a cell opens its port's details (drawerPort) */
+	self.opened = self.opened || [];
+	self.openDrawer = function(kind, id) { this.opened.push([ kind, id ]); };
 	self.st.devRates = Object.assign(Object.create(null), o.rates || {});
 	const lines = o.lines || [ P_WAN ];
 	self.m = { uplinks: lines, ports: o.ports || pmodel.ports(o.devs || P_DEVS(), o.switches || {}, o.states || {}, [], o.hosts || P_HOSTS, lines) };
@@ -3997,6 +4043,15 @@ test('Ports: no tile with one port; two seen once keep it for the session', () =
 	self.st = {};
 	assert.equal(note(pmodel.build({ devs: { eth0: pEth(), 'br-lan': { devtype: 'bridge', 'link-supported': [] }, 'phy0-ap0': { devtype: 'wlan' } }, ifaces: [] }).ports), false);
 });
+
+test('Ports: a named port (config port) shows its name, with its device in the tooltip', () => withPatchDom(() => {
+	const self = Object.assign(Object.create(dview), { st: { devRates: Object.create(null) }, el: { ports: new PNode('div'), portsSum: new PNode('span') }, shown: [] });
+	self.portNames = load('vantage.names').portMap([ { '.type': 'port', device: 'lan3', name: 'Upstairs access point', icon: 'ap' } ]);
+	const cells = portCells(portsTile({}, self));
+	assert.deepEqual(cells.map(c => c.name), [ 'lan1', 'lan2', 'Upstairs access point', 'lan4', 'wan' ]);
+	assert.equal(cells[2].title.split('\n')[0], 'Upstairs access point · lan3');
+	assert.equal(cells[0].title.split('\n')[0], 'lan1');
+}));
 
 test('Ports: no request of its own: the tile is painted from the device status and the wired hosts the poll already has', () => {
 	const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
@@ -4037,9 +4092,9 @@ test('Ports tile: nothing is painted without the tile; with it, a cell a port: n
 	assert.deepEqual(cells.map(c => c.notes), [ [], [], [], [], [] ]);
 	/* the tooltip: the same in sentences, with the duplex and the port's own counting of its traffic */
 	assert.deepEqual(cells.map(c => c.title), [
-		'lan1\n1 Gbit/s · full duplex\nReceived 2.75 Mbit/s, sent 18.3 Mbit/s\nShow the devices on lan1',
+		'lan1\n1 Gbit/s · full duplex\nReceived 2.75 Mbit/s, sent 18.3 Mbit/s',
 		'lan2\nNo link',
-		'lan3\n1 Gbit/s · full duplex\nReceived 791 kbit/s, sent 4.9 Mbit/s\nShow the devices on lan3',
+		'lan3\n1 Gbit/s · full duplex\nReceived 791 kbit/s, sent 4.9 Mbit/s',
 		'lan4\n100 Mbit/s · half duplex\nReceived 0 bit/s, sent 0 bit/s',
 		'wan\n2.5 Gbit/s · full duplex\nUplink · wan\nReceived 364 Mbit/s, sent 2.92 Mbit/s'
 	]);
@@ -4071,19 +4126,20 @@ test('Ports tile: the first answer has no rates yet; a second line names each po
 	const cells = portCells(portsTile({ devs }));
 	assert.deepEqual(cells.map(c => c.notes), [ [ 'Errors: 12 in · 0 out' ], [], [ 'Errors: 0 in · 3 out', 'Dropped: 20 224 239 in · 4 out' ], [ 'Collisions: 7' ], [] ]);
 	for (const c of cells) for (const n of c.notes) assert.ok(c.title.split('\n').includes(n), n + ': in the tooltip too');
-	assert.equal(cells[2].title, 'lan3\n1 Gbit/s · full duplex\nErrors: 0 in · 3 out\nDropped: 20 224 239 in · 4 out\nShow the devices on lan3');
+	assert.equal(cells[2].title, 'lan3\n1 Gbit/s · full duplex\nErrors: 0 in · 3 out\nDropped: 20 224 239 in · 4 out');
 	assert.ok(!/Errors|Dropped|Collisions/.test(cells[4].title + cells[1].title), 'and nowhere where they are zero');
 }));
 
-test('Ports tile: a port with hosts opens the wired list on them; one without is no control; a poll keeps the cell', () => withPatchDom(() => {
+test('Ports tile: every port\'s cell opens its details, with hosts or without; a poll keeps the cell', () => withPatchDom(() => {
 	const self = portsTile();
 	const cells = portCells(self);
-	assert.deepEqual(cells.map(c => [ c.name, c.tag ]), [ [ 'lan1', 'button' ], [ 'lan2', 'div' ], [ 'lan3', 'button' ], [ 'lan4', 'div' ], [ 'wan', 'div' ] ]);
+	assert.deepEqual(cells.map(c => [ c.name, c.tag ]), [ [ 'lan1', 'button' ], [ 'lan2', 'button' ], [ 'lan3', 'button' ], [ 'lan4', 'button' ], [ 'wan', 'button' ] ]);
 	const all = self.el.ports.find('vt-port'), btn = all[2];
 	assert.equal(btn.getAttribute('type'), 'button');
 	btn.on.click();
-	assert.deepEqual(self.shown, [ 'lan3' ], 'as the port\'s node on the path does');
-	assert.ok(all.filter(c => c.tag !== 'button').every(c => Object.keys(c.on).length === 0));
+	all[1].on.click();
+	assert.deepEqual(self.opened, [ [ 'port', 'lan3' ], [ 'port', 'lan2' ] ], 'the port\'s drawer, by its id: one without a link or a host too');
+	assert.deepEqual(self.shown, [], 'not the wired list: the drawer has it one step on');
 	/* the next polls: every cell is the element it was, though its numbers and its tooltip moved: a cell under the
 	   keyboard keeps the focus, one under the pointer its tooltip */
 	const devs = P_DEVS();
@@ -4093,7 +4149,7 @@ test('Ports tile: a port with hosts opens the wired list on them; one without is
 	portsTile({ devs, rates: { lan3: { rx: 5e3, tx: 9e3 } } }, self);
 	assert.deepEqual(self.el.ports.find('vt-port'), all);
 	assert.equal(btn.find('vt-port-rates')[0].textContent, '↓ 9↑ 5 kbit/s');
-	assert.equal(btn.getAttribute('title'), 'lan3\n1 Gbit/s · full duplex\nReceived 5 kbit/s, sent 9 kbit/s\nDropped: 9 in · 0 out\nShow the devices on lan3');
+	assert.equal(btn.getAttribute('title'), 'lan3\n1 Gbit/s · full duplex\nReceived 5 kbit/s, sent 9 kbit/s\nDropped: 9 in · 0 out');
 	assert.deepEqual(btn.find('vt-port-note').map(n => n.textContent), [ 'Dropped: 9 in · 0 out' ]);
 	/* #168: its label and its counts are two items, so a narrow cell breaks between them and not before the last word */
 	assert.deepEqual(btn.find('vt-port-note')[0].children.map(n => n.textContent), [ 'Dropped: ', '9 in · 0 out' ]);
@@ -4101,15 +4157,18 @@ test('Ports tile: a port with hosts opens the wired list on them; one without is
 	devs.lan3.carrier = false;
 	portsTile({ devs }, self);
 	assert.deepEqual([ self.el.ports.find('vt-port')[2], btn.getAttribute('class'), btn.find('vt-port-link')[0].textContent, btn.find('vt-port-rates').length ], [ btn, 'vt-port vt-port-off', 'No link', 0 ]);
-	/* its hosts left: no control any more (the cells are built anew); hosts on another: that one is */
+	/* its hosts left, others came on another port: the same ports, so the same cells */
 	portsTile({ hosts: [ { mac: '00:00:5e:00:53:15', port: 'lan4' } ] }, self);
-	assert.deepEqual(portCells(self).map(c => c.tag), [ 'div', 'div', 'div', 'button', 'div' ]);
+	assert.deepEqual(self.el.ports.find('vt-port'), all);
+	/* another set of ports: the cells are built anew */
+	const fewer = P_DEVS();
+	delete fewer.lan4;
+	portsTile({ devs: fewer }, self);
+	assert.deepEqual(portCells(self).map(c => c.name), [ 'lan1', 'lan2', 'lan3', 'wan' ]);
 	assert.ok(!self.el.ports.find('vt-port').includes(btn));
-	self.el.ports.find('vt-port')[3].on.click();
-	assert.deepEqual(self.shown, [ 'lan3', 'lan4' ]);
 	/* the uplink's port lists what is heard on it too (an access point's whole network is behind its one port) */
 	const up = portsTile({ hosts: [ { mac: '00:00:5e:00:53:01', port: 'wan' } ] });
-	assert.deepEqual(portCells(up).filter(c => c.tag === 'button').map(c => [ c.name, c.hosts, c.mark ]), [ [ 'wan', [ '1 device' ], [ 'Uplink' ] ] ]);
+	assert.deepEqual(portCells(up).filter(c => c.hosts.length).map(c => [ c.name, c.hosts, c.mark ]), [ [ 'wan', [ '1 device' ], [ 'Uplink' ] ] ]);
 }));
 
 test('Ports tile: a swconfig switch\'s ports: a link and no counters; unknown until the switch has answered', () => withPatchDom(() => {
@@ -4123,24 +4182,25 @@ test('Ports tile: a swconfig switch\'s ports: a link and no counters; unknown un
 	const quiet = portsTile({ devs, switches, hosts, lines, rates });
 	assert.equal(quiet.el.portsSum.textContent, '', 'no count while some links are not known');
 	assert.deepEqual(portCells(quiet).map(c => [ c.name, c.tag, c.dot, c.link, c.rates, c.hosts, c.mark ]), [
-		[ 'eth1', 'div', 'vt-status vt-status-ok', '2.5 Gbit/s', [ [ '↓ 16.0', '↑ 8 kbit/s' ] ], [], [] ],
-		[ 'LAN 1', 'div', 'vt-status vt-status-off', '—', [], [], [] ], [ 'LAN 2', 'div', 'vt-status vt-status-off', '—', [], [], [] ], [ 'LAN 3', 'div', 'vt-status vt-status-off', '—', [], [], [] ],
-		[ 'Port 5', 'div', 'vt-status vt-status-off', '—', [], [], [ 'Uplink' ] ]
+		[ 'eth1', 'button', 'vt-status vt-status-ok', '2.5 Gbit/s', [ [ '↓ 16.0', '↑ 8 kbit/s' ] ], [], [] ],
+		[ 'LAN 1', 'button', 'vt-status vt-status-off', '—', [], [], [] ], [ 'LAN 2', 'button', 'vt-status vt-status-off', '—', [], [], [] ], [ 'LAN 3', 'button', 'vt-status vt-status-off', '—', [], [], [] ],
+		[ 'Port 5', 'button', 'vt-status vt-status-off', '—', [], [], [ 'Uplink' ] ]
 	]);
 	assert.equal(portCells(quiet)[1].title, 'LAN 1 · Port 1 of switch0');
-	/* answered: one LAN port has a link, so the VLAN's hosts are behind it, and it opens their list (the VLAN device's) */
+	/* answered: one LAN port has a link, so the VLAN's hosts are behind it */
 	const st = (n, link, speed, duplex) => ({ port: n, link, speed, duplex });
 	const self = portsTile({ devs, switches, hosts, lines, rates, states: { switch0: [ st(0, true, 1000, true), st(1, false, 0, false), st(2, true, 100, false), st(3, false, 0, false), st(5, true, 1000, true) ] } }, quiet);
 	assert.equal(self.el.portsSum.textContent, '3 of 5 connected');
 	const cells = portCells(self);
 	assert.deepEqual(cells.slice(1).map(c => [ c.name, c.tag, c.link, c.rates, c.hosts ]), [
-		[ 'LAN 1', 'div', 'No link', [], [] ], [ 'LAN 2', 'button', '100 Mbit/s · half duplex', [], [ '2 devices' ] ], [ 'LAN 3', 'div', 'No link', [], [] ],
-		[ 'Port 5', 'div', '1 Gbit/s', [], [] ]
+		[ 'LAN 1', 'button', 'No link', [], [] ], [ 'LAN 2', 'button', '100 Mbit/s · half duplex', [], [ '2 devices' ] ], [ 'LAN 3', 'button', 'No link', [], [] ],
+		[ 'Port 5', 'button', '1 Gbit/s', [], [] ]
 	], 'no traffic of a switch port: the VLAN device\'s is every port\'s together');
-	assert.equal(cells[2].title, 'LAN 2 · Port 2 of switch0\n100 Mbit/s · half duplex\nShow the devices on eth0.1');
+	assert.equal(cells[2].title, 'LAN 2 · Port 2 of switch0\n100 Mbit/s · half duplex');
 	assert.equal(cells[4].title, 'Port 5 · Port 5 of switch0\n1 Gbit/s · full duplex\nUplink · wan');
+	/* its details by the switch port's own id; they list the VLAN device's hosts (drawerPort) */
 	self.el.ports.find('vt-port')[2].on.click();
-	assert.deepEqual(self.shown, [ 'eth0.1' ]);
+	assert.deepEqual(self.opened, [ [ 'port', 'switch0 2' ] ]);
 }));
 
 test('Ports tile: no ports in a poll says so in words; names reach the page as text', () => withPatchDom(() => {
@@ -4161,9 +4221,179 @@ test('Ports tile: no ports in a poll says so in words; names reach the page as t
 	const nodes = odd.el.ports.all();
 	assert.ok(nodes.every(n => n.innerHTML === undefined), 'no markup from data');
 	assert.ok(nodes.every(n => !Object.keys(n.attrs).some(a => /^(on|href|src|style)/.test(a))), 'no handler, link or style from data');
-	assert.deepEqual(nodes.filter(n => Object.keys(n.on).length).map(n => [ n.tag, Object.keys(n.on) ]), [ [ 'button', [ 'click' ] ] ]);
+	assert.deepEqual(nodes.filter(n => Object.keys(n.on).length).map(n => [ n.tag, Object.keys(n.on) ]), [ [ 'button', [ 'click' ] ], [ 'button', [ 'click' ] ], [ 'button', [ 'click' ] ] ]);
 	nodes.filter(n => n.tag === 'button')[0].on.click();
-	assert.deepEqual(odd.shown, [ hostile ], 'the port\'s name goes to the list\'s filter as a value, nowhere else');
+	assert.deepEqual(odd.opened, [ [ 'port', hostile ] ], 'the port\'s name goes to its drawer as a value, nowhere else');
+}));
+
+/* a port's drawer over portsTile's model, as paintDrawer takes it: its title, its body, the details' rows by their label */
+function portDrawer(self, id) {
+	const c = self.drawerPort(id), title = new PNode('div'), body = new PNode('div');
+	for (const x of [].concat(c.title)) if (x instanceof FNode) title.appendChild(x);
+	for (const x of [].concat(c.body)) if (x instanceof FNode) body.appendChild(x);
+	return { name: title.find('vt-drawer-name')[0].textContent, sub: (title.find('vt-drawer-sub')[0] || {}).textContent, body,
+		kv: Object.fromEntries(body.find('vt-kv').map(k => [ k.children[0].textContent, k.children[1].textContent ])),
+		hosts: body.find('vt-dlist-row'), actions: body.find('vt-dactions')[0].children.filter(n => n.tag === 'button') };
+}
+
+test('a port\'s drawer (#196): what its cell says and the hosts on it; its name to set by a login that may name things, none for a switch chip\'s port', () => withPatchDom(() => {
+	const devs = P_DEVS();
+	devs.lan3.statistics = { tx_errors: 3 };
+	const hosts = P_HOSTS.map((h, i) => Object.assign({ name: 'host' + i }, h)).concat([ { mac: '00:00:5e:00:53:19', name: 'far', port: 'lan3', ap: { id: 'x' } } ]);
+	const self = portsTile({ devs, hosts, rates: { lan3: { rx: 1e3, tx: 2e3 }, wan: { rx: 5e6, tx: 9e3 } } });
+	Object.assign(self, { canWrite: true, renamed: [], closed: 0, startPortRename(dev) { this.renamed.push(dev); }, closeDrawer() { this.closed++; } });
+	self.m.wiredHosts = hosts;
+	const d = portDrawer(self, 'lan3');
+	assert.deepEqual([ d.name, d.sub ], [ 'lan3', 'Port' ]);
+	assert.deepEqual(d.kv, { Link: '1 Gbit/s · full duplex', Traffic: '↓ 2 kbit/s · ↑ 1 kbit/s' }, 'as the cell counts: ↓ to the devices on the port');
+	assert.deepEqual(d.body.find('vt-dline').map(n => n.textContent), [ 'Errors: 0 in · 3 out' ]);
+	assert.deepEqual(d.hosts.map(n => n.textContent), [ 'host1', 'host2', 'host3' ], 'the hosts learned on it here, not a paired access point\'s');
+	d.hosts[1].on.click();
+	assert.deepEqual(self.opened, [ [ 'client', '00:00:5e:00:53:13' ] ]);
+	/* its name: one control, which hands the port's device to the form; the slot the form fills */
+	assert.deepEqual(d.actions.map(b => b.textContent), [ 'Name this port' ]);
+	d.actions[0].on.click();
+	assert.deepEqual(self.renamed, [ 'lan3' ]);
+	assert.equal(self.el.renameSlot, d.body.find('vt-rename-slot')[0]);
+	/* and the wired list on its hosts, where a click on the cell led before */
+	const show = d.body.find('vt-dactions')[1].children[0];
+	assert.equal(show.textContent, 'Show the devices on lan3');
+	show.on.click();
+	assert.deepEqual([ self.closed, self.shown ], [ 1, [ 'lan3' ] ]);
+	/* named: the name leads, the device under it, its icon in the title */
+	self.portNames = load('vantage.names').portMap([ { '.type': 'port', device: 'lan3', name: 'Upstairs access point', icon: 'ap' } ]);
+	const named = portDrawer(self, 'lan3');
+	assert.deepEqual([ named.name, named.sub, named.actions.map(b => b.textContent) ], [ 'Upstairs access point', 'lan3', [ 'Rename' ] ]);
+	/* a port without a link or a host; the line's port: ↓ from the internet, and whose line */
+	assert.deepEqual([ portDrawer(self, 'lan2').kv, portDrawer(self, 'lan2').body.find('vt-empty-inline').map(n => n.textContent) ], [ { Link: 'No link', Traffic: '—' }, [ 'No devices heard on this port' ] ]);
+	assert.deepEqual(portDrawer(self, 'wan').kv, { Link: '2.5 Gbit/s · full duplex', Traffic: '↓ 5 Mbit/s · ↑ 9 kbit/s', Uplink: 'wan' });
+	/* a login that may not name things: no control, the name still shown */
+	self.canWrite = false;
+	assert.deepEqual([ portDrawer(self, 'lan3').name, portDrawer(self, 'lan3').actions ], [ 'Upstairs access point', [] ]);
+	self.canWrite = true;
+	/* a port that is gone, or was never one: said, with no control */
+	const gone = self.drawerPort('lan9');
+	assert.deepEqual(gone.body.map(n => n.textContent), [ 'No Ethernet ports are reported right now.' ]);
+
+	/* a swconfig switch: a chip's port lists its VLAN device's hosts and has no name; the VLAN's device has, by itself */
+	const lan = n => ({ num: n, role: 'lan', index: n });
+	const st = (n, link, speed, duplex) => ({ port: n, link, speed, duplex });
+	const sw = portsTile({ devs: { eth0: pEth(), 'eth0.1': { devtype: 'vlan', up: true, carrier: true, 'link-supported': P_MODES } }, switches: { 'eth0.1': { name: 'switch0', vlan: 1, ports: [ lan(1), lan(2) ] } },
+		hosts: [ { mac: '00:00:5e:00:53:21', port: 'eth0.1' } ], lines: [], rates: { 'eth0.1': { rx: 1e6, tx: 2e6 } }, states: { switch0: [ st(1, false, 0, false), st(2, true, 100, false) ] } });
+	sw.canWrite = true;
+	sw.m.wiredHosts = [ { mac: '00:00:5e:00:53:21', name: 'nas', port: 'eth0.1' } ];
+	const chip = portDrawer(sw, 'switch0 2');
+	assert.deepEqual([ chip.name, chip.sub, chip.kv, chip.hosts.map(n => n.textContent), chip.actions ], [ 'LAN 2', 'Port 2 of switch0', { Link: '100 Mbit/s · half duplex' }, [ 'nas' ], [] ]);
+	assert.deepEqual([ portDrawer(sw, 'switch0 1').hosts, portDrawer(sw, 'switch0 1').body.textContent.includes('No devices heard') ], [ [], false ], 'hosts that cannot be told apart by port: none said');
+	const vlan = portDrawer(sw, 'eth0.1');
+	assert.deepEqual([ vlan.name, vlan.sub, vlan.kv, vlan.hosts.map(n => n.textContent), vlan.actions.map(b => b.textContent) ], [ 'eth0.1', 'Port', { Traffic: '↓ 2 Mbit/s · ↑ 1 Mbit/s' }, [ 'nas' ], [ 'Name this port' ] ]);
+	/* a deep link: a port of the tile or a device a host is on, nothing else */
+	assert.deepEqual([ 'switch0 2', 'eth0.1', 'eth0', 'eth0.2', '<b>' ].map(id => sw.portKnown(id)), [ true, true, false, false, false ], 'not the switch\'s CPU side, which is no port and has no host');
+	/* names and devices reach the drawer as text */
+	const hostile = '<img src=x onerror=alert(1)>';
+	const odd = portsTile({ devs: { [hostile]: pEth(), lan1: pDsa() }, hosts: [ { mac: '00:00:5e:00:53:31', port: hostile } ] });
+	odd.m.wiredHosts = [ { mac: '00:00:5e:00:53:31', name: hostile, port: hostile } ];
+	const o = portDrawer(odd, hostile);
+	assert.deepEqual([ o.name, o.hosts.map(n => n.textContent) ], [ hostile, [ hostile ] ]);
+	assert.ok(o.body.all().every(n => n.innerHTML === undefined), 'no markup from data');
+	assert.deepEqual(o.actions, [], 'no name for what is no device\'s name');
+}));
+
+test('a port\'s name (#196): the form a device\'s name has, with an access point among its icons; saved by set_port, the names read again after every outcome', async () => {
+	const calls = [];
+	const self = Object.create(view);
+	let reloads = 0;
+	self.loadAliases = () => { reloads++; return Promise.resolve({}); };
+	const outcomes = [
+		[ () => Promise.resolve({ ok: true, op: 'add', device: 'lan3' }), true ],
+		[ () => Promise.resolve({ ok: false, error: 'too-many' }), 'This device already stores 64 names; remove some first.' ],
+		[ () => Promise.resolve({ ok: false, error: 'failed' }), 'The device could not write /etc/config/vantage.' ],
+		[ () => Promise.resolve({ ok: false, error: 'invalid-device' }), false ],
+		[ () => Promise.reject(new Error('RPCError')), false ]
+	];
+	for (const [ reply, want ] of outcomes) {
+		REPLIES['luci.vantage set_port'] = (...a) => { calls.push(a); return reply(); };
+		const before = reloads;
+		assert.deepEqual(await self.savePort('lan3', '  Upstairs   access point ', 'ap'), want);
+		assert.equal(reloads, before + 1, 'the names read again');
+	}
+	assert.deepEqual(calls[0], [ 'lan3', 'Upstairs access point', 'ap' ], 'the name as it will be stored');
+	/* a station's icon, an unknown one and a removed name: the last two sent as empty strings */
+	REPLIES['luci.vantage set_port'] = (...a) => { calls.push(a); return Promise.resolve({ ok: true }); };
+	await self.savePort('lan3', 'Printer', 'printer');
+	await self.savePort('lan3', 'Printer', 'rocket');
+	await self.savePort('lan3', '', 'ap');
+	assert.deepEqual(calls.slice(-3), [ [ 'lan3', 'Printer', 'printer' ], [ 'lan3', 'Printer', '' ], [ 'lan3', '', '' ] ]);
+	/* refused before any call: what is no device's name, a name that would not be stored */
+	const n = calls.length;
+	assert.equal(await self.savePort('switch0 2', 'x', null), false);
+	assert.equal(await self.savePort('x'.repeat(16), 'x', null), false);
+	assert.equal(typeof await self.savePort('lan3', 'a‮b', null), 'string');
+	assert.equal(calls.length, n);
+	delete REPLIES['luci.vantage set_port'];
+
+	/* the form: startPortRename fills the drawer's slot with the stored name and icon, and saves through savePort */
+	const saved = { E: global.E, document: global.document, window: global.window };
+	withFakeDom(() => { Object.assign(saved, { fake: { E: global.E, document: global.document, window: global.window } }); });
+	Object.assign(global, saved.fake);
+	try {
+		const f = Object.create(dview);
+		f.ui = { drawer: { kind: 'port', id: 'lan3' }, editing: null };
+		f.el = {};
+		f.portNames = load('vantage.names').portMap([ { '.type': 'port', device: 'lan3', name: 'Upstairs access point', icon: 'ap' } ]);
+		const saves = [];
+		let rerenders = 0;
+		f.savePort = (dev, name, ic) => { saves.push([ dev, name, ic ]); return Promise.resolve(true); };
+		f.rerender = () => { rerenders++; };
+		f.paintDrawer = () => {};
+		const slot = f.el.renameSlot = new FNode('div');
+		f.startPortRename('lan3');
+		assert.deepEqual(f.ui.editing, { port: 'lan3' });
+		const input = slot.find('vt-rename-input')[0], picks = slot.find('vt-icon-pick');
+		assert.deepEqual([ input.value, input.getAttribute('aria-label'), input.getAttribute('placeholder') ], [ 'Upstairs access point', 'Port name', 'e.g. Upstairs access point' ]);
+		assert.deepEqual(picks.map(b => b.getAttribute('aria-label')), load('vantage.names').PORT_ICONS);
+		assert.deepEqual(picks.filter(b => b.getAttribute('aria-pressed') === 'true').map(b => b.getAttribute('aria-label')), [ 'ap' ], 'the stored icon is the pressed one');
+		assert.ok(slot.find('vt-btn-ghost').some(b => b.textContent === 'Remove name'), 'a stored name can be removed');
+		picks.find(b => b.getAttribute('aria-label') === 'router').on.click();
+		input.value = 'Desk switch';
+		input.on.keydown({ key: 'Enter', preventDefault() {} });
+		await new Promise(r => setTimeout(r, 0));
+		assert.deepEqual([ saves, f.ui.editing, rerenders ], [ [ [ 'lan3', 'Desk switch', 'router' ] ], null, 1 ]);
+		/* a port without a name: an empty form, nothing to remove */
+		const bare = f.el.renameSlot = new FNode('div');
+		f.startPortRename('lan4');
+		assert.deepEqual([ bare.find('vt-rename-input')[0].value, bare.find('vt-btn-ghost').length, bare.find('vt-icon-pick').filter(b => b.getAttribute('aria-pressed') === 'true').length ], [ '', 0, 0 ]);
+	} finally { Object.assign(global, { E: saved.E, document: saved.document, window: saved.window }); }
+	/* one way to save a port's name */
+	const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
+	assert.equal([ ...src.matchAll(/callSetPort\(/g) ].length, 1);
+	assert.equal([ ...src.matchAll(/self\.savePort\(/g) ].length, 1, 'only the form saves');
+});
+
+test('a port\'s drawer: a deep link opens a port the device has or a wired host is on; a wired host\'s details lead to its port\'s', () => withPatchDom(() => {
+	const at = hash => {
+		const self = portsTile();
+		self.m.radios = [];
+		self.m.wiredHosts = [ { mac: '00:00:5e:00:53:21', name: 'nas', port: 'eth0.1' } ];
+		self.opened = [];
+		withLocation(hash, () => self.openFromHash());
+		return self.opened;
+	};
+	assert.deepEqual(at('#port=lan3'), [ [ 'port', 'lan3' ] ]);
+	assert.deepEqual(at('#port=eth0.1'), [ [ 'port', 'eth0.1' ] ], 'no port of the tile, but a host\'s');
+	assert.deepEqual(at('#port=lan9'), [], 'no port here: nothing opens');
+	assert.deepEqual(at('#port=%3Cb%3Ex'), [], 'nor a crafted name');
+	/* the wired host's own port, in its details: a control, named where the port is */
+	const self = portsTile();
+	const ref = self.portRef('lan3');
+	assert.deepEqual([ ref.tag, ref.getAttribute('type'), ref.getAttribute('class'), ref.textContent ], [ 'button', 'button', 'vt-port-ref', 'lan3' ]);
+	ref.on.click();
+	assert.deepEqual(self.opened, [ [ 'port', 'lan3' ] ]);
+	self.portNames = load('vantage.names').portMap([ { '.type': 'port', device: 'lan3', name: 'Upstairs access point' } ]);
+	assert.equal(self.portRef('lan3').textContent, 'Upstairs access point · lan3');
+	const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
+	assert.match(src, /kv\(_\('Port'\), typeof c\.port === 'string' && c\.port \? this\.portRef\(c\.port\) : c\.port, true\),/);
+	assert.match(src, /else if \(d\.kind === 'port'\) content = this\.drawerPort\(d\.id\);/);
 }));
 
 test('Ports tile: built once like any tile, named for Customize, laid out by the layout\'s rule for it', () => withPatchDom(() => {

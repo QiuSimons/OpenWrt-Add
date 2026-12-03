@@ -4,7 +4,7 @@ msgstr "Content-Type: text/plain; charset=UTF-8\n"
 msgid "FlowCone"
 msgstr ""
 
-msgid "RFC 4787 Full-Cone NAT based on eBPF and TCX."
+msgid "UDP Full-Cone NAT based on eBPF and TCX (RFC 4787 EIM/EIF; hairpin unsupported; out-of-order fragments not guaranteed)."
 msgstr ""
 
 msgid "Status"

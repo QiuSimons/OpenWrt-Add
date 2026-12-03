@@ -55,15 +55,10 @@ fn strip_rule_comments(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut chars = line.char_indices().peekable();
     let mut in_quotes = false;
-    let mut escape = false;
     while let Some((idx, ch)) = chars.next() {
         if in_quotes {
             out.push(ch);
-            if escape {
-                escape = false;
-            } else if ch == '\\' {
-                escape = true;
-            } else if ch == '"' {
+            if ch == '"' {
                 in_quotes = false;
             }
             continue;
@@ -101,210 +96,129 @@ fn strip_rule_comments(line: &str) -> String {
     out
 }
 
-fn contains_word(haystack: &str, needle: &str) -> bool {
-    let mut start = 0;
-    while let Some(pos) = haystack[start..].find(needle) {
-        let abs = start + pos;
-        let end = abs + needle.len();
-        let left_ok = abs == 0
-            || !haystack[..abs]
-                .chars()
-                .next_back()
-                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-        let right_ok = end == haystack.len()
-            || !haystack[end..]
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-        if left_ok && right_ok {
-            return true;
-        }
-        start = abs + needle.len();
+#[path = "discovery.rs"]
+mod discovery;
+use discovery::{Scope, family_scope, oif_scope, source_scope, tokens, udp_rule_scope};
+
+/// Classify global UDP source coverage along reachable postrouting paths.
+/// Unsupported predicates and possibly shadowing verdicts stay unknown.
+fn ipv6_masq_scope(nft_output: &str, wan_iface: &str) -> Scope {
+    struct Chain {
+        family: String,
+        table: String,
+        name: String,
+        root: bool,
+        rules: Vec<Vec<String>>,
     }
-    false
-}
-
-/// Checks if a rule matches `wan_iface` via positive `oifname`/`oif` equality,
-/// returning `(has_oif_constraint, matches_wan)`.
-fn rule_oif_status(clean: &str, wan_iface: &str) -> (bool, bool) {
-    let normalized = clean
-        .replace('{', " { ")
-        .replace('}', " } ")
-        .replace(',', " ");
-    let tokens: Vec<&str> = normalized.split_whitespace().collect();
-    let mut has_oif = false;
-    let mut matches_wan = false;
-    let quoted = format!("\"{}\"", wan_iface);
-
-    for (i, tok) in tokens.iter().enumerate() {
-        if *tok == "oif" || *tok == "oifname" {
-            has_oif = true;
-            let mut idx = i + 1;
-            if tokens.get(idx) == Some(&"!=") {
+    let mut chains: Vec<Chain> = Vec::new();
+    let mut family = String::new();
+    let mut table = String::new();
+    let mut current = None;
+    for line in nft_output.lines() {
+        let words = tokens(&strip_rule_comments(line.trim()));
+        match words.first().map(String::as_str) {
+            Some("table") if words.len() >= 3 => {
+                family = words[1].clone();
+                table = words[2].clone();
+                current = None;
+            }
+            Some("chain") if words.len() >= 2 => {
+                current = Some(chains.len());
+                chains.push(Chain {
+                    family: family.clone(),
+                    table: table.clone(),
+                    name: words[1].clone(),
+                    root: false,
+                    rules: Vec::new(),
+                });
+            }
+            Some("}") => current = None,
+            _ => {
+                let Some(index) = current else {
+                    continue;
+                };
+                if words.windows(2).any(|w| w == ["hook", "postrouting"])
+                    && words.windows(2).any(|w| w == ["type", "nat"])
+                {
+                    chains[index].root = true;
+                    continue;
+                }
+                // FlowCone's fallback masquerade is not evidence of user policy.
+                if table != "flowcone" && !line.contains("comment \"flowcone") {
+                    chains[index].rules.push(words);
+                }
+            }
+        }
+    }
+    // Only a declared NAT postrouting hook is an entry point. Conventional
+    // names can also belong to unreachable or source-constrained regular chains.
+    let mut scopes: Vec<Scope> = chains
+        .iter()
+        .map(|c| {
+            if c.table != "flowcone" && c.root {
+                family_scope(&[], &c.family)
+            } else {
+                Scope::None
+            }
+        })
+        .collect();
+    // Monotone propagation handles multi-hop jump/goto and cycles without losing
+    // source or interface restrictions from an earlier dispatcher.
+    let mut changed = true;
+    let mut result = Scope::None;
+    while changed {
+        changed = false;
+        for (i, chain) in chains.iter().enumerate() {
+            if scopes[i] == Scope::None {
                 continue;
             }
-            if tokens.get(idx) == Some(&"==") {
-                idx += 1;
-            }
-            if tokens.get(idx) == Some(&"{") {
-                idx += 1;
-                while let Some(elem) = tokens.get(idx) {
-                    if *elem == "}" {
-                        break;
-                    }
-                    if *elem == quoted || *elem == wan_iface {
-                        matches_wan = true;
-                    }
-                    idx += 1;
+            let mut remaining = scopes[i];
+            for words in &chain.rules {
+                let (udp_scope, nat_statement) = udp_rule_scope(words);
+                let scope = remaining
+                    .intersect(udp_scope)
+                    .intersect(family_scope(words, &chain.family))
+                    .intersect(oif_scope(words, wan_iface))
+                    .intersect(source_scope(words));
+                if nat_statement {
+                    result = result.union(scope);
                 }
-            } else if let Some(next) = tokens.get(idx)
-                && (*next == quoted || *next == wan_iface)
-            {
-                matches_wan = true;
+                for target in words
+                    .windows(2)
+                    .filter(|w| matches!(w[0].as_str(), "jump" | "goto"))
+                {
+                    if let Some(j) = chains.iter().position(|c| {
+                        c.family == chain.family && c.table == chain.table && c.name == target[1]
+                    }) {
+                        let next = scopes[j].union(scope);
+                        changed |= next != scopes[j];
+                        scopes[j] = next;
+                    }
+                }
+                // A preceding verdict or called chain may terminate packets.
+                // ULA-only/IPv4/other-interface branches cannot shadow global
+                // UDP sources; all other overlaps need a full interpreter.
+                if matches!(scope, Scope::Global | Scope::Unknown)
+                    && (udp_scope == Scope::Unknown
+                        || nat_statement
+                        || words.iter().any(|w| {
+                            matches!(
+                                w.as_str(),
+                                "return" | "accept" | "drop" | "reject" | "queue" | "jump" | "goto"
+                            )
+                        }))
+                {
+                    remaining = remaining.intersect(Scope::Unknown);
+                }
             }
         }
     }
-    (has_oif, matches_wan)
+    result
 }
 
-/// Detect IPv6 masquerade in ip6 or inet tables for the given WAN interface.
+/// Detect proven global IPv6 masquerade in ip6 or inet tables for this WAN.
 pub(crate) fn parse_has_ipv6_masq(nft_output: &str, wan_iface: &str) -> bool {
-    let mut family = "";
-    let mut table_name = "";
-    let mut wan_chains: Vec<(String, String, String)> = Vec::new();
-    let mut fw4_has_srcnat_dispatcher = false;
-
-    // First pass: discover subchains jumped/goto'd from WAN oif rules per
-    // (family, table).
-    for line in nft_output.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("table ") {
-            let mut parts = rest.split_whitespace();
-            family = parts.next().unwrap_or("");
-            table_name = parts.next().unwrap_or("").trim_end_matches('{').trim();
-            continue;
-        }
-        if table_name == "flowcone" || trimmed == "}" || trimmed.starts_with("chain ") {
-            continue;
-        }
-        let clean = strip_rule_comments(trimmed);
-        for kw in ["jump", "goto"] {
-            let pattern = format!(" {} ", kw);
-            if clean.contains(&pattern)
-                && let Some(target_part) = clean.split(&pattern).nth(1)
-            {
-                let (has_oif, matches_wan) = rule_oif_status(&clean, wan_iface);
-                let target_chain = target_part.split_whitespace().next().unwrap_or("").trim();
-                let lower_target = target_chain.to_ascii_lowercase();
-                if table_name == "fw4"
-                    && has_oif
-                    && (lower_target.starts_with("srcnat_")
-                        || lower_target.starts_with("postrouting_"))
-                {
-                    fw4_has_srcnat_dispatcher = true;
-                }
-                if has_oif
-                    && matches_wan
-                    && !target_chain.is_empty()
-                    && !wan_chains
-                        .iter()
-                        .any(|(f, t, c)| f == family && t == table_name && c == target_chain)
-                {
-                    wan_chains.push((
-                        family.to_string(),
-                        table_name.to_string(),
-                        target_chain.to_string(),
-                    ));
-                }
-            }
-        }
-    }
-
-    family = "";
-    table_name = "";
-    let mut current_chain = "";
-    for line in nft_output.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("table ") {
-            let mut parts = rest.split_whitespace();
-            family = parts.next().unwrap_or("");
-            table_name = parts.next().unwrap_or("").trim_end_matches('{').trim();
-            current_chain = "";
-            continue;
-        }
-        if table_name == "flowcone" {
-            continue;
-        }
-        if trimmed == "}" {
-            current_chain = "";
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("chain ") {
-            current_chain = rest
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
-                .trim_end_matches('{')
-                .trim();
-            continue;
-        }
-        // Exclude FlowCone's own injected rules before stripping rule comments.
-        if trimmed.contains("comment \"flowcone") || trimmed.contains("flowcone-nat6-partial") {
-            continue;
-        }
-        let clean = strip_rule_comments(trimmed);
-        let is_nat_action = contains_word(&clean, "masquerade") || contains_word(&clean, "snat");
-        if !is_nat_action {
-            continue;
-        }
-
-        let (has_oif, matches_wan) = rule_oif_status(&clean, wan_iface);
-        if has_oif {
-            if !matches_wan {
-                continue;
-            }
-        } else {
-            let is_base_postrouting = current_chain.eq_ignore_ascii_case("srcnat")
-                || current_chain.eq_ignore_ascii_case("postrouting");
-            let fallback_fw4_wan = table_name == "fw4"
-                && !fw4_has_srcnat_dispatcher
-                && (current_chain.eq_ignore_ascii_case("srcnat_wan")
-                    || current_chain.eq_ignore_ascii_case("srcnat_wan6"));
-            let is_wan_chain = wan_chains.iter().any(|(f, t, c)| {
-                f == family && t == table_name && c.eq_ignore_ascii_case(current_chain)
-            }) || fallback_fw4_wan
-                || current_chain.eq_ignore_ascii_case(&format!("srcnat_{}", wan_iface));
-            let lower_chain = current_chain.to_ascii_lowercase();
-            let is_srcnat_subchain =
-                lower_chain.starts_with("srcnat_") || lower_chain.starts_with("postrouting_");
-            if is_srcnat_subchain && !is_wan_chain {
-                continue;
-            }
-            if !is_base_postrouting && !is_wan_chain {
-                continue;
-            }
-        }
-
-        let has_v4_explicit = family == "ip"
-            || clean.contains("nfproto ipv4")
-            || clean.contains("ip saddr")
-            || clean.contains("ip daddr")
-            || clean.contains("ip protocol")
-            || clean.contains("ip dscp")
-            || clean.contains("ip ttl")
-            || clean.contains("snat ip ")
-            || clean.contains("bcmfullcone4");
-        let has_v6_explicit = family == "ip6"
-            || clean.contains("nfproto ipv6")
-            || clean.contains("ip6 ")
-            || contains_word(&clean, "ipv6")
-            || clean.contains("snat ip6 ")
-            || clean.contains("bcmfullcone6");
-        if has_v6_explicit || (family == "inet" && !has_v4_explicit) {
-            return true;
-        }
-    }
-    false
+    ipv6_masq_scope(nft_output, wan_iface) == Scope::Global
 }
 
 pub(crate) fn is_ipv6_masq_enabled(wan_iface: &str) -> bool {
@@ -548,6 +462,10 @@ table ip6 nat {
 
         let flowcone_own = "\
 table inet fw4 {
+        chain srcnat {
+                type nat hook postrouting priority srcnat; policy accept;
+                jump srcnat_wan
+        }
         chain srcnat_wan {
                 meta nfproto ipv6 ip6 saddr fc00::/7 oifname \"wan\" counter masquerade comment \"flowcone\"
         }
@@ -566,6 +484,7 @@ table ip6 flowcone {
         let comment_with_ipv6 = "\
 table inet fw4 {
         chain srcnat {
+                type nat hook postrouting priority srcnat; policy accept;
                 oifname != \"eth1\" masquerade
                 oifname \"eth1\" ip protocol udp masquerade comment \"allow ipv6 bypass\"
         }
@@ -577,6 +496,10 @@ table inet fw4 {
     fn test_parse_has_ipv6_masq() {
         let v4_only = "\
 table inet fw4 {
+        chain srcnat {
+                type nat hook postrouting priority srcnat; policy accept;
+                jump srcnat_wan
+        }
         chain srcnat_wan {
                 meta nfproto ipv4 masquerade comment \"!fw4: Masquerade IPv4 wan traffic\"
         }
@@ -585,12 +508,20 @@ table inet fw4 {
 
         let v6_masq = "\
 table inet fw4 {
+        chain srcnat {
+                type nat hook postrouting priority srcnat; policy accept;
+                jump srcnat_wan
+        }
         chain srcnat_wan {
                 meta nfproto ipv4 masquerade comment \"!fw4: Masquerade IPv4 wan traffic\"
                 meta nfproto ipv6 masquerade comment \"!fw4: Masquerade IPv6 wan traffic\"
         }
 }";
         assert!(parse_has_ipv6_masq(v6_masq, "eth1"));
+        for name in ["srcnat", "postrouting", "srcnat_wan", "srcnat_wan6"] {
+            let unreachable = format!("table ip6 nat {{\nchain {name} {{\nmasquerade\n}}\n}}");
+            assert!(!parse_has_ipv6_masq(&unreachable, "eth1"));
+        }
 
         let ip6_nat = "\
 table ip6 nat {
@@ -708,6 +639,136 @@ table inet nat {
         }
 }";
         assert!(!parse_has_ipv6_masq(inet_snat4, "eth1"));
+    }
+
+    #[test]
+    fn test_ipv6_source_scope_and_dispatch() {
+        for (source, expected) in [
+            ("", Scope::Global),
+            ("ip6 saddr fc00::/7", Scope::UlaOnly),
+            ("ip6 saddr { fc00::/8, fd00::/8 }", Scope::UlaOnly),
+            ("ip6 saddr != fc00::/7", Scope::Global),
+            ("ip6 saddr != { fe80::/10, fc00::/7 }", Scope::Global),
+            ("ip6 saddr { 2000::/4, 3000::/4 }", Scope::Global),
+            ("ip6 saddr 2001:db8::/32", Scope::Unknown),
+            ("ip6 saddr @dynamic_sources", Scope::Unknown),
+            ("ip6 saddr != @dynamic_sources", Scope::Unknown),
+            ("ip6 saddr & ffff:: == 2000::", Scope::Unknown),
+        ] {
+            let ruleset = format!(
+                "table ip6 nat {{\nchain postrouting {{\ntype nat hook postrouting priority srcnat;\n{source} oifname wan masquerade\n}}\n}}"
+            );
+            assert_eq!(ipv6_masq_scope(&ruleset, "wan"), expected, "{source}");
+            let dispatched = format!(
+                "table inet fw4 {{\nchain srcnat {{\ntype nat hook postrouting priority srcnat;\n{source} oifname wan jump srcnat_wan\n}}\nchain srcnat_wan {{\ngoto nested\n}}\nchain nested {{\nmeta nfproto ipv6 masquerade\n}}\n}}"
+            );
+            assert_eq!(
+                ipv6_masq_scope(&dispatched, "wan"),
+                expected,
+                "dispatch {source}"
+            );
+            for target in ["srcnat", "postrouting", "srcnat_wan"] {
+                let hooked = format!(
+                    "table inet fw4 {{\nchain actual_hook {{\ntype nat hook postrouting priority srcnat;\n{source} oifname wan jump {target}\n}}\nchain {target} {{\nmeta nfproto ipv6 masquerade\n}}\n}}"
+                );
+                assert_eq!(
+                    ipv6_masq_scope(&hooked, "wan"),
+                    expected,
+                    "hook -> {target}: {source}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_ipv6_masq_requires_full_udp_coverage() {
+        for (condition, expected) in [
+            ("meta l4proto tcp", Scope::None),
+            ("tcp dport 443", Scope::Unknown),
+            ("meta l4proto != udp", Scope::None),
+            ("meta l4proto { tcp, udp }", Scope::Global),
+            ("meta l4proto != tcp", Scope::Global),
+            ("meta l4proto 17", Scope::Global),
+            ("meta l4proto udp counter packets 1 bytes 52", Scope::Global),
+            ("udp dport 443", Scope::Unknown),
+            ("udp sport != { 546, 547 }", Scope::Unknown),
+            ("th dport 443", Scope::Unknown),
+            ("ip6 daddr 2001:db8::/32", Scope::Unknown),
+            ("meta mark 42", Scope::Unknown),
+            ("ip6 saddr fc00::/7 meta l4proto tcp", Scope::None),
+            ("ip6 saddr fc00::/7 udp dport 443", Scope::UlaOnly),
+        ] {
+            let direct = format!(
+                "table ip6 nat {{\nchain post {{\ntype nat hook postrouting priority srcnat;\n{condition} masquerade\n}}\n}}"
+            );
+            assert_eq!(
+                ipv6_masq_scope(&direct, "wan"),
+                expected,
+                "direct: {condition}"
+            );
+            let dispatched = format!(
+                "table ip6 nat {{\nchain post {{\ntype nat hook postrouting priority srcnat;\n{condition} jump snat\n}}\nchain snat {{\nmasquerade\n}}\n}}"
+            );
+            assert_eq!(
+                ipv6_masq_scope(&dispatched, "wan"),
+                expected,
+                "dispatch: {condition}"
+            );
+        }
+        for (earlier, expected) in [
+            ("return", Scope::Unknown),
+            ("accept", Scope::Unknown),
+            ("meta l4proto udp return", Scope::Unknown),
+            ("udp dport 443 return", Scope::Unknown),
+            ("goto bypass", Scope::Unknown),
+            ("jump bypass", Scope::Unknown),
+            ("meta l4proto vmap { 17 : accept }", Scope::Unknown),
+            ("ip6 nexthdr != tcp return", Scope::Unknown),
+            ("ip6 nexthdr { tcp, udp } return", Scope::Unknown),
+            ("ip6 saddr fc00::/7 return", Scope::Global),
+            ("meta l4proto tcp return", Scope::Global),
+            ("oifname other accept", Scope::Global),
+        ] {
+            let ruleset = format!(
+                "table ip6 nat {{\nchain post {{\ntype nat hook postrouting priority srcnat;\n{earlier}\nmasquerade\n}}\nchain bypass {{\nreturn\n}}\n}}"
+            );
+            assert_eq!(
+                ipv6_masq_scope(&ruleset, "wan"),
+                expected,
+                "shadow: {earlier}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_ipv6_oif_negative_wildcard_and_family() {
+        for (rule, yes) in [
+            (r#"oifname != "lan" masquerade"#, true),
+            (r#"oifname != { "lan", "wan" } masquerade"#, false),
+            (r#"oifname "wan*" masquerade"#, true),
+            (r#"oifname "wan\\*" masquerade"#, false),
+            (r#"oifname "wan" oifname != "wan" masquerade"#, false),
+            (r#"oifname @wan_devices masquerade"#, false),
+            (r#"meta nfproto != ipv6 masquerade"#, false),
+            (r#"meta nfproto != ipv4 masquerade"#, true),
+            (r#"meta nfproto { ipv4, ipv6 } masquerade"#, true),
+        ] {
+            let ruleset = format!(
+                "table inet nat {{\nchain postrouting {{\ntype nat hook postrouting priority srcnat;\n{rule}\n}}\n}}"
+            );
+            assert_eq!(parse_has_ipv6_masq(&ruleset, "wan"), yes, "{rule}");
+        }
+        for iface in ["wan+", "wan;", "wan*", r"wan\", r"w\an", "网口", "wan\u{1}"] {
+            let rendered = generate_srcnat_rule_v6(iface, 0, 0);
+            let rule = format!("{} masquerade", tokens(&rendered)[..2].join(" "));
+            let ruleset = format!(
+                "table ip6 nat {{\nchain postrouting {{\ntype nat hook postrouting priority srcnat;\n{rule}\n}}\n}}"
+            );
+            // Generated rules are intentionally excluded from policy detection.
+            let ruleset = ruleset.replace("comment \"flowcone\"", "");
+            assert!(parse_has_ipv6_masq(&ruleset, iface), "{iface:?}");
+            assert!(!parse_has_ipv6_masq(&ruleset, "other"), "{iface:?}");
+        }
     }
 
     #[test]

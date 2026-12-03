@@ -137,12 +137,31 @@ start() {
 		fi
 	fi
 	common_config
-	nft delete table ip6 nat 2>/dev/null
-	nft add table ip6 nat 2>/dev/null
-	nft add chain ip6 nat prerouting '{ type nat hook prerouting priority 0; }' 2>/dev/null
-	nft add chain ip6 nat postrouting '{ type nat hook postrouting priority 100; }' 2>/dev/null
+	local nft_device="$device"
+	# nft text cannot encode quotes or backslashes combined with a final '*'.
+	case "$device" in
+		*\"*|*\\*\*)
+			logger -p error -t network -s "nat6: interface name cannot be represented exactly in nftables text; existing rules retained."
+			return 1
+			;;
+	esac
+	# Escape only a final wildcard. Other backslashes are literal in nft strings.
+	case "$device" in *\*) nft_device="${device%?}\\*" ;; esac
+	# Non-exclusive add handles a missing table inside the same transaction.
+	# Delete/recreate also removes stale chains, without exposing an empty NAT chain.
 	# FlowCone manages the temporary UDP exemption.
-	nft add rule ip6 nat postrouting oifname "$device" masquerade 2>/dev/null
+	if ! nft -f - <<-EOF
+		add table ip6 nat
+		delete table ip6 nat
+		add table ip6 nat
+		add chain ip6 nat prerouting { type nat hook prerouting priority 0; }
+		add chain ip6 nat postrouting { type nat hook postrouting priority 100; }
+		add rule ip6 nat postrouting oifname "$nft_device" masquerade
+	EOF
+	then
+		logger -p error -t network -s "nat6: atomic IPv6 NAT update failed; existing nftables rules retained."
+		return 1
+	fi
 	signal_flowcone_resync
 	logger -p notice -t network -s "nat6: IPv6 NAT is ready"
 }
