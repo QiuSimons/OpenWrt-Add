@@ -399,6 +399,13 @@ test('a wrapped System or Kernel Log grows to its text, so Scroll to tail and he
 	assert.ok(wraps.length);
 	for (const w of wraps)
 		assert.ok(themeRules.some((r) => r.media === w.media && r.sel.includes('#content_syslog > textarea') && /field-sizing:\s*content/.test(r.body)), 'the log wraps but keeps its rows: ' + w.media);
+	/* a browser without field-sizing cannot grow the box: there, and only
+	   there, the log keeps LuCI's unwrapped rows, which fit it */
+	const plain = themeRules.filter((r) => r.sel.includes('#content_syslog > textarea') && /white-space:\s*pre\s*!important/.test(r.body));
+	const guarded = themeCss.match(/@supports not \(field-sizing: content\) \{\s*#content_syslog > textarea \{\s*white-space: pre !important;\s*\}\s*\}/g) || [];
+	assert.equal(plain.length, wraps.length);
+	assert.equal(guarded.length, plain.length, 'the log is unwrapped outside @supports not (field-sizing: content)');
+	for (const w of wraps) assert.ok(plain.some((r) => r.media === w.media), 'no unwrapped log for: ' + w.media);
 	/* only the log: Diagnostics' output and an app's log (LuCI 24.10's
 	   LogreadBox, 25 rows that follow the tail) keep their rows */
 	for (const r of themeRules)
