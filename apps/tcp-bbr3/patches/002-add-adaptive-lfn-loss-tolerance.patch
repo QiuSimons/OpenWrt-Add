@@ -34,7 +34,7 @@ sysctls for the LFN settings.
  
  
 diff --git a/tcp_bbr3.c b/tcp_bbr3.c
-index ec92ac5..fb85fc7 100644
+index ec92ac5..afc834a 100644
 --- a/tcp_bbr3.c
 +++ b/tcp_bbr3.c
 @@ -59,6 +59,10 @@
@@ -603,10 +603,10 @@ index ec92ac5..fb85fc7 100644
 +#ifdef HAVE_RATE_SAMPLE_LOST
 +	loss_total = bbr_rs_tx_in_flight(rs);
 +#else
-+	/* Mainline losses are ACK-local. Check the aggregate even when this
-+	 * ACK marks no new loss; preserve the native 5/256 integer boundary.
++	/* Mainline losses are ACK-local. Use the aggregate at the round
++	 * boundary; an unfinished round can overstate loss early in PROBE_UP.
 +	 */
-+	rs_lost = bbr->round_lost;
++	rs_lost = bbr->loss_round_start ? bbr->round_lost : 0;
 +	loss_total = (u64)bbr->round_acked + bbr->round_lost;
 +#endif
 +	loss_thresh = loss_total * bbr_param(sk, loss_thresh) >> BBR_SCALE;

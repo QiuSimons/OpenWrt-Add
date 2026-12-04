@@ -2,7 +2,7 @@
 
 ## 主线 TCP 适配
 
-主线内核的 `rate_sample.losses` 是本次 ACK 新标记的丢包数。模块按 packet-timed loss round 累计 `round_lost` 和 `round_acked`，用于 STARTUP/PROBE_UP 的过量在途判断，比较门槛保留 `5/256` 的整数边界。LFN 关闭、低 RTT、应用受限和缺少速率采样时仍累计这些计数。
+主线内核的 `rate_sample.losses` 是本次 ACK 新标记的丢包数。模块按 packet-timed loss round 累计 `round_lost` 和 `round_acked`，在 `loss_round_start` 标记的轮次边界检查累计丢包，比较门槛保留 `5/256` 的整数边界。PROBE_UP 的轮内 ACK 继续采样，不用尚未完成的轮次判定过量丢包；ECN 仍逐 ACK 检查。LFN 关闭、低 RTT、应用受限和缺少速率采样时仍累计这些计数。
 
 交付和标记丢包可能跨轮，重传、误判丢包及 SACK reneging 也会影响计数。`prior_in_flight` 是处理 ACK 前的在途量，不能完全还原 Google BBR 树的发送时 `tx_in_flight`。本模块未包含那些 TCP 栈扩展。
 
@@ -41,7 +41,7 @@ python3 apps/tcp-bbr3/tests/run-regressions.py --upstream /path/to/tcp_bbr_modul
 
 脚本通过 `git show` 读取固定提交，在临时目录以零 fuzz 应用全部补丁，提取实际 C 函数并编译运行断言。输入 checkout 保持不变，临时文件在退出时删除。可通过 `CC` 环境变量指定编译器可执行文件。
 
-测试覆盖丢包门槛、配置开关、STARTUP 上限、排队增长、样本缺失、应用受限、CE、基线学习、恢复、快速路径和诊断读取。内核依赖使用替身，测试结果不包含真实 TCP 栈的并发时序或网络性能。函数提取依赖当前上游的代码格式；上游结构变化时需同步维护脚本。
+测试覆盖丢包门槛、轮内与轮末的 PROBE_UP 判断、交付标记跨轮、配置开关、STARTUP 上限、排队增长、样本缺失、应用受限、CE、基线学习、恢复、快速路径和诊断读取。内核依赖使用替身，测试结果不包含真实 TCP 栈的并发时序或网络性能。函数提取依赖当前上游的代码格式；上游结构变化时需同步维护脚本。
 
 构建验证环境为 x86_64、OpenWrt SDK、Linux 6.12.112、GCC 14.3.0。回归断言和完整 APK 构建已通过；实机吞吐、公平性及 KASAN/KCSAN 压力测试尚未执行。
 

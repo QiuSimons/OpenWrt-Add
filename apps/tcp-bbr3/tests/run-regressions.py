@@ -54,6 +54,7 @@ typedef uint64_t u64; typedef uint8_t __u8;
 #define BBR_SCALE 8
 #define BBR_UNIT 256
 #define unlikely(x) (x)
+#define before(a,b) ((int32_t)((u32)(a)-(u32)(b)) < 0)
 #define bbr_rs_tx_in_flight(rs) ((rs)->prior_in_flight)
 #define bbr_rs_lost(rs) ((rs)->losses)
 #define bbr_rs_delivered_ce(rs) ((rs)->delivered_ce)
@@ -62,7 +63,7 @@ typedef uint64_t u64; typedef uint8_t __u8;
 #define INET_DIAG_VEGASINFO 3
 struct tcp_plb_state {u32 pause_until;};
 struct sock;
-struct rate_sample {u32 losses, acked_sacked, prior_in_flight, delivered_ce;
+struct rate_sample {u32 losses, acked_sacked, prior_in_flight, delivered_ce, prior_delivered;
     int interval_us, rtt_us, delivered;
     bool is_app_limited, is_ack_delayed;};
 struct tcp_bbr_info {u32 bbr_bw_lo, bbr_bw_hi, bbr_min_rtt,
@@ -70,10 +71,12 @@ struct tcp_bbr_info {u32 bbr_bw_lo, bbr_bw_hi, bbr_min_rtt,
 union tcp_cc_info {struct tcp_bbr_info bbr;};
 """
 STUBS = r"""
-struct sock {struct bbr *state; struct bbr_ca_priv priv;};
+struct tcp_sock {u32 delivered;};
+struct sock {struct bbr *state; struct bbr_ca_priv priv; struct tcp_sock tp;};
+static struct tcp_sock *tcp_sk(struct sock *s) {return &s->tp;}
 static int pct = 1;
 static bool fresh = true;
-static struct {u32 loss_thresh, ecn_thresh, fast_path;} params = {5, 128, 1};
+static struct {u32 loss_thresh, ecn_thresh, fast_path, beta;} params = {5, 128, 1, 77};
 static struct bbr *bbr_ca(const struct sock *s) {return s->state;}
 static struct bbr_ca_priv *bbr_priv(const struct sock *s) {
     return (struct bbr_ca_priv *)&s->priv;
@@ -90,6 +93,11 @@ static u64 bbr_bw_bytes_per_sec(struct sock *s, u64 bw) {(void)s; return bw;}
 static void bbr_check_drain(struct sock *s, const struct rate_sample *r, struct bbr_context *c) {(void)s;(void)r;(void)c;}
 static void bbr_update_cycle_phase(struct sock *s, const struct rate_sample *r, struct bbr_context *c) {(void)s;(void)r;(void)c;}
 static void bbr_update_min_rtt(struct sock *s, const struct rate_sample *r) {(void)s;(void)r;}
+static u32 bbr_target_inflight(struct sock *s) {(void)s;return 1000;}
+static void bbr_start_bw_probe_down(struct sock *s) {s->state->cycle_idx=BBR_BW_PROBE_DOWN;}
+static void bbr_advance_max_bw_filter(struct sock *s) {(void)s;}
+static void bbr_start_bw_probe_refill(struct sock *s, u32 n) {(void)n;s->state->cycle_idx=BBR_BW_PROBE_REFILL;}
+static void bbr_probe_inflight_hi_upward(struct sock *s, const struct rate_sample *r) {(void)s;(void)r;}
 static struct bbr b;
 static struct sock sk;
 static struct rate_sample rs;
@@ -111,6 +119,7 @@ static void learned(void) {
 TESTS = r"""
 int main(void) {
     u32 rate; int attr; union tcp_cc_info out;
+    struct bbr_context ctx={0};bool update=true;
     reset(); CHECK(!bbr_lfn_calc_rate(0, 7, &rate));
     CHECK(bbr_lfn_calc_rate(0, 8, &rate) && rate==0);
     CHECK(bbr_lfn_calc_rate(501, 9499, &rate) && rate==51);
@@ -144,11 +153,66 @@ int main(void) {
     b.lfn_round_min_qd=0; b.round_lost=1; b.round_acked=6;
     CHECK(!bbr_lfn_loss_tolerated(&sk,&rs));
 
+    /* An unfinished loss round must not stop PROBE_UP. */
+    reset();b.cycle_idx=BBR_BW_PROBE_UP;b.bw_probe_samples=1;
+    b.ack_phase=BBR_ACKS_PROBE_FEEDBACK;rs.prior_in_flight=200;
+    rs.losses=1;rs.acked_sacked=20;bbr_lfn_note_sample(&sk,&rs);
+    CHECK(!b.loss_round_start && b.round_lost==1 && b.round_acked==20);
+    CHECK(!bbr_is_inflight_too_high(&sk,&rs));
+    bbr_adapt_upper_bounds(&sk,&rs,&ctx);
+    CHECK(b.cycle_idx==BBR_BW_PROBE_UP && b.bw_probe_samples);
+
+    /* Even a learned LFN baseline cannot exempt 1/21, so timing matters. */
+    learned();CHECK(!bbr_lfn_loss_tolerated(&sk,&rs));
+    CHECK(!bbr_is_inflight_too_high(&sk,&rs));
+    rs.losses=0;rs.acked_sacked=179;bbr_lfn_note_sample(&sk,&rs);
+    b.loss_round_start=1;
+    CHECK(!bbr_is_inflight_too_high(&sk,&rs));
+    bbr_adapt_upper_bounds(&sk,&rs,&ctx);
+    CHECK(b.cycle_idx==BBR_BW_PROBE_UP);
+
+    /* Completed high-loss rounds still stop probing without new loss on the ACK. */
+    reset();pct=0;b.lfn_config_pct=0;b.cycle_idx=BBR_BW_PROBE_UP;
+    b.bw_probe_samples=1;b.ack_phase=BBR_ACKS_PROBE_FEEDBACK;
+    rs.losses=6;rs.acked_sacked=194;bbr_lfn_note_sample(&sk,&rs);
+    CHECK(!bbr_is_inflight_too_high(&sk,&rs));
+    rs.losses=0;b.loss_round_start=1;
+    CHECK(bbr_is_inflight_too_high(&sk,&rs));
+    bbr_adapt_upper_bounds(&sk,&rs,&ctx);
+    CHECK(b.cycle_idx==BBR_BW_PROBE_DOWN && !b.bw_probe_samples);
+
+    /* A completed small flight still uses its actual loss rate. */
+    reset();pct=0;b.lfn_config_pct=0;b.round_lost=1;b.round_acked=20;
+    CHECK(!bbr_is_inflight_too_high(&sk,&rs));
+    b.loss_round_start=1;CHECK(bbr_is_inflight_too_high(&sk,&rs));
+
+    /* Drive the real delivery marker across a boundary before resetting counts. */
+    reset();pct=0;b.lfn_config_pct=0;b.cycle_idx=BBR_BW_PROBE_UP;
+    b.loss_round_delivered=100;sk.tp.delivered=120;rs.prior_delivered=99;
+    rs.losses=1;rs.acked_sacked=20;
+    bbr_update_latest_delivery_signals(&sk,&rs,&ctx);
+    bbr_lfn_note_sample(&sk,&rs);
+    CHECK(!b.loss_round_start && !bbr_is_inflight_too_high(&sk,&rs));
+    sk.tp.delivered=299;rs.prior_delivered=100;rs.losses=0;rs.acked_sacked=179;
+    bbr_update_latest_delivery_signals(&sk,&rs,&ctx);
+    bbr_lfn_note_sample(&sk,&rs);
+    CHECK(b.loss_round_start && b.round_lost==1 && b.round_acked==199);
+    CHECK(!bbr_is_inflight_too_high(&sk,&rs));
+    bbr_lfn_round_finish(&sk,BBR_PROBE_BW,BBR_BW_PROBE_UP);
+    CHECK(!b.round_lost && !b.round_acked);
+    sk.tp.delivered=300;rs.prior_delivered=298;rs.acked_sacked=1;
+    bbr_update_latest_delivery_signals(&sk,&rs,&ctx);
+    CHECK(!b.loss_round_start);
+
+    /* ECN remains actionable before the round boundary. */
+    reset();b.ecn_eligible=1;rs.delivered=10;rs.delivered_ce=6;
+    CHECK(!b.loss_round_start && bbr_is_inflight_too_high(&sk,&rs));
+
     /* Round loss checks on an ACK with no newly marked loss. */
     reset(); pct=0; b.lfn_config_pct=0;
     for (int i=0;i<40;i++) {rs.losses=1;rs.acked_sacked=24;
         bbr_lfn_note_sample(&sk,&rs);}
-    rs.losses=0; rs.acked_sacked=0;
+    rs.losses=0; rs.acked_sacked=0;b.loss_round_start=1;
     CHECK(bbr_is_inflight_too_high(&sk,&rs));
     CHECK(b.loss_in_round);
     b.min_rtt_us=1000; CHECK(bbr_is_inflight_too_high(&sk,&rs));
@@ -222,7 +286,7 @@ int main(void) {
 
     /* New loss or CE bypasses the app-limited fast path. */
     reset();b.try_fast_path=1;rs.is_app_limited=true;
-    struct bbr_context ctx={0};bool update=true;
+    ctx.sample_bw=0;update=true;
     CHECK(bbr_run_fast_path(&sk,&update,&rs,&ctx));
     rs.losses=1;CHECK(!bbr_run_fast_path(&sk,&update,&rs,&ctx));
     rs.losses=0;rs.delivered_ce=1;CHECK(!bbr_run_fast_path(&sk,&update,&rs,&ctx));
@@ -274,7 +338,9 @@ def main():
             "bbr_lfn_thresh_tenths", "bbr_lfn_active_thresh", "bbr_lfn_effective_min_rtt",
             "bbr_lfn_loss_tolerated", "bbr_lfn_round_exempt", "bbr_lfn_forget",
             "bbr_lfn_note_sample", "bbr_lfn_round_reset", "bbr_lfn_round_finish",
-            "bbr_is_inflight_too_high", "bbr_run_fast_path", "bbr_update_diag", "bbr_get_info",
+            "bbr_is_inflight_too_high", "bbr_handle_inflight_too_high",
+            "bbr_adapt_upper_bounds", "bbr_update_latest_delivery_signals",
+            "bbr_run_fast_path", "bbr_update_diag", "bbr_get_info",
         ]
         constants = "\n".join(line for line in source.splitlines() if line.startswith("#define BBR_LFN_"))
         generated = PREFIX + "\n" + constants + "\n"
