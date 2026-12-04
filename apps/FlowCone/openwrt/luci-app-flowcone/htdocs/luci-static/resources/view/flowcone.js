@@ -113,15 +113,17 @@ return view.extend({
 				}
 			}, _('Reload Service'));
 
-			var section = E('fieldset', { 'class': 'cbi-section' }, [
-				E('legend', {}, _('Status')),
-				E('div', { 'class': 'cbi-value' }, [
-					E('label', { 'class': 'cbi-value-title' }, _('Running Status')),
-					E('div', { 'class': 'cbi-value-field' }, [
-						statusEl,
-						reloadBtn
+			var section = E('div', { 'class': 'cbi-section' }, [
+				E('h3', {}, _('Status')),
+				E('div', { 'class': 'cbi-section-node' }, [
+					E('div', { 'class': 'cbi-value' }, [
+						E('label', { 'class': 'cbi-value-title' }, _('Running Status')),
+						E('div', { 'class': 'cbi-value-field' }, [
+							statusEl,
+							reloadBtn
+						])
 					])
-				]),
+				])
 			]);
 
 			updateStatus(status, statusEl);
