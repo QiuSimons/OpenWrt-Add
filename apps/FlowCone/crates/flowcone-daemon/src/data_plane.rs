@@ -12,6 +12,69 @@ use aya::programs::tc::{
 use std::ffi::CString;
 use std::io;
 
+#[derive(Debug)]
+pub(crate) struct ArenaReadJitRequired {
+    pub(crate) program: String,
+}
+
+impl std::fmt::Display for ArenaReadJitRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "arena acquire reads require JIT code for {}",
+            self.program
+        )
+    }
+}
+
+impl std::error::Error for ArenaReadJitRequired {}
+
+fn validate_arena_read_mode(mode: u32) -> Result<(), Box<dyn std::error::Error>> {
+    match mode {
+        flowcone_common::ARENA_READ_CAS => Ok(()),
+        flowcone_common::ARENA_READ_X86_TSO if crate::kernel_supports_arena_tso() => Ok(()),
+        flowcone_common::ARENA_READ_STANDARD_ACQUIRE
+            if crate::kernel_supports_standard_acquire() =>
+        {
+            Ok(())
+        }
+        _ => Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported arena read mode").into()),
+    }
+}
+
+fn validate_arena_jit(bpf: &aya::Ebpf, mode: u32) -> Result<(), Box<dyn std::error::Error>> {
+    if mode == flowcone_common::ARENA_READ_CAS {
+        return Ok(());
+    }
+    for (name, program) in bpf.programs() {
+        if let aya::programs::Program::SchedClassifier(program) = program {
+            require_arena_jit(name, program.info().ok().map(|info| info.size_jitted()))?;
+        }
+    }
+    Ok(())
+}
+
+fn require_arena_jit(name: &str, size: Option<u32>) -> Result<(), ArenaReadJitRequired> {
+    match size {
+        Some(size) if size > 0 => Ok(()),
+        _ => Err(ArenaReadJitRequired {
+            program: name.into(),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod arena_jit_tests {
+    use super::require_arena_jit;
+
+    #[test]
+    fn unknown_or_interpreted_programs_require_cas_reload() {
+        assert!(require_arena_jit("target", None).is_err());
+        assert!(require_arena_jit("target", Some(0)).is_err());
+        assert!(require_arena_jit("target", Some(1)).is_ok());
+    }
+}
+
 #[derive(Clone, Copy)]
 enum AttachBackend {
     Tcx,
@@ -433,6 +496,7 @@ fn load_target_slots(
 /// Manages loaded eBPF programs, target maps, and TCX A/B dispatchers.
 pub(crate) struct DataPlane {
     bpf: aya::Ebpf,
+    arena_read_mode: u32,
     iface: String,
     ingress: Option<Attachment>,
     egress: Option<Attachment>,
@@ -461,10 +525,21 @@ impl DataPlane {
         &mut self.bpf
     }
 
-    pub(crate) fn load(
+    pub(crate) fn arena_read_mode(&self) -> u32 {
+        self.arena_read_mode
+    }
+
+    #[cfg(test)]
+    pub(crate) fn load(bpf: aya::Ebpf, iface: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::load_with_read_mode(bpf, iface, crate::selected_arena_read_mode())
+    }
+
+    pub(crate) fn load_with_read_mode(
         mut bpf: aya::Ebpf,
         iface: &str,
+        mode: u32,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        validate_arena_read_mode(mode)?;
         for name in [
             "flowcone_ingress_v4",
             "flowcone_ingress_v6",
@@ -489,6 +564,18 @@ impl DataPlane {
         ] {
             load_classifier(&mut bpf, name)?;
         }
+
+        // Legacy test objects lack the separate IPv6 first-fragment target.
+        #[cfg(test)]
+        let arena_fragments = bpf.map("PORT_ARENA_V6").is_some();
+        #[cfg(not(test))]
+        let arena_fragments = true;
+        if arena_fragments {
+            load_classifier(&mut bpf, "flowcone_frag_v6_ingress_first")?;
+        }
+
+        // An interpreter does not establish the x86 load-ordering guarantee.
+        validate_arena_jit(&bpf, mode)?;
 
         let ingress_target = load_target_slots(
             &mut bpf,
@@ -517,15 +604,15 @@ impl DataPlane {
                 (2, "flowcone_frag_v4_egress_alloc"),
             ],
         )?;
-        let frag6_target = load_target_slots(
-            &mut bpf,
-            "FRAG6_TARGET",
-            &[
-                (0, "flowcone_frag_v6_ingress"),
-                (1, "flowcone_frag_v6_egress"),
-                (2, "flowcone_frag_v6_egress_alloc"),
-            ],
-        )?;
+        let mut frag6_slots = vec![
+            (0, "flowcone_frag_v6_ingress"),
+            (1, "flowcone_frag_v6_egress"),
+            (2, "flowcone_frag_v6_egress_alloc"),
+        ];
+        if arena_fragments {
+            frag6_slots.push((3, "flowcone_frag_v6_ingress_first"));
+        }
+        let frag6_target = load_target_slots(&mut bpf, "FRAG6_TARGET", &frag6_slots)?;
         let icmp_target = load_target_slots(
             &mut bpf,
             "ICMP_TARGET",
@@ -545,6 +632,7 @@ impl DataPlane {
 
         let mut data_plane = Self {
             bpf,
+            arena_read_mode: mode,
             iface: iface.to_string(),
             ingress: None,
             egress: None,
@@ -566,8 +654,7 @@ impl DataPlane {
         Ok(data_plane)
     }
 
-    /// Attaches the active dispatcher pair atomically (detaches ingress if
-    /// egress fails).
+    /// Attach both dispatchers, rolling back ingress if egress fails.
     pub(crate) fn attach(
         &mut self,
         force_new: bool,
@@ -664,9 +751,8 @@ impl DataPlane {
 
     pub(crate) fn ensure_last(&mut self, verbose: bool) -> Result<(), AttachmentError> {
         self.repair_tail(verbose).map_err(|source| {
-            // Rotation keeps the old pair on failure, but it may already have
-            // lost either direction. Re-query presence, not tail position,
-            // before permitting nft bypass to remain active.
+            // Retained links may have been removed externally. Confirm both
+            // directions before keeping the firewall exemption active.
             let pair_healthy = self
                 .pair_status()
                 .map(|(ingress, egress)| ingress.is_attached() && egress.is_attached())

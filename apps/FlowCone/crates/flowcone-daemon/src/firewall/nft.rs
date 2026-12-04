@@ -602,8 +602,7 @@ pub(crate) fn refresh_standalone_liveness(
     is_v6_masq: bool,
     verbose: bool,
 ) -> bool {
-    // The refresh ACK already reports a missing table/set. Avoid a separate
-    // nft process and a racy existence query on every timer tick.
+    // The refresh ACK detects missing tables and sets without a separate query.
     refresh_table_liveness(
         nl, "inet", "flowcone", enable_v4, enable_v4, enable_v6, enable_v6, is_v6_masq, verbose,
     )

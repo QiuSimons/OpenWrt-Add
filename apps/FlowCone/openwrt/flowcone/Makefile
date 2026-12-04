@@ -5,10 +5,10 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=flowcone
-PKG_VERSION:=0.2.4
+PKG_VERSION:=0.2.5
 PKG_RELEASE:=1
 
-# Detect local workspace root before download rules so local builds never trigger git fetch.
+# Select a local source tree before enabling the download rules.
 FLOWCONE_LOCAL_DIR := $(strip \
   $(if $(FLOWCONE_SRC_DIR),\
     $(FLOWCONE_SRC_DIR),\
@@ -54,14 +54,14 @@ define Package/flowcone
   SECTION:=net
   CATEGORY:=Network
   SUBMENU:=Routing and Redirection
-  TITLE:=RFC 4787 Full-Cone NAT using eBPF and TCX
+  TITLE:=UDP Full-Cone NAT using eBPF and TCX
   URL:=https://github.com/QiuSimons/FlowCone
   DEPENDS:=$(FLOWCONE_RUST_ARCH_DEPENDS) \
     +nftables +kmod-sched-core +kmod-sched-bpf
 endef
 
 define Package/flowcone/description
-  Dual-stack RFC 4787 Full-Cone NAT for OpenWrt using eBPF and TCX.
+  Dual-stack UDP Full-Cone NAT for OpenWrt using eBPF and TCX.
 endef
 
 define Package/flowcone/conffiles

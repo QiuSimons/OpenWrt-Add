@@ -46,7 +46,7 @@ msgstr ""
 msgid "IPv6 Full-Cone"
 msgstr ""
 
-msgid "NAT66 for ULA prefixes, direct wire-speed for GUA."
+msgid "Translate ULA addresses; also translate GUA when WAN masquerading is enabled."
 msgstr ""
 
 msgid "WAN Interface"

@@ -46,8 +46,8 @@ msgstr "IPv4 全锥型 NAT"
 msgid "IPv6 Full-Cone"
 msgstr "IPv6 全锥型 NAT"
 
-msgid "NAT66 for ULA prefixes, direct wire-speed for GUA."
-msgstr "ULA 私网执行 NAT66，原生公网 GUA 端到端直通。"
+msgid "Translate ULA addresses; also translate GUA when WAN masquerading is enabled."
+msgstr "对 ULA 地址执行 NAT66；启用 WAN masquerade 时也转换 GUA 地址。"
 
 msgid "WAN Interface"
 msgstr "WAN 接口"

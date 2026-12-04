@@ -1,12 +1,12 @@
 #![no_std]
 #![no_main]
 #![feature(asm_experimental_arch)]
-// `#[classifier]` expands to a `pub extern "C" fn(*mut __sk_buff)` wrapper that
-// calls `TcContext::from_ptr`.
+// Classifier wrappers construct TcContext from the raw skb pointer.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 mod collection;
 mod engine;
+mod fragments;
 mod parsing;
 
 use aya_ebpf::{
@@ -19,17 +19,17 @@ use aya_ebpf::{
 };
 use core::mem;
 use flowcone_common::{
-    BINDING_GATE_OPEN, BindingValue4, BindingValue6, ETH_P_IP, ETH_P_IPV6, EndpointKey4,
-    EndpointKey6, FRAG_MAP_ENTRIES, FRAG_TIMEOUT_SEC, FragKey4, FragKey6, FragValue4, FragValue6,
-    GlobalConfig, IPPROTO_DSTOPTS, IPPROTO_FRAGMENT, IPPROTO_ICMP, IPPROTO_ICMPV6, IPPROTO_UDP,
-    MAX_BINDINGS, PORT_BITMAP_SLOTS, PORT_STATE_ENTRIES, PerCpuPortCache,
-    SESSION_EVENT_RINGBUF_BYTES, csum_replace, format_wan_frag_id, format_wan_ip_id,
+    ETH_P_IP, ETH_P_IPV6, EndpointKey4, EndpointKey6, FRAG_MAP_ENTRIES, FragArena4, FragArena6,
+    FragKey4, FragKey6, FragValue4, FragValue6, GlobalConfig, IPPROTO_DSTOPTS, IPPROTO_FRAGMENT,
+    IPPROTO_ICMP, IPPROTO_ICMPV6, IPPROTO_UDP, MAX_BINDINGS, PORT_BITMAP_SLOTS, PORT_STATE_ENTRIES,
+    PerCpuPortCache, PortArena4, PortArena6, SESSION_EVENT_RINGBUF_BYTES, csum_replace,
+    format_wan_frag_id, format_wan_ip_id,
 };
 
 use engine::{
     fixup_csum_v4, fixup_csum_v6, fixup_l3_id_v4, fixup_l3_v4, get_or_create_mapping_v4,
     get_or_create_mapping_v6, ipv6_addr_diff, is_short_lived_port, lookup_inbound_v4,
-    lookup_inbound_v6, lookup_outbound_v4, lookup_outbound_v6, now_sec, port_reserved_state,
+    lookup_inbound_v6, lookup_outbound_v4, lookup_outbound_v6, now_sec,
 };
 use parsing::{
     FragExtHdr, Ipv4Hdr, Ipv6Hdr, Ipv6L4, L2Info, UdpHdr, bypass_special_udp4, bypass_special_udp6,
@@ -62,6 +62,7 @@ pub const TARGET_FAMILY_V6: u32 = 1;
 pub const TARGET_ALLOC_V4: u32 = 0;
 pub const TARGET_ALLOC_V6: u32 = 1;
 pub const TARGET_FRAG_EGRESS_ALLOC: u32 = 2;
+pub const TARGET_FRAG_INGRESS_FIRST: u32 = 3;
 
 #[unsafe(link_section = "license")]
 #[used]
@@ -85,8 +86,7 @@ fn prepare_l2(ctx: &TcContext, cfg: &GlobalConfig) -> Option<L2Info> {
     }
     let mut data = ctx.data();
     let mut data_end = ctx.data_end();
-    // Linearize up to L2 + VLAN/PPPoE headers without comparing pointers via
-    // subtraction.
+    // Pointer addition preserves the verifier's packet bounds.
     let min_l2 = if cfg.l2_len == 14 { 32 } else { 2 };
     pull_up_to(ctx, &mut data, &mut data_end, min_l2);
     let l2 = unsafe { parse_l2(data, data_end, cfg.l2_len) }?;
@@ -102,6 +102,9 @@ fn prepare_packet(
     let cfg = CONFIG.get(selected)?;
     Some((cfg, prepare_l2(ctx, cfg)?))
 }
+
+#[unsafe(no_mangle)]
+pub static ARENA_READ_MODE: u32 = flowcone_common::ARENA_READ_CAS;
 
 /// Double-buffered config: ACTIVE_CONFIG selects one of two immutable slots.
 #[map]
@@ -121,20 +124,21 @@ pub fn get_config_slot() -> Option<(u32, &'static GlobalConfig)> {
 pub static INGRESS_TARGET: ProgramArray = ProgramArray::with_max_entries(2, 0);
 #[map]
 pub static EGRESS_TARGET: ProgramArray = ProgramArray::with_max_entries(2, 0);
-/// Per-CPU L2 dispatch handoff `(active_cfg << 16) | ip_rel` from A/B
-/// dispatcher to family handler so L2 headers are parsed once per packet.
+/// Dispatch handoff: `(active_cfg << 16) | ip_rel`.
 #[map]
 pub static INGRESS_L2_SCRATCH: PerCpuArray<u32> = PerCpuArray::with_max_entries(1, 0);
 #[map]
 pub static EGRESS_L2_SCRATCH: PerCpuArray<u32> = PerCpuArray::with_max_entries(1, 0);
-/// Slow-path outbound port allocation tail-call targets `[TARGET_ALLOC_V4,
-/// TARGET_ALLOC_V6]`.
+/// Port allocation targets `[TARGET_ALLOC_V4, TARGET_ALLOC_V6]`.
 #[map]
 pub static EGRESS_ALLOC_TARGET: ProgramArray = ProgramArray::with_max_entries(2, 0);
 #[map]
 pub static FRAG_TARGET: ProgramArray = ProgramArray::with_max_entries(3, 0);
 #[map]
-pub static FRAG6_TARGET: ProgramArray = ProgramArray::with_max_entries(3, 0);
+pub static FRAG6_TARGET: ProgramArray = ProgramArray::with_max_entries(4, 0);
+/// Parsed ingress first-fragment offsets and the immutable selected config slot.
+#[map]
+pub static INGRESS_FRAG6_SCRATCH: PerCpuArray<u64> = PerCpuArray::with_max_entries(1, 0);
 #[map]
 pub static ICMP_TARGET: ProgramArray = ProgramArray::with_max_entries(2, 0);
 #[map]
@@ -144,8 +148,7 @@ pub static ICMP6_TARGET: ProgramArray = ProgramArray::with_max_entries(2, 0);
 pub static WAN_IP_ID: PerCpuArray<u32> = PerCpuArray::with_max_entries(1, 0);
 #[map]
 pub static WAN_FRAG_ID: PerCpuArray<u32> = PerCpuArray::with_max_entries(1, 0);
-/// Per-CPU handoff (`ip_rel | (udp_rel << 16) | (frag_rel << 32)`) across
-/// egress allocation tail calls.
+/// Egress handoff: `ip_rel | (udp_rel << 16) | (frag_rel << 32)`.
 #[map]
 pub static EGRESS_SCRATCH: PerCpuArray<u64> = PerCpuArray::with_max_entries(1, 0);
 #[inline(always)]
@@ -176,59 +179,54 @@ pub fn alloc_wan_frag_id() -> u32 {
     }
 }
 
-// Preallocated HASH nodes stay live until daemon GC closes BINDING_GATE,
-// drains first-fragment writers (GP1), deletes expired keys, then drains tail
-// readers (GP2) before reopening. Never replace nodes or delete in packet paths.
+// HASH tokens are candidates; canonical payloads live in stable arrays.
 #[map]
-pub static FRAG_IN_V4: HashMap<FragKey4, FragValue4> =
-    HashMap::with_max_entries(FRAG_MAP_ENTRIES, 0);
+pub static FRAG_IN_V4: HashMap<FragKey4, u64> = HashMap::with_max_entries(FRAG_MAP_ENTRIES, 0);
 #[map]
-pub static FRAG_OUT_V4: HashMap<FragKey4, FragValue4> =
-    HashMap::with_max_entries(FRAG_MAP_ENTRIES, 0);
-
+pub static FRAG_ARENA_IN_V4: Array<FragArena4> = Array::with_max_entries(FRAG_MAP_ENTRIES, 0);
 #[map]
-pub static FRAG_IN_V6: HashMap<FragKey6, FragValue6> =
-    HashMap::with_max_entries(FRAG_MAP_ENTRIES, 0);
+pub static FRAG_BITMAP_IN_V4: Array<u64> = Array::with_max_entries(FRAG_MAP_ENTRIES / 64, 0);
 #[map]
-pub static FRAG_OUT_V6: HashMap<FragKey6, FragValue6> =
-    HashMap::with_max_entries(FRAG_MAP_ENTRIES, 0);
-
+pub static FRAG_IN_V6: HashMap<FragKey6, u64> = HashMap::with_max_entries(FRAG_MAP_ENTRIES, 0);
 #[map]
-pub static OUTBOUND_BINDINGS_V4: HashMap<EndpointKey4, BindingValue4> =
+pub static FRAG_ARENA_IN_V6: Array<FragArena6> = Array::with_max_entries(FRAG_MAP_ENTRIES, 0);
+#[map]
+pub static FRAG_BITMAP_IN_V6: Array<u64> = Array::with_max_entries(FRAG_MAP_ENTRIES / 64, 0);
+#[map]
+pub static FRAG_OUT_V4: HashMap<FragKey4, u64> = HashMap::with_max_entries(FRAG_MAP_ENTRIES, 0);
+#[map]
+pub static FRAG_ARENA_OUT_V4: Array<FragArena4> = Array::with_max_entries(FRAG_MAP_ENTRIES, 0);
+#[map]
+pub static FRAG_BITMAP_OUT_V4: Array<u64> = Array::with_max_entries(FRAG_MAP_ENTRIES / 64, 0);
+#[map]
+pub static FRAG_OUT_V6: HashMap<FragKey6, u64> = HashMap::with_max_entries(FRAG_MAP_ENTRIES, 0);
+#[map]
+pub static FRAG_ARENA_OUT_V6: Array<FragArena6> = Array::with_max_entries(FRAG_MAP_ENTRIES, 0);
+#[map]
+pub static FRAG_BITMAP_OUT_V6: Array<u64> = Array::with_max_entries(FRAG_MAP_ENTRIES / 64, 0);
+#[map]
+pub static OUTBOUND_BINDINGS_V4: HashMap<EndpointKey4, u64> =
     HashMap::with_max_entries(MAX_BINDINGS, 0);
-
 #[map]
-pub static INBOUND_BINDINGS_V4: HashMap<u16, BindingValue4> =
-    HashMap::with_max_entries(MAX_BINDINGS, 0);
-
+pub static PORT_ARENA_V4: Array<PortArena4> =
+    Array::with_max_entries(PORT_STATE_ENTRIES, BPF_F_MMAPABLE);
 #[map]
-pub static OUTBOUND_BINDINGS_V6: HashMap<EndpointKey6, BindingValue6> =
+pub static OUTBOUND_BINDINGS_V6: HashMap<EndpointKey6, u64> =
     HashMap::with_max_entries(MAX_BINDINGS, 0);
-
 #[map]
-pub static INBOUND_BINDINGS_V6: HashMap<u16, BindingValue6> =
-    HashMap::with_max_entries(MAX_BINDINGS, 0);
-
+pub static PORT_ARENA_V6: Array<PortArena6> =
+    Array::with_max_entries(PORT_STATE_ENTRIES, BPF_F_MMAPABLE);
 #[map]
 pub static SESSION_EVENTS_V4: RingBuf = RingBuf::with_byte_size(SESSION_EVENT_RINGBUF_BYTES, 0);
+
+#[map]
+pub static GC_BATCH: Array<flowcone_common::GcBatchPage> = Array::with_max_entries(1, 0);
 
 #[map]
 pub static SESSION_EVENTS_V6: RingBuf = RingBuf::with_byte_size(SESSION_EVENT_RINGBUF_BYTES, 0);
 
 #[map]
 pub static GC_FLAGS: Array<u32> = Array::with_max_entries(1, 0);
-
-/// Cold-path binding/first-fragment admission. Close, GP1, unlink, GP2, open.
-#[map]
-pub static BINDING_GATE: Array<u32> = Array::with_max_entries(1, 0);
-
-/// Reservation epoch state array (`bit 0` = reserved, bits `1..=15` = epoch)
-/// for host UDP ports.
-#[map]
-pub static RESERVED_V4: Array<u16> = Array::with_max_entries(PORT_STATE_ENTRIES, 0);
-
-#[map]
-pub static RESERVED_V6: Array<u16> = Array::with_max_entries(PORT_STATE_ENTRIES, 0);
 
 const BPF_F_MMAPABLE: u32 = 0x400;
 
@@ -264,8 +262,7 @@ pub static LOCAL_PORT_CACHE_V4: PerCpuArray<PerCpuPortCache> = PerCpuArray::with
 #[map]
 pub static LOCAL_PORT_CACHE_V6: PerCpuArray<PerCpuPortCache> = PerCpuArray::with_max_entries(1, 0);
 
-/// Shared exceptional-recovery latch: the v4 exhaustion sentinel wakes the
-/// daemon for either family; GC_FLAGS also requests fragment reclamation.
+// A v4 sentinel wakes the daemon for recovery in either family.
 #[inline(always)]
 fn signal_fragment_pressure() {
     let _ = GC_FLAGS.set(0, &1, 0);
@@ -297,58 +294,20 @@ fn signal_fragment_pressure() {
     }
 }
 
-// Only the timestamp may change after NOEXIST publication. In particular, HASH
-// BPF_ANY replacement can recycle a node while another CPU still reads it.
-macro_rules! track_fragment {
-    ($name:ident, $key:ty, $value:ty, $matches:expr) => {
-        #[inline(always)]
-        fn $name(map: &HashMap<$key, $value>, key: &$key, value: &$value) -> bool {
-            if BINDING_GATE.get(0).copied() != Some(BINDING_GATE_OPEN) {
-                return false;
-            }
-            let ptr = match map.get_ptr_mut(key) {
-                Some(ptr) => ptr,
-                None => {
-                    let inserted = map.insert(key, value, BPF_NOEXIST);
-                    let Some(ptr) = map.get_ptr_mut(key) else {
-                        if inserted.is_err() {
-                            signal_fragment_pressure();
-                        }
-                        return false;
-                    };
-                    ptr
-                }
-            };
-            let old = unsafe { *ptr };
-            if !($matches)(&old, value) {
-                // Reused IDs with stale targets need controlled reclamation;
-                // fresh conflicts must not request scans on every packet.
-                if value.last_seen.saturating_sub(old.last_seen) > FRAG_TIMEOUT_SEC {
-                    signal_fragment_pressure();
-                }
-                return false;
-            }
-            unsafe {
-                (*ptr).last_seen = value.last_seen;
-            }
-            true
-        }
-    };
+fn track_fragment_v4(map: &HashMap<FragKey4, u64>, key: &FragKey4, value: &FragValue4) -> bool {
+    if core::ptr::eq(map, &FRAG_IN_V4) {
+        fragments::first_in4(key, value, true).is_some()
+    } else {
+        fragments::first_out4(key, value, true).is_some()
+    }
 }
-
-track_fragment!(
-    track_fragment_v4,
-    FragKey4,
-    FragValue4,
-    |old: &FragValue4, new: &FragValue4| old.ip == new.ip && old.wan_id == new.wan_id
-);
-track_fragment!(
-    track_fragment_v6,
-    FragKey6,
-    FragValue6,
-    |old: &FragValue6, new: &FragValue6| ipv6_eq(&old.ip, &new.ip) && old.wan_id == new.wan_id
-);
-
+fn track_fragment_v6(map: &HashMap<FragKey6, u64>, key: &FragKey6, value: &FragValue6) -> bool {
+    if core::ptr::eq(map, &FRAG_IN_V6) {
+        fragments::first_in6(key, value, true).is_some()
+    } else {
+        fragments::first_out6(key, value, true).is_some()
+    }
+}
 #[inline(always)]
 fn ip_big_len_ok(
     ctx: &TcContext,
@@ -426,9 +385,14 @@ fn locate_ipv6_udp_and_validate(
         return None;
     }
 
-    // Pull extension header chain up to 256 bytes linearly if the packet is
-    // paged.
-    pull_up_to(ctx, data, data_end, ip_rel + 256);
+    if nh != flowcone_common::IPPROTO_HOPOPTS
+        && nh != IPPROTO_DSTOPTS
+        && nh != flowcone_common::IPPROTO_ROUTING
+    {
+        return None;
+    }
+    // The bounded extension walk may span non-linear skb fragments.
+    pull_up_to(ctx, data, data_end, ip_rel + 40 + 4 * 2048);
     match unsafe { locate_ipv6_l4(*data, *data_end, ip_rel, nh) } {
         Ipv6L4::Udp(udp_rel) => Some((udp_rel, payload_len)),
         Ipv6L4::Fragment => {
@@ -557,7 +521,7 @@ fn ingress_v4(ctx: &TcContext, cfg: &GlobalConfig, ip_rel: usize) -> i32 {
         return TC_ACT_UNSPEC;
     }
 
-    if let Some(target) = lookup_inbound_v4(ext_port) {
+    if let Some(target) = lookup_inbound_v4(cfg, ext_port) {
         let new_dst_ip = unsafe { (*target).ip };
         let new_dst_port = unsafe { (*target).port };
         let now = now_sec();
@@ -640,7 +604,7 @@ fn ingress_v6(ctx: &TcContext, cfg: &GlobalConfig, ip_rel: usize) -> i32 {
         return TC_ACT_UNSPEC;
     }
 
-    if let Some(target) = lookup_inbound_v6(ext_port) {
+    if let Some(target) = lookup_inbound_v6(cfg, ext_port) {
         let mut new_dst_ip = [0u8; 16];
         copy_ipv6(&mut new_dst_ip, unsafe { &(*target).ip });
         let new_dst_port = unsafe { (*target).port };
@@ -738,9 +702,12 @@ pub fn flowcone_ingress_v6(ctx: TcContext) -> i32 {
 
 #[inline(always)]
 fn pack_scratch_offsets(ip_rel: usize, udp_rel: usize, frag_rel: usize) -> u64 {
-    ((ip_rel as u64) & 0xfff)
-        | (((udp_rel as u64) & 0xfff) << 16)
-        | (((frag_rel as u64) & 0xfff) << 32)
+    if ip_rel > 0x7fff || udp_rel > 0x7fff || frag_rel > 0x7fff {
+        return 0;
+    }
+    ((ip_rel as u64) & 0xffff)
+        | (((udp_rel as u64) & 0xffff) << 16)
+        | (((frag_rel as u64) & 0xffff) << 32)
 }
 
 #[inline(always)]
@@ -775,14 +742,16 @@ fn prepare_scratch_alloc(
     ctx: &TcContext,
     min_ip_hdr: usize,
 ) -> Option<(&'static GlobalConfig, usize, usize, usize, usize, usize)> {
-    // Keep the slot selected by dispatch_tcx/run_family across the allocation
-    // tail call; ACTIVE_CONFIG may have been published since packet entry.
+    // Keep the dispatch configuration across tail calls; ACTIVE_CONFIG may change.
     let selected = (*EGRESS_L2_SCRATCH.get(0)? >> 16) & 1;
     let cfg = CONFIG.get(selected)?;
     let packed = *EGRESS_SCRATCH.get(0)?;
-    let ip_rel = (packed & 0xfff) as usize;
-    let udp_rel = ((packed >> 16) & 0xfff) as usize;
-    let frag_rel = ((packed >> 32) & 0xfff) as usize;
+    if packed & 0x800080008000 != 0 {
+        return None;
+    }
+    let ip_rel = core::hint::black_box((packed & 0xffff) as usize) & 0x7fff;
+    let udp_rel = core::hint::black_box(((packed >> 16) & 0xffff) as usize) & 0x7fff;
+    let frag_rel = core::hint::black_box(((packed >> 32) & 0xffff) as usize) & 0x7fff;
     if udp_rel < ip_rel + min_ip_hdr {
         return None;
     }
@@ -992,8 +961,11 @@ fn rewrite_egress_v6_alloc(
     offsets: u64,
     mapped_port: u16,
 ) -> i32 {
-    let ip_rel = core::hint::black_box((offsets & 0xfff) as usize) & 0xfff;
-    let udp_rel = core::hint::black_box(((offsets >> 16) & 0xfff) as usize) & 0xfff;
+    if offsets & 0x800080008000 != 0 {
+        return TC_ACT_SHOT;
+    }
+    let ip_rel = core::hint::black_box((offsets & 0xffff) as usize) & 0x7fff;
+    let udp_rel = core::hint::black_box(((offsets >> 16) & 0xffff) as usize) & 0x7fff;
     if udp_rel < ip_rel + 40 {
         return TC_ACT_SHOT;
     }
@@ -1038,8 +1010,7 @@ pub fn flowcone_egress_alloc_v4(ctx: TcContext) -> i32 {
         now_sec(),
     );
     if mapped_port == 0 {
-        // fw4 skips masquerade for RFC1918 sources on this path, so passing the
-        // packet through would leak it un-NATed; drop instead.
+        // Allocation failure must not bypass NAT for private sources.
         return TC_ACT_SHOT;
     }
     rewrite_egress_v4(&ctx, cfg, data, data_end, ip_rel, udp_rel, mapped_port)
@@ -1069,7 +1040,7 @@ pub fn flowcone_egress_alloc_v6(ctx: TcContext) -> i32 {
         now_sec(),
     );
     if mapped_port == 0 {
-        // Same as v4: do not let an un-NATed private source reach the WAN.
+        // Allocation failure must not bypass NAT for private sources.
         return TC_ACT_SHOT;
     }
     rewrite_egress_v6_alloc(
@@ -1094,7 +1065,16 @@ pub fn flowcone_frag_v6_ingress(ctx: TcContext) -> i32 {
     if !ensure_linear(&ctx, &mut data, &mut data_end, ip_rel + 40) {
         return TC_ACT_UNSPEC;
     }
-    pull_up_to(&ctx, &mut data, &mut data_end, ip_rel + 256);
+    let Some(base) = (unsafe { parse_header_ref_mut::<Ipv6Hdr>(data + ip_rel, data_end) }) else {
+        return TC_ACT_UNSPEC;
+    };
+    if base.next_hdr == IPPROTO_FRAGMENT {
+        if !ensure_linear(&ctx, &mut data, &mut data_end, ip_rel + 48) {
+            return TC_ACT_UNSPEC;
+        }
+    } else {
+        pull_up_to(&ctx, &mut data, &mut data_end, ip_rel + 40 + 4 * 2048);
+    }
     let ip_off = data + ip_rel;
     let Some(iph) = (unsafe { parse_header_ref_mut::<Ipv6Hdr>(ip_off, data_end) }) else {
         return TC_ACT_UNSPEC;
@@ -1120,21 +1100,15 @@ pub fn flowcone_frag_v6_ingress(ctx: TcContext) -> i32 {
     }
     let frag_field = u16::from_be(fh.frag_off);
     let offset = frag_field & 0xfff8;
-    let more = (frag_field & 1) != 0;
     let id = u32::from_be_bytes(fh.id);
-    let key = make_frag_key6(cfg.frag_epoch, &iph.src_addr, &iph.dst_addr, id);
+    let key = make_frag_key6(cfg.frag_epoch6, &iph.src_addr, &iph.dst_addr, id);
     let now = now_sec();
 
     if offset != 0 {
-        if let Some(v_ptr) = FRAG_IN_V6.get_ptr_mut(&key) {
-            let v = unsafe { *v_ptr };
-            if now.saturating_sub(v.last_seen) <= FRAG_TIMEOUT_SEC {
-                unsafe {
-                    (*v_ptr).last_seen = now;
-                }
+        if let Some(v) = fragments::tail_in6(&key, now) {
+            {
                 let mark = get_mark(&ctx);
-                // Use skb.store with BPF_F_RECOMPUTE_CSUM so CHECKSUM_COMPLETE
-                // skb->csum stays valid.
+                // Keep CHECKSUM_COMPLETE valid when rewriting the address.
                 if ctx
                     .skb
                     .store(ip_rel + 24, &v.ip, BPF_F_RECOMPUTE_CSUM as u64)
@@ -1154,7 +1128,83 @@ pub fn flowcone_frag_v6_ingress(ctx: TcContext) -> i32 {
     if payload_len < (udp_rel - ip_rel - 40) + 8 {
         return TC_ACT_UNSPEC;
     }
+    // Split parsing and publication to bound verifier state growth.
+    let Some(handoff) = INGRESS_FRAG6_SCRATCH.get_ptr_mut(0) else {
+        return TC_ACT_SHOT;
+    };
+    let Some(dispatch) = INGRESS_L2_SCRATCH.get(0) else {
+        return TC_ACT_SHOT;
+    };
+    if ip_rel > 0x7fff || udp_rel > 0x7fff || frag_rel > 0x7fff {
+        return TC_ACT_SHOT;
+    }
+    unsafe {
+        *handoff = (ip_rel as u64)
+            | ((udp_rel as u64) << 16)
+            | ((frag_rel as u64) << 32)
+            | ((((dispatch >> 16) & 1) as u64) << 48);
+    }
+    unsafe {
+        FRAG6_TARGET.tail_call(&ctx, TARGET_FRAG_INGRESS_FIRST);
+    }
+    TC_ACT_SHOT
+}
+
+#[classifier]
+pub fn flowcone_frag_v6_ingress_first(ctx: TcContext) -> i32 {
+    let Some(packed) = INGRESS_FRAG6_SCRATCH.get(0).copied() else {
+        return TC_ACT_SHOT;
+    };
+    let Some(cfg) = CONFIG.get(((packed >> 48) & 1) as u32) else {
+        return TC_ACT_SHOT;
+    };
+    if cfg.enabled_v6 == 0 {
+        return TC_ACT_UNSPEC;
+    }
+    if packed & 0x800080008000 != 0 {
+        return TC_ACT_SHOT;
+    }
+    let ip_rel = core::hint::black_box((packed & 0xffff) as usize) & 0x7fff;
+    let udp_rel = core::hint::black_box(((packed >> 16) & 0xffff) as usize) & 0x7fff;
+    let frag_rel = core::hint::black_box(((packed >> 32) & 0xffff) as usize) & 0x7fff;
+    if frag_rel < ip_rel + 40 || udp_rel < frag_rel + 8 {
+        return TC_ACT_SHOT;
+    }
+    let mut data = ctx.data();
+    let mut data_end = ctx.data_end();
     if !ensure_linear(&ctx, &mut data, &mut data_end, udp_rel + 8) {
+        return TC_ACT_SHOT;
+    }
+    let Ok(iph) = ctx.load::<Ipv6Hdr>(ip_rel) else {
+        return TC_ACT_SHOT;
+    };
+    if (u32::from_be(iph.ver_tc_fl) >> 28) != 6 || !ipv6_eq(&iph.dst_addr, &cfg.wan_ip6) {
+        return TC_ACT_UNSPEC;
+    }
+    if (u16::from_be(iph.payload_len) as usize) < udp_rel - ip_rel - 40 + 8 {
+        return TC_ACT_SHOT;
+    }
+    let Ok(fh) = ctx.load::<FragExtHdr>(frag_rel) else {
+        return TC_ACT_SHOT;
+    };
+    if u16::from_be(fh.frag_off) & 0xfff8 != 0 {
+        return TC_ACT_SHOT;
+    }
+    if fh.next_hdr != IPPROTO_UDP && fh.next_hdr != IPPROTO_DSTOPTS {
+        return TC_ACT_SHOT;
+    }
+    let more = u16::from_be(fh.frag_off) & 1 != 0;
+    let key = make_frag_key6(
+        cfg.frag_epoch6,
+        &iph.src_addr,
+        &iph.dst_addr,
+        u32::from_be_bytes(fh.id),
+    );
+    let now = now_sec();
+    if !ensure_linear(&ctx, &mut data, &mut data_end, udp_rel + 8) {
+        return TC_ACT_UNSPEC;
+    }
+    if data + ip_rel + 40 > data_end {
         return TC_ACT_UNSPEC;
     }
     let ip_off = data + ip_rel;
@@ -1172,7 +1222,7 @@ pub fn flowcone_frag_v6_ingress(ctx: TcContext) -> i32 {
     if ext_port < cfg.min_port6 || ext_port > cfg.max_port6 {
         return TC_ACT_UNSPEC;
     }
-    let Some(target) = lookup_inbound_v6(ext_port) else {
+    let Some(target) = lookup_inbound_v6(cfg, ext_port) else {
         return TC_ACT_UNSPEC;
     };
     let mut new_dst_ip = [0u8; 16];
@@ -1217,52 +1267,22 @@ fn insert_frag_bypass_v6(
     id: u32,
     now: u32,
 ) -> bool {
-    let key = make_frag_key6(cfg.frag_epoch, src, dst, id);
+    let key = make_frag_key6(cfg.frag_epoch6, src, dst, id);
     let value = init_frag_value6(core::hint::black_box(&ZERO_IP6), 0, now);
     track_fragment_v6(&FRAG_OUT_V6, &key, &value)
 }
 
-#[inline(never)]
+#[inline(always)]
 fn get_frag_out_v6(cfg: &GlobalConfig, src: &[u8; 16], dst: &[u8; 16], id: u32, now: u32) -> u64 {
-    // Preserve pointer arguments: LLVM otherwise promotes the two addresses
-    // into four scalars, exceeding the BPF five-register calling convention.
+    // Keep address arguments as pointers to fit the five-register BPF ABI.
     let src = core::hint::black_box(src);
     let dst = core::hint::black_box(dst);
-    if BINDING_GATE.get(0).copied() != Some(BINDING_GATE_OPEN) {
+    let key = make_frag_key6(cfg.frag_epoch6, src, dst, id);
+    let value = init_frag_value6(&cfg.wan_ip6, alloc_wan_frag_id(), now);
+    let Some(value) = fragments::first_out6(&key, &value, false) else {
         return 0;
-    }
-    let key = make_frag_key6(cfg.frag_epoch, src, dst, id);
-    let v_ptr = match FRAG_OUT_V6.get_ptr_mut(&key) {
-        Some(ptr) => ptr,
-        None => {
-            let value = init_frag_value6(&cfg.wan_ip6, alloc_wan_frag_id(), now);
-            // Publish before rewriting. On EEXIST, use the concurrent winner;
-            // on cache allocation failure, never send an untracked first fragment.
-            let inserted = FRAG_OUT_V6.insert(&key, &value, BPF_NOEXIST);
-            let Some(ptr) = FRAG_OUT_V6.get_ptr_mut(&key) else {
-                if inserted.is_err() {
-                    signal_fragment_pressure();
-                }
-                return 0;
-            };
-            ptr
-        }
     };
-    let value = unsafe { *v_ptr };
-    if !ipv6_eq(&value.ip, &cfg.wan_ip6) {
-        if now.saturating_sub(value.last_seen) > FRAG_TIMEOUT_SEC {
-            signal_fragment_pressure();
-        }
-        return 0;
-    }
-    // As in v4, TTL expires orphan tails, not the ID of duplicate first fragments.
-    // Reuse even an expired entry here: removing/replacing it would split a
-    // datagram whose earlier fragments have already left with the published ID.
-    unsafe {
-        (*v_ptr).last_seen = now;
-    }
-    // A scalar return avoids the hidden sret argument of Option<u32>, which
-    // would exceed BPF's five-argument ABI. The marker permits WAN ID zero.
+    // A scalar return fits the BPF ABI; the marker permits WAN ID zero.
     (1u64 << 32) | value.wan_id as u64
 }
 
@@ -1274,12 +1294,14 @@ fn rewrite_frag_v6_egress_first(
     mapped: u16,
     now: u32,
 ) -> i32 {
-    let ip_rel = core::hint::black_box((offsets & 0xfff) as usize) & 0xfff;
-    let udp_rel = core::hint::black_box(((offsets >> 16) & 0xfff) as usize) & 0xfff;
-    let frag_rel = core::hint::black_box(((offsets >> 32) & 0xfff) as usize) & 0xfff;
-    // Load original source IP via constant-size bpf_skb_load_bytes so LLVM
-    // keeps a single 16-byte stack slot instead of spilling 16 separate byte
-    // loads across header rewrites.
+    if offsets & 0x800080008000 != 0 {
+        return TC_ACT_SHOT;
+    }
+    let ip_rel = core::hint::black_box((offsets & 0xffff) as usize) & 0x7fff;
+    let udp_rel = core::hint::black_box(((offsets >> 16) & 0xffff) as usize) & 0x7fff;
+    let frag_rel = core::hint::black_box(((offsets >> 32) & 0xffff) as usize) & 0x7fff;
+    // A fixed-size skb load limits address spills across checksum helpers.
+
     let Ok(src_ip) = ctx.load::<[u8; 16]>(ip_rel + 8) else {
         return TC_ACT_SHOT;
     };
@@ -1304,8 +1326,7 @@ fn rewrite_frag_v6_egress_first(
         alloc_wan_frag_id()
     };
 
-    // All fragments of this key now share the published ID. Only now mutate
-    // the packet; helper/parse failures below still drop rather than leak it.
+    // Publish the datagram ID before rewriting its first fragment.
     let data = ctx.data();
     let data_end = ctx.data_end();
     let Some(iph) = (unsafe { parse_header_ref_mut::<Ipv6Hdr>(data + ip_rel, data_end) }) else {
@@ -1335,10 +1356,8 @@ const FRAG_FIRST_SHOT: u64 = 1;
 const FRAG_FIRST_HIT: u64 = 2;
 const FRAG_FIRST_ALLOC: u64 = 3;
 
-/// Returns `FRAG_FIRST_UNSPEC`, `FRAG_FIRST_SHOT`, `(udp_rel << 32) |
-/// (mapped << 16) | FRAG_FIRST_HIT`, or `(udp_rel << 32) | FRAG_FIRST_ALLOC`
-/// so both `rewrite_frag_v6_egress_first` and any tail call run from the
-/// top-level `flowcone_frag_v6_egress` frame rather than inside this subprogram.
+// Pack the action, mapped port and UDP offset into one return value.
+// The caller performs rewriting and tail calls to limit stack depth.
 #[inline(never)]
 fn frag_v6_egress_first(
     ctx: &TcContext,
@@ -1411,8 +1430,7 @@ pub fn flowcone_frag_v6_egress_alloc(ctx: TcContext) -> i32 {
     let Some(udph) = (unsafe { parse_header_ref_mut::<UdpHdr>(data + udp_rel, data_end) }) else {
         return TC_ACT_SHOT;
     };
-    // Keep one packed offset live across allocation instead of three scalars;
-    // the complete search's callback frames must fit BPF's combined stack.
+    // Pack offsets to limit the stack held across allocation callbacks.
     let offsets = core::hint::black_box(pack_scratch_offsets(ip_rel, udp_rel, frag_rel));
     let now = now_sec();
     let mapped = get_or_create_mapping_v6(
@@ -1443,23 +1461,14 @@ fn frag_v6_egress_cont(ctx: &TcContext, cfg: &GlobalConfig, ip_rel: usize, frag_
         return TC_ACT_SHOT;
     };
     let key = make_frag_key6(
-        cfg.frag_epoch,
+        cfg.frag_epoch6,
         &iph.src_addr,
         &iph.dst_addr,
         u32::from_be_bytes(fh.id),
     );
-    let Some(v_ptr) = FRAG_OUT_V6.get_ptr_mut(&key) else {
+    let Some(v) = fragments::tail_out6(&key, now_sec()) else {
         return TC_ACT_SHOT;
     };
-    let v = unsafe { *v_ptr };
-    let now = now_sec();
-    if now.saturating_sub(v.last_seen) > FRAG_TIMEOUT_SEC {
-        // Expired nodes are unlinked only by gated daemon GC.
-        return TC_ACT_SHOT;
-    }
-    unsafe {
-        (*v_ptr).last_seen = now;
-    }
     if ipv6_eq(&v.ip, &ZERO_IP6) {
         return TC_ACT_UNSPEC;
     }
@@ -1492,7 +1501,16 @@ pub fn flowcone_frag_v6_egress(ctx: TcContext) -> i32 {
     if !ensure_linear(&ctx, &mut data, &mut data_end, ip_rel + 40) {
         return TC_ACT_UNSPEC;
     }
-    pull_up_to(&ctx, &mut data, &mut data_end, ip_rel + 256);
+    let Some(base) = (unsafe { parse_header_ref_mut::<Ipv6Hdr>(data + ip_rel, data_end) }) else {
+        return TC_ACT_UNSPEC;
+    };
+    if base.next_hdr == IPPROTO_FRAGMENT {
+        if !ensure_linear(&ctx, &mut data, &mut data_end, ip_rel + 48) {
+            return TC_ACT_UNSPEC;
+        }
+    } else {
+        pull_up_to(&ctx, &mut data, &mut data_end, ip_rel + 40 + 4 * 2048);
+    }
     let ip_off = data + ip_rel;
     let Some(iph) = (unsafe { parse_header_ref_mut::<Ipv6Hdr>(ip_off, data_end) }) else {
         return TC_ACT_UNSPEC;
@@ -1575,7 +1593,7 @@ pub fn flowcone_frag_v4_ingress(ctx: TcContext) -> i32 {
         return TC_ACT_UNSPEC;
     };
     let key = FragKey4 {
-        epoch: cfg.frag_epoch,
+        epoch: cfg.frag_epoch4,
         src: src_addr,
         dst: dst_addr,
         id: iph_ro.id,
@@ -1585,12 +1603,8 @@ pub fn flowcone_frag_v4_ingress(ctx: TcContext) -> i32 {
     let now = now_sec();
 
     if offset != 0 {
-        if let Some(v_ptr) = FRAG_IN_V4.get_ptr_mut(&key) {
-            let v = unsafe { *v_ptr };
-            if now.saturating_sub(v.last_seen) <= FRAG_TIMEOUT_SEC {
-                unsafe {
-                    (*v_ptr).last_seen = now;
-                }
+        if let Some(v) = fragments::tail_in4(&key, now) {
+            {
                 let old = dst_addr;
                 let Some(iph) = (unsafe { parse_header_ref_mut::<Ipv4Hdr>(ip_off, data_end) })
                 else {
@@ -1625,7 +1639,7 @@ pub fn flowcone_frag_v4_ingress(ctx: TcContext) -> i32 {
     if ext_port < cfg.min_port4 || ext_port > cfg.max_port4 {
         return TC_ACT_UNSPEC;
     }
-    let Some(target) = lookup_inbound_v4(ext_port) else {
+    let Some(target) = lookup_inbound_v4(cfg, ext_port) else {
         return TC_ACT_UNSPEC;
     };
     let new_dst_ip = unsafe { (*target).ip };
@@ -1669,8 +1683,11 @@ fn rewrite_frag_v4_egress_first(
     offsets: u64,
     mapped: u16,
 ) -> i32 {
-    let ip_rel = core::hint::black_box((offsets & 0xfff) as usize) & 0xfff;
-    let udp_rel = core::hint::black_box(((offsets >> 16) & 0xfff) as usize) & 0xfff;
+    if offsets & 0x800080008000 != 0 {
+        return TC_ACT_SHOT;
+    }
+    let ip_rel = core::hint::black_box((offsets & 0xffff) as usize) & 0x7fff;
+    let udp_rel = core::hint::black_box(((offsets >> 16) & 0xffff) as usize) & 0x7fff;
     if udp_rel < ip_rel + 20 {
         return TC_ACT_SHOT;
     }
@@ -1691,49 +1708,23 @@ fn rewrite_frag_v4_egress_first(
     let more = (u16::from_be(iph.frag_off) & 0x2000) != 0;
     let old_sport = udph.src_port;
     let wan_id = if more {
-        if BINDING_GATE.get(0).copied() != Some(BINDING_GATE_OPEN) {
-            return TC_ACT_SHOT;
-        }
         let key = FragKey4 {
-            epoch: cfg.frag_epoch,
+            epoch: cfg.frag_epoch4,
             src: src_ip,
             dst: dst_ip,
             id,
             proto: IPPROTO_UDP,
             _pad: 0,
         };
-        let now = now_sec();
-        let v_ptr = match FRAG_OUT_V4.get_ptr_mut(&key) {
-            Some(ptr) => ptr,
-            None => {
-                let value = FragValue4 {
-                    ip: cfg.wan_ip4,
-                    wan_id: alloc_wan_ip_id(),
-                    _pad: 0,
-                    last_seen: now,
-                };
-                // Concurrent first fragments must use the same published ID.
-                let inserted = FRAG_OUT_V4.insert(&key, &value, BPF_NOEXIST);
-                let Some(ptr) = FRAG_OUT_V4.get_ptr_mut(&key) else {
-                    if inserted.is_err() {
-                        signal_fragment_pressure();
-                    }
-                    return TC_ACT_SHOT;
-                };
-                ptr
-            }
+        let value = FragValue4 {
+            ip: cfg.wan_ip4,
+            wan_id: alloc_wan_ip_id(),
+            _pad: 0,
+            last_seen: now_sec(),
         };
-        let value = unsafe { *v_ptr };
-        if value.ip != cfg.wan_ip4 {
-            if now.saturating_sub(value.last_seen) > FRAG_TIMEOUT_SEC {
-                signal_fragment_pressure();
-            }
+        let Some(value) = fragments::first_out4(&key, &value, false) else {
             return TC_ACT_SHOT;
-        }
-        // TTL expires orphan tails, not the ID reused by duplicate first fragments.
-        unsafe {
-            (*v_ptr).last_seen = now;
-        }
+        };
         value.wan_id
     } else {
         alloc_wan_ip_id()
@@ -1810,25 +1801,16 @@ pub fn flowcone_frag_v4_egress(ctx: TcContext) -> i32 {
 
     if offset != 0 {
         let key = FragKey4 {
-            epoch: cfg.frag_epoch,
+            epoch: cfg.frag_epoch4,
             src: src_ip,
             dst: dst_ip,
             id,
             proto: IPPROTO_UDP,
             _pad: 0,
         };
-        let Some(v_ptr) = FRAG_OUT_V4.get_ptr_mut(&key) else {
+        let Some(v) = fragments::tail_out4(&key, now) else {
             return TC_ACT_SHOT;
         };
-        let v = unsafe { *v_ptr };
-        if now.saturating_sub(v.last_seen) > FRAG_TIMEOUT_SEC {
-            // A concurrent first fragment may already have refreshed this key.
-            // Drop this stale observation without deleting the refreshed entry.
-            return TC_ACT_SHOT;
-        }
-        unsafe {
-            (*v_ptr).last_seen = now;
-        }
         if v.ip == 0 {
             return TC_ACT_UNSPEC;
         }
@@ -1854,7 +1836,7 @@ pub fn flowcone_frag_v4_egress(ctx: TcContext) -> i32 {
     let src_port = udph.src_port;
     if bypass_special_udp4(src_ip, dst_ip, src_port, udph.dst_port) {
         let key = FragKey4 {
-            epoch: cfg.frag_epoch,
+            epoch: cfg.frag_epoch4,
             src: src_ip,
             dst: dst_ip,
             id,
@@ -1892,8 +1874,87 @@ pub fn flowcone_frag_v4_egress(ctx: TcContext) -> i32 {
     )
 }
 
-// Keep canonical lease validation separate from ICMPv6 checksum loops so the
-// verifier need not carry every lease branch through each checksum iteration.
+struct QuotedUdpWalk<'a> {
+    ctx: &'a TcContext,
+    offset: usize,
+    end: usize,
+    next: u8,
+    extensions: u8,
+    fragmented: bool,
+    result: usize,
+}
+
+#[inline(never)]
+fn quoted_ipv6_udp_offset(ctx: &TcContext, ip_rel: usize, next: u8, end: usize) -> usize {
+    let mut walk = QuotedUdpWalk {
+        ctx,
+        offset: ip_rel + 40,
+        end,
+        next,
+        extensions: 0,
+        fragmented: false,
+        result: 0,
+    };
+    unsafe {
+        aya_ebpf::helpers::bpf_loop(
+            10,
+            quoted_udp_step as *mut core::ffi::c_void,
+            (&mut walk as *mut QuotedUdpWalk<'_>).cast(),
+            0,
+        );
+    }
+    if walk.result > 0x7fff {
+        0
+    } else {
+        core::hint::black_box(walk.result) & 0x7fff
+    }
+}
+
+unsafe extern "C" fn quoted_udp_step(_: u32, raw: *mut core::ffi::c_void) -> i64 {
+    let walk = unsafe { &mut *raw.cast::<QuotedUdpWalk<'_>>() };
+    if walk.next == IPPROTO_UDP {
+        if walk.offset + 8 <= walk.end {
+            walk.result = walk.offset;
+        }
+        return 1;
+    }
+    if walk.next == IPPROTO_FRAGMENT && !walk.fragmented {
+        if walk.offset + 8 > walk.end {
+            return 1;
+        }
+        let Ok(header) = walk.ctx.load::<[u8; 8]>(walk.offset) else {
+            return 1;
+        };
+        if u16::from_be_bytes([header[2], header[3]]) & 0xfff8 != 0 {
+            return 1;
+        }
+        walk.next = header[0];
+        walk.offset += 8;
+        walk.fragmented = true;
+        walk.extensions = 0;
+        return 0;
+    }
+    let extension = walk.next == IPPROTO_DSTOPTS
+        || !walk.fragmented
+            && (walk.next == flowcone_common::IPPROTO_HOPOPTS
+                || walk.next == flowcone_common::IPPROTO_ROUTING);
+    if !extension || walk.extensions == 4 || walk.offset + 2 > walk.end {
+        return 1;
+    }
+    let Ok(header) = walk.ctx.load::<[u8; 2]>(walk.offset) else {
+        return 1;
+    };
+    let length = (header[1] as usize + 1) * 8;
+    if walk.offset + length > walk.end {
+        return 1;
+    }
+    walk.next = header[0];
+    walk.offset += length;
+    walk.extensions += 1;
+    0
+}
+
+// Separate lease validation from checksum loops to bound verifier state growth.
 #[inline(never)]
 fn lookup_icmp6_outbound(cfg: &GlobalConfig, key: &EndpointKey6, now: u32) -> Option<u16> {
     // ICMP feedback preserves the existing timeout class.
@@ -1918,9 +1979,7 @@ fn csum_replace_ipv4_words(mut c: u16, old_ip: u32, new_ip: u32) -> u16 {
 
 #[inline(always)]
 fn csum_replace_ipv6_words(c: u16, old_ip: &[u8; 16], new_ip: &[u8; 16]) -> u16 {
-    // RFC 1624 additions associate: defer carry folding and zero normalization
-    // until all eight words are added, keeping branches out of the bounded loop.
-    // The largest possible sum is 17 * 65535, safely below u32::MAX.
+    // Fold the RFC 1624 sum once; its maximum is 17 * 65535.
     let mut sum = !c as u32;
     let mut i = 0usize;
     while i < 8 {
@@ -2060,7 +2119,7 @@ pub fn flowcone_icmp_target(ctx: TcContext) -> i32 {
     if ext_port < cfg.min_port4 || ext_port > cfg.max_port4 {
         return TC_ACT_UNSPEC;
     }
-    let Some(target) = lookup_inbound_v4(ext_port) else {
+    let Some(target) = lookup_inbound_v4(cfg, ext_port) else {
         return TC_ACT_UNSPEC;
     };
     let new_ip = unsafe { (*target).ip };
@@ -2198,24 +2257,9 @@ pub fn flowcone_icmp_egress_target(ctx: TcContext) -> i32 {
         port: old_emb_dport,
         _pad: 0,
     };
-    let Some(target) = OUTBOUND_BINDINGS_V4.get_ptr_mut(&ep_key) else {
+    let Some(mapped_port) = lookup_outbound_v4(cfg, ep_key.ip, ep_key.port, now_sec(), true) else {
         return TC_ACT_UNSPEC;
     };
-    let target_ip = unsafe { (*target).ip };
-    let mapped_port = unsafe { (*target).port };
-    let target_meta = unsafe { (*target).reserved_meta() };
-    let res_state = port_reserved_state(&RESERVED_V4, u16::from_be(mapped_port));
-    if mapped_port == 0
-        || target_ip != cfg.wan_ip4
-        || !flowcone_common::binding_matches_reserved(res_state, target_meta)
-    {
-        return TC_ACT_UNSPEC;
-    }
-    let now = now_sec();
-    // ICMP feedback refreshes the existing lease without promoting its class.
-    if lookup_outbound_v4(cfg, ep_key.ip, ep_key.port, now, true) != Some(mapped_port) {
-        return TC_ACT_UNSPEC;
-    }
 
     let old_emb_check = emb.check;
     let old_udp_csum = udph.check;
@@ -2405,10 +2449,9 @@ pub fn flowcone_icmp6_target(ctx: TcContext) -> i32 {
     let udp_rel = if emb_ro.next_hdr == IPPROTO_UDP {
         emb_rel + 40
     } else {
-        match unsafe { locate_ipv6_nexthdr(data, data_end, emb_rel, emb_ro.next_hdr, IPPROTO_UDP) }
-        {
-            Some(rel) => rel,
-            None => return TC_ACT_UNSPEC,
+        match quoted_ipv6_udp_offset(&ctx, emb_rel, emb_ro.next_hdr, pkt_end_off) {
+            0 => return TC_ACT_UNSPEC,
+            rel => rel,
         }
     };
     if udp_rel + 8 > pkt_end_off || !ensure_linear(&ctx, &mut data, &mut data_end, udp_rel + 8) {
@@ -2431,7 +2474,7 @@ pub fn flowcone_icmp6_target(ctx: TcContext) -> i32 {
     if ext_port < cfg.min_port6 || ext_port > cfg.max_port6 {
         return TC_ACT_UNSPEC;
     }
-    let Some(target) = lookup_inbound_v6(ext_port) else {
+    let Some(target) = lookup_inbound_v6(cfg, ext_port) else {
         return TC_ACT_UNSPEC;
     };
     let mut new_ip = [0u8; 16];
@@ -2551,8 +2594,7 @@ pub fn flowcone_icmp6_egress_target(ctx: TcContext) -> i32 {
     }
     let mut old_emb_dst = [0u8; 16];
     copy_ipv6(&mut old_emb_dst, &emb_ro.dst_addr);
-    // Embedded source is the remote peer (must be global unicast 2000::/3,
-    // never ULA/LL/MC/loopback).
+    // Accept quoted remote sources only in the global unicast range 2000::/3.
     if !flowcone_common::is_routable_internal_ipv6(&old_emb_dst, allow_all_internal)
         || (emb_ro.src_addr[0] & 0xe0) != 0x20
     {
@@ -2561,10 +2603,9 @@ pub fn flowcone_icmp6_egress_target(ctx: TcContext) -> i32 {
     let udp_rel = if emb_ro.next_hdr == IPPROTO_UDP {
         emb_rel + 40
     } else {
-        match unsafe { locate_ipv6_nexthdr(data, data_end, emb_rel, emb_ro.next_hdr, IPPROTO_UDP) }
-        {
-            Some(rel) => rel,
-            None => return TC_ACT_UNSPEC,
+        match quoted_ipv6_udp_offset(&ctx, emb_rel, emb_ro.next_hdr, pkt_end_off) {
+            0 => return TC_ACT_UNSPEC,
+            rel => rel,
         }
     };
     if udp_rel + 8 > pkt_end_off || !ensure_linear(&ctx, &mut data, &mut data_end, udp_rel + 8) {

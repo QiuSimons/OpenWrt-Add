@@ -1,12 +1,12 @@
 # FlowCone
 
-基于 eBPF (TCX) 的 Linux / OpenWrt 双栈 UDP Full-Cone NAT，实现 RFC 4787 的 EIM/EIF；协议覆盖边界见下文。
+基于 eBPF TCX 的 Linux / OpenWrt 双栈 UDP Full-Cone NAT。
 
 ---
 
 ## 概述
 
-FlowCone 挂载于网络接口的 TCX（Ingress / Egress）链，通过 eBPF 实现 UDP 的端点无关映射与过滤（EIM/EIF，RFC 4787 REQ-1/REQ-8）。当前不满足 RFC 4787 的全部要求：未实现 Hairpin（REQ-9），也不保证后续分片先于首片到达时的乱序处理（REQ-14）。核心数据面基于 `aya-ebpf`，控制面基于 `aya`。
+FlowCone 在 WAN 接口的 TCX 入站和出站链执行 UDP 地址转换，提供 RFC 4787 定义的端点无关映射与过滤（EIM/EIF）。数据面使用 `aya-ebpf`，守护进程使用 `aya`。
 
 既可在通用 Linux 发行版（Debian、Ubuntu、Arch Linux、Alpine 等）作为独立后台守护进程运行，也提供了 OpenWrt 原生包、procd 托管服务与 LuCI Web 管理界面。
 
@@ -14,28 +14,22 @@ FlowCone 挂载于网络接口的 TCX（Ingress / Egress）链，通过 eBPF 实
 
 ## 核心特性
 
-- **UDP Full-Cone NAT（RFC 4787 EIM/EIF 与部分 RFC 5508 差错翻译）**：
+- **UDP Full-Cone NAT**：
   - **EIM (Endpoint-Independent Mapping)**：内网特定端点（IP:Port）在有效期内保持固定映射到相同的公网端口。
   - **EIF (Endpoint-Independent Filtering)**：任意外部主机向该映射端口发送 UDP 报文均可直接穿透转发至内网主机。
-  - **端口保持与奇偶性保持**：优先保持与内网相同的端口号和奇偶性；空闲端口通过奇偶原子位图 (`BITMAP_EVEN_V4` / `BITMAP_ODD_V4` / `BITMAP_EVEN_V6` / `BITMAP_ODD_V6`) 无锁分配。
-  - **ICMP / ICMPv6 错误报文翻译**：按 RFC 5508 反向翻译包含内嵌 UDP 首部的 ICMPv4/ICMPv6 错误报文，使 traceroute 与 PMTUD 正常工作。
+  - **端口保持**：优先使用内网源端口；该端口不可用时优先选择相同奇偶性的空闲端口。
+  - **ICMP / ICMPv6 差错翻译**：翻译引用 UDP 报文的 ICMP 差错，支持 UDP traceroute 和路径 MTU 发现。
 - **双栈支持**：
   - IPv4 Full-Cone NAT（默认启用）。
-  - IPv6 自适应：未配置 IPv6 masquerade 时仅对 ULA (`fc00::/7`) 执行 NAT66，原生公网 GUA 直通；检测到全局 masquerade 时自动启用全局 NAT66。探测仅在已识别的 postrouting 规则能够证实覆盖当前 WAN 的全部 UDP GUA 源时启用全局模式；命名集合、端口或目的地址限制及不支持的表达式按无法确认处理，保留 ULA-only 模式。
+  - IPv6（默认关闭）：默认仅对 ULA（`fc00::/7`）执行 NAT66，原生 GUA 直通。确认系统已有覆盖当前 WAN 全部 UDP 源的 IPv6 masquerade 规则后，自动对 GUA 执行 NAT66；无法确认时维持 ULA 模式。
 - **防火墙与路由协议栈兼容**：
-  - **Software Flowtable**：TC Ingress 执行 DNAT、TC Egress 执行 SNAT，出入 Netfilter 协议栈呈现对称五元组，与内核软件流表加速完全兼容。
+  - **Software Flowtable**：TC Ingress 执行 DNAT、TC Egress 执行 SNAT，出入 Netfilter 协议栈呈现对称五元组，支持内核软件流表加速。
   - **动态防火墙联动**：OpenWrt 环境自动注入 `table inet fw4` 并在 `/usr/share/nftables.d/chain-pre/` 与 `/etc/nftables.d/flowcone.nft` 持久化；通用 Linux 自动探测注入 `nat` 与 `filter` 链。
-  - **失效回退**：防火墙规则引用带超时机制的 liveness 集合（通过 in-process Netfilter Netlink 原子刷新），进程异常终止或退出后自动回退至系统 Masquerade。
+  - **失效回退**：守护进程定期续期防火墙规则；退出或异常终止后恢复系统 Masquerade。
 - **L2 自适应**：支持裸 Ethernet、802.1Q/802.1ad VLAN、PPPoE 及 RAWIP/TUN/WireGuard 接口。
-- **多 BPF 程序与标记共存**：以 `LinkOrder::last()` 挂载于 TCX 链尾，入站报文 mark 写入采用位或运算以保留前序 BPF 过滤器标记；内置链尾巡检与动态自愈机制，并支持通过 `--bypass-mark` 排除指定标记流量。
+- **与其他 BPF 程序共存**：挂载于 TCX 链尾并定期检查挂载状态，保留已有报文标记；可用 `--bypass-mark` 排除指定标记的流量。
 
 ---
-
-## 绑定生命周期
-
-普通已建立流量只执行原有绑定查找、租期检查和按需刷新，不读取分配门。新建或重建绑定才检查 `BINDING_GATE`；数据面将失效绑定标记为不可复活的 RETIRED 墓碑，通过现有事件队列定向通知控制面，并保留节点及端口占用。失败发布留下的公网端口为 0 的 OB 墓碑也能定向回收，不触碰 IB。通知丢失时沿原有异常恢复路径重建候选，不增加周期性全表扫描。
-
-控制面采用“关分配门 → GP1 排空已获准的创建者 → 固定批次物理删除 → GP2 排空删除前取得的指针 → 开门”。两次宽限期均成功后才允许复用节点；失败会保持门关闭，并由下一轮 GC 恢复，即使已没有到期候选也不会漏掉宽限期。关闭期间已建立流量仍可转发和刷新，新建/重建暂时拒绝并由后续报文重试。RCU 的内存可访问性不等于节点代际身份：普通 HASH 无论是否使用 `BPF_F_NO_PREALLOC`，释放节点后都可能立即被再次分配，所以仅有 RETIRED、删除前单次宽限期或 NOEXIST 插入均不足以替代这套协议。
 
 ## 数据流向
 
@@ -57,8 +51,8 @@ FlowCone 挂载于网络接口的 TCX（Ingress / Egress）链，通过 eBPF 实
 
 ## 系统要求
 
-- **体系结构**：仅支持 64 位架构（如 `x86_64`、`aarch64`、`riscv64`），用于与 eBPF 共享 64 位原子端口位图。
-- **内核版本**：Linux Kernel >= 6.6（推荐 6.12+，具备完整 TCX 支持；低于 6.6 且缺失 TCX 时可回退到 netlink clsact，但需确认内核提供 `BPF_PROG_TYPE_SCHED_CLS`）。
+- **体系结构**：64 位 Linux，支持 `x86_64`、`aarch64` 和 `riscv64`。
+- **内核版本**：Linux 6.6 或更新版本，推荐 6.12+。优先使用 TCX；TCX 不可用时回退到 clsact。
 - **内核配置**：
   - `CONFIG_BPF=y`
   - `CONFIG_BPF_SYSCALL=y`
@@ -77,9 +71,6 @@ FlowCone 挂载于网络接口的 TCX（Ingress / Egress）链，通过 eBPF 实
 sudo apt-get update
 sudo apt-get install -y build-essential musl-tools
 
-# 若需交叉编译 aarch64 架构：
-sudo apt-get install -y gcc-aarch64-linux-gnu
-
 # 安装 Rust 与目标工具链
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 rustup target add x86_64-unknown-linux-musl
@@ -88,29 +79,25 @@ rustup target add aarch64-unknown-linux-musl
 # （可选）若需重新编译 eBPF 数据面：
 sudo apt-get install -y llvm
 rustup toolchain install nightly
-# BPF 没有 rustup 预编译目标；通过 rust-src 与下文 build-std=core 构建 core
 rustup component add rust-src --toolchain nightly
 cargo install bpf-linker
 ```
 
 > [!NOTE]
-> 仓库内已内置预编译且剥离 DWARF 调试信息的 eBPF 字节码（`crates/flowcone-daemon/ebpf/flowcone-ebpf.bin`）。若未修改 eBPF 内核代码，直接使用稳定版 Rust 编译守护进程即可。
+> 仓库包含预编译 eBPF 程序。未修改数据面时，只需用稳定版 Rust 编译守护进程。
 
 ### 2. 独立编译守护进程与 eBPF 数据面
 
 ```bash
-# 编译当前主机架构二进制 (x86_64 musl)
+# 修改数据面后，先更新嵌入的 eBPF 程序
+cargo xtask build-ebpf --release
+
+# 编译 x86_64 静态二进制
 cargo build --release --locked -p flowcone-daemon --target x86_64-unknown-linux-musl
 
-# 交叉编译 aarch64 musl
-CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc \
+# 使用 aarch64 musl 交叉工具链
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-musl-gcc \
 cargo build --release --locked -p flowcone-daemon --target aarch64-unknown-linux-musl
-
-# （可选）重新编译 eBPF 字节码并剥离 DWARF：
-cargo xtask build-ebpf
-# 或手动编译并复制：
-# (cd crates/flowcone-ebpf && cargo +nightly build --release --target=bpfel-unknown-none -Z build-std=core)
-# llvm-objcopy --strip-debug crates/flowcone-ebpf/target/bpfel-unknown-none/release/flowcone-ebpf crates/flowcone-daemon/ebpf/flowcone-ebpf.bin
 ```
 
 编译产物位于 `target/<target-triple>/release/flowcone`。
@@ -203,7 +190,8 @@ config flowcone 'config'
 - **协议覆盖范围**：FlowCone 专注于 UDP 报文的 EIM/EIF 状态转换与端口保持（含 RFC 5508 ICMP/ICMPv6 差错报文关联翻译）。常规 TCP 与普通 ICMP 请求报文仍由系统原生 Netfilter/fw4 状态机与 Masquerade 处理。
 - **硬件流表卸载 (Hardware Flow Offload)**：硬件加速（PPE / DSA）会直接绕过 CPU 网络层及 TC 钩子，导致 FlowCone 无法截获并翻译报文。使用 FlowCone 时**必须关闭硬件流表卸载**；软件流表（Software Flow Offload）可正常兼容。
 - **Hairpin NAT**：当前未在 LAN 侧网络接口配置 TC 入口，未实现 RFC 4787 REQ-9 要求的局域网回流（Hairpin）。从局域网内直接访问本路由器 WAN 口公网 IP 及映射端口不会经过 FlowCone 转换。
-- **IP 分片**：支持 IPv4/IPv6 首片建表与后续分片缓存映射，每个方向、每个协议族的预分配 HASH 容量为 4096。缓存满时丢弃无法发布状态的首片，并触发过期条目的受控回收，不淘汰仍被并发报文读取的节点。若后续分片先于首片到达且没有有效缓存映射，不能完成转换，依赖上层重传；这不满足 RFC 4787 REQ-14 对乱序分片的要求。
+- **IP 分片**：每个方向、每个协议族最多缓存 4096 个分片映射。缓存满时，新分片映射可能建立失败。没有有效缓存时，先于首片到达的后续分片无法转换，不满足 RFC 4787 REQ-14 的乱序分片要求。
+- **映射容量**：默认端口池为 1024–65535，每个协议族最多提供 64,512 个候选 UDP 端口，实际可用数量还需扣除本地保留端口。普通 GC 不暂停其他新映射的创建；回收中的端口暂不可用，端口池或分片缓存耗尽时会丢弃无法建立映射的报文。
 
 ---
 

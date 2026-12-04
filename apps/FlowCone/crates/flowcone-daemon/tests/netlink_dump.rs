@@ -1,4 +1,4 @@
-//! Fault injection at the real receive/parser boundary; no BPF privileges required.
+//! Netlink receive and dump parser tests.
 #[allow(dead_code)]
 mod netlink {
     include!("../src/netlink.rs");
@@ -46,8 +46,7 @@ mod netlink {
 
     #[test]
     fn dump_address_large_snapshot_does_not_drop_whole_messages() {
-        // 8192 is exactly 256 aligned 32-byte address messages. Before the fix,
-        // the next 144 whole messages were silently consumed and lost.
+        // The 400-message dump exceeds the former 8192-byte receive buffer.
         let mut bytes = Vec::new();
         for _ in 0..400 {
             bytes.extend(super::addr_frame(7, 1));

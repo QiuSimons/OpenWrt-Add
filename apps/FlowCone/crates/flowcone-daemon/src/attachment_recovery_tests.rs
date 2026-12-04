@@ -1,4 +1,4 @@
-//! Regression scenarios for the daemon's attachment failure/recovery policy.
+//! Dispatcher attachment and recovery tests.
 use super::*;
 use std::cell::RefCell;
 
@@ -55,16 +55,14 @@ fn complete_old_pair_survives_tail_rotation_failure_and_retries() {
 
 #[test]
 fn missing_direction_with_failed_repairs_stops_bypass_until_pair_recovers() {
-    // Exercise single-stack and dual-stack deployments. Even a missing
-    // dispatcher in one direction makes all configured families unsafe.
+    // Either missing direction disables bypass for every configured family.
     for (v4, v6) in [(true, 0), (false, 1), (true, 2)] {
         let mut state = running(v4, v6);
         let addresses = (state.ip4, state.ip6, state.ifindex);
         let events = RefCell::new(Vec::new());
         let mut deadline = None;
         for _ in 0..2 {
-            // Like the reactor, consume the elapsed retry before another
-            // failed repair. Disabled applied modes must not lose the retry.
+            // Consume the elapsed retry before scheduling another repair.
             deadline.take();
             let before = Instant::now();
             let recovered = state.record_attachment_result(
@@ -115,8 +113,7 @@ fn missing_direction_with_failed_repairs_stops_bypass_until_pair_recovers() {
             "repair alone cannot renew before config publication"
         );
 
-        // Publishing the desired modes after the recovery signal restores
-        // liveness without any address change or external netlink event.
+        // Republish the modes even when WAN addresses have not changed.
         state.v4_enabled = v4;
         state.effective_v6 = v6;
         state.liveness = true;

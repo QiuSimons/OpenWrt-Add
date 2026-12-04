@@ -4,31 +4,30 @@ use aya_ebpf::{
         BPF_F_CURRENT_NETNS, bpf_sock_tuple, bpf_sock_tuple__bindgen_ty_1,
         bpf_sock_tuple__bindgen_ty_1__bindgen_ty_1, bpf_sock_tuple__bindgen_ty_1__bindgen_ty_2,
     },
-    helpers::{
-        bpf_csum_diff, bpf_ktime_get_coarse_ns, bpf_loop, bpf_sk_lookup_udp, bpf_sk_release,
-    },
-    maps::{Array, HashMap, PerCpuArray},
+    helpers::{bpf_ktime_get_coarse_ns, bpf_loop, bpf_sk_lookup_udp, bpf_sk_release},
+    maps::{Array, PerCpuArray},
     programs::TcContext,
 };
 use flowcone_common::{
-    ALLOC_RETRY_EPOCH_V4_INDEX, ALLOC_RETRY_EPOCH_V6_INDEX, AllocationBackoff,
-    BINDING_FLAG_SHORT_LIVED, BINDING_GATE_OPEN, BindingValue4, BindingValue6, EndpointKey4,
-    EndpointKey6, GlobalConfig, LEASE_ACTIVE, LEASE_LONG_LIVED, LEASE_PENDING, LEASE_RETIRED,
-    PER_CPU_PORT_CACHE_CAP, SESSION_EVENT_RETIRED, SessionEvent4, SessionEvent6, lease_phase,
-    lease_seen, lease_state, lease_with_phase, pack_lease,
+    ALLOC_RETRY_EPOCH_V4_INDEX, ALLOC_RETRY_EPOCH_V6_INDEX, ARENA_ACTIVE, ARENA_FREE,
+    ARENA_GENERATION_MAX, ARENA_INITIALIZING, ARENA_RETIRED, AllocationBackoff,
+    BINDING_FLAG_SHORT_LIVED, BindingValue4, BindingValue6, EndpointKey4, EndpointKey6,
+    GlobalConfig, LEASE_ACTIVE, LEASE_LONG_LIVED, LEASE_PENDING, LEASE_PUBLISH_DONE, LEASE_RETIRED,
+    PER_CPU_PORT_CACHE_CAP, PortArena4, PortArena6, SESSION_EVENT_RETIRED, SessionEvent4,
+    SessionEvent6, arena_generation, arena_header, arena_phase, arena_reserved, arena_token,
+    arena_token_generation, arena_token_index, arena_token_phase, lease_phase, lease_seen,
+    lease_state, lease_with_phase, pack_lease,
 };
 
 use crate::parsing::{copy_ipv6, ipv6_eq};
 use crate::{
-    ALLOC_BACKOFF_V4, ALLOC_BACKOFF_V6, ALLOC_RETRY_EPOCH, BINDING_GATE, BITMAP_EVEN_V4,
-    BITMAP_EVEN_V6, BITMAP_ODD_V4, BITMAP_ODD_V6, BPF_F_IPV6, BPF_F_MARK_MANGLED_0,
-    BPF_F_PSEUDO_HDR, BPF_NOEXIST, CSUM_FIELD_U16, CSUM_FIELD_U32, GC_FLAGS, INBOUND_BINDINGS_V4,
-    INBOUND_BINDINGS_V6, IPV4_CSUM_OFFSET, LOCAL_PORT_CACHE_V4, LOCAL_PORT_CACHE_V6,
-    OUTBOUND_BINDINGS_V4, OUTBOUND_BINDINGS_V6, PORT_FLAGS, RESERVED_V4, RESERVED_V6,
-    SESSION_EVENTS_V4, SESSION_EVENTS_V6, UDP_CSUM_OFFSET,
+    ALLOC_BACKOFF_V4, ALLOC_BACKOFF_V6, ALLOC_RETRY_EPOCH, BITMAP_EVEN_V4, BITMAP_EVEN_V6,
+    BITMAP_ODD_V4, BITMAP_ODD_V6, BPF_F_IPV6, BPF_F_MARK_MANGLED_0, BPF_F_PSEUDO_HDR, BPF_NOEXIST,
+    CSUM_FIELD_U16, CSUM_FIELD_U32, GC_FLAGS, IPV4_CSUM_OFFSET, LOCAL_PORT_CACHE_V4,
+    LOCAL_PORT_CACHE_V6, OUTBOUND_BINDINGS_V4, OUTBOUND_BINDINGS_V6, PORT_ARENA_V4, PORT_ARENA_V6,
+    PORT_FLAGS, SESSION_EVENTS_V4, SESSION_EVENTS_V6, UDP_CSUM_OFFSET,
 };
 
-const EEXIST_ERR: i32 = -17;
 const PROBE_SLOTS_PER_PARITY: u32 = 8;
 const PORT_SCAN_ABORTED: u64 = 1 << 32;
 
@@ -40,8 +39,7 @@ fn allocation_retry_epoch(family_index: u32) -> u64 {
         .unwrap_or(0)
 }
 
-/// Called only for a missing OB, before Pending insertion. Zero/invalidated
-/// deadlines avoid an extra clock helper on ordinary successful creation.
+// Check backoff before claiming a slot; zero deadlines need no clock read.
 #[inline(always)]
 fn allocation_is_suppressed(
     backoff_map: &PerCpuArray<AllocationBackoff>,
@@ -59,7 +57,7 @@ fn allocation_is_suppressed(
     {
         return true;
     }
-    // Expired or invalidated deadlines must not keep adding clock reads.
+    // Clear stale deadlines so later attempts avoid the clock helper.
     unsafe { core::ptr::write_volatile(&mut (*ptr).retry_after_ns, 0) };
     false
 }
@@ -84,30 +82,13 @@ pub fn is_short_lived_port(dst_port: u16) -> bool {
 }
 
 #[inline(always)]
-fn pack_port_meta(port_be: u16, meta: u16) -> u32 {
-    let pb = port_be.to_ne_bytes();
-    let mb = meta.to_ne_bytes();
-    u32::from_ne_bytes([pb[0], pb[1], mb[0], mb[1]])
-}
-
-#[inline(always)]
-fn unpack_port_meta(word: u32) -> (u16, u16) {
-    let b = word.to_ne_bytes();
-    (
-        u16::from_ne_bytes([b[0], b[1]]),
-        u16::from_ne_bytes([b[2], b[3]]),
-    )
-}
-
-#[inline(always)]
 unsafe fn atomic_load_u32(ptr: *const u32) -> u32 {
     unsafe { core::ptr::read_volatile(ptr) }
 }
 
-/// 32-bit BPF `cmpxchg32_32` (`BPF_ATOMIC | BPF_W | BPF_CMPXCHG`), providing
-/// atomic compare-and-swap and full barrier semantics across CPUs.
+// Use the 32-bit BPF CAS encoding for aligned port/meta updates.
 #[inline(always)]
-unsafe fn atomic_cmpxchg_u32(ptr: *mut u32, expected: u32, new_val: u32) -> u32 {
+pub(crate) unsafe fn atomic_cmpxchg_u32(ptr: *mut u32, expected: u32, new_val: u32) -> u32 {
     let mut prev = expected;
     unsafe {
         core::arch::asm!(
@@ -123,12 +104,10 @@ unsafe fn atomic_cmpxchg_u32(ptr: *mut u32, expected: u32, new_val: u32) -> u32 
 
 #[inline(always)]
 pub(crate) unsafe fn atomic_load_u64(ptr: *const u64) -> u64 {
-    // Binding leases and bitmap slots are naturally aligned 64-bit BPF words.
     unsafe { core::ptr::read_volatile(ptr) }
 }
 
-/// 64-bit BPF `cmpxchg_64` (`BPF_ATOMIC | BPF_DW | BPF_CMPXCHG`) for
-/// ownership transitions, lazy clock refreshes and bitmap claims across CPUs.
+// BPF CAS provides the ordering required by slot publication and retirement.
 #[inline(always)]
 pub(crate) unsafe fn atomic_cmpxchg_u64(ptr: *mut u64, expected: u64, new_val: u64) -> u64 {
     let mut prev = expected;
@@ -149,9 +128,7 @@ fn host_udp_port_in_use_v4(ctx: &TcContext, wan_ip: &u32, port_be: u16) -> bool 
     let mut tuple = bpf_sock_tuple {
         __bindgen_anon_1: bpf_sock_tuple__bindgen_ty_1 {
             ipv4: bpf_sock_tuple__bindgen_ty_1__bindgen_ty_1 {
-                // Synthetic non-zero remote tuple so connected UDP sockets on
-                // unconnected listeners won't mis-match; wildcard 0.0.0.0:port
-                // and wan_ip:port listeners always match on (daddr, dport).
+                // Use a nonzero peer tuple when checking wildcard and WAN listeners.
                 saddr: u32::to_be(0x7f00_0001),
                 daddr: *wan_ip,
                 sport: u16::to_be(1),
@@ -283,26 +260,7 @@ fn push_port_exhausted_v6() {
 
 #[inline(always)]
 pub fn ipv6_addr_diff(old_ip: &[u8; 16], new_ip: &[u8; 16]) -> Option<u32> {
-    let mut old_w = [0u32; 4];
-    let mut new_w = [0u32; 4];
-    let mut i = 0;
-    while i < 4 {
-        old_w[i] = u32::from_ne_bytes([
-            old_ip[i * 4],
-            old_ip[i * 4 + 1],
-            old_ip[i * 4 + 2],
-            old_ip[i * 4 + 3],
-        ]);
-        new_w[i] = u32::from_ne_bytes([
-            new_ip[i * 4],
-            new_ip[i * 4 + 1],
-            new_ip[i * 4 + 2],
-            new_ip[i * 4 + 3],
-        ]);
-        i += 1;
-    }
-    let diff = unsafe { bpf_csum_diff(old_w.as_mut_ptr(), 16, new_w.as_mut_ptr(), 16, 0) };
-    if diff < 0 { None } else { Some(diff as u32) }
+    Some(flowcone_common::ipv6_checksum_diff(old_ip, new_ip))
 }
 
 /// Fix up the IPv4 header and UDP checksums after an address/port rewrite.
@@ -317,12 +275,7 @@ pub fn fixup_csum_v4(
     old_port: u16,
     new_port: u16,
 ) -> bool {
-    let l3_off = ip_rel + IPV4_CSUM_OFFSET;
-    if ctx
-        .skb
-        .l3_csum_replace(l3_off, old_ip as u64, new_ip as u64, CSUM_FIELD_U32)
-        .is_err()
-    {
+    if !fixup_l3_v4(ctx, ip_rel, old_ip, new_ip) {
         return false;
     }
 
@@ -335,6 +288,7 @@ pub fn fixup_csum_v4(
             BPF_F_MARK_MANGLED_0 | BPF_F_PSEUDO_HDR | CSUM_FIELD_U32,
         )
         .is_ok()
+        // CHECKSUM_PARTIAL seeds exclude transport-port changes.
         && (old_port == new_port
             || ctx
                 .skb
@@ -350,14 +304,23 @@ pub fn fixup_csum_v4(
 /// Fix up IPv4 header checksum for non-initial fragments.
 #[inline(always)]
 pub fn fixup_l3_v4(ctx: &TcContext, ip_rel: usize, old_ip: u32, new_ip: u32) -> bool {
-    ctx.skb
-        .l3_csum_replace(
-            ip_rel + IPV4_CSUM_OFFSET,
-            old_ip as u64,
-            new_ip as u64,
-            CSUM_FIELD_U32,
-        )
-        .is_ok()
+    let data = ctx.data();
+    let offset = ip_rel + IPV4_CSUM_OFFSET;
+    if data + offset + 2 > ctx.data_end() {
+        return false;
+    }
+    // TC direct writes use the verifier-generated writable-skb prologue.
+    // The IPv4 header checksum update does not modify skb checksum metadata.
+    unsafe {
+        let checksum = (data + offset) as *mut u16;
+        let updated = flowcone_common::ipv4_header_checksum(
+            core::ptr::read_unaligned(checksum),
+            old_ip,
+            new_ip,
+        );
+        core::ptr::write_unaligned(checksum, updated);
+    }
+    true
 }
 
 #[inline(always)]
@@ -372,9 +335,7 @@ pub fn fixup_l3_id_v4(ctx: &TcContext, ip_rel: usize, old_id: u16, new_id: u16) 
         .is_ok()
 }
 
-/// Fix up IPv6 UDP checksum using `bpf_csum_diff` + `BPF_F_IPV6` so
-/// `CHECKSUM_COMPLETE` `skb->csum` is preserved (IPv6 has no L3 header
-/// checksum).
+/// Preserve CHECKSUM_COMPLETE when updating the IPv6 UDP checksum.
 #[inline(always)]
 pub fn fixup_csum_v6(
     ctx: &TcContext,
@@ -414,19 +375,7 @@ pub fn fixup_csum_v6(
             .is_ok()
 }
 
-#[inline(always)]
-pub fn port_reserved_state(reserved: &Array<u16>, port: u16) -> u16 {
-    reserved.get(port as u32).copied().unwrap_or(0)
-}
-
-#[inline(always)]
-pub fn port_is_reserved(reserved: &Array<u16>, port: u16) -> bool {
-    flowcone_common::reserved_state_is_reserved(port_reserved_state(reserved, port))
-}
-
-// FETCH atomics provide acquire/release ordering in the BPF JITs (including
-// arm64); non-fetch OR/AND are relaxed there. Publication must precede the set,
-// and a clear must precede its fresh IB/reserved lookups. Discard the old word.
+// FETCH provides ordering on arm64; non-fetch bitmap updates are relaxed.
 #[inline(always)]
 unsafe fn bitmap_set_ptr(p: *mut u64, mask: u64) {
     unsafe {
@@ -445,61 +394,10 @@ pub fn bitmap_set_bit(map: &Array<u64>, slot: u32, mask: u64) {
     }
 }
 
-#[inline(always)]
-unsafe fn bitmap_clear_ptr(p: *mut u64, mask: u64) {
-    let neg = !mask;
-    unsafe {
-        core::arch::asm!(
-            "{neg} = atomic_fetch_and((u64 *)({p} + 0), {neg})",
-            p = in(reg) p,
-            neg = inout(reg) neg => _,
-        );
-    }
-}
-
-macro_rules! impl_release_port {
-    ($name:ident, $reserved:ident, $inbound:ident, $even:ident, $odd:ident) => {
-        #[inline(always)]
-        pub fn $name(port: u16) {
-            let (is_even, slot, mask) = flowcone_common::port_to_bitmap_coords(port);
-            let map = if is_even { &$even } else { &$odd };
-            let Some(bitmap) = map.get_ptr_mut(slot) else {
-                return;
-            };
-            unsafe { bitmap_clear_ptr(bitmap, mask) };
-            // Deletion does not reserve this key: another generation can already
-            // own it. Recheck after clearing, never through the deleted value's
-            // pointer. Even a retired value still blocks NOEXIST until removed.
-            // Publishers also set after insertion, covering an insertion after
-            // this lookup. Short-lived false-free bits are only candidate hints.
-            if $inbound.get_ptr(&port).is_some() || port_is_reserved(&$reserved, port) {
-                unsafe { bitmap_set_ptr(bitmap, mask) };
-            }
-        }
-    };
-}
-
-impl_release_port!(
-    release_port_v4,
-    RESERVED_V4,
-    INBOUND_BINDINGS_V4,
-    BITMAP_EVEN_V4,
-    BITMAP_ODD_V4
-);
-impl_release_port!(
-    release_port_v6,
-    RESERVED_V6,
-    INBOUND_BINDINGS_V6,
-    BITMAP_EVEN_V6,
-    BITMAP_ODD_V6
-);
-
 pub(crate) trait BindingOps: Copy {
     type Ip: Copy;
     type Key: Copy;
     fn new(ip: &Self::Ip, port: u16, meta: u16, last_seen: u32) -> Self;
-    fn read_ip(val: *const Self) -> Self::Ip;
-    fn port_meta_ptr(val: *mut Self) -> *mut u32;
     fn lease_ptr(val: *mut Self) -> *mut u64;
     fn reserved_meta_val(val: *const Self) -> u16;
     fn matches_key(val: *const Self, key: &Self::Key) -> bool;
@@ -523,14 +421,6 @@ impl BindingOps for BindingValue4 {
                 0
             },
         }
-    }
-    #[inline(always)]
-    fn read_ip(val: *const Self) -> u32 {
-        unsafe { (*val).ip }
-    }
-    #[inline(always)]
-    fn port_meta_ptr(val: *mut Self) -> *mut u32 {
-        unsafe { core::ptr::addr_of_mut!((*val).port).cast::<u32>() }
     }
     #[inline(always)]
     fn lease_ptr(val: *mut Self) -> *mut u64 {
@@ -582,16 +472,6 @@ impl BindingOps for BindingValue6 {
         }
     }
     #[inline(always)]
-    fn read_ip(val: *const Self) -> [u8; 16] {
-        let mut out = [0u8; 16];
-        copy_ipv6(&mut out, unsafe { &(*val).ip });
-        out
-    }
-    #[inline(always)]
-    fn port_meta_ptr(val: *mut Self) -> *mut u32 {
-        unsafe { core::ptr::addr_of_mut!((*val).port).cast::<u32>() }
-    }
-    #[inline(always)]
     fn lease_ptr(val: *mut Self) -> *mut u64 {
         unsafe { core::ptr::addr_of_mut!((*val).last_seen).cast::<u64>() }
     }
@@ -619,27 +499,12 @@ impl BindingOps for BindingValue6 {
     }
 }
 
-/// The CAS winner retires the node and schedules directed collection.
-/// Only the gated collector unlinks it; GP2 drains old pointers before reuse.
-#[inline(always)]
-pub(crate) fn claim_retired<V: BindingOps>(val: *mut V, expected: u64) -> bool {
-    lease_phase(expected) == LEASE_ACTIVE
-        && unsafe {
-            atomic_cmpxchg_u64(
-                V::lease_ptr(val),
-                expected,
-                lease_with_phase(expected, LEASE_RETIRED),
-            ) == expected
-        }
-}
-
 #[inline(always)]
 pub(crate) fn report_gc_retry() {
     let _ = GC_FLAGS.set(0, &1, 0);
 }
 
-/// Refresh only the authoritative IB clock. In steady state this is one lease
-/// load and the existing lazy age comparison; CAS is only paid when due.
+// Refresh the canonical lease only when its clock or timeout class changes.
 #[inline(always)]
 fn refresh_inbound_lease<V: BindingOps>(
     val: *mut V,
@@ -672,12 +537,10 @@ fn refresh_inbound_lease<V: BindingOps>(
             return None;
         }
         if !promote || lease_state(previous) & LEASE_LONG_LIVED != 0 {
-            // Another packet refreshed the same immutable IB node. Adopt its
-            // newer clock; never backdate it or revive a collector's RETIRED.
+            // Adopt the concurrent refresh without backdating or reviving RETIRED.
             return Some(previous);
         }
-        // Promotion changes the authoritative class in the very same CAS as
-        // its clock. A short-class refresh alone cannot satisfy promotion.
+        // Retry until promotion and the clock belong to the same lease snapshot.
         before = previous;
         attempts += 1;
         if attempts >= 4 {
@@ -696,45 +559,238 @@ pub fn refresh_inbound_v6(target: *mut BindingValue6, now: u32, timeout: u32) ->
     refresh_inbound_lease(target, now, timeout, false).is_some()
 }
 
-/// Retire without unlinking. Only the gated control-plane batch may recycle
-/// binding nodes; even NO_PREALLOC hashes can immediately reuse a freed node.
-/// False means the bitmap remains occupied until that controlled unlink.
+// Acquire ACTIVE publication before reading the immutable slot payload.
 #[inline(always)]
-fn retire_inbound<V: BindingOps>(
-    _map: &HashMap<u16, V>,
-    port: u16,
-    val: *mut V,
-    lease: u64,
-    _bitmaps: (&Array<u64>, &Array<u64>),
-) -> bool {
-    if claim_retired(val, lease) {
-        V::notify_retired(&V::endpoint_key(val), port);
+pub(crate) unsafe fn acquire_arena_header(header: *mut u64) -> u64 {
+    let mode = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(crate::ARENA_READ_MODE)) };
+    if mode == flowcone_common::ARENA_READ_STANDARD_ACQUIRE {
+        let value;
+        unsafe {
+            core::arch::asm!(
+                "{value} = load_acquire((u64 *)({header} + 0))",
+                header = in(reg) header,
+                value = lateout(reg) value,
+                options(nostack),
+            );
+        }
+        value
+    } else if mode == flowcone_common::ARENA_READ_X86_TSO {
+        let value;
+        // x86-64 orders aligned loads; the asm memory clobber orders payload reads.
+        unsafe {
+            core::arch::asm!(
+                "{value} = *(u64 *)({header} + 0)",
+                header = in(reg) header,
+                value = lateout(reg) value,
+                options(nostack),
+            );
+        }
+        value
+    } else {
+        unsafe { atomic_cmpxchg_u64(header, 0, 0) }
     }
-    false
 }
 
-/// A failed publisher leaves a targeted port-zero tombstone. It must not free
-/// its node while any invocation can still hold a pointer into the map.
-#[inline(always)]
-fn retire_pending_outbound<V: BindingOps>(
-    _map: &HashMap<V::Key, V>,
-    key: &V::Key,
-    val: *mut V,
-    pending: u64,
-) {
-    if lease_phase(pending) == LEASE_PENDING
-        && unsafe {
-            atomic_cmpxchg_u64(
-                V::lease_ptr(val),
-                pending,
-                lease_with_phase(pending, LEASE_RETIRED),
-            ) == pending
-        }
-    {
-        V::notify_retired(key, 0);
-    } else {
-        report_gc_retry();
+trait PortArenaOps: Copy {
+    type Value: BindingOps;
+    fn header(ptr: *mut Self) -> *mut u64;
+    fn binding(ptr: *mut Self) -> *mut Self::Value;
+    fn initialize(
+        ptr: *mut Self,
+        value: &Self::Value,
+        wan: &<Self::Value as BindingOps>::Ip,
+        reserved: u16,
+    );
+    fn set_identity(ptr: *mut Self, identity: u32);
+    // The shared fragment epoch does not invalidate the other family's bindings.
+    fn config_matches(ptr: *const Self, cfg: &GlobalConfig) -> bool;
+}
+
+impl PortArenaOps for PortArena4 {
+    type Value = BindingValue4;
+    #[inline(always)]
+    fn header(ptr: *mut Self) -> *mut u64 {
+        unsafe { core::ptr::addr_of_mut!((*ptr).header) }
     }
+    #[inline(always)]
+    fn binding(ptr: *mut Self) -> *mut BindingValue4 {
+        unsafe { core::ptr::addr_of_mut!((*ptr).binding) }
+    }
+    #[inline(always)]
+    fn initialize(ptr: *mut Self, value: &BindingValue4, wan: &u32, reserved: u16) {
+        unsafe {
+            // Scalar stores keep the nested allocator within the BPF stack limit.
+            core::ptr::write_volatile(&mut (*ptr).binding.ip, value.ip);
+            core::ptr::write_volatile(&mut (*ptr).binding.port, value.port);
+            core::ptr::write_volatile(
+                &mut (*ptr).binding.meta,
+                flowcone_common::update_binding_epoch(value.meta, reserved),
+            );
+            core::ptr::write_volatile(&mut (*ptr).binding.last_seen, value.last_seen);
+            core::ptr::write_volatile(
+                &mut (*ptr).binding.lease_state,
+                (value.lease_state & LEASE_LONG_LIVED) | LEASE_PENDING,
+            );
+            core::ptr::write_volatile(&mut (*ptr).wan_ip, *wan);
+            core::ptr::write_volatile(&mut (*ptr).config_identity, 0);
+        }
+    }
+    #[inline(always)]
+    fn set_identity(ptr: *mut Self, identity: u32) {
+        unsafe {
+            (*ptr).config_identity = identity;
+        }
+    }
+    #[inline(always)]
+    fn config_matches(ptr: *const Self, cfg: &GlobalConfig) -> bool {
+        unsafe { (*ptr).wan_ip == cfg.wan_ip4 }
+    }
+}
+
+impl PortArenaOps for PortArena6 {
+    type Value = BindingValue6;
+    #[inline(always)]
+    fn header(ptr: *mut Self) -> *mut u64 {
+        unsafe { core::ptr::addr_of_mut!((*ptr).header) }
+    }
+    #[inline(always)]
+    fn binding(ptr: *mut Self) -> *mut BindingValue6 {
+        unsafe { core::ptr::addr_of_mut!((*ptr).binding) }
+    }
+    #[inline(always)]
+    fn initialize(ptr: *mut Self, value: &BindingValue6, wan: &[u8; 16], reserved: u16) {
+        unsafe {
+            copy_ipv6(&mut (*ptr).binding.ip, &value.ip);
+            core::ptr::write_volatile(&mut (*ptr).binding.port, value.port);
+            core::ptr::write_volatile(
+                &mut (*ptr).binding.meta,
+                flowcone_common::update_binding_epoch(value.meta, reserved),
+            );
+            core::ptr::write_volatile(&mut (*ptr).binding._pad, 0);
+            core::ptr::write_volatile(&mut (*ptr).binding.last_seen, value.last_seen);
+            core::ptr::write_volatile(
+                &mut (*ptr).binding.lease_state,
+                (value.lease_state & LEASE_LONG_LIVED) | LEASE_PENDING,
+            );
+            copy_ipv6(&mut (*ptr).wan_ip, wan);
+            core::ptr::write_volatile(&mut (*ptr).config_identity, 0);
+            core::ptr::write_volatile(&mut (*ptr)._pad, 0);
+        }
+    }
+    #[inline(always)]
+    fn set_identity(ptr: *mut Self, identity: u32) {
+        unsafe {
+            (*ptr).config_identity = identity;
+        }
+    }
+    #[inline(always)]
+    fn config_matches(ptr: *const Self, cfg: &GlobalConfig) -> bool {
+        unsafe { ipv6_eq(&(*ptr).wan_ip, &cfg.wan_ip6) }
+    }
+}
+
+// Only the FREE header CAS grants ownership; bitmap and cache entries are hints.
+#[inline(always)]
+fn claim_arena_slot<A: PortArenaOps>(
+    ptr: *mut A,
+    port: u16,
+    value: &A::Value,
+    wan: &<A::Value as BindingOps>::Ip,
+) -> u32 {
+    // Socket checks may race with reservation updates; acquire the header again.
+    let header_ptr = A::header(ptr);
+    let before = unsafe { acquire_arena_header(header_ptr) };
+    let reserved = arena_reserved(before);
+    if arena_phase(before) != ARENA_FREE
+        || flowcone_common::reserved_state_is_reserved(reserved)
+        || arena_generation(before) == ARENA_GENERATION_MAX
+    {
+        return 0;
+    }
+    let initializing = arena_header(arena_generation(before) + 1, ARENA_INITIALIZING, reserved);
+    if unsafe { atomic_cmpxchg_u64(header_ptr, before, initializing) } != before {
+        return 0;
+    }
+    // The initializing owner fills the payload before publishing ACTIVE.
+    A::initialize(ptr, value, wan, reserved);
+    ((reserved as u32) << 16) | port as u32
+}
+
+// HASH nodes may be recycled; validate the candidate against the stable slot.
+#[inline(always)]
+fn canonical_binding<A: PortArenaOps>(
+    map: &Array<A>,
+    cfg: &GlobalConfig,
+    token: u64,
+    key: Option<&<A::Value as BindingOps>::Key>,
+) -> Option<*mut A::Value> {
+    if arena_token_phase(token) != ARENA_ACTIVE || arena_token_generation(token) == 0 {
+        return None;
+    }
+    let port = arena_token_index(token);
+    let ptr = map.get_ptr_mut(port as u32)?;
+    let header = unsafe { acquire_arena_header(A::header(ptr)) };
+    if arena_phase(header) != ARENA_ACTIVE
+        || arena_generation(header) != arena_token_generation(token)
+    {
+        return None;
+    }
+    let value = A::binding(ptr);
+    if let Some(key) = key
+        && !<A::Value as BindingOps>::matches_key(value, key)
+    {
+        return None;
+    }
+    if !A::config_matches(ptr, cfg)
+        || !flowcone_common::binding_matches_reserved(
+            arena_reserved(header),
+            <A::Value as BindingOps>::reserved_meta_val(value),
+        )
+    {
+        return None;
+    }
+    let lease = unsafe { atomic_load_u64(<A::Value as BindingOps>::lease_ptr(value)) };
+    if lease_phase(lease) != LEASE_ACTIVE || lease_state(lease) & LEASE_PUBLISH_DONE == 0 {
+        return None;
+    }
+    Some(value)
+}
+
+#[inline(always)]
+fn canonical_inbound<A: PortArenaOps>(
+    map: &Array<A>,
+    cfg: &GlobalConfig,
+    port: u16,
+) -> Option<*mut A::Value> {
+    let ptr = map.get_ptr_mut(port as u32)?;
+    let header = unsafe { acquire_arena_header(A::header(ptr)) };
+    if arena_phase(header) != ARENA_ACTIVE
+        || arena_generation(header) == 0
+        || !A::config_matches(ptr, cfg)
+    {
+        return None;
+    }
+    let value = A::binding(ptr);
+    let lease = unsafe { atomic_load_u64(<A::Value as BindingOps>::lease_ptr(value)) };
+    if lease_phase(lease) != LEASE_ACTIVE
+        || lease_state(lease) & LEASE_PUBLISH_DONE == 0
+        || !flowcone_common::binding_matches_reserved(
+            arena_reserved(header),
+            <A::Value as BindingOps>::reserved_meta_val(value),
+        )
+    {
+        return None;
+    }
+    Some(value)
+}
+
+#[inline(always)]
+pub fn lookup_inbound_v4(cfg: &GlobalConfig, port: u16) -> Option<*mut BindingValue4> {
+    canonical_inbound(&PORT_ARENA_V4, cfg, port)
+}
+#[inline(always)]
+pub fn lookup_inbound_v6(cfg: &GlobalConfig, port: u16) -> Option<*mut BindingValue6> {
+    canonical_inbound(&PORT_ARENA_V6, cfg, port)
 }
 
 macro_rules! impl_pick_bitmap_port {
@@ -847,8 +903,7 @@ impl_pick_bitmap_port!(
     LOCAL_PORT_CACHE_V6
 );
 
-// Only constructed after the exact/cache/short-probe paths fail. bpf_loop keeps
-// the complete search out of both the packet hot path and verifier loop unrolling.
+// The complete search uses bpf_loop to bound verifier state growth.
 struct PortScan<'a, Ip, Value> {
     ctx: &'a TcContext,
     wan_ip: Ip,
@@ -881,8 +936,7 @@ macro_rules! impl_alloc_port {
         $even_map:ident,
         $odd_map:ident,
         $cache:ident,
-        $reserved_map:ident,
-        $inbound_map:ident,
+        $arena_map:ident,
         $pick_slot:ident,
         $push_exhausted:ident,
         $backoff_map:ident,
@@ -903,20 +957,22 @@ macro_rules! impl_alloc_port {
             }
             let (is_even, slot, mask) = flowcone_common::port_to_bitmap_coords(port);
             let map = if is_even { &$even_map } else { &$odd_map };
-            let res_state = port_reserved_state(&$reserved_map, port);
+            let Some(slot_ptr) = $arena_map.get_ptr_mut(port as u32) else {
+                return 0;
+            };
+            let res_state =
+                arena_reserved(unsafe { acquire_arena_header(PortArenaOps::header(slot_ptr)) });
             if flowcone_common::reserved_state_is_reserved(res_state)
                 || $sk_busy_fn(ctx, wan_ip, u16::to_be(port))
             {
                 bitmap_set_bit(map, slot, mask);
                 return 0;
             }
-            let mut cand = *in_val;
-            cand.set_reserved_epoch(res_state);
-            if $inbound_map.insert(&port, &cand, BPF_NOEXIST).is_ok() {
+            let claimed = claim_arena_slot(slot_ptr, port, in_val, wan_ip);
+            if claimed != 0 {
                 bitmap_set_bit(map, slot, mask);
-                return ((res_state as u32) << 16) | (port as u32);
             }
-            0
+            claimed
         }
 
         #[inline(never)]
@@ -926,77 +982,65 @@ macro_rules! impl_alloc_port {
             port: u16,
             in_val: &$val_ty,
         ) -> u32 {
-            let res_state = port_reserved_state(&$reserved_map, port);
+            let Some(slot_ptr) = $arena_map.get_ptr_mut(port as u32) else {
+                return 0;
+            };
+            let res_state =
+                arena_reserved(unsafe { acquire_arena_header(PortArenaOps::header(slot_ptr)) });
             if flowcone_common::reserved_state_is_reserved(res_state)
                 || $sk_busy_fn(ctx, wan_ip, u16::to_be(port))
             {
                 return 0;
             }
-            let mut cand = *in_val;
-            cand.set_reserved_epoch(res_state);
-            match $inbound_map.insert(&port, &cand, BPF_NOEXIST) {
-                Ok(()) => {
-                    // A cache/bitmap preclaim can outlive reconciliation. Publish
-                    // the bit after IB insertion, just like the exact/scan paths.
-                    let (is_even, slot, mask) = flowcone_common::port_to_bitmap_coords(port);
-                    let map = if is_even { &$even_map } else { &$odd_map };
-                    bitmap_set_bit(map, slot, mask);
-                    ((res_state as u32) << 16) | (port as u32)
-                }
-                Err(err) => {
-                    if err != EEXIST_ERR {
-                        $release_name(port);
-                    }
-                    0
-                }
+            let claimed = claim_arena_slot(slot_ptr, port, in_val, wan_ip);
+            if claimed != 0 {
+                let (is_even, slot, mask) = flowcone_common::port_to_bitmap_coords(port);
+                bitmap_set_bit(if is_even { &$even_map } else { &$odd_map }, slot, mask);
             }
+            claimed
         }
 
-        // The bitmap is a candidate filter; inbound NOEXIST is the ownership
-        // operation. A collision must advance to another candidate, not fail
-        // the allocation while other ports in this word remain available.
-        fn $bit_name(index: u32, raw: *mut core::ffi::c_void) -> i64 {
+        // A header collision does not rule out the remaining ports in this word.
+        fn $bit_name(_index: u32, raw: *mut core::ffi::c_void) -> i64 {
             // SAFETY: both contexts remain on live stack frames throughout the
-            // synchronous bpf_loop helpers; index selects one of the 64 bits.
+            // synchronous bpf_loop helpers.
             let scan = unsafe { &mut *raw.cast::<PortScan<'_, $wan_arg_ty, $val_ty>>() };
-            let mask = 1u64 << (index & 63);
-            if scan.free & mask == 0 {
-                return 0;
+            if scan.free == 0 {
+                return 1;
             }
-            let port = ((scan.slot as u16) << 7)
-                + ((index & 63) as u16 * 2)
-                + if scan.even { 0 } else { 1 };
+            let bit = scan.free.trailing_zeros() & 63;
+            let mask = 1u64 << bit;
+            scan.free &= !mask;
+            let exhausted = i64::from(scan.free == 0);
+            let port = ((scan.slot as u16) << 7) + (bit as u16 * 2) + if scan.even { 0 } else { 1 };
             if port < scan.min || port > scan.max {
-                return 0;
+                return exhausted;
             }
             let map = if scan.even { &$even_map } else { &$odd_map };
-            let res_state = port_reserved_state(&$reserved_map, port);
+            let Some(slot_ptr) = $arena_map.get_ptr_mut(port as u32) else {
+                scan.allocated = PORT_SCAN_ABORTED;
+                return 1;
+            };
+            let res_state =
+                arena_reserved(unsafe { acquire_arena_header(PortArenaOps::header(slot_ptr)) });
             if flowcone_common::reserved_state_is_reserved(res_state)
                 || $sk_busy_fn(scan.ctx, scan.wan_ip, u16::to_be(port))
             {
                 bitmap_set_bit(map, scan.slot, mask);
-                return 0;
+                return exhausted;
             }
-            let mut cand = *scan.in_val;
-            cand.set_reserved_epoch(res_state);
-            match $inbound_map.insert(&port, &cand, BPF_NOEXIST) {
-                Ok(()) => {
-                    bitmap_set_bit(map, scan.slot, mask);
-                    scan.allocated = ((res_state as u64) << 16) | (port as u64);
-                    1
-                }
-                // Leave a concurrent owner's bitmap/cache state alone.
-                Err(EEXIST_ERR) => 0,
-                Err(_) => {
-                    scan.allocated = PORT_SCAN_ABORTED;
-                    1 // Scanning cannot repair a map/resource error.
-                }
+            let claimed = claim_arena_slot(slot_ptr, port, scan.in_val, scan.wan_ip);
+            if claimed != 0 {
+                bitmap_set_bit(map, scan.slot, mask);
+                scan.allocated = claimed as u64;
+                1
+            } else {
+                exhausted
             }
         }
 
         fn $scan_name(index: u32, raw: *mut core::ffi::c_void) -> i64 {
-            // Derive the word directly from the callback index: mutable loop
-            // cursors cause verifier state growth across callback invocations.
+            // Derive the word from the callback index to limit verifier state growth.
             let scan = unsafe { &mut *raw.cast::<PortScan<'_, $wan_arg_ty, $val_ty>>() };
             let off = (scan.off + (index >> 1) * scan.stride) % scan.span;
             let slot = scan.start_slot + off;
@@ -1017,13 +1061,12 @@ macro_rules! impl_alloc_port {
             scan.free = free;
             scan.slot = slot;
             scan.even = even;
-            // Each word has at most 64 candidates. A helper loop keeps candidate
-            // retries bounded without multiplying verifier branch states.
+            // Isolate candidate retries from the outer scan's verifier states.
             let visited = unsafe { bpf_loop(64, $bit_name as *mut core::ffi::c_void, raw, 0) };
             // The nested callback mutably borrows the same context. End the
             // outer borrow before the helper and reborrow after it returns.
             let scan = unsafe { &mut *raw.cast::<PortScan<'_, $wan_arg_ty, $val_ty>>() };
-            if visited != 64 && scan.allocated == 0 {
+            if visited < 0 || visited != 64 && scan.free != 0 && scan.allocated == 0 {
                 scan.allocated = PORT_SCAN_ABORTED;
             }
             if scan.allocated != 0 { 1 } else { 0 }
@@ -1137,15 +1180,13 @@ macro_rules! impl_alloc_port {
             }
 
             let seed = (start_off << 1) | ((!pref_even) as u32);
-            // Snapshot before scanning: reclamation racing this scan must also
-            // invalidate a failure that is only published after reclamation.
+            // Reclamation during the scan must invalidate its eventual backoff.
             let epoch = allocation_retry_epoch($epoch_index);
             let claimed = $slow_name(ctx, wan_ip, min_max, seed, in_val);
             if claimed != 0 {
                 return claimed as u32;
             }
-            // Only a complete scan with no port starts a cooldown. Invalid pool
-            // bounds, contention before allocation, and scan errors do not.
+            // Only a completed empty scan starts backoff; helper errors do not.
             record_allocation_scan_failure(&$backoff_map, epoch);
 
             if let Some(p) = PORT_FLAGS.get_ptr_mut(0) {
@@ -1174,8 +1215,7 @@ impl_alloc_port!(
     BITMAP_EVEN_V4,
     BITMAP_ODD_V4,
     LOCAL_PORT_CACHE_V4,
-    RESERVED_V4,
-    INBOUND_BINDINGS_V4,
+    PORT_ARENA_V4,
     pick_bitmap_port_v4,
     push_port_exhausted_v4,
     ALLOC_BACKOFF_V4,
@@ -1196,249 +1236,83 @@ impl_alloc_port!(
     BITMAP_EVEN_V6,
     BITMAP_ODD_V6,
     LOCAL_PORT_CACHE_V6,
-    RESERVED_V6,
-    INBOUND_BINDINGS_V6,
+    PORT_ARENA_V6,
     pick_bitmap_port_v6,
     push_port_exhausted_v6,
     ALLOC_BACKOFF_V6,
     ALLOC_RETRY_EPOCH_V6_INDEX
 );
 
-macro_rules! impl_lookup_inbound {
-    ($fn_name:ident, $val_ty:ty, $reserved_map:ident, $inbound_map:ident, $release_fn:ident,
-        $even_map:ident, $odd_map:ident) => {
-        #[inline(always)]
-        pub fn $fn_name(ext_port: u16) -> Option<*mut $val_ty> {
-            let target = $inbound_map.get_ptr_mut(&ext_port)?;
-            let res_state = port_reserved_state(&$reserved_map, ext_port);
-            let meta = unsafe { (*target).reserved_meta() };
-            if !flowcone_common::binding_matches_reserved(res_state, meta) {
-                let lease = unsafe { atomic_load_u64(<$val_ty as BindingOps>::lease_ptr(target)) };
-                if retire_inbound(
-                    &$inbound_map,
-                    ext_port,
-                    target,
-                    lease,
-                    (&$even_map, &$odd_map),
-                ) {
-                    $release_fn(ext_port);
-                }
-                return None;
-            }
-            Some(target)
+// Publish DONE after retiring the slot and its index. Keep rollback temporaries
+// out of the allocator call chain to stay within the BPF stack limit.
+#[inline(never)]
+fn fail_arena_publication<A: PortArenaOps>(slot: *mut A, token: u64, owned_ob: Option<*mut u64>) {
+    let binding = A::binding(slot);
+    let lease_ptr = <A::Value as BindingOps>::lease_ptr(binding);
+    let mut before = unsafe { atomic_load_u64(lease_ptr) };
+    let mut retired = false;
+    for _ in 0..4 {
+        let next = lease_with_phase(before, LEASE_RETIRED) & !((LEASE_PUBLISH_DONE as u64) << 32);
+        let observed = unsafe { atomic_cmpxchg_u64(lease_ptr, before, next) };
+        if observed == before {
+            retired = true;
+            break;
         }
-    };
-}
-
-impl_lookup_inbound!(
-    lookup_inbound_v4,
-    BindingValue4,
-    RESERVED_V4,
-    INBOUND_BINDINGS_V4,
-    release_port_v4,
-    BITMAP_EVEN_V4,
-    BITMAP_ODD_V4
-);
-impl_lookup_inbound!(
-    lookup_inbound_v6,
-    BindingValue6,
-    RESERVED_V6,
-    INBOUND_BINDINGS_V6,
-    release_port_v6,
-    BITMAP_EVEN_V6,
-    BITMAP_ODD_V6
-);
-
-enum OutboundInspect<V> {
-    Missing,
-    Busy,
-    Valid(u16),
-    Stale {
-        val: *mut V,
-        lease: u64,
-        pm1: u32,
-        cur_port: u16,
-        ip_matches: bool,
-        res_state: u16,
-    },
-}
-
-const OUTBOUND_PREPARED: u32 = 1 << 16;
-
-// A single mutable argument prevents LLVM argument promotion from exceeding
-// BPF's five-register ABI. Keep map pointers in their own stack slot, never in
-// an enum union shared with a scalar return value.
-struct OutboundPreparation<'a, V: BindingOps> {
-    cfg: &'a GlobalConfig,
-    ep_key: &'a V::Key,
-    port_flags: u32,
-    now: u32,
-    owner: *mut V,
-    pending: u64,
-}
-
-#[derive(Clone, Copy)]
-struct OutboundRefresh {
-    now: u32,
-    timeout_sec: u32,
-    is_short_lived: bool,
-}
-
-#[inline(always)]
-fn inspect_outbound_binding<V, IpEq>(
-    ob_map: &HashMap<V::Key, V>,
-    ib_map: &HashMap<u16, V>,
-    reserved_map: &Array<u16>,
-    ep_key: &V::Key,
-    wan_ip: &V::Ip,
-    ip_eq: IpEq,
-    refresh: OutboundRefresh,
-) -> OutboundInspect<V>
-where
-    V: BindingOps,
-    IpEq: FnOnce(&V::Ip, &V::Ip) -> bool,
-{
-    let Some(val) = ob_map.get_ptr_mut(ep_key) else {
-        return OutboundInspect::Missing;
-    };
-    // Snapshot the phase BEFORE reading port/IP. This node publishes its port
-    // once, and any replaced/removed node is permanently Pending/Retired.
-    let lease_ptr = V::lease_ptr(val);
-    let lease = unsafe { atomic_load_u64(lease_ptr) };
-    if lease_phase(lease) != LEASE_ACTIVE {
-        return OutboundInspect::Busy;
+        before = observed;
     }
-    let pm_ptr = V::port_meta_ptr(val);
-    let pm1 = unsafe { atomic_load_u32(pm_ptr) };
-    let (cur_port_be, cur_meta) = unpack_port_meta(pm1);
-    if cur_port_be == 0 {
-        return OutboundInspect::Busy;
+    if !retired {
+        report_gc_retry();
+        return;
     }
-    let cur_ip = V::read_ip(val);
-    if unsafe { atomic_load_u32(pm_ptr) } != pm1 {
-        return OutboundInspect::Busy;
-    }
-    let cur_port = u16::from_be(cur_port_be);
-    let ip_matches = ip_eq(&cur_ip, wan_ip);
-    let res_state = port_reserved_state(reserved_map, cur_port);
-    if ip_matches && flowcone_common::binding_matches_reserved(res_state, cur_meta) {
-        let refresh_sec = flowcone_common::last_seen_refresh_interval_sec(
-            refresh.timeout_sec,
-            refresh.is_short_lived && (lease_state(lease) & LEASE_LONG_LIVED) == 0,
-        );
-        let age = refresh.now.wrapping_sub(lease_seen(lease));
-        let promote = !refresh.is_short_lived && (lease_state(lease) & LEASE_LONG_LIVED) == 0;
-        if !promote && (age as i32) < refresh_sec as i32 {
-            // No second map lookup or RMW on ordinary, non-due game packets.
-            return OutboundInspect::Valid(cur_port_be);
-        }
-        if let Some(in_val) = ib_map.get_ptr_mut(&cur_port) {
-            let ib_lease = unsafe { atomic_load_u64(V::lease_ptr(in_val)) };
-            let ib_pm_ptr = V::port_meta_ptr(in_val);
-            let ib_pm = unsafe { atomic_load_u32(ib_pm_ptr) };
-            let (_, ib_meta) = unpack_port_meta(ib_pm);
-            if lease_phase(ib_lease) == LEASE_ACTIVE
-                && V::matches_key(in_val, ep_key)
-                && flowcone_common::binding_matches_reserved(res_state, ib_meta)
-            {
-                if let Some(canonical) =
-                    refresh_inbound_lease(in_val, now_sec(), refresh.timeout_sec, promote)
-                {
-                    if promote && (ib_meta & BINDING_FLAG_SHORT_LIVED) != 0 {
-                        let (ib_port, _) = unpack_port_meta(ib_pm);
-                        let _ = unsafe {
-                            atomic_cmpxchg_u32(
-                                ib_pm_ptr,
-                                ib_pm,
-                                pack_port_meta(ib_port, ib_meta & !BINDING_FLAG_SHORT_LIVED),
-                            )
-                        };
-                    }
-                    // Never invent a newer OB time. IB is the only authority
-                    // the collector may retire, including inbound-only games.
-                    let next = pack_lease(
-                        lease_seen(canonical),
-                        lease_state(lease) | (lease_state(canonical) & LEASE_LONG_LIVED),
-                    );
-                    let previous = unsafe { atomic_cmpxchg_u64(lease_ptr, lease, next) };
-                    if previous != lease
-                        && (lease_phase(previous) != LEASE_ACTIVE
-                            || (unsafe { atomic_load_u32(pm_ptr) }
-                                & !pack_port_meta(0, BINDING_FLAG_SHORT_LIVED))
-                                != (pm1 & !pack_port_meta(0, BINDING_FLAG_SHORT_LIVED)))
-                    {
-                        return OutboundInspect::Busy;
-                    }
-                    if promote {
-                        let _ = unsafe {
-                            atomic_cmpxchg_u32(
-                                pm_ptr,
-                                pm1,
-                                pack_port_meta(cur_port_be, cur_meta & !BINDING_FLAG_SHORT_LIVED),
-                            )
-                        };
-                    }
-                    return OutboundInspect::Valid(cur_port_be);
-                }
-                if lease_phase(unsafe { atomic_load_u64(V::lease_ptr(in_val)) }) == LEASE_ACTIVE {
-                    return OutboundInspect::Busy;
-                }
-            }
-        }
-        // A missing/retired/wrong IB is not a valid OB hit. The replacement
-        // owner must rebuild; ordinary packets never resurrect an old pointer.
-    }
-    OutboundInspect::Stale {
-        val,
-        lease,
-        pm1,
-        cur_port,
-        ip_matches,
-        res_state,
-    }
-}
-
-/// Insert a private OB node before allocating its IB. A Pending loser owns
-/// neither node, so it must never clean up another publisher's allocation.
-#[inline(always)]
-fn insert_pending_outbound<V: BindingOps>(
-    map: &HashMap<V::Key, V>,
-    key: &V::Key,
-    ip: &V::Ip,
-    meta: u16,
-) -> Option<(*mut V, u64)> {
-    let now = now_sec();
-    let pending = pack_lease(
-        now,
-        LEASE_PENDING
-            | if meta & BINDING_FLAG_SHORT_LIVED == 0 {
-                LEASE_LONG_LIVED
-            } else {
-                0
-            },
-    );
-    let mut candidate = V::new(ip, 0, meta, now);
-    unsafe {
-        V::lease_ptr(&mut candidate).write(pending);
-    }
-    match map.insert(key, &candidate, BPF_NOEXIST) {
-        Ok(()) => match map.get_ptr_mut(key) {
-            Some(val) => Some((val, pending)),
-            None => {
-                report_gc_retry();
-                None
-            }
-        },
-        Err(EEXIST_ERR) => None,
-        Err(_) => {
+    let header_ptr = A::header(slot);
+    let generation = arena_token_generation(token);
+    let mut header = unsafe { acquire_arena_header(header_ptr) };
+    let mut header_retired = false;
+    for _ in 0..4 {
+        if arena_generation(header) != generation {
             report_gc_retry();
-            None
+            return;
         }
+        if arena_phase(header) == ARENA_RETIRED {
+            header_retired = true;
+            break;
+        }
+        if arena_phase(header) != ARENA_INITIALIZING {
+            report_gc_retry();
+            return;
+        }
+        let next = arena_header(generation, ARENA_RETIRED, arena_reserved(header));
+        let observed = unsafe { atomic_cmpxchg_u64(header_ptr, header, next) };
+        if observed == header {
+            header_retired = true;
+            break;
+        }
+        header = observed;
     }
+    if !header_retired {
+        report_gc_retry();
+        return;
+    }
+    if let Some(ptr) = owned_ob {
+        // GC cannot unlink this owned index before DONE or a recovery grace period.
+        let tombstone = arena_token(arena_token_index(token), generation, ARENA_RETIRED);
+        if unsafe { atomic_cmpxchg_u64(ptr, token, tombstone) } != token {
+            report_gc_retry();
+        }
+    } else {
+        // The key names the winner, so recovery must scan for this unindexed slot.
+        report_gc_retry();
+    }
+    let before = unsafe { atomic_load_u64(lease_ptr) };
+    let done = before | ((LEASE_PUBLISH_DONE as u64) << 32);
+    if unsafe { atomic_cmpxchg_u64(lease_ptr, before, done) } != before {
+        report_gc_retry();
+    }
+    let key = <A::Value as BindingOps>::endpoint_key(binding);
+    <A::Value as BindingOps>::notify_retired(&key, arena_token_index(token));
 }
 
-// A writable result keeps LLVM from promoting IPv6 fields into more than
-// five BPF call arguments, while preserving local subprogram verification.
+// Return through the request to keep IPv6 calls within the BPF argument limit.
 struct MappingRequest<'a, Ip> {
     ctx: &'a TcContext,
     cfg: &'a GlobalConfig,
@@ -1448,154 +1322,31 @@ struct MappingRequest<'a, Ip> {
     result: u16,
 }
 
-macro_rules! impl_get_or_create_mapping {
-    (
-        $fn_name:ident,
-        $cold_name:ident,
-        $lookup_name:ident,
-        $prepare_name:ident,
-        $ip_ty:ty,
-        $key_ty:ty,
-        $val_ty:ty,
-        $ob_map:ident,
-        $ib_map:ident,
-        $reserved_map:ident,
-        $even_map:ident,
-        $odd_map:ident,
-        $alloc_fn:ident,
-        $try_exact_fn:ident,
-        $release_fn:ident,
-        $push_event:ident,
-        $make_key:expr,
-        $ip_eq:expr,
-        $wan_ip:ident,
-        $min_port:expr,
-        $max_port:expr,
-        $backoff_map:ident,
-        $epoch_index:expr
-    ) => {
+macro_rules! arena_mapping {
+    ($create:ident, $cold:ident, $lookup:ident, $ip:ty, $key:ty, $value:ty,
+     $arena_ty:ty, $arena:ident, $ob:ident, $allocate:ident, $push:ident,
+     $wan:ident, $min:ident, $max:ident, $backoff:ident, $epoch:expr, $config_epoch:ident, $make_key:expr) => {
         #[inline(always)]
-        pub fn $lookup_name(
+        pub fn $lookup(
             cfg: &GlobalConfig,
-            src_ip: $ip_ty,
+            src_ip: $ip,
             src_port: u16,
             now: u32,
             is_short_lived: bool,
         ) -> Option<u16> {
-            let ep_key: $key_ty = $make_key(&src_ip, src_port);
-            match inspect_outbound_binding(
-                &$ob_map,
-                &$ib_map,
-                &$reserved_map,
-                &ep_key,
-                &cfg.$wan_ip,
-                $ip_eq,
-                OutboundRefresh {
-                    now,
-                    timeout_sec: cfg.timeout_sec,
-                    is_short_lived,
-                },
-            ) {
-                OutboundInspect::Valid(port) => Some(port),
-                _ => None,
-            }
-        }
-
-        // Prepare/retire an OB before entering the deeper port allocation chain.
-        // Ordinary packet lookup stays inlined; these temporaries are cold only.
-        #[inline(never)]
-        fn $prepare_name(preparation: &mut OutboundPreparation<'_, $val_ty>) -> u32 {
-            let cfg = preparation.cfg;
-            let ep_key = preparation.ep_key;
-            let now = preparation.now;
-            let is_short_lived = (preparation.port_flags >> 16) != 0;
-            let flags = if is_short_lived {
-                BINDING_FLAG_SHORT_LIVED
-            } else {
-                0
-            };
-            let wan_ip = &cfg.$wan_ip;
-            let inspect = || {
-                inspect_outbound_binding(
-                    &$ob_map,
-                    &$ib_map,
-                    &$reserved_map,
-                    ep_key,
-                    wan_ip,
-                    $ip_eq,
-                    OutboundRefresh {
-                        now,
-                        timeout_sec: cfg.timeout_sec,
-                        is_short_lived,
-                    },
-                )
-            };
-            let (owner, pending) = match inspect() {
-                OutboundInspect::Valid(port) => return port as u32,
-                OutboundInspect::Busy => return 0,
-                OutboundInspect::Missing => {
-                    if allocation_is_suppressed(&$backoff_map, $epoch_index) {
-                        return 0;
-                    }
-                    let Some((val, pending)) =
-                        insert_pending_outbound(&$ob_map, ep_key, wan_ip, flags)
-                    else {
-                        // An established winner can be used; a Pending winner
-                        // still exclusively owns publication and we return 0.
-                        return match inspect() {
-                            OutboundInspect::Valid(port) => port as u32,
-                            _ => 0,
-                        };
-                    };
-                    (val, pending)
-                }
-                OutboundInspect::Stale {
-                    val,
-                    lease,
-                    pm1,
-                    cur_port,
-                    ip_matches,
-                    res_state,
-                } => {
-                    if !claim_retired(val, lease) {
-                        return 0;
-                    }
-                    let (_, old_meta) = unpack_port_meta(pm1);
-                    let cfg_invalid = !ip_matches
-                        || !flowcone_common::binding_matches_reserved(res_state, old_meta);
-                    if cfg_invalid {
-                        if let Some(old_ib) = $ib_map.get_ptr_mut(&cur_port) {
-                            let old_lease = unsafe {
-                                atomic_load_u64(<$val_ty as BindingOps>::lease_ptr(old_ib))
-                            };
-                            if <$val_ty as BindingOps>::matches_key(old_ib, ep_key) {
-                                retire_inbound(
-                                    &$ib_map,
-                                    cur_port,
-                                    old_ib,
-                                    old_lease,
-                                    (&$even_map, &$odd_map),
-                                );
-                            }
-                        }
-                    }
-                    // No replacement is allocated until GC unlinks this node
-                    // with admission closed and drains all old readers.
-                    <$val_ty as BindingOps>::notify_retired(ep_key, cur_port);
-                    return 0;
-                }
-            };
-
-            preparation.owner = owner;
-            preparation.pending = pending;
-            OUTBOUND_PREPARED
+            let key: $key = $make_key(&src_ip, src_port);
+            // Do not retain the recyclable HASH value pointer.
+            let token = unsafe { atomic_load_u64($ob.get_ptr(&key)?) };
+            let value = canonical_binding(&$arena, cfg, token, Some(&key))?;
+            refresh_inbound_lease(value, now, cfg.timeout_sec, !is_short_lived)?;
+            Some(arena_token_index(token).to_be())
         }
 
         #[inline(always)]
-        pub fn $fn_name(
+        pub fn $create(
             ctx: &TcContext,
             cfg: &GlobalConfig,
-            src_ip: &$ip_ty,
+            src_ip: &$ip,
             port_flags: u32,
             now: u32,
         ) -> u16 {
@@ -1607,206 +1358,161 @@ macro_rules! impl_get_or_create_mapping {
                 now,
                 result: 0,
             };
-            $cold_name(&mut request);
+            $cold(&mut request);
             request.result
         }
 
         #[inline(never)]
-        fn $cold_name(request: &mut MappingRequest<'_, $ip_ty>) {
-            request.result = create(
-                request.ctx,
-                request.cfg,
-                request.src_ip,
-                request.port_flags,
-                request.now,
-            );
-
+        fn $cold(request: &mut MappingRequest<'_, $ip>) {
+            request.result = create(request);
             #[inline(always)]
-            fn create(
-                ctx: &TcContext,
-                cfg: &GlobalConfig,
-                src_ip: &$ip_ty,
-                port_flags: u32,
-                now: u32,
-            ) -> u16 {
-                // Only creation/rebuild pays this lookup. The first grace period
-                // after closing admission drains every invocation passing here,
-                // including its subsequent helpers and tail calls.
-                if BINDING_GATE.get(0).copied() != Some(BINDING_GATE_OPEN) {
+            fn create(request: &MappingRequest<'_, $ip>) -> u16 {
+                let cfg = request.cfg;
+                let source_port = request.port_flags as u16;
+                let short = request.port_flags >> 16 != 0;
+                if let Some(port) = $lookup(cfg, *request.src_ip, source_port, request.now, short) {
+                    return port;
+                }
+                {
+                    // Reuse the key's stack space for the allocation candidate.
+                    let key: $key = $make_key(request.src_ip, source_port);
+                    if let Some(existing) = $ob.get_ptr(&key) {
+                        let token = unsafe { atomic_load_u64(existing) };
+                        // Never mutate a potentially recycled HASH index pointer.
+                        $push(&key, arena_token_index(token), SESSION_EVENT_RETIRED);
+                        report_gc_retry();
+                        return 0;
+                    }
+                }
+                if allocation_is_suppressed(&$backoff, $epoch) {
                     return 0;
                 }
-                let src_port = (port_flags & 0xffff) as u16;
-                let is_short_lived = (port_flags >> 16) != 0;
-                let ep_key: $key_ty = $make_key(src_ip, src_port);
-                let wan_ip = &cfg.$wan_ip;
-                let flags = if is_short_lived {
-                    BINDING_FLAG_SHORT_LIVED
-                } else {
-                    0
+                let flags = if short { BINDING_FLAG_SHORT_LIVED } else { 0 };
+                let allocated = {
+                    let candidate =
+                        <$value as BindingOps>::new(request.src_ip, source_port, flags, now_sec());
+                    let min_max = cfg.$min as u32 | ((cfg.$max as u32) << 16);
+                    $allocate(
+                        request.ctx,
+                        &cfg.$wan,
+                        u16::from_be(source_port),
+                        min_max,
+                        &candidate,
+                    )
                 };
-
-                let (owner, pending) = {
-                    let mut preparation = OutboundPreparation {
-                        cfg,
-                        ep_key: &ep_key,
-                        port_flags,
-                        now,
-                        owner: core::ptr::null_mut(),
-                        pending: 0,
-                    };
-                    let prepared = $prepare_name(&mut preparation);
-                    if prepared != OUTBOUND_PREPARED {
-                        return prepared as u16;
-                    }
-                    (preparation.owner, preparation.pending)
-                };
-
-                let min = ($min_port)(cfg);
-                let max = ($max_port)(cfg);
-                let min_max = (min as u32) | ((max as u32) << 16);
-                // Use fresh coarse time after ownership/cleanup, not the packet's
-                // possibly delayed early timestamp. Pending protects half-publish.
-                let in_val = <$val_ty as BindingOps>::new(src_ip, src_port, flags, now_sec());
-                let allocated = $alloc_fn(ctx, wan_ip, u16::from_be(src_port), min_max, &in_val);
                 let port = allocated as u16;
                 if port == 0 {
-                    retire_pending_outbound(&$ob_map, &ep_key, owner, pending);
                     return 0;
                 }
-                let Some(in_ptr) = $ib_map.get_ptr_mut(&port) else {
+                let Some(slot) = $arena.get_ptr_mut(port as u32) else {
                     report_gc_retry();
-                    retire_pending_outbound(&$ob_map, &ep_key, owner, pending);
                     return 0;
                 };
-                let in_lease =
-                    unsafe { atomic_load_u64(<$val_ty as BindingOps>::lease_ptr(in_ptr)) };
-                let res_state = port_reserved_state(&$reserved_map, port);
-                let identity_matches = <$val_ty as BindingOps>::matches_key(in_ptr, &ep_key);
-                let ib_matches = identity_matches
-                    && flowcone_common::binding_matches_reserved(
-                        res_state,
-                        <$val_ty as BindingOps>::reserved_meta_val(in_ptr),
-                    );
-                let canonical = if ib_matches && lease_phase(in_lease) == LEASE_ACTIVE {
-                    refresh_inbound_lease(in_ptr, now_sec(), cfg.timeout_sec, !is_short_lived)
-                } else {
-                    None
-                };
-                let Some(canonical) = canonical else {
-                    if identity_matches {
-                        let rollback =
-                            unsafe { atomic_load_u64(<$val_ty as BindingOps>::lease_ptr(in_ptr)) };
-                        if retire_inbound(&$ib_map, port, in_ptr, rollback, (&$even_map, &$odd_map))
-                        {
-                            $release_fn(port);
-                        }
-                    }
-                    retire_pending_outbound(&$ob_map, &ep_key, owner, pending);
-                    return 0;
-                };
-                let port_be = u16::to_be(port);
-                let meta =
-                    flowcone_common::pack_binding_meta(is_short_lived, (allocated >> 16) as u16);
-                let active = pack_lease(
-                    lease_seen(canonical),
-                    lease_state(canonical) & LEASE_LONG_LIVED,
-                );
-                let lease_ptr = <$val_ty as BindingOps>::lease_ptr(owner);
-                if unsafe { atomic_cmpxchg_u64(lease_ptr, pending, active) } != pending {
-                    // No other actor is entitled to mutate Pending. Fail closed if
-                    // that contract is violated; never delete another OB owner.
-                    report_gc_retry();
-                    let rollback =
-                        unsafe { atomic_load_u64(<$val_ty as BindingOps>::lease_ptr(in_ptr)) };
-                    if retire_inbound(&$ib_map, port, in_ptr, rollback, (&$even_map, &$odd_map)) {
-                        $release_fn(port);
-                    }
-                    return 0;
-                }
-                let pm_ptr = <$val_ty as BindingOps>::port_meta_ptr(owner);
-                let pending_pm = pack_port_meta(0, flags);
-                if unsafe { atomic_cmpxchg_u32(pm_ptr, pending_pm, pack_port_meta(port_be, meta)) }
-                    != pending_pm
+                let header_ptr = <$arena_ty as PortArenaOps>::header(slot);
+                let initializing = unsafe { acquire_arena_header(header_ptr) };
+                let token = arena_token(port, arena_generation(initializing), ARENA_ACTIVE);
+                if arena_phase(initializing) != ARENA_INITIALIZING
+                    || arena_reserved(initializing) != (allocated >> 16) as u16
                 {
-                    report_gc_retry();
-                    let rollback =
-                        unsafe { atomic_load_u64(<$val_ty as BindingOps>::lease_ptr(in_ptr)) };
-                    if retire_inbound(&$ib_map, port, in_ptr, rollback, (&$even_map, &$odd_map)) {
-                        $release_fn(port);
-                    }
-                    if claim_retired(owner, active) {
-                        <$val_ty as BindingOps>::notify_retired(&ep_key, port);
-                    }
+                    fail_arena_publication(slot, token, None);
                     return 0;
                 }
-                $push_event(&ep_key, port, flags);
-                port_be
+                <$arena_ty as PortArenaOps>::set_identity(slot, cfg.$config_epoch);
+                let key: $key = $make_key(request.src_ip, source_port);
+                if $ob.insert(&key, &token, BPF_NOEXIST).is_err() {
+                    fail_arena_publication(slot, token, None);
+                    return $lookup(cfg, *request.src_ip, source_port, now_sec(), short)
+                        .unwrap_or(0);
+                }
+                let Some(owner) = $ob.get_ptr_mut(&key) else {
+                    fail_arena_publication(slot, token, None);
+                    return 0;
+                };
+                if unsafe { atomic_load_u64(owner) } != token {
+                    fail_arena_publication(slot, token, None);
+                    return 0;
+                }
+                let binding = <$arena_ty as PortArenaOps>::binding(slot);
+                let lease_ptr = <$value as BindingOps>::lease_ptr(binding);
+                let pending = unsafe { atomic_load_u64(lease_ptr) };
+                let active = pack_lease(
+                    now_sec(),
+                    (lease_state(pending) & LEASE_LONG_LIVED) | LEASE_PUBLISH_DONE,
+                );
+                if lease_phase(pending) != LEASE_PENDING
+                    || unsafe { atomic_cmpxchg_u64(lease_ptr, pending, active) } != pending
+                {
+                    fail_arena_publication(slot, token, Some(owner));
+                    return 0;
+                }
+                let active_header = arena_header(
+                    arena_generation(initializing),
+                    ARENA_ACTIVE,
+                    arena_reserved(initializing),
+                );
+                if unsafe { atomic_cmpxchg_u64(header_ptr, initializing, active_header) }
+                    != initializing
+                {
+                    fail_arena_publication(slot, token, Some(owner));
+                    return 0;
+                }
+                // ACTIVE is committed; a lost event must not roll back the mapping.
+                $push(&key, port, flags);
+                port.to_be()
             }
         }
     };
 }
 
-impl_get_or_create_mapping!(
+arena_mapping!(
     get_or_create_mapping_v4,
     create_mapping_cold_v4,
     lookup_outbound_v4,
-    prepare_outbound_cold_v4,
     u32,
     EndpointKey4,
     BindingValue4,
+    PortArena4,
+    PORT_ARENA_V4,
     OUTBOUND_BINDINGS_V4,
-    INBOUND_BINDINGS_V4,
-    RESERVED_V4,
-    BITMAP_EVEN_V4,
-    BITMAP_ODD_V4,
     alloc_port_v4,
-    try_alloc_exact_v4,
-    release_port_v4,
     push_event_v4,
+    wan_ip4,
+    min_port4,
+    max_port4,
+    ALLOC_BACKOFF_V4,
+    ALLOC_RETRY_EPOCH_V4_INDEX,
+    frag_epoch4,
     |ip: &u32, port| EndpointKey4 {
         ip: *ip,
         port,
         _pad: 0
-    },
-    |a: &u32, b: &u32| *a == *b,
-    wan_ip4,
-    |cfg: &GlobalConfig| cfg.min_port4,
-    |cfg: &GlobalConfig| cfg.max_port4,
-    ALLOC_BACKOFF_V4,
-    ALLOC_RETRY_EPOCH_V4_INDEX
+    }
 );
-
-impl_get_or_create_mapping!(
+arena_mapping!(
     get_or_create_mapping_v6,
     create_mapping_cold_v6,
     lookup_outbound_v6,
-    prepare_outbound_cold_v6,
     [u8; 16],
     EndpointKey6,
     BindingValue6,
+    PortArena6,
+    PORT_ARENA_V6,
     OUTBOUND_BINDINGS_V6,
-    INBOUND_BINDINGS_V6,
-    RESERVED_V6,
-    BITMAP_EVEN_V6,
-    BITMAP_ODD_V6,
     alloc_port_v6,
-    try_alloc_exact_v6,
-    release_port_v6,
     push_event_v6,
-    |ip: &[u8; 16], port| {
-        let mut k = core::mem::MaybeUninit::<EndpointKey6>::uninit();
-        let p = k.as_mut_ptr();
-        unsafe {
-            copy_ipv6(&mut (*p).ip, ip);
-            (*p).port = port;
-            core::ptr::write_volatile(&mut (*p)._pad, 0);
-            k.assume_init()
-        }
-    },
-    |a: &[u8; 16], b: &[u8; 16]| ipv6_eq(a, b),
     wan_ip6,
-    |cfg: &GlobalConfig| cfg.min_port6,
-    |cfg: &GlobalConfig| cfg.max_port6,
+    min_port6,
+    max_port6,
     ALLOC_BACKOFF_V6,
-    ALLOC_RETRY_EPOCH_V6_INDEX
+    ALLOC_RETRY_EPOCH_V6_INDEX,
+    frag_epoch6,
+    |ip: &[u8; 16], port| {
+        let mut key = EndpointKey6 {
+            ip: [0; 16],
+            port,
+            _pad: 0,
+        };
+        copy_ipv6(&mut key.ip, ip);
+        key
+    }
 );

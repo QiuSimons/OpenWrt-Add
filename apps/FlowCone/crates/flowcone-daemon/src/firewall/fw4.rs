@@ -150,8 +150,7 @@ fn ipv6_masq_scope(nft_output: &str, wan_iface: &str) -> Scope {
             }
         }
     }
-    // Only a declared NAT postrouting hook is an entry point. Conventional
-    // names can also belong to unreachable or source-constrained regular chains.
+    // Start at NAT postrouting hooks; chain names do not establish reachability.
     let mut scopes: Vec<Scope> = chains
         .iter()
         .map(|c| {
@@ -162,8 +161,7 @@ fn ipv6_masq_scope(nft_output: &str, wan_iface: &str) -> Scope {
             }
         })
         .collect();
-    // Monotone propagation handles multi-hop jump/goto and cycles without losing
-    // source or interface restrictions from an earlier dispatcher.
+    // Propagate inherited source and interface restrictions through jump/goto cycles.
     let mut changed = true;
     let mut result = Scope::None;
     while changed {
@@ -195,9 +193,7 @@ fn ipv6_masq_scope(nft_output: &str, wan_iface: &str) -> Scope {
                         scopes[j] = next;
                     }
                 }
-                // A preceding verdict or called chain may terminate packets.
-                // ULA-only/IPv4/other-interface branches cannot shadow global
-                // UDP sources; all other overlaps need a full interpreter.
+                // Overlapping verdicts may terminate traversal before a later NAT rule.
                 if matches!(scope, Scope::Global | Scope::Unknown)
                     && (udp_scope == Scope::Unknown
                         || nat_statement

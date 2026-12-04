@@ -1,24 +1,13 @@
-//! Bounded, sequentially consistent models of the B5 publication contract.
+//! Sequentially consistent models of bitmap publication and repair.
+//! The modeled owner is a historical IB HASH entry claimed by NOEXIST insertion.
+//! Map lookups, bitmap RMWs and owner-authorized deletion are separate steps;
+//! a lookup may become stale before the repair OR.
 //!
-//! Each event is a linearization point: a successful NOEXIST insertion, an
-//! owner-authorized deletion, a bitmap RMW, or one fresh map lookup. Every
-//! interleaving preserves each actor's program order. IB and reserved lookups
-//! are separate events; a lookup result can become stale before its repair OR.
-//! These are abstract map/bitmap operations, independent of production helpers.
-//!
-//! The final-state specification is physical IB presence => occupied bit,
-//! including bindings whose reservation epoch has become stale. Reserved ports
-//! must also finish occupied. Transient false-zero and conservative false-one
-//! are allowed. Only a quiescent demand-reclaim suffix requires empty,
-//! unreserved ports to become free; cache leases do not promise immediate cleanup.
-//!
-//! Boundary: this tests an SC protocol, not weak-memory code generation, BPF
-//! verifier acceptance, map-pointer lifetime, epoch wraparound, or B3 deletion
-//! ownership. DeleteOwner represents B3's already-authorized deletion of that
-//! generation; it cannot delete a replacement. NOEXIST is an atomic map contract.
-//! Architecture-specific ordering must establish this event order separately.
-//! The small, bounded actor programs are regression coverage, not an unbounded
-//! proof. This file also compiles directly with rustc --test, without Cargo.
+//! Final occupied or reserved ports must retain their bits. Transient false-zero
+//! and conservative false-one bits are allowed; a quiescent reclaim pass clears
+//! empty, unreserved ports. Deletion authority and distinct allocation identity
+//! are assumptions. Weak-memory ordering, pointer lifetime and epoch wraparound
+//! are outside this model.
 
 const MAX_ACTORS: usize = 4;
 const MAX_EVENTS: usize = 20;

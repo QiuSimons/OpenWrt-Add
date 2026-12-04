@@ -221,9 +221,8 @@ impl FirewallManager {
         ok
     }
 
-    /// Revoke the affected family's source and forward exemptions before BPF
-    /// is disabled. This changes new conntrack decisions; existing bindings
-    /// retain their decisions until conntrack removes them.
+    /// Revoke source and forward exemptions before disabling BPF.
+    /// Existing conntrack entries retain their NAT decisions.
     pub(crate) fn suspend_liveness(&mut self, v4: bool, v6: bool) -> bool {
         self.suspend_liveness_with(v4, v6, nft_apply)
     }

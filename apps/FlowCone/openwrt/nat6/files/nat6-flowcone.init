@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # shellcheck disable=SC2034
 
-# ucitrack entry point: only restart nat6 when enabled and FlowCone IPv6 mode changes.
+# Reload NAT6 rules when the FlowCone IPv6 mode changes.
 
 START=99
 

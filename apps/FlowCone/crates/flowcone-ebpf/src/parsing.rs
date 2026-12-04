@@ -45,15 +45,9 @@ pub struct UdpHdr {
     pub check: u16,
 }
 
-/// Ensures at least `need` bytes from `data` are linearly accessible in
-/// `ctx.skb`, pulling paged data if necessary and refreshing `data`/`data_end`.
+/// Linearize `need` bytes and reload packet bounds.
 ///
-/// Uses direct `data + need <= data_end` comparison instead of `data_end -
-/// data` so the Linux eBPF verifier tracks packet bounds without pointer
-/// subtraction.
-///
-/// Any packet references derived from the old `data` pointer are invalidated if
-/// `pull_data` runs and must be re-acquired afterwards.
+/// Reacquire packet references after this call: pull_data may move the buffer.
 #[inline(always)]
 pub fn ensure_linear(ctx: &TcContext, data: &mut usize, data_end: &mut usize, need: usize) -> bool {
     if *data + need <= *data_end {
@@ -70,9 +64,7 @@ pub fn ensure_linear(ctx: &TcContext, data: &mut usize, data_end: &mut usize, ne
     *data + need <= *data_end
 }
 
-/// Speculatively linearizes up to `max_need` bytes (clamped to `ctx.len()`) so
-/// variable-length headers (VLAN/PPPoE/IPv6 extensions) can be parsed without
-/// failing on intentionally short packets.
+/// Linearize up to `max_need` bytes without rejecting shorter packets.
 #[inline(always)]
 pub fn pull_up_to(ctx: &TcContext, data: &mut usize, data_end: &mut usize, max_need: usize) {
     if *data + max_need <= *data_end {
@@ -91,8 +83,7 @@ pub fn pull_up_to(ctx: &TcContext, data: &mut usize, data_end: &mut usize, max_n
     }
 }
 
-/// Copy a 16-byte IPv6 address using two 64-bit word moves so LLVM never emits
-/// `memmove`.
+// Use fixed-size moves to avoid a memmove call in BPF stack-limited paths.
 #[inline(always)]
 pub fn copy_ipv6(dst: &mut [u8; 16], src: &[u8; 16]) {
     let s = src.as_ptr() as *const u64;
@@ -121,8 +112,7 @@ pub unsafe fn parse_header_ref_mut<'a, T>(ptr: usize, data_end: usize) -> Option
     Some(unsafe { &mut *(ptr as *mut T) })
 }
 
-/// Compare two IPv6 addresses without alignment assumptions or short-circuit
-/// branches.
+// Avoid short-circuit branches and unaligned word accesses.
 #[inline(always)]
 pub fn ipv6_eq(a: &[u8; 16], b: &[u8; 16]) -> bool {
     let p_a = a.as_ptr() as *const u64;

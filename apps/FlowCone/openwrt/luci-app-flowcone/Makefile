@@ -12,5 +12,3 @@ PKG_MAINTAINER:=QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 PKG_LICENSE:=GPL-3.0-or-later
 
 include $(TOPDIR)/feeds/luci/luci.mk
-
-# call BuildPackage - OpenWrt buildroot signature

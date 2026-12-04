@@ -1,5 +1,12 @@
 #![no_std]
 
+mod arena;
+mod checksum;
+mod gc_batch;
+pub use arena::*;
+pub use checksum::{ipv4_header_checksum, ipv6_checksum_diff};
+pub use gc_batch::*;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EndpointKey4 {
@@ -85,8 +92,7 @@ pub const fn port_probe_stride(span: u32, _probes_per_parity: u32) -> u32 {
     }
 }
 
-/// Scales the lazy `last_seen` update step with session timeout so active
-/// flows avoid dirtying shared HashMap cachelines on every second/packet.
+/// Scale timestamp refreshes with the timeout to reduce shared cacheline writes.
 #[inline(always)]
 pub const fn last_seen_refresh_interval_sec(timeout_sec: u32, is_short_lived: bool) -> u32 {
     if is_short_lived || timeout_sec < 20 {
@@ -174,7 +180,7 @@ pub struct BindingValue4 {
     /// Bit 0: `BINDING_FLAG_SHORT_LIVED`; bits 1..=15: reservation epoch.
     pub meta: u16,
     pub last_seen: u32,
-    /// Atomically paired with last_seen. Only the successful owner may unlink.
+    /// Updated atomically with last_seen.
     pub lease_state: u32,
 }
 
@@ -214,9 +220,10 @@ pub const LEASE_PENDING: u32 = 1;
 pub const LEASE_RETIRED: u32 = 2;
 /// Authoritative timeout class, changed atomically with the clock.
 pub const LEASE_LONG_LIVED: u32 = 4;
+/// The publisher has finished every payload and index write, including rollback.
+pub const LEASE_PUBLISH_DONE: u32 = 8;
 
-/// Native layout of the adjacent last_seen / lease_state words on both hosts
-/// and BPF. No timestamp bits are stolen, so monotonic-time wrap is unchanged.
+/// Pack adjacent timestamp and state fields in their native byte order.
 #[inline(always)]
 pub const fn pack_lease(last_seen: u32, state: u32) -> u64 {
     let t = last_seen.to_ne_bytes();
@@ -250,7 +257,7 @@ pub const fn lease_with_phase(word: u64, phase: u32) -> u64 {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct GcRequest {
     pub ip: [u8; 16],
     /// Internal endpoint port, in network byte order.
@@ -260,25 +267,33 @@ pub struct GcRequest {
     pub family: u32,
     pub now: u32,
     pub timeout: u32,
+    /// Arena index, generation and phase identifying the slot to collect.
+    pub token: u64,
+    pub operation: u32,
+    pub _pad: u32,
 }
 
 #[cfg(not(target_arch = "bpf"))]
 unsafe impl aya::Pod for GcRequest {}
 
+pub const GC_OP_RETIRE: u32 = 0;
+pub const GC_OP_RELEASE: u32 = 1;
+pub const GC_OP_RECOVER: u32 = 2;
+pub const GC_FAMILY_FRAG_IN4: u32 = 14;
+pub const GC_FAMILY_FRAG_OUT4: u32 = 24;
+pub const GC_FAMILY_FRAG_IN6: u32 = 16;
+pub const GC_FAMILY_FRAG_OUT6: u32 = 26;
+
 pub const GC_KEEP: u32 = 0;
-/// An outbound node was removed without reclaiming an inbound port.
+/// A slot was released without making a public port available.
 pub const GC_REMOVED: u32 = 1;
 pub const GC_RETRY: u32 = 2;
-/// Internal collector result after inbound deletion and bitmap release.
-/// The daemon normalizes this to GC_REMOVED for callers while tracking the
-/// reclaimed family separately, so outbound-only cleanup cannot wake allocators.
+/// A public port became available; wake the corresponding allocator.
 pub const GC_PORT_REMOVED: u32 = 3;
+/// Retirement and index removal completed; RELEASE requires a grace period.
+pub const GC_RETIRED: u32 = 4;
 
-/// Binding creation/rebuild and first-fragment publication read this gate.
-/// Established unfragmented flows and valid fragment tails do not.
-pub const BINDING_GATE_OPEN: u32 = 0;
-pub const BINDING_GATE_CLOSED: u32 = 1;
-/// A targeted retirement hint, including an outbound tombstone with port zero.
+/// A retirement hint for the supplied endpoint and public port.
 pub const SESSION_EVENT_RETIRED: u16 = 0x4000;
 
 #[cfg(not(target_arch = "bpf"))]
@@ -391,7 +406,8 @@ pub struct GlobalConfig {
     pub enabled_v4: u32,
     pub enabled_v6: u32,
     pub flowcone_mark: u32,
-    pub frag_epoch: u32,
+    pub frag_epoch4: u32,
+    pub frag_epoch6: u32,
     pub timeout_sec: u32,
 }
 
@@ -717,6 +733,46 @@ pub unsafe fn locate_ipv6_nexthdr(
     }
 }
 
+/// Locate UDP in an ICMPv6 quote, accepting only a first Fragment header.
+///
+/// # Safety
+/// `data..data_end` must be readable packet memory.
+#[inline(always)]
+pub unsafe fn locate_quoted_ipv6_udp(
+    data: usize,
+    data_end: usize,
+    ip_rel: usize,
+    nh: u8,
+) -> Option<usize> {
+    let (mut next, mut rel, _) = unsafe { walk_ipv6_ext(data, data_end, ip_rel, nh) }?;
+    if next == IPPROTO_FRAGMENT {
+        if data + rel + 8 > data_end || unsafe { read_be16(data + rel + 2) } & 0xfff8 != 0 {
+            return None;
+        }
+        next = unsafe { read_u8(data + rel) };
+        rel += 8;
+        for _ in 0..4 {
+            if next != IPPROTO_DSTOPTS {
+                break;
+            }
+            if data + rel + 2 > data_end {
+                return None;
+            }
+            let len = (unsafe { read_u8(data + rel + 1) } as usize + 1) * 8;
+            if data + rel + len > data_end {
+                return None;
+            }
+            next = unsafe { read_u8(data + rel) };
+            rel += len;
+        }
+    }
+    if next == IPPROTO_UDP && data + rel + 8 <= data_end {
+        Some(rel)
+    } else {
+        None
+    }
+}
+
 /// Walk Hop-by-Hop / Destination Options / Routing headers until the Fragment
 /// header, returning its offset relative to `data`.
 ///
@@ -738,6 +794,8 @@ pub unsafe fn ipv6_fragment_offset(
 }
 
 #[cfg(test)]
+mod arena_model_tests;
+#[cfg(test)]
 mod bitmap_model_tests;
 #[cfg(test)]
 mod lease_model_tests;
@@ -750,6 +808,39 @@ mod tests {
     fn slice_bounds(buf: &[u8]) -> (usize, usize) {
         let start = buf.as_ptr() as usize;
         (start, start + buf.len())
+    }
+
+    #[test]
+    fn quoted_ipv6_udp_accepts_first_fragments_only() {
+        for with_options in [false, true] {
+            let udp = if with_options { 56 } else { 48 };
+            let mut packet = [0u8; 64];
+            packet[40] = if with_options {
+                IPPROTO_DSTOPTS
+            } else {
+                IPPROTO_UDP
+            };
+            packet[43] = 1;
+            if with_options {
+                packet[48] = IPPROTO_UDP;
+            }
+            let (start, end) = slice_bounds(&packet[..udp + 8]);
+            assert_eq!(
+                unsafe { locate_quoted_ipv6_udp(start, end, 0, IPPROTO_FRAGMENT) },
+                Some(udp)
+            );
+            assert_eq!(
+                unsafe { locate_quoted_ipv6_udp(start, end - 1, 0, IPPROTO_FRAGMENT) },
+                None
+            );
+            packet[42] = 0;
+            packet[43] = 8;
+            let (start, end) = slice_bounds(&packet[..udp + 8]);
+            assert_eq!(
+                unsafe { locate_quoted_ipv6_udp(start, end, 0, IPPROTO_FRAGMENT) },
+                None
+            );
+        }
     }
 
     #[test]
@@ -977,7 +1068,7 @@ mod tests {
         assert_eq!(size_of::<FragValue4>(), 12);
         assert_eq!(size_of::<FragKey6>(), 44);
         assert_eq!(size_of::<FragValue6>(), 24);
-        assert_eq!(size_of::<GlobalConfig>(), 60);
+        assert_eq!(size_of::<GlobalConfig>(), 64);
         assert_eq!(align_of::<GlobalConfig>(), 4);
     }
 
@@ -1079,8 +1170,7 @@ mod tests {
             Ipv6L4::Fragment
         );
 
-        // 4 extension headers followed by Fragment header must still be
-        // recognized as Fragment
+        // The Fragment header follows the maximum supported extension chain.
         let mut pkt_4ext_frag = [0u8; 40 + 8 * 4 + 8];
         for i in 0..3 {
             pkt_4ext_frag[40 + i * 8] = IPPROTO_DSTOPTS;
@@ -1155,7 +1245,7 @@ mod tests {
             offset_of!(BindingValue6, lease_state),
             offset_of!(BindingValue6, last_seen) + 4
         );
-        assert_eq!(size_of::<GcRequest>(), 32);
+        assert_eq!(size_of::<GcRequest>(), 48);
         for timestamp in [0, 1, u32::MAX - 1, u32::MAX] {
             let lease = pack_lease(timestamp, 12 | LEASE_ACTIVE);
             let retired = lease_with_phase(lease, LEASE_RETIRED);

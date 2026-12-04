@@ -60,8 +60,7 @@ impl fmt::Display for NetlinkError {
 
 impl std::error::Error for NetlinkError {}
 
-/// Receive one netlink datagram cleanly handling `EINTR` and resizing if
-/// `MSG_TRUNC`.
+/// Receive a complete datagram, resizing the buffer and retrying EINTR.
 pub(crate) fn recv_netlink_msg(
     sock: &OwnedFd,
     buf: &mut Vec<u8>,
@@ -89,10 +88,8 @@ pub(crate) fn recv_netlink_msg(
     }
 }
 
-/// Validate one datagram from an exclusive dump socket before accepting its
-/// completion. Both RTM_GETADDR and INET_DIAG must reject partial snapshots.
-/// An empty DONE payload is accepted for older kernels; modern DONE carries an
-/// i32 status followed, optionally, by extended-ack attributes.
+/// Validate framing, sequence and status on a dedicated dump socket.
+/// Older kernels send an empty DONE; newer kernels include status and optional extack.
 pub(crate) fn parse_dump_datagram(
     mut bytes: &[u8],
     seq: u32,

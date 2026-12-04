@@ -22,7 +22,7 @@ function ubus_call(object, method, args) {
 	return res;
 }
 
-// Ask procd instead of forking `pidof flowcone` on every status request.
+// Query procd to avoid spawning a process for each status request.
 function get_flowcone_pid() {
 	const res = ubus_call('service', 'list', { name: 'flowcone', verbose: true });
 

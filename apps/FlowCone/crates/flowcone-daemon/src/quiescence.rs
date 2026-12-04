@@ -1,20 +1,11 @@
-//! A cold-path grace period for the daemon's non-sleepable TC programs.
+//! RCU grace periods for non-sleepable TC programs, including tail calls.
 //!
-//! Linux 6.6, 6.12 and 6.18 wait in maybe_wait_bpf_programs() after a successful
-//! userspace update of an array-of-maps. That function calls
-//! synchronize_rcu(), so its return drains every earlier non-sleepable BPF
-//! invocation, including its tail calls. These dummy maps are never read by
-//! the data plane: waiting adds no packet work or map indirection.
-//!
-//! This is not a gate for new invocations. Publish the disabled configuration
-//! before waiting to drain writers; after a configuration flip, wait before
-//! reusing its former slot. An error proves no grace period and callers must
-//! retain the old slot or refrain from clearing shared state.
-//!
-//! Kernel implementation evidence: kernel/bpf/syscall.c,
-//! maybe_wait_bpf_programs() and map_update_elem(). This depends on that
-//! implementation rather than a generic syscall UAPI grace-period promise.
-//! Sleepable programs are deliberately not covered.
+//! On Linux 6.6, 6.12 and 6.18, a successful array-of-maps update calls
+//! maybe_wait_bpf_programs() -> synchronize_rcu() in kernel/bpf/syscall.c.
+//! This relies on that kernel implementation, not a UAPI guarantee, and does
+//! not cover sleepable programs. New invocations remain allowed during the wait.
+//! Retired slots and inactive configuration slots require a successful wait
+//! before reuse.
 
 use std::{
     mem,
@@ -42,11 +33,8 @@ impl BpfQuiescence {
         let inner = MapData::create(inner_def, "flowcone_rcu", None)
             .map_err(|e| format!("create quiescence inner map: {e}"))?;
 
-        // Aya 0.16 exposes ArrayOfMaps::set, but its outer-map constructor
-        // accepting an inner-map FD is private. Use the generated kernel UAPI
-        // for this one creation call, then let Aya own and operate the FD.
-        // SAFETY: every all-zero bpf_attr union member has a valid bit pattern.
-        // Zeroing the whole union also zeroes padding and future UAPI fields.
+        // Aya 0.16 requires the raw UAPI to create an array-of-maps with a template FD.
+        // SAFETY: bpf_attr accepts zeroed fields and padding.
         let mut attr: bpf_attr = unsafe { mem::zeroed() };
         // SAFETY: select and initialize the BPF_MAP_CREATE union member.
         let create = unsafe { &mut attr.__bindgen_anon_1 };
@@ -56,10 +44,7 @@ impl BpfQuiescence {
         create.max_entries = 1;
         create.inner_map_fd = inner.fd().as_fd().as_raw_fd() as u32;
 
-        // SAFETY: attr is initialized, readable for its full size, and contains
-        // a valid borrowed inner-map FD throughout this synchronous syscall.
-        // syscalls supplies the target ABI and decodes negative kernel errno
-        // directly; its default features are disabled to avoid libc errno FFI.
+        // SAFETY: attr and the template FD remain valid for the synchronous syscall.
         let fd = unsafe {
             syscalls::syscall3(
                 syscalls::Sysno::bpf,
@@ -69,9 +54,7 @@ impl BpfQuiescence {
             )
         }
         .map_err(|e| format!("create quiescence outer map: {e}"))?;
-        // SAFETY: successful BPF_MAP_CREATE returns a new owned, nonnegative
-        // int file descriptor, which fits RawFd. Errors returned above create no
-        // OwnedFd; from_fd takes ownership and closes it on any later failure.
+        // SAFETY: BPF_MAP_CREATE returned a new owned file descriptor.
         let fd = unsafe { OwnedFd::from_raw_fd(fd as _) };
         let data = MapData::from_fd(fd).map_err(|e| format!("read quiescence outer map: {e}"))?;
         let outer = ArrayOfMaps::try_from(Map::ArrayOfMaps(data))
@@ -79,11 +62,8 @@ impl BpfQuiescence {
         Ok(Self { outer, inner })
     }
 
-    /// Wait for invocations predating this call, including their tail calls.
-    ///
-    /// The map update must succeed: newer kernels skip the grace period on
-    /// update failure. Replacing the slot with the same inner map still goes
-    /// through the successful update and its synchronous grace period.
+    /// Drain earlier TC invocations. Failed updates provide no grace period.
+    /// Replacing the slot with the same map still runs the kernel wait.
     pub fn wait(&mut self) -> Result<(), String> {
         self.outer
             .set(0, &self.inner, 0)

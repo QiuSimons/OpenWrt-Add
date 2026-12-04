@@ -155,8 +155,7 @@ reload_service() {
 }
 
 service_triggers() {
-	# UCI changes reach the daemon only through new command-line arguments,
-	# so a config change must restart it; firewall reloads only resync state.
+	# UCI options are command-line arguments and require a restart.
 	procd_add_config_trigger "config.change" "flowcone" /etc/init.d/flowcone restart
 	procd_add_reload_trigger "firewall"
 

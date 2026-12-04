@@ -1,16 +1,15 @@
-//! Finite, sequentially consistent models of the lease protocol.
-//! Each step represents a load, a lease CAS, or a map operation; schedules keep
-//! each actor's program order. These are specification counterexample tests,
-//! not verification of BPF instruction ordering, helpers, or the full program.
+//! Sequentially consistent lease models and historical HASH reuse regressions.
+//! Steps represent loads, CAS operations and map operations in program order.
+//! Models assume distinct allocations where stated; BPF ordering and pointer
+//! lifetime are checked separately.
 
 use super::{
     LEASE_ACTIVE, LEASE_LONG_LIVED, LEASE_PENDING, LEASE_RETIRED, lease_phase, lease_seen,
     lease_state, lease_with_phase, pack_lease,
 };
 
-// Production has no generation counter. Retirement is terminal while a node
-// is linked; close -> GP1 -> unlink -> GP2 -> open excludes every old pointer
-// before allocator reuse. RCU alone does not preserve a HASH allocation identity.
+// Symbolic generation bits used by the historical HASH protocol models.
+// Arena generations are encoded separately in the slot header.
 const LEASE_GENERATION_STEP: u32 = 8;
 
 fn schedules(lengths: [usize; 3], mut visit: impl FnMut(&[usize])) -> usize {
@@ -246,8 +245,8 @@ fn collector_must_snapshot_lease_before_the_port_it_validates() {
 
 #[test]
 fn half_published_inbound_requires_excluding_the_pending_publisher() {
-    // This historical concurrent-collector submodel motivates GP1. Production
-    // now drains all admitted publishers before reclaiming abandoned Pending.
+    // Historical HASH publication race: reclaiming IB while OB is still Pending
+    // can leave a published OB pointing at an already removed IB.
     let mut old_dangling_publications = 0;
     let count = schedules([3, 3, 0], |order| {
         for guard_pending in [false, true] {
@@ -302,9 +301,8 @@ fn claim_excludes_duplicate_key_deletion_when_allocations_are_distinct() {
     let mut old_new_generation_deletes = 0;
     let count = schedules([3, 3, 1], |order| {
         for require_claim in [false, true] {
-            // This submodel assumes distinct allocations. RCU only preserves
-            // addressability, not this identity assumption; the same-slot
-            // counterexample and gated reuse protocol are tested below.
+            // Allocations are distinct here. The gated HASH model below covers
+            // address reuse, which RCU addressability alone does not prevent.
             let mut nodes = [pack_lease(0, LEASE_ACTIVE); 2];
             let mut table = Some(0);
             let mut snapshots = [None; 2];
@@ -461,8 +459,7 @@ fn generation_wrap_replaces_the_node_instead_of_reviving_its_state() {
         stale_snapshot,
         lease_with_phase(stale_snapshot, LEASE_PENDING)
     ));
-    // Abstract distinct allocations only. Production additionally closes
-    // admission and drains pointers after unlink before permitting node reuse.
+    // This historical model gives the replacement a distinct allocation.
     let new_node = pack_lease(8, LEASE_ACTIVE);
     assert!(!cas(
         &mut old_node,
@@ -475,6 +472,7 @@ fn generation_wrap_replaces_the_node_instead_of_reviving_its_state() {
 
 #[test]
 fn two_grace_periods_exclude_same_slot_reuse_without_stopping_existing_readers() {
+    // Historical gated HASH protocol.
     // R: lookup, inspect, return. A: gate admission, insert, return.
     // C: close, GP1 completion, retire+unlink, GP2 completion, open.
     // A HASH allocator may recycle the exact same slot immediately on insert.

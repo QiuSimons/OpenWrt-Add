@@ -22,15 +22,16 @@ use config::CliAction;
 use data_plane::{AttachmentError, DataPlane};
 use firewall::FirewallManager;
 use flowcone_common::{
-    BindingValue4, BindingValue6, EndpointKey4, EndpointKey6, FragKey4, FragKey6, FragValue4,
-    FragValue6, GlobalConfig,
+    ARENA_READ_CAS, ARENA_READ_STANDARD_ACQUIRE, ARENA_READ_X86_TSO, EndpointKey4, EndpointKey6,
+    FragArena4, FragArena6, FragKey4, FragKey6, GlobalConfig, PortArena4, PortArena6,
 };
 use session::{LocalUdpScanner, SessionManager, SessionMaps};
+use std::io::BufRead;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, poll};
@@ -116,10 +117,13 @@ fn shrink_disabled_family_maps<'a>(loader: &mut EbpfLoader<'a>, enable_v4: bool,
     if !enable_v4 {
         for name in [
             "OUTBOUND_BINDINGS_V4",
-            "INBOUND_BINDINGS_V4",
+            "PORT_ARENA_V4",
             "FRAG_IN_V4",
             "FRAG_OUT_V4",
-            "RESERVED_V4",
+            "FRAG_ARENA_IN_V4",
+            "FRAG_ARENA_OUT_V4",
+            "FRAG_BITMAP_IN_V4",
+            "FRAG_BITMAP_OUT_V4",
             "BITMAP_EVEN_V4",
             "BITMAP_ODD_V4",
         ] {
@@ -130,10 +134,13 @@ fn shrink_disabled_family_maps<'a>(loader: &mut EbpfLoader<'a>, enable_v4: bool,
     if !enable_v6 {
         for name in [
             "OUTBOUND_BINDINGS_V6",
-            "INBOUND_BINDINGS_V6",
+            "PORT_ARENA_V6",
             "FRAG_IN_V6",
             "FRAG_OUT_V6",
-            "RESERVED_V6",
+            "FRAG_ARENA_IN_V6",
+            "FRAG_ARENA_OUT_V6",
+            "FRAG_BITMAP_IN_V6",
+            "FRAG_BITMAP_OUT_V6",
             "BITMAP_EVEN_V6",
             "BITMAP_ODD_V6",
         ] {
@@ -143,13 +150,335 @@ fn shrink_disabled_family_maps<'a>(loader: &mut EbpfLoader<'a>, enable_v4: bool,
     }
 }
 
+fn kernel_supports_standard_acquire() -> bool {
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| probe_standard_acquire().is_some())
+}
+
+fn probe_standard_acquire() -> Option<()> {
+    use aya_obj::generated::{
+        BPF_ADD, BPF_ALU64, BPF_ATOMIC, BPF_CALL, BPF_DW, BPF_EXIT, BPF_IMM, BPF_JEQ, BPF_JMP,
+        BPF_K, BPF_LD, BPF_LOAD_ACQ, BPF_MEM, BPF_MOV, BPF_PSEUDO_MAP_FD, BPF_ST, BPF_STX, BPF_W,
+        BPF_X, bpf_attr, bpf_cmd, bpf_func_id, bpf_insn, bpf_map_type, bpf_prog_info,
+        bpf_prog_type,
+    };
+    use std::mem;
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    fn instruction(code: u32, dst: u8, src: u8, off: i16, imm: i32) -> bpf_insn {
+        bpf_insn {
+            code: code as u8,
+            _bitfield_1: bpf_insn::new_bitfield_1(dst, src),
+            off,
+            imm,
+        }
+    }
+
+    let definition =
+        aya_obj::Map::new_from_params(bpf_map_type::BPF_MAP_TYPE_ARRAY as u32, 4, 8, 1, 0);
+    let map = MapData::create(definition, "acquire_probe", None).ok()?;
+    let instructions = [
+        instruction(
+            BPF_LD | BPF_DW | BPF_IMM,
+            1,
+            BPF_PSEUDO_MAP_FD as u8,
+            0,
+            map.fd().as_fd().as_raw_fd(),
+        ),
+        instruction(0, 0, 0, 0, 0),
+        instruction(BPF_ALU64 | BPF_MOV | BPF_X, 2, 10, 0, 0),
+        instruction(BPF_ALU64 | BPF_ADD | BPF_K, 2, 0, 0, -4),
+        instruction(BPF_ST | BPF_W | BPF_MEM, 10, 0, -4, 0),
+        instruction(
+            BPF_JMP | BPF_CALL,
+            0,
+            0,
+            0,
+            bpf_func_id::BPF_FUNC_map_lookup_elem as i32,
+        ),
+        instruction(BPF_JMP | BPF_JEQ | BPF_K, 0, 0, 1, 0),
+        instruction(BPF_STX | BPF_DW | BPF_ATOMIC, 0, 0, 0, BPF_LOAD_ACQ as i32),
+        instruction(BPF_JMP | BPF_EXIT, 0, 0, 0, 0),
+    ];
+    // SAFETY: bpf_attr accepts zeroed fields and padding.
+    let mut attr: bpf_attr = unsafe { mem::zeroed() };
+    // SAFETY: select the BPF_PROG_LOAD member; instruction and license storage stays live.
+    let load = unsafe { &mut attr.__bindgen_anon_3 };
+    load.prog_type = bpf_prog_type::BPF_PROG_TYPE_SCHED_CLS as u32;
+    load.insn_cnt = instructions.len() as u32;
+    load.insns = instructions.as_ptr() as u64;
+    load.license = c"GPL".as_ptr() as u64;
+    // SAFETY: attr and all referenced storage remain valid for the synchronous syscall.
+    let fd = unsafe {
+        syscalls::syscall3(
+            syscalls::Sysno::bpf,
+            bpf_cmd::BPF_PROG_LOAD as usize,
+            &attr as *const bpf_attr as usize,
+            mem::size_of::<bpf_attr>(),
+        )
+    }
+    .ok()?;
+    // SAFETY: BPF_PROG_LOAD returned a new descriptor.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
+    // SAFETY: both UAPI structures accept all-zero initialization.
+    let mut info: bpf_prog_info = unsafe { mem::zeroed() };
+    let mut attr: bpf_attr = unsafe { mem::zeroed() };
+    attr.info.bpf_fd = fd.as_raw_fd() as u32;
+    attr.info.info = &mut info as *mut bpf_prog_info as u64;
+    attr.info.info_len = mem::size_of::<bpf_prog_info>() as u32;
+    // SAFETY: the descriptor and writable info buffer remain valid for this syscall.
+    unsafe {
+        syscalls::syscall3(
+            syscalls::Sysno::bpf,
+            bpf_cmd::BPF_OBJ_GET_INFO_BY_FD as usize,
+            &attr as *const bpf_attr as usize,
+            mem::size_of::<bpf_attr>(),
+        )
+    }
+    .ok()?;
+    (info.jited_prog_len > 0).then_some(())
+}
+
+// Userspace architecture and uname can describe an emulator rather than the kernel.
+fn kernel_supports_arena_tso() -> bool {
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        // This advisory sysctl is absent in private network namespaces.
+        // Loaded programs still require a positive JIT size before execution.
+        if let Ok(jit) = std::fs::read_to_string("/proc/sys/net/core/bpf_jit_enable")
+            && !matches!(jit.trim().parse::<u32>(), Ok(value) if value > 0)
+        {
+            return false;
+        }
+        if let Ok(symbols) = std::fs::File::open("/proc/kallsyms")
+            && kernel_has_x64_bpf(std::io::BufReader::new(symbols))
+        {
+            return true;
+        }
+        native_init_is_x86_64()
+    })
+}
+
+fn kernel_has_x64_bpf(symbols: impl BufRead) -> bool {
+    for line in symbols.lines() {
+        let Ok(line) = line else {
+            return false;
+        };
+        if line.split_whitespace().nth(2) == Some("__x64_sys_bpf") {
+            return true;
+        }
+    }
+    false
+}
+
+fn native_init_is_x86_64() -> bool {
+    // Read another process: user-mode emulators may substitute their own guest identity.
+    // This fallback assumes a trusted init and proc filesystem.
+    if std::process::id() == 1 {
+        return false;
+    }
+    let Ok(mut executable) = std::fs::File::open("/proc/1/exe") else {
+        return false;
+    };
+    let mut header = [0; 20];
+    if std::io::Read::read_exact(&mut executable, &mut header).is_err() {
+        return false;
+    }
+    is_x86_64_elf(&header)
+}
+
+fn is_x86_64_elf(header: &[u8]) -> bool {
+    const ELFCLASS64: u8 = 2;
+    const ELFDATA2LSB: u8 = 1;
+    const EM_X86_64: u16 = 62;
+    header.len() >= 20
+        && header.starts_with(b"\x7fELF")
+        && header[4] == ELFCLASS64
+        && header[5] == ELFDATA2LSB
+        && u16::from_le_bytes([header[18], header[19]]) == EM_X86_64
+}
+
+#[cfg(test)]
+mod arena_read_policy_tests {
+    use super::{is_x86_64_elf, kernel_has_x64_bpf, with_arena_read_fallback};
+    use flowcone_common::{ARENA_READ_CAS, ARENA_READ_X86_TSO};
+    use std::io::{self, BufReader, Cursor, Read};
+
+    #[test]
+    fn init_identity_requires_a_complete_native_64bit_header() {
+        let mut header = [0u8; 20];
+        header[..4].copy_from_slice(b"\x7fELF");
+        header[4] = 2;
+        header[5] = 1;
+        header[18..20].copy_from_slice(&62u16.to_le_bytes());
+        assert!(is_x86_64_elf(&header));
+        assert!(!is_x86_64_elf(&header[..19]));
+        for (offset, value) in [(0, 0), (4, 1), (5, 2), (18, 3), (18, 183)] {
+            let mut other = header;
+            other[offset] = value;
+            assert!(!is_x86_64_elf(&other));
+        }
+    }
+
+    #[test]
+    fn architecture_requires_an_exact_kernel_symbol() {
+        for symbol in [
+            "__ia32_sys_bpf",
+            "__arm64_sys_bpf",
+            "__x64_sys_bpf.isra.0",
+            "prefix__x64_sys_bpf",
+        ] {
+            assert!(!kernel_has_x64_bpf(Cursor::new(format!(
+                "0000000000000000 T {symbol}\n"
+            ))));
+        }
+        assert!(kernel_has_x64_bpf(Cursor::new(
+            b"0000000000000000 T __x64_sys_bpf\n"
+        )));
+        assert!(!kernel_has_x64_bpf(Cursor::new(b"# __x64_sys_bpf\n")));
+    }
+
+    #[test]
+    fn missing_jit_reloads_once_in_cas_mode() {
+        let mut attempts = Vec::new();
+        let result = with_arena_read_fallback(ARENA_READ_X86_TSO, |mode| {
+            attempts.push(mode);
+            if mode == ARENA_READ_X86_TSO {
+                Err(Box::new(crate::data_plane::ArenaReadJitRequired {
+                    program: "target".into(),
+                }))
+            } else {
+                Ok(mode)
+            }
+        })
+        .unwrap();
+        assert_eq!(result, ARENA_READ_CAS);
+        assert_eq!(attempts, [ARENA_READ_X86_TSO, ARENA_READ_CAS]);
+    }
+
+    #[test]
+    fn unrelated_load_errors_do_not_select_another_mode() {
+        let mut attempts = Vec::new();
+        let result = with_arena_read_fallback::<()>(ARENA_READ_X86_TSO, |mode| {
+            attempts.push(mode);
+            Err(io::Error::other("verifier rejected packet access").into())
+        });
+        assert!(result.is_err());
+        assert_eq!(attempts, [ARENA_READ_X86_TSO]);
+    }
+
+    #[test]
+    fn unreadable_kernel_symbols_do_not_enable_tso() {
+        struct Unreadable;
+        impl Read for Unreadable {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("unreadable kallsyms"))
+            }
+        }
+        assert!(!kernel_has_x64_bpf(BufReader::new(Unreadable)));
+        assert!(!kernel_has_x64_bpf(Cursor::new(b"")));
+    }
+}
+
+fn preferred_arena_read_mode() -> u32 {
+    if kernel_supports_standard_acquire() {
+        ARENA_READ_STANDARD_ACQUIRE
+    } else if kernel_supports_arena_tso() {
+        ARENA_READ_X86_TSO
+    } else {
+        ARENA_READ_CAS
+    }
+}
+
+fn selected_arena_read_mode() -> u32 {
+    #[cfg(test)]
+    if let Ok(mode) = std::env::var("FLOWCONE_TEST_ARENA_READ_MODE") {
+        return match mode.as_str() {
+            "auto" => preferred_arena_read_mode(),
+            "cas" => ARENA_READ_CAS,
+            "x86-tso" => ARENA_READ_X86_TSO,
+            "standard" => ARENA_READ_STANDARD_ACQUIRE,
+            other => panic!("unknown arena read mode: {other}"),
+        };
+    }
+    preferred_arena_read_mode()
+}
+
+fn arena_read_mode_name(mode: u32) -> &'static str {
+    match mode {
+        ARENA_READ_X86_TSO => "x86-tso",
+        ARENA_READ_STANDARD_ACQUIRE => "load-acquire",
+        _ => "cas",
+    }
+}
+
+fn load_data_plane_with_read_mode(
+    iface: &str,
+    mode: u32,
+    mut load: impl FnMut(u32) -> Result<Ebpf, Box<dyn std::error::Error>>,
+) -> Result<DataPlane, Box<dyn std::error::Error>> {
+    with_arena_read_fallback(mode, |mode| {
+        DataPlane::load_with_read_mode(load(mode)?, iface, mode)
+    })
+}
+
+fn with_arena_read_fallback<T>(
+    mode: u32,
+    mut load: impl FnMut(u32) -> Result<T, Box<dyn std::error::Error>>,
+) -> Result<T, Box<dyn std::error::Error>> {
+    let mut mode = mode;
+    loop {
+        match load(mode) {
+            Err(error)
+                if mode != ARENA_READ_CAS
+                    && error
+                        .downcast_ref::<data_plane::ArenaReadJitRequired>()
+                        .is_some() =>
+            {
+                mode = if mode == ARENA_READ_STANDARD_ACQUIRE && kernel_supports_arena_tso() {
+                    ARENA_READ_X86_TSO
+                } else {
+                    ARENA_READ_CAS
+                };
+                eprintln!(
+                    "flowcone: arena reads falling back to {}: {error}",
+                    arena_read_mode_name(mode)
+                );
+            }
+            other => return other,
+        }
+    }
+}
+
+#[cfg(test)]
 fn load_ebpf_object(
     custom_btf: Option<&aya::Btf>,
     enable_v4: bool,
     enable_v6: bool,
     level: VerifierLogLevel,
 ) -> Result<Ebpf, EbpfError> {
+    load_ebpf_object_with_read_mode(
+        custom_btf,
+        enable_v4,
+        enable_v6,
+        level,
+        selected_arena_read_mode(),
+    )
+}
+
+fn load_ebpf_object_with_read_mode(
+    custom_btf: Option<&aya::Btf>,
+    enable_v4: bool,
+    enable_v6: bool,
+    level: VerifierLogLevel,
+    mode: u32,
+) -> Result<Ebpf, EbpfError> {
+    let mode = match mode {
+        ARENA_READ_X86_TSO | ARENA_READ_STANDARD_ACQUIRE => mode,
+        _ => ARENA_READ_CAS,
+    };
     let mut loader = EbpfLoader::new();
+    loader.override_global("ARENA_READ_MODE", &mode, true);
     shrink_disabled_family_maps(&mut loader, enable_v4, enable_v6);
     if let Some(b) = custom_btf {
         loader.btf(b);
@@ -160,7 +489,7 @@ fn load_ebpf_object(
     loader.load(EBPF_BYTES)
 }
 
-/// Attachment recovery remains independent of the enabled address families.
+/// Dispatcher availability, independent of enabled protocol families.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AttachmentHealth {
     Ready,
@@ -178,7 +507,7 @@ impl AttachmentHealth {
     }
 }
 
-/// Tracks actual probes so unrelated reactor wakes cannot postpone fallback polling.
+/// Polling deadline measured from the last address probe.
 struct FallbackProbeTimer {
     last_probe: Instant,
 }
@@ -214,8 +543,7 @@ impl AppliedState {
         self.attachments.available() && self.liveness && (self.v4_enabled || self.effective_v6 != 0)
     }
 
-    /// Returns whether an unavailable pair recovered and needs its config
-    /// republished. Attachment retries are independent of the disabled modes.
+    /// Return whether dispatcher recovery requires configuration publication.
     fn record_attachment_result(
         &mut self,
         result: Result<(), AttachmentError>,
@@ -352,13 +680,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             VerifierLogLevel::DISABLE
         };
         let try_load = |level| -> Result<DataPlane, Box<dyn std::error::Error>> {
-            let bpf = load_ebpf_object(
-                custom_btf.as_ref(),
-                config.enable_v4,
-                config.enable_v6,
-                level,
-            )?;
-            DataPlane::load(bpf, &config.iface)
+            load_data_plane_with_read_mode(&config.iface, selected_arena_read_mode(), |mode| {
+                Ok(load_ebpf_object_with_read_mode(
+                    custom_btf.as_ref(),
+                    config.enable_v4,
+                    config.enable_v6,
+                    level,
+                    mode,
+                )?)
+            })
         };
         match try_load(first_level) {
             Ok(dp) => dp,
@@ -373,6 +703,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    println!(
+        "flowcone: arena reads: {}",
+        arena_read_mode_name(data_plane.arena_read_mode())
+    );
+
     let mut session_mgr = {
         let bpf = data_plane.bpf_mut();
         let gc = gc::GcRunner::new(bpf)?;
@@ -380,35 +715,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             SessionMaps {
                 config_map: take_map!(bpf, "CONFIG", Array<MapData, GlobalConfig>),
                 active_map: take_map!(bpf, "ACTIVE_CONFIG", Array<MapData, u32>),
-                ob_map4: take_map!(
-                    bpf,
-                    "OUTBOUND_BINDINGS_V4",
-                    HashMap<MapData, EndpointKey4, BindingValue4>
-                ),
-                ib_map4: take_map!(
-                    bpf,
-                    "INBOUND_BINDINGS_V4",
-                    HashMap<MapData, u16, BindingValue4>
-                ),
-                ob_map6: take_map!(
-                    bpf,
-                    "OUTBOUND_BINDINGS_V6",
-                    HashMap<MapData, EndpointKey6, BindingValue6>
-                ),
-                ib_map6: take_map!(
-                    bpf,
-                    "INBOUND_BINDINGS_V6",
-                    HashMap<MapData, u16, BindingValue6>
-                ),
-                frag_in4: take_map!(bpf, "FRAG_IN_V4", HashMap<MapData, FragKey4, FragValue4>),
-                frag_out4: take_map!(bpf, "FRAG_OUT_V4", HashMap<MapData, FragKey4, FragValue4>),
-                frag_in6: take_map!(bpf, "FRAG_IN_V6", HashMap<MapData, FragKey6, FragValue6>),
-                frag_out6: take_map!(bpf, "FRAG_OUT_V6", HashMap<MapData, FragKey6, FragValue6>),
+                ob_map4: take_map!(bpf, "OUTBOUND_BINDINGS_V4", HashMap<MapData, EndpointKey4, u64>),
+                port_arena4: take_map!(bpf, "PORT_ARENA_V4", Array<MapData, PortArena4>),
+                frag_in4: take_map!(bpf, "FRAG_IN_V4", HashMap<MapData, FragKey4, u64>),
+                frag_arena_in4: take_map!(bpf, "FRAG_ARENA_IN_V4", Array<MapData, FragArena4>),
+                frag_bitmap_in4: take_map!(bpf, "FRAG_BITMAP_IN_V4", Array<MapData, u64>),
+                frag_out4: take_map!(bpf, "FRAG_OUT_V4", HashMap<MapData, FragKey4, u64>),
+                frag_arena_out4: take_map!(bpf, "FRAG_ARENA_OUT_V4", Array<MapData, FragArena4>),
+                frag_bitmap_out4: take_map!(bpf, "FRAG_BITMAP_OUT_V4", Array<MapData, u64>),
+                ob_map6: take_map!(bpf, "OUTBOUND_BINDINGS_V6", HashMap<MapData, EndpointKey6, u64>),
+                port_arena6: take_map!(bpf, "PORT_ARENA_V6", Array<MapData, PortArena6>),
+                frag_in6: take_map!(bpf, "FRAG_IN_V6", HashMap<MapData, FragKey6, u64>),
+                frag_arena_in6: take_map!(bpf, "FRAG_ARENA_IN_V6", Array<MapData, FragArena6>),
+                frag_bitmap_in6: take_map!(bpf, "FRAG_BITMAP_IN_V6", Array<MapData, u64>),
+                frag_out6: take_map!(bpf, "FRAG_OUT_V6", HashMap<MapData, FragKey6, u64>),
+                frag_arena_out6: take_map!(bpf, "FRAG_ARENA_OUT_V6", Array<MapData, FragArena6>),
+                frag_bitmap_out6: take_map!(bpf, "FRAG_BITMAP_OUT_V6", Array<MapData, u64>),
                 events4: take_map!(bpf, "SESSION_EVENTS_V4", RingBuf<MapData>),
                 events6: take_map!(bpf, "SESSION_EVENTS_V6", RingBuf<MapData>),
                 gc_flags: take_map!(bpf, "GC_FLAGS", Array<MapData, u32>),
-                reserved4: take_map!(bpf, "RESERVED_V4", Array<MapData, u16>),
-                reserved6: take_map!(bpf, "RESERVED_V6", Array<MapData, u16>),
                 bitmap_even4: take_map!(bpf, "BITMAP_EVEN_V4", Array<MapData, u64>),
                 bitmap_odd4: take_map!(bpf, "BITMAP_ODD_V4", Array<MapData, u64>),
                 bitmap_even6: take_map!(bpf, "BITMAP_EVEN_V6", Array<MapData, u64>),
@@ -460,7 +785,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         present: start_ifindex != 0,
         attachments: AttachmentHealth::Ready,
     };
-    let mut frag_epoch: u32 = 0;
+    let mut frag_epoch4: u32 = 0;
+    let mut frag_epoch6: u32 = 0;
+    let mut clear_frag4 = false;
+    let mut clear_frag6 = false;
     let mut flush_v4 = false;
     let mut flush_v6 = false;
     let mut l2_warned = initial_l2.is_none();
@@ -762,7 +1090,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 println!("flowcone: flushing stale v4 mappings");
                             }
                             flush_v4 = true;
-                            frag_epoch = frag_epoch.wrapping_add(1);
+                            frag_epoch4 = frag_epoch4.wrapping_add(1);
+                            clear_frag4 |= frag_epoch4 == 0;
                             applied.ip4 = ip4;
                             resolved_ip4 = ip4;
                             config_dirty = true;
@@ -772,7 +1101,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if applied.ip4 != 0 {
                             println!("flowcone: WAN interface lost IPv4");
                             flush_v4 = true;
-                            frag_epoch = frag_epoch.wrapping_add(1);
+                            frag_epoch4 = frag_epoch4.wrapping_add(1);
+                            clear_frag4 |= frag_epoch4 == 0;
                             applied.ip4 = 0;
                             resolved_ip4 = 0;
                             config_dirty = true;
@@ -799,7 +1129,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 println!("flowcone: flushing stale v6 mappings");
                             }
                             flush_v6 = true;
-                            frag_epoch = frag_epoch.wrapping_add(1);
+                            frag_epoch6 = frag_epoch6.wrapping_add(1);
+                            clear_frag6 |= frag_epoch6 == 0;
                             applied.ip6 = ip6;
                             resolved_ip6 = ip6;
                             config_dirty = true;
@@ -809,7 +1140,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if applied.ip6 != [0u8; 16] {
                             println!("flowcone: WAN interface lost IPv6");
                             flush_v6 = true;
-                            frag_epoch = frag_epoch.wrapping_add(1);
+                            frag_epoch6 = frag_epoch6.wrapping_add(1);
+                            clear_frag6 |= frag_epoch6 == 0;
                             applied.ip6 = [0u8; 16];
                             resolved_ip6 = [0u8; 16];
                             config_dirty = true;
@@ -868,8 +1200,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 config_dirty |= recovered;
             }
 
-            // A netlink event or firewall retry must not republish enabled
-            // modes while either dispatcher is still missing.
+            // Enable translation only when both dispatchers are attached.
             if config_dirty && applied.attachments.available() {
                 let is_v6_masq =
                     if config.enable_v6 && resolved_ip6 != [0u8; 16] && applied.l2_known {
@@ -935,20 +1266,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         enabled_v4: if active_v4 { 1 } else { 0 },
                         enabled_v6: effective_v6,
                         flowcone_mark: config.flowcone_mark,
-                        frag_epoch,
+                        frag_epoch4,
+                        frag_epoch6,
                         timeout_sec: config.timeout_sec as u32,
                     };
-                    let clear_frag = frag_epoch == 0;
                     let had_v4_flush = flush_v4;
                     let had_v6_flush = flush_v6;
                     let guards_ready = !config.manage_nft
                         || !(had_v4_flush || had_v6_flush)
                         || firewall_mgr.suspend_liveness(had_v4_flush, had_v6_flush);
                     let set_ok = guards_ready
-                        && session_mgr.apply_config(g_cfg, had_v4_flush, had_v6_flush, clear_frag);
+                        && session_mgr.apply_config(
+                            g_cfg,
+                            had_v4_flush,
+                            had_v6_flush,
+                            clear_frag4,
+                            clear_frag6,
+                        );
                     if set_ok {
                         flush_v4 = false;
                         flush_v6 = false;
+                        clear_frag4 = false;
+                        clear_frag6 = false;
                     }
 
                     if !set_ok {
@@ -1023,8 +1362,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 },
                 || session_mgr.disable_fail_open(),
             );
-            // A plain netlink probe need not dirty unchanged addresses. Force
-            // config publication after recovery even when both modes are off.
+            // Republish configuration after dispatcher recovery.
             if recovered {
                 retry_deadline = Some(Instant::now());
             }

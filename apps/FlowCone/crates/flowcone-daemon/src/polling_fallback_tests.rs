@@ -1,4 +1,4 @@
-//! Deterministic fallback scheduling without sleeping or requiring netlink.
+//! Fallback probe scheduling with an explicit clock.
 use super::{Duration, FallbackProbeTimer, Instant};
 
 #[test]
@@ -50,8 +50,7 @@ fn missing_address_polls_once_per_second_then_returns_to_healthy_cadence() {
     }
     assert!(timer.remaining(deadline, false).is_zero());
 
-    // A resync/retry probe also restarts the timer, and newly acquired addresses
-    // select the slower cadence immediately after that probe.
+    // A successful probe immediately selects the healthy polling interval.
     timer.record_probe(deadline);
     assert_eq!(timer.remaining(deadline, false), Duration::from_secs(1));
     assert_eq!(timer.remaining(deadline, true), Duration::from_secs(5));

@@ -147,9 +147,8 @@ start() {
 	esac
 	# Escape only a final wildcard. Other backslashes are literal in nft strings.
 	case "$device" in *\*) nft_device="${device%?}\\*" ;; esac
-	# Non-exclusive add handles a missing table inside the same transaction.
-	# Delete/recreate also removes stale chains, without exposing an empty NAT chain.
-	# FlowCone manages the temporary UDP exemption.
+	# Recreate the table atomically, whether or not it exists.
+	# FlowCone restores its UDP exemption after the update.
 	if ! nft -f - <<-EOF
 		add table ip6 nat
 		delete table ip6 nat
@@ -201,8 +200,7 @@ restart() {
 	start
 }
 
-# Reload is idempotent: start() rebuilds the table and cleans up leftovers
-# when nat6 has been disabled, without bouncing odhcpd unnecessarily.
+# Rebuild NAT rules without restarting odhcpd.
 reload() {
 	start
 }

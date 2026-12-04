@@ -149,7 +149,7 @@ return view.extend({
 		o.rmempty = false;
 
 		o = s.option(form.Flag, 'enable_v6', _('IPv6 Full-Cone'),
-			_('NAT66 for ULA prefixes, direct wire-speed for GUA.'));
+			_('Translate ULA addresses; also translate GUA when WAN masquerading is enabled.'));
 		o.default = o.disabled;
 		o.rmempty = false;
 

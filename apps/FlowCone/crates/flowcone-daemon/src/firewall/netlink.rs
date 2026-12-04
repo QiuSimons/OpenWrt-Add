@@ -428,8 +428,7 @@ impl NetlinkLivenessClient {
         let sock_fd = self.sock.as_ref().unwrap();
         let res = send_liveness_batch(sock_fd, &self.batch.buf, ack_seq, &mut self.reply_buf);
         if res.is_err() {
-            // Drop socket after interrupted/timed-out/rejected batch so no stale
-            // reply frames leak into the next call.
+            // Discard stale replies after an incomplete batch.
             self.sock = None;
         }
         res
