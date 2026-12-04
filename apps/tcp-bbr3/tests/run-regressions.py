@@ -54,6 +54,12 @@ typedef uint64_t u64; typedef uint8_t __u8;
 #define BBR_SCALE 8
 #define BBR_UNIT 256
 #define unlikely(x) (x)
+#define likely(x) (x)
+#define noinline __attribute__((noinline))
+#define BW_SCALE 24
+#define USEC_PER_SEC 1000000
+#define TCP_CLOSE 7
+#define TCP_LISTEN 10
 #define before(a,b) ((int32_t)((u32)(a)-(u32)(b)) < 0)
 #define bbr_rs_tx_in_flight(rs) ((rs)->prior_in_flight)
 #define bbr_rs_lost(rs) ((rs)->losses)
@@ -71,8 +77,8 @@ struct tcp_bbr_info {u32 bbr_bw_lo, bbr_bw_hi, bbr_min_rtt,
 union tcp_cc_info {struct tcp_bbr_info bbr;};
 """
 STUBS = r"""
-struct tcp_sock {u32 delivered;};
-struct sock {struct bbr *state; struct bbr_ca_priv priv; struct tcp_sock tp;};
+struct tcp_sock {u32 delivered, mss_cache;};
+struct sock {struct bbr *state; struct bbr_ca_priv priv; struct tcp_sock tp; int sk_state;};
 static struct tcp_sock *tcp_sk(struct sock *s) {return &s->tp;}
 static int pct = 1;
 static bool fresh = true;
@@ -84,12 +90,21 @@ static struct bbr_ca_priv *bbr_priv(const struct sock *s) {
 static struct bbr **bbr_ca_slot(struct sock *s) {return &s->priv.state;}
 static int bbr_lfn_pct(const struct sock *s) {(void)s; return pct;}
 static bool bbr_lfn_min_rtt_fresh(const struct sock *s) {(void)s; return fresh;}
-static u32 bbr_max_bw(const struct sock *s) {(void)s; return 1000;}
-static u32 bbr_bw(const struct sock *s) {(void)s; return 1000;}
-static u32 bbr_bdp(const struct sock *s, u32 bw, int gain) {
-    (void)s; (void)gain; return bw;
+static unsigned bdp_calls, rate_calls, init_calls;
+static bool fail_init;
+static struct bbr access_state;
+static void access_init(struct sock *s) {
+    init_calls++;
+    if (!fail_init) {memset(&access_state,0,sizeof(access_state));
+        access_state.sk=s;s->priv.state=&access_state;}
 }
-static u64 bbr_bw_bytes_per_sec(struct sock *s, u64 bw) {(void)s; return bw;}
+static u32 bbr_bdp(const struct sock *s, u32 bw, int gain) {
+    (void)s; (void)gain; bdp_calls++; return bw;
+}
+static u64 bbr_rate_bytes_per_sec(struct sock *sk, u64 rate, int gain, int margin);
+static u64 bbr_bw_bytes_per_sec(struct sock *s, u64 bw) {
+    rate_calls++; return bbr_rate_bytes_per_sec(s,bw,BBR_UNIT,0);
+}
 static void bbr_check_drain(struct sock *s, const struct rate_sample *r, struct bbr_context *c) {(void)s;(void)r;(void)c;}
 static void bbr_update_cycle_phase(struct sock *s, const struct rate_sample *r, struct bbr_context *c) {(void)s;(void)r;(void)c;}
 static void bbr_update_min_rtt(struct sock *s, const struct rate_sample *r) {(void)s;(void)r;}
@@ -109,7 +124,8 @@ static void reset(void) {
     b.cycle_idx=BBR_BW_PROBE_CRUISE; b.lfn_config_pct=1;
     b.lfn_round_min_qd=~0U; b.inflight_hi=~0U; b.inflight_lo=~0U;
     rs.prior_in_flight=1000; rs.interval_us=100000; rs.rtt_us=100000;
-    pct=1; fresh=true;
+    pct=1; fresh=true;bdp_calls=0;rate_calls=0;init_calls=0;fail_init=false;
+    b.sk=&sk;b.bw_hi[0]=1000;b.bw_lo=~0U;sk.tp.mss_cache=1460;sk.sk_state=1;
 }
 static void learned(void) {
     b.lfn_floor=30; b.lfn_p_cruise=30; b.lfn_cruise_rounds=4;
@@ -291,13 +307,59 @@ int main(void) {
     rs.losses=1;CHECK(!bbr_run_fast_path(&sk,&update,&rs,&ctx));
     rs.losses=0;rs.delivered_ce=1;CHECK(!bbr_run_fast_path(&sk,&update,&rs,&ctx));
 
+    /* The inlined accessor preserves ownership, listener and retry behavior. */
+    reset();CHECK(access_ca(&sk)==&b && init_calls==0);
+    sk.priv.state=NULL;fail_init=true;
+    CHECK(access_ca(&sk)==NULL && init_calls==1);
+    fail_init=false;CHECK(access_ca(&sk)==&access_state && init_calls==2);
+    CHECK(access_ca(&sk)==&access_state && init_calls==2);
+    reset();struct bbr foreign={0};foreign.sk=(void *)(uintptr_t)1;
+    sk.priv.state=&foreign;CHECK(access_ca(&sk)==&access_state && init_calls==1);
+    CHECK(foreign.sk==(void *)(uintptr_t)1);
+    reset();sk.priv.state=NULL;sk.sk_state=TCP_LISTEN;
+    CHECK(!access_ca(&sk) && !init_calls);
+    sk.sk_state=TCP_CLOSE;CHECK(!access_ca(&sk) && !init_calls);
+    sk.priv.state=&foreign;CHECK(!access_ca(&sk) && !init_calls);
+    sk.priv.state=&b;CHECK(access_ca(&sk)==&b && !init_calls);
+
+    /* Diagnostic caching preserves all visible values, including MSS changes. */
+    reset();CHECK(bbr_bw(&sk)==1000);bbr_update_diag(&sk,&b);CHECK(rate_calls==1);
+    struct tcp_bbr_info saved=sk.priv.diag;
+    for(int i=0;i<100;i++) bbr_update_diag(&sk,&b);
+    CHECK(rate_calls==1 && !memcmp(&saved,&sk.priv.diag,sizeof(saved)));
+    b.min_rtt_us=234567;b.pacing_gain=300;b.cwnd_gain=400;
+    bbr_update_diag(&sk,&b);
+    CHECK(rate_calls==1 && sk.priv.diag.bbr_min_rtt==234567 &&
+        sk.priv.diag.bbr_pacing_gain==300 && sk.priv.diag.bbr_cwnd_gain==400);
+    sk.tp.mss_cache=1200;bbr_update_diag(&sk,&b);
+    CHECK(rate_calls==2 && sk.priv.diag.bbr_bw_lo==(u32)((1000ULL*1200*1000000)>>BW_SCALE));
+    b.bw_hi[1]=2000;bbr_update_diag(&sk,&b);CHECK(rate_calls==3);
+    b.bw_lo=500;bbr_update_diag(&sk,&b);
+    CHECK(rate_calls==4 && sk.priv.diag.bbr_bw_lo==(u32)((500ULL*1200*1000000)>>BW_SCALE));
+    b.bw_lo=0;bbr_update_diag(&sk,&b);CHECK(rate_calls==5 && sk.priv.diag.bbr_bw_lo==1);
+    sk.priv.diag_bw_valid=false;bbr_update_diag(&sk,&b);CHECK(rate_calls==6);
+    b.bw_hi[0]=1000000;b.bw_hi[1]=0;b.bw_lo=~0U;sk.tp.mss_cache=9000;
+    bbr_update_diag(&sk,&b);
+    u64 expected=(1000000ULL*9000*1000000)>>BW_SCALE;
+    CHECK(sk.priv.diag.bbr_bw_lo==(u32)expected && sk.priv.diag.bbr_bw_hi==(expected>>32));
+    rate_calls=0;bbr_update_diag(&sk,NULL);CHECK(!rate_calls);
+
+    /* Equal bandwidth estimates share one BDP computation. */
+    reset();rs.acked_sacked=1000;bbr_lfn_note_sample(&sk,&rs);
+    b.loss_round_start=1;bbr_lfn_round_finish(&sk,BBR_PROBE_BW,BBR_BW_PROBE_CRUISE);
+    CHECK(bdp_calls==1 && b.lfn_cruise_rounds==1);
+    reset();b.bw_lo=500;rs.acked_sacked=1000;bbr_lfn_note_sample(&sk,&rs);
+    b.loss_round_start=1;bbr_lfn_round_finish(&sk,BBR_PROBE_BW,BBR_BW_PROBE_CRUISE);
+    CHECK(bdp_calls==2 && b.lfn_cruise_rounds==1);
+
     /* Diagnostic reads with a poisoned state pointer. */
     reset();b.min_rtt_us=123456;b.pacing_gain=320;b.cwnd_gain=512;
-    bbr_update_diag(&sk);
+    bbr_update_diag(&sk,&b);
     sk.state=(void *)(uintptr_t)1;sk.priv.state=(void *)(uintptr_t)1;
     CHECK(bbr_get_info(&sk,1U<<(INET_DIAG_BBRINFO-1),&attr,&out)==sizeof(out.bbr));
     CHECK(attr==INET_DIAG_BBRINFO && out.bbr.bbr_min_rtt==123456);
-    CHECK(out.bbr.bbr_bw_lo==1000 && out.bbr.bbr_pacing_gain==320);
+    CHECK(out.bbr.bbr_bw_lo==(u32)((1000ULL*1460*1000000)>>BW_SCALE) &&
+        out.bbr.bbr_pacing_gain==320);
     CHECK(!bbr_get_info(&sk,0,&attr,&out));
     printf("PASS: %u helper assertions (controlled kernel dependencies)\n",tests);
     return 0;
@@ -331,11 +393,13 @@ def main():
         assert mainfn.index("bbr_lfn_note_sample") < mainfn.index("bbr_run_fast_path")
         assert mainfn.index("bbr_lfn_round_finish") > mainfn.index("bbr_update_model")
         assert "!bbr_rs_lost(rs)" in function(source, "bbr_run_fast_path")
+        assert "bbr_priv(sk)->diag_bw_valid = false;" in source
         helpers = [
+            "bbr_max_bw", "bbr_bw", "bbr_rate_bytes_per_sec",
             "bbr_lfn_class_cap", "bbr_lfn_class_margin", "bbr_lfn_class_roof",
             "bbr_lfn_roof_pkts", "bbr_lfn_bw_probing", "bbr_lfn_calc_rate",
             "bbr_lfn_round_measured", "bbr_lfn_running_rate", "bbr_lfn_ewma_step",
-            "bbr_lfn_thresh_tenths", "bbr_lfn_active_thresh", "bbr_lfn_effective_min_rtt",
+            "bbr_lfn_thresh_tenths", "bbr_lfn_active_thresh",
             "bbr_lfn_loss_tolerated", "bbr_lfn_round_exempt", "bbr_lfn_forget",
             "bbr_lfn_note_sample", "bbr_lfn_round_reset", "bbr_lfn_round_finish",
             "bbr_is_inflight_too_high", "bbr_handle_inflight_too_high",
@@ -347,6 +411,10 @@ def main():
         for name in ("enum bbr_mode {", "enum bbr_pacing_gain_phase {", "enum bbr_ack_phase {", "struct bbr {", "struct bbr_context {"):
             generated += block(source, name) + "\n"
         generated += block(compat, "struct bbr_ca_priv {") + "\n" + STUBS
+        for name in ("bbr_ca_slow", "bbr_ca"):
+            accessor = function(source, name)
+            accessor = accessor.replace("bbr_ca_slow", "access_slow").replace("bbr_ca(", "access_ca(").replace("bbr_init(", "access_init(")
+            generated += accessor + "\n"
         generated += "\n".join(function(source, name) for name in helpers) + TESTS
         (work / "probe.c").write_text(generated)
         compiler = os.environ.get("CC", "cc")

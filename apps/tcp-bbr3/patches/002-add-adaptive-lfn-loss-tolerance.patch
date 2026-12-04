@@ -9,7 +9,7 @@ sysctls for the LFN settings.
 ---
 --- a/bbr_compat.h
 +++ b/bbr_compat.h
-@@ -55,9 +55,22 @@
+@@ -55,9 +55,25 @@
   * BBR state exceeds ICSK_CA_PRIV_SIZE. Store a pointer in icsk_ca_priv;
   * bbr_init() allocates the state and bbr_release() frees it.
   * ------------------------------------------------------------------------ */
@@ -19,6 +19,9 @@ sysctls for the LFN settings.
 +struct bbr_ca_priv {
 +	struct bbr *state;
 +	struct tcp_bbr_info diag;
++	u32 diag_bw;
++	u32 diag_mss;
++	bool diag_bw_valid;
 +};
 +
 +static inline struct bbr_ca_priv *bbr_priv(const struct sock *sk)
@@ -33,8 +36,6 @@ sysctls for the LFN settings.
  }
  
  
-diff --git a/tcp_bbr3.c b/tcp_bbr3.c
-index ec92ac5..afc834a 100644
 --- a/tcp_bbr3.c
 +++ b/tcp_bbr3.c
 @@ -59,6 +59,10 @@
@@ -48,10 +49,11 @@ index ec92ac5..afc834a 100644
  #include <net/tcp.h>
  #include <linux/inet_diag.h>
  #include <linux/inet.h>
-@@ -88,6 +92,31 @@ static bool bbr_ecn_low;
+@@ -87,6 +91,31 @@
+ 
  #define BBR_SCALE 8	/* scaling factor for fractions in BBR (e.g. gains) */
  #define BBR_UNIT (1 << BBR_SCALE)
- 
++
 +/* Adaptive loss tolerance. Percentages use units of 0.1%. */
 +#define BBR_LFN_MIN_PATH_RTT_US		20000	/* minimum RTT for LFN */
 +#define BBR_LFN_LFN_RTT_US		80000	/* RTT cutoff for the higher cap */
@@ -76,11 +78,10 @@ index ec92ac5..afc834a 100644
 +#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
 +#define register_net_sysctl_sz(net, path, table, size) register_net_sysctl(net, path, table)
 +#endif
-+
+ 
  /* BBR has the following modes for deciding how fast to send: */
  enum bbr_mode {
- 	BBR_STARTUP,	/* ramp up sending rate rapidly to fill pipe */
-@@ -107,6 +136,7 @@ enum bbr_ack_phase {
+@@ -107,6 +136,7 @@
  
  /* BBR congestion control block */
  struct bbr {
@@ -88,7 +89,7 @@ index ec92ac5..afc834a 100644
  	u32	min_rtt_us;	        /* min RTT in min_rtt_win_sec window */
  	u32	min_rtt_stamp;	        /* timestamp of min_rtt_us */
  	u32	probe_rtt_done_stamp;   /* end time for BBR_PROBE_RTT mode */
-@@ -178,8 +208,46 @@ struct bbr {
+@@ -178,7 +208,48 @@
  	u8	unused_4;		/* to preserve alignment */
  	struct tcp_plb_state plb;
  
@@ -110,32 +111,34 @@ index ec92ac5..afc834a 100644
 +		lfn_round_invalid:1,	/* configuration changed during this round */
 +		lfn_round_ecn:1;	/* CE observed in this round */
  };
- 
++
 +static void bbr_init(struct sock *sk);
-+static void bbr_update_diag(struct sock *sk);
++static void bbr_update_diag(struct sock *sk, const struct bbr *bbr);
++static noinline struct bbr *bbr_ca_slow(struct sock *sk);
 +
 +static inline struct bbr *bbr_ca(const struct sock *sk)
 +{
-+	struct bbr **slot = bbr_ca_slot((struct sock *)sk);
-+	struct bbr *bbr = *slot;
++	struct bbr *bbr = bbr_priv(sk)->state;
 +
-+	if (unlikely(bbr && bbr->sk != sk)) {
-+		*slot = NULL;
-+		bbr = NULL;
-+	}
-+	if (unlikely(!bbr) &&
-+	    sk->sk_state != TCP_CLOSE &&
-+	    sk->sk_state != TCP_LISTEN) {
-+		bbr_init((struct sock *)sk);
-+		bbr = *slot;
-+	}
-+	return bbr;
++	if (likely(bbr && bbr->sk == sk))
++		return bbr;
++	return bbr_ca_slow((struct sock *)sk);
 +}
 +
++/* Keep clone detachment and allocation retries out of inlined accessors. */
++static noinline struct bbr *bbr_ca_slow(struct sock *sk)
++{
++	struct bbr **slot = bbr_ca_slot(sk);
++
++	*slot = NULL;
++	if (sk->sk_state != TCP_CLOSE && sk->sk_state != TCP_LISTEN)
++		bbr_init(sk);
++	return *slot;
++}
+ 
  struct bbr_context {
  	u32 sample_bw;
- };
-@@ -1191,25 +1259,470 @@ static void bbr_probe_inflight_hi_upward(struct sock *sk,
+@@ -1191,25 +1262,463 @@
  		bbr_raise_inflight_hi_slope(sk);
  }
  
@@ -298,15 +301,6 @@ index ec92ac5..afc834a 100644
 +	return thresh;
 +}
 +
-+static u32 bbr_lfn_effective_min_rtt(const struct sock *sk,
-+				     const struct rate_sample *rs)
-+{
-+	/* Use the baseline preceding this ACK. Adopting a newly expired RTT
-+	 * filter here could turn a queued sample into zero queue delay.
-+	 */
-+	return bbr_ca(sk)->min_rtt_us;
-+}
-+
 +static bool bbr_lfn_loss_tolerated(struct sock *sk, const struct rate_sample *rs)
 +{
 +	struct bbr *bbr = bbr_ca(sk);
@@ -448,7 +442,7 @@ index ec92ac5..afc834a 100644
 +	bbr->lfn_round_ecn |= bbr_rs_delivered_ce(rs) > 0;
 +
 +	if (rs->rtt_us > 0 && !rs->is_ack_delayed) {
-+		u32 base = bbr_lfn_effective_min_rtt(sk, rs);
++		u32 base = bbr->min_rtt_us;
 +		u32 qd = (u32)rs->rtt_us > base ? (u32)rs->rtt_us - base : 0;
 +
 +		bbr->lfn_round_max_qd = max(bbr->lfn_round_max_qd, qd);
@@ -476,7 +470,7 @@ index ec92ac5..afc834a 100644
 +				 u8 prev_cycle_idx)
 +{
 +	struct bbr *bbr = bbr_ca(sk);
-+	u32 rate = 0, bdp, eff_bdp, cap, qd, cruise_hi;
++	u32 rate = 0, bdp, eff_bdp, max_bw, bw, cap, qd, cruise_hi;
 +	bool measured;
 +
 +	if (!bbr->loss_round_start)
@@ -490,8 +484,10 @@ index ec92ac5..afc834a 100644
 +	}
 +
 +	measured = bbr_lfn_round_measured(bbr, &rate);
-+	bdp = bbr_bdp(sk, bbr_max_bw(sk), BBR_UNIT);
-+	eff_bdp = bbr_bdp(sk, bbr_bw(sk), BBR_UNIT);
++	max_bw = max(bbr->bw_hi[0], bbr->bw_hi[1]);
++	bw = min(max_bw, bbr->bw_lo);
++	bdp = bbr_bdp(sk, max_bw, BBR_UNIT);
++	eff_bdp = bw == max_bw ? bdp : bbr_bdp(sk, bw, BBR_UNIT);
 +	cap = bbr_lfn_class_cap(bbr);
 +	qd = bbr->lfn_round_min_qd == ~0U ? ~0U : bbr->lfn_round_max_qd;
 +	/* 1.05*BDP truncates to bdp for bdp < 20; keep two packets of
@@ -592,7 +588,7 @@ index ec92ac5..afc834a 100644
 +	u64 loss_thresh, loss_total;
  	u32 rs_lost = bbr_rs_lost(rs);
 -	u32 rs_tx_in_flight = bbr_rs_tx_in_flight(rs);
- 
+-
 -	if (rs_lost > 0 && rs_tx_in_flight) {
 -		loss_thresh = (u64)rs_tx_in_flight * bbr_param(sk, loss_thresh) >>
 -				BBR_SCALE;
@@ -600,6 +596,7 @@ index ec92ac5..afc834a 100644
 -			return true;
 -		}
 -	}
++
 +#ifdef HAVE_RATE_SAMPLE_LOST
 +	loss_total = bbr_rs_tx_in_flight(rs);
 +#else
@@ -616,7 +613,7 @@ index ec92ac5..afc834a 100644
  
  	if (bbr_rs_delivered_ce(rs) > 0 && rs->delivered > 0 &&
  	    bbr->ecn_eligible && !!bbr_param(sk, ecn_thresh)) {
-@@ -1420,8 +1933,8 @@ static void bbr_adapt_lower_bounds(struct sock *sk,
+@@ -1420,8 +1929,8 @@
  		bbr_ecn_lower_bounds(sk, &ecn_inflight_lo);
  	}
  
@@ -627,7 +624,7 @@ index ec92ac5..afc834a 100644
  		bbr_init_lower_bounds(sk, true);
  		bbr_loss_lower_bounds(sk, &bbr->bw_lo, &bbr->inflight_lo);
  	}
-@@ -1672,9 +2185,30 @@ static void bbr_handle_inflight_too_high(struct sock *sk,
+@@ -1672,9 +2181,30 @@
  	 * samples are not known to be robustly probing bw).
  	 */
  	if (!rs->is_app_limited) {
@@ -643,7 +640,7 @@ index ec92ac5..afc834a 100644
 +			u32 sample_qd = 0;
 +
 +			if (rs->rtt_us > 0 && !rs->is_ack_delayed) {
-+				u32 eff_min = bbr_lfn_effective_min_rtt(sk, rs);
++				u32 eff_min = bbr->min_rtt_us;
 +
 +				if ((u32)rs->rtt_us > eff_min)
 +					sample_qd = (u32)rs->rtt_us - eff_min;
@@ -658,7 +655,7 @@ index ec92ac5..afc834a 100644
  	}
  	if (bbr->mode == BBR_PROBE_BW && bbr->cycle_idx == BBR_BW_PROBE_UP)
  		bbr_start_bw_probe_down(sk);
-@@ -2047,7 +2581,8 @@ static bool bbr_run_fast_path(struct sock *sk, bool *update_model,
+@@ -2047,7 +2577,8 @@
  
  	if (bbr_param(sk, fast_path) && bbr->try_fast_path &&
  	    rs->is_app_limited && ctx->sample_bw < bbr_max_bw(sk) &&
@@ -668,7 +665,7 @@ index ec92ac5..afc834a 100644
  		prev_mode = bbr->mode;
  		prev_min_rtt_us = bbr->min_rtt_us;
  		bbr_check_drain(sk, rs, ctx);
-@@ -2066,9 +2601,7 @@ static bool bbr_run_fast_path(struct sock *sk, bool *update_model,
+@@ -2066,9 +2597,7 @@
  	return false;
  }
  
@@ -679,7 +676,7 @@ index ec92ac5..afc834a 100644
  #ifdef TCP_CONGESTION_OPS_CONG_CONTROL_HAS_4_ARGS
  static void bbr_main(struct sock *sk, u32 ack, int flag,
  		     const struct rate_sample *rs)
-@@ -2082,6 +2615,7 @@ static void bbr_main(struct sock *sk, const struct rate_sample *rs)
+@@ -2082,6 +2611,7 @@
  	bool update_model = true;
  	u32 bw, round_delivered;
  	int ce_ratio = -1;
@@ -687,7 +684,7 @@ index ec92ac5..afc834a 100644
  
  	if (unlikely(!bbr))
  		return;
-@@ -2097,6 +2631,9 @@ static void bbr_main(struct sock *sk, const struct rate_sample *rs)
+@@ -2097,6 +2627,9 @@
  	bbr->ecn_in_round  |= (bbr->ecn_eligible && bbr_rs_is_ece(rs));
  	bbr_calculate_bw_sample(sk, rs, &ctx);
  	bbr_update_latest_delivery_signals(sk, rs, &ctx);
@@ -697,7 +694,7 @@ index ec92ac5..afc834a 100644
  
  	if (bbr_run_fast_path(sk, &update_model, rs, &ctx))
  		goto out;
-@@ -2112,29 +2649,57 @@ static void bbr_main(struct sock *sk, const struct rate_sample *rs)
+@@ -2112,29 +2645,58 @@
  	bbr_bound_cwnd_for_inflight_model(sk);
  
  out:
@@ -707,7 +704,7 @@ index ec92ac5..afc834a 100644
  	bbr->prev_ca_state = inet_csk(sk)->icsk_ca_state;
  	bbr->loss_in_cycle |= bbr_rs_lost(rs) > 0;
  	bbr->ecn_in_cycle  |= bbr_rs_delivered_ce(rs) > 0;
-+	bbr_update_diag(sk);
++	bbr_update_diag(sk, bbr);
  }
  
  __bpf_kfunc static void bbr_init(struct sock *sk)
@@ -741,11 +738,14 @@ index ec92ac5..afc834a 100644
  		if (!bbr)
 -			return;  /* all entry points NULL-check bbr_ca() */
 -		*bbr_ca_slot(sk) = bbr;
+-	}
+-
 +			return;  /* *slot remains NULL; callers retry on next packet */
 +		bbr->sk = sk;
 +		*slot = bbr;
- 	}
- 
++	}
++
++	bbr_priv(sk)->diag_bw_valid = false;
  	bbr->initialized = 1;
 +	bbr->lfn_floor = 0;
 +	bbr->lfn_p_cruise = 0;
@@ -758,15 +758,15 @@ index ec92ac5..afc834a 100644
  
  	bbr->init_cwnd = min(0x7FU, tcp_snd_cwnd(tp));
  	bbr->prior_cwnd = bbr_init_prior_cwnd(tp);
-@@ -2213,6 +2778,7 @@ __bpf_kfunc static void bbr_init(struct sock *sk)
+@@ -2213,6 +2775,7 @@
  	if (bbr_can_use_ecn(sk))
  		tp->ecn_flags |= TCP_ECN_ECT_PERMANENT;
  #endif
-+	bbr_update_diag(sk);
++	bbr_update_diag(sk, bbr);
  	/* On mainline, ECT marking + ECN negotiation is driven by the
  	 * TCP_CONG_NEEDS_ECN ops flag, enabled at register time when the
  	 * ecn_low module parameter is set.
-@@ -2223,8 +2789,13 @@ static void bbr_release(struct sock *sk)
+@@ -2223,8 +2786,13 @@
  {
  	struct bbr **slot = bbr_ca_slot(sk);
  
@@ -782,22 +782,40 @@ index ec92ac5..afc834a 100644
  }
  
  /* BBR marks the current round trip as a loss round. */
-@@ -2364,48 +2935,75 @@ static enum tcp_bbr_phase bbr_get_phase(struct bbr *bbr)
+@@ -2335,7 +2903,7 @@
+ }
+ 
+ #ifdef HAVE_TCP_BBR_INFO_V2
+-static enum tcp_bbr_phase bbr_get_phase(struct bbr *bbr)
++static enum tcp_bbr_phase bbr_get_phase(const struct bbr *bbr)
+ {
+ 	switch (bbr->mode) {
+ 	case BBR_STARTUP:
+@@ -2364,48 +2932,84 @@
  }
  #endif /* HAVE_TCP_BBR_INFO_V2 */
  
 +/* Publish the inline diagnostic snapshot under socket serialization. */
-+static void bbr_update_diag(struct sock *sk)
++static void bbr_update_diag(struct sock *sk, const struct bbr *bbr)
 +{
-+	struct bbr *bbr = *bbr_ca_slot(sk);
-+	struct tcp_bbr_info *diag = &bbr_priv(sk)->diag;
-+	u64 bw;
++	struct bbr_ca_priv *priv = bbr_priv(sk);
++	struct tcp_bbr_info *diag = &priv->diag;
++	u32 bw, mss;
 +
 +	if (!bbr)
 +		return;
-+	bw = bbr_bw_bytes_per_sec(sk, bbr_bw(sk));
-+	WRITE_ONCE(diag->bbr_bw_lo, (u32)bw);
-+	WRITE_ONCE(diag->bbr_bw_hi, (u32)(bw >> 32));
++	bw = min(max(bbr->bw_hi[0], bbr->bw_hi[1]), bbr->bw_lo);
++	mss = tcp_sk(sk)->mss_cache;
++	/* These inputs change less often than ACKs. Keep other fields current. */
++	if (!priv->diag_bw_valid || bw != priv->diag_bw || mss != priv->diag_mss) {
++		u64 rate = bbr_bw_bytes_per_sec(sk, bw);
++
++		WRITE_ONCE(diag->bbr_bw_lo, (u32)rate);
++		WRITE_ONCE(diag->bbr_bw_hi, (u32)(rate >> 32));
++		priv->diag_bw = bw;
++		priv->diag_mss = mss;
++		priv->diag_bw_valid = true;
++	}
 +	WRITE_ONCE(diag->bbr_min_rtt, bbr->min_rtt_us);
 +	WRITE_ONCE(diag->bbr_pacing_gain, bbr->pacing_gain);
 +	WRITE_ONCE(diag->bbr_cwnd_gain, bbr->cwnd_gain);
@@ -895,7 +913,7 @@ index ec92ac5..afc834a 100644
  }
  
  __bpf_kfunc static void bbr_set_state(struct sock *sk, u8 new_state)
-@@ -2467,9 +3065,96 @@ static struct tcp_congestion_ops tcp_bbr_cong_ops __read_mostly = {
+@@ -2467,9 +3071,96 @@
  	.set_state	= bbr_set_state,
  };
  
@@ -993,7 +1011,7 @@ index ec92ac5..afc834a 100644
  
  	tcp_bbr_cong_ops.flags = TCP_CONG_NON_RESTRICTED;
  #ifdef HAVE_TCP_CONG_WANTS_CE_EVENTS
-@@ -2483,12 +3168,18 @@ static int __init bbr_register(void)
+@@ -2483,12 +3174,18 @@
  	if (bbr_ecn_low)
  		tcp_bbr_cong_ops.flags |= TCP_CONG_NEEDS_ECN;
  #endif
