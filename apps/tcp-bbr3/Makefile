@@ -5,7 +5,7 @@ include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=tcp-bbr3
 PKG_VERSION:=1.0.0
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 PKG_LICENSE:=Dual BSD/GPL
 
 PKG_SOURCE_PROTO:=git
@@ -20,7 +20,6 @@ define KernelPackage/tcp-bbr3
   TITLE:=BBRv3 TCP congestion control
   FILES:=$(PKG_BUILD_DIR)/tcp_bbr3.ko
   AUTOLOAD:=$(call AutoLoad,60,tcp_bbr3)
-  EXTRA_DEPENDS:=
 endef
 
 define KernelPackage/tcp-bbr3/description
@@ -43,8 +42,8 @@ endef
 define Package/kmod-tcp-bbr3/postinst
 #!/bin/sh
 [ -z "$$IPKG_INSTROOT" ] || exit 0
+modprobe tcp_bbr3 || exit 1
 sysctl -w net.ipv4.tcp_congestion_control=bbr3
-exit 0
 endef
 
 $(eval $(call KernelPackage,tcp-bbr3))

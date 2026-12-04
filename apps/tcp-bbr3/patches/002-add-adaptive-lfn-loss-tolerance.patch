@@ -1,34 +1,40 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-Subject: [PATCH 2/2] tcp-bbr3: add adaptive LFN loss tolerance and fix listener lifecycle safety
+Subject: [PATCH 2/2] tcp-bbr3: add adaptive LFN loss tolerance
 
-Adaptive loss tolerance for long-fat network (LFN) and cross-carrier paths,
-specifically for OpenWrt default fq_codel (target 5ms, interval 100ms):
-- Round-based loss accounting:
-  bbr_lfn_round_measured() strictly separates zero loss from small sample rounds.
-- Cruise phase floor learning:
-  Learns physical loss floor up to cap only during cruise rounds with
-  min_qd <= 2ms, rate <= cap, and flight reaching at least 0.50x BDP to avoid
-  starved proxy rounds clearing slope_bad. Requires 4 consecutive clean rounds.
-- Probe phase slope protection:
-  Tracks probing status directly in bbr_lfn_note_sample() before phase
-  transitions can overwrite cycle_idx on loss ACKs.
-  Trips lfn_slope_bad if probe loss exceeds cruise floor by >= 1%.
-- 5ms fq_codel hard cutoff:
-  Rounds with min_qd > 5ms immediately deny loss tolerance and reset cruise rounds.
-- Starlink / burst queue drop recovery:
-  lfn_cut_by_queue set only when inflight_hi cut by queue > 5ms. Restored to
-  1.0x BDP on subsequent round when min_qd <= 2ms and rate <= floor.
-- Fast-path micro-optimizations:
-  Check cached min_rtt < 20ms before querying netns sysctls to avoid pointer
-  indirection on LAN/WiFi. Inline round-start check on round finish exit.
-- Listening socket lifecycle safety and retry on allocation failure:
-  Do not allocate struct bbr for TCP_CLOSE or TCP_LISTEN sockets. Cloned child
-  sockets inherit NULL and allocate their own block on first transmission.
-  If allocation fails under memory pressure, slot remains NULL and retries
-  on subsequent ACKs.
+Aggregate ACK-local loss counts on mainline. Learn a cruise loss baseline
+and apply RTT-dependent caps, with queue-delay and ECN checks. Store
+diagnostic snapshots inline for lockless readers and expose per-netns
+sysctls for the LFN settings.
 
-Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 ---
+--- a/bbr_compat.h
++++ b/bbr_compat.h
+@@ -55,9 +55,22 @@
+  * BBR state exceeds ICSK_CA_PRIV_SIZE. Store a pointer in icsk_ca_priv;
+  * bbr_init() allocates the state and bbr_release() frees it.
+  * ------------------------------------------------------------------------ */
++/* inet_diag reads without the socket lock. Keep its snapshot inline so
++ * concurrent CC changes cannot free the memory being read.
++ */
++struct bbr_ca_priv {
++	struct bbr *state;
++	struct tcp_bbr_info diag;
++};
++
++static inline struct bbr_ca_priv *bbr_priv(const struct sock *sk)
++{
++	return (struct bbr_ca_priv *)inet_csk_ca(sk);
++}
++
+ static inline struct bbr **bbr_ca_slot(struct sock *sk)
+ {
+-	return (struct bbr **)inet_csk_ca(sk);
++	return &bbr_priv(sk)->state;
+ }
+ 
+ 
+diff --git a/tcp_bbr3.c b/tcp_bbr3.c
+index ec92ac5..fb85fc7 100644
 --- a/tcp_bbr3.c
 +++ b/tcp_bbr3.c
 @@ -59,6 +59,10 @@
@@ -42,31 +48,28 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
  #include <net/tcp.h>
  #include <linux/inet_diag.h>
  #include <linux/inet.h>
-@@ -88,6 +92,34 @@
+@@ -88,6 +92,31 @@ static bool bbr_ecn_low;
  #define BBR_SCALE 8	/* scaling factor for fractions in BBR (e.g. gains) */
  #define BBR_UNIT (1 << BBR_SCALE)
  
-+/* LFN loss tolerance for non-congestive loss on long-fat paths.
-+ * Optimized for OpenWrt default fq_codel (target 5ms, interval 100ms).
-+ * Values are tenths of a percent (0.1%).
-+ */
-+#define BBR_LFN_MIN_PATH_RTT_US		20000	/* < 20ms: DC/LAN/good WiFi, LFN disabled */
-+#define BBR_LFN_LFN_RTT_US		80000	/* >= 80ms: satellite / continental WAN */
++/* Adaptive loss tolerance. Percentages use units of 0.1%. */
++#define BBR_LFN_MIN_PATH_RTT_US		20000	/* minimum RTT for LFN */
++#define BBR_LFN_LFN_RTT_US		80000	/* RTT cutoff for the higher cap */
 +#define BBR_LFN_MIN_ROUND_PKTS		8	/* min packets to calculate round loss rate */
 +#define BBR_LFN_CAP_TENTHS		50	/* LFN max cap: 5.0% */
-+#define BBR_LFN_MID_CAP_TENTHS		30	/* Cross-carrier max cap: 3.0% */
-+#define BBR_LFN_STOCK_TENTHS		20	/* BBRv3 stock loss_thresh: 2.0% */
++#define BBR_LFN_MID_CAP_TENTHS		30	/* mid-RTT cap: 3.0% */
++#define BBR_LFN_STOCK_TENTHS		20	/* automatic floor cutoff: 2.0% */
 +#define BBR_LFN_MARGIN_TENTHS		10	/* LFN auto margin: floor + 1.0% */
-+#define BBR_LFN_MID_MARGIN_TENTHS	5	/* Cross-carrier margin: floor + 0.5% */
-+#define BBR_LFN_SLOPE_TENTHS		10	/* Probe loss > cruise loss + 1.0% is congestion */
++#define BBR_LFN_MID_MARGIN_TENTHS	5	/* mid-RTT margin: floor + 0.5% */
++#define BBR_LFN_SLOPE_TENTHS		10	/* probe-minus-cruise limit: 1.0% */
 +#define BBR_LFN_EWMA_GAIN		4	/* EWMA gain per round */
 +
-+/* fq_codel specific delay thresholds (OpenWrt default target 5ms) */
-+#define BBR_LFN_LEARN_QDELAY_US		2000	/* queue <= 2ms: definitely no CoDel queueing */
-+#define BBR_LFN_ALLOW_QDELAY_US		5000	/* queue <= 5ms: within CoDel non-drop tolerance */
++/* Queue-delay heuristics; the 5ms limit follows fq_codel default target. */
++#define BBR_LFN_LEARN_QDELAY_US		2000	/* maximum delay for floor learning */
++#define BBR_LFN_ALLOW_QDELAY_US		5000	/* maximum delay for loss tolerance */
 +
-+/* Inflight roofs to prevent standing queues (1.0 = 100) */
-+#define BBR_LFN_ROOF_MID		115	/* Cross-carrier max flight: 1.15x BDP */
++/* Inflight limits as percentages of BDP. */
++#define BBR_LFN_ROOF_MID		115	/* mid-RTT flight limit: 1.15x BDP */
 +#define BBR_LFN_ROOF_LFN		130	/* LFN max flight: 1.30x BDP */
 +#define BBR_LFN_CRUISE_NUM		105	/* Cruise flight ceiling: 1.05x BDP */
 +
@@ -77,7 +80,7 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
  /* BBR has the following modes for deciding how fast to send: */
  enum bbr_mode {
  	BBR_STARTUP,	/* ramp up sending rate rapidly to fill pipe */
-@@ -107,6 +139,7 @@
+@@ -107,6 +136,7 @@ enum bbr_ack_phase {
  
  /* BBR congestion control block */
  struct bbr {
@@ -85,29 +88,31 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
  	u32	min_rtt_us;	        /* min RTT in min_rtt_win_sec window */
  	u32	min_rtt_stamp;	        /* timestamp of min_rtt_us */
  	u32	probe_rtt_done_stamp;   /* end time for BBR_PROBE_RTT mode */
-@@ -178,8 +211,44 @@
+@@ -178,8 +208,46 @@ struct bbr {
  	u8	unused_4;		/* to preserve alignment */
  	struct tcp_plb_state plb;
  
-+	/* LFN adaptive loss tolerance state (optimized for fq_codel) */
-+	u32	lfn_round_lost;		/* packets marked lost in current round */
-+	u32	lfn_round_acked;	/* packets delivered in current round */
-+	u32	lfn_round_max_tx;	/* peak tx_in_flight in current round */
++	/* ACK-local loss accounting is required even with LFN disabled. */
++	u32	round_lost;		/* packets marked lost in current round */
++	u32	round_acked;	/* packets delivered in current round */
++	u32	round_max_tx;	/* peak tx_in_flight in current round */
 +	u32	lfn_round_min_qd;	/* min queue delay (us) in current round */
-+	u32	lfn_prev_lost;		/* previous round lost packets */
-+	u32	lfn_prev_acked;		/* previous round delivered packets */
-+	u32	lfn_prev_min_qd;	/* previous round min queue delay (us) */
-+	u16	lfn_floor;		/* learned physical loss floor in 0.1% */
++	u32	lfn_round_max_qd;	/* worst observed queue delay this round */
++	u8	lfn_config_pct;		/* configuration used by learned state */
++	u16	lfn_floor;		/* learned cruise loss baseline in 0.1% */
 +	u16	lfn_p_cruise;		/* steady-state cruise loss rate in 0.1% */
 +	u16	lfn_p_probe;		/* bandwidth probe loss rate in 0.1% */
-+	u8	lfn_cruise_rounds;	/* consecutive clean cruise rounds */
++	u8	lfn_cruise_rounds;	/* qualifying cruise-round count */
 +	u8	lfn_slope_bad:1,	/* probe loss significantly > cruise loss */
 +		lfn_cut_by_queue:1,	/* last cut was caused by queue delay > 5ms */
 +		lfn_round_probing:1,	/* sampled probing conditions during round */
-+		lfn_round_non_cruise:1;	/* sampled non-cruise phase during round */
++		lfn_round_non_cruise:1,	/* sampled outside PROBE_CRUISE */
++		lfn_round_invalid:1,	/* configuration changed during this round */
++		lfn_round_ecn:1;	/* CE observed in this round */
  };
  
 +static void bbr_init(struct sock *sk);
++static void bbr_update_diag(struct sock *sk);
 +
 +static inline struct bbr *bbr_ca(const struct sock *sk)
 +{
@@ -130,11 +135,11 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
  struct bbr_context {
  	u32 sample_bw;
  };
-@@ -1191,11 +1260,470 @@
+@@ -1191,25 +1259,470 @@ static void bbr_probe_inflight_hi_upward(struct sock *sk,
  		bbr_raise_inflight_hi_slope(sk);
  }
  
-+/* ----- LFN loss tolerance (optimized for OpenWrt default fq_codel) ----- */
++/* Adaptive LFN loss tolerance. */
 +
 +struct bbr_net {
 +	struct ctl_table_header *hdr;
@@ -178,9 +183,7 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 +
 +static u32 bbr_lfn_class_roof(const struct bbr *bbr)
 +{
-+	/* PROBE_UP uses 1.25x pacing_gain; allow 1.30x during probe so
-+	 * cross-carrier probing is not prematurely clamped at 1.15x.
-+	 */
++	/* Allow the 1.25x PROBE_UP pacing gain on mid-RTT paths too. */
 +	if (bbr->mode == BBR_PROBE_BW && bbr->cycle_idx == BBR_BW_PROBE_UP)
 +		return BBR_LFN_ROOF_LFN;
 +	return bbr->min_rtt_us >= BBR_LFN_LFN_RTT_US ?
@@ -214,7 +217,7 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 +
 +static bool bbr_lfn_calc_rate(u32 lost, u32 acked, u32 *rate)
 +{
-+	u32 denom = acked + lost;
++	u64 denom = (u64)acked + lost;
 +
 +	if (denom < BBR_LFN_MIN_ROUND_PKTS)
 +		return false;
@@ -222,30 +225,19 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 +		*rate = 0;
 +		return true;
 +	}
-+	*rate = (u32)min_t(u64, div_u64((u64)lost * 1000, denom), 1000U);
++	*rate = (u32)min_t(u64, div64_u64((u64)lost * 1000 + denom - 1, denom), 1000U);
 +	return true;
 +}
 +
 +static bool bbr_lfn_round_measured(const struct bbr *bbr, u32 *rate)
 +{
-+	return bbr_lfn_calc_rate(bbr->lfn_round_lost, bbr->lfn_round_acked, rate);
++	return bbr_lfn_calc_rate(bbr->round_lost, bbr->round_acked, rate);
 +}
 +
-+/* Blend with the just-finished round when the current round has < 8 packets,
-+ * so early-round ACKs in PROBE_UP are not blindly rejected after round reset.
-+ */
 +static bool bbr_lfn_running_rate(const struct bbr *bbr, u32 *rate)
 +{
-+	u32 lost = bbr->lfn_round_lost;
-+	u32 acked = bbr->lfn_round_acked;
-+
-+	if (acked + lost < BBR_LFN_MIN_ROUND_PKTS) {
-+		if (bbr->lfn_prev_acked + bbr->lfn_prev_lost < BBR_LFN_MIN_ROUND_PKTS)
-+			return false;
-+		lost += bbr->lfn_prev_lost;
-+		acked += bbr->lfn_prev_acked;
-+	}
-+	return bbr_lfn_calc_rate(lost, acked, rate);
++	/* Previous-round samples may describe a different probe phase. */
++	return bbr_lfn_round_measured(bbr, rate);
 +}
 +
 +static u32 bbr_lfn_ewma_step(u32 cur, u32 sample, u32 max)
@@ -265,7 +257,7 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 +	u32 cap, thresh;
 +	int pct;
 +
-+	/* DC / LAN / short WiFi: feature totally disabled */
++	/* LFN is disabled below the RTT cutoff. */
 +	if (bbr->min_rtt_us == ~0U || bbr->min_rtt_us < BBR_LFN_MIN_PATH_RTT_US)
 +		return 0;
 +
@@ -275,12 +267,15 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 +
 +	cap = bbr_lfn_class_cap(bbr);
 +
++	if (bbr->lfn_slope_bad)
++		return 0;
++
 +	/* Manual mode (2..5%): clamped by path classification cap */
 +	if (pct > 1)
 +		return min_t(u32, (u32)pct * 10, cap);
 +
 +	/* Auto mode: return 0 until 4 clean cruise rounds and floor > 2% */
-+	if (bbr->lfn_slope_bad || bbr->lfn_cruise_rounds < 4)
++	if (bbr->lfn_cruise_rounds < 4)
 +		return 0;
 +
 +	if (bbr->lfn_floor <= BBR_LFN_STOCK_TENTHS)
@@ -306,24 +301,10 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 +static u32 bbr_lfn_effective_min_rtt(const struct sock *sk,
 +				     const struct rate_sample *rs)
 +{
-+	const struct bbr *bbr = bbr_ca(sk);
-+	u32 probe_exp, min_exp, eff_probe;
-+
-+	if (rs->rtt_us <= 0)
-+		return bbr->min_rtt_us;
-+
-+	probe_exp = bbr->probe_rtt_min_stamp +
-+		    msecs_to_jiffies(bbr_param(sk, probe_rtt_win_ms));
-+	if (after(tcp_jiffies32, probe_exp) && !rs->is_ack_delayed)
-+		eff_probe = (u32)rs->rtt_us;
-+	else
-+		eff_probe = min_t(u32, bbr->probe_rtt_min_us, (u32)rs->rtt_us);
-+
-+	min_exp = bbr->min_rtt_stamp + bbr_param(sk, min_rtt_win_sec) * HZ;
-+	if (eff_probe <= bbr->min_rtt_us || after(tcp_jiffies32, min_exp))
-+		return eff_probe;
-+
-+	return bbr->min_rtt_us;
++	/* Use the baseline preceding this ACK. Adopting a newly expired RTT
++	 * filter here could turn a queued sample into zero queue delay.
++	 */
++	return bbr_ca(sk)->min_rtt_us;
 +}
 +
 +static bool bbr_lfn_loss_tolerated(struct sock *sk, const struct rate_sample *rs)
@@ -332,30 +313,33 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 +	u32 thresh, running, bdp, roof, qd;
 +	u32 tx_in_flight = bbr_rs_tx_in_flight(rs);
 +
-+	qd = bbr->lfn_round_min_qd != ~0U ?
-+	     bbr->lfn_round_min_qd : bbr->lfn_prev_min_qd;
-+	if (qd == ~0U)
++	if (bbr->min_rtt_us == ~0U ||
++	    bbr->min_rtt_us < BBR_LFN_MIN_PATH_RTT_US ||
++	    bbr_lfn_pct(sk) <= 0 || bbr->lfn_round_invalid ||
++	    bbr->lfn_round_ecn || bbr->lfn_round_min_qd == ~0U)
 +		return false;
++	qd = bbr->lfn_round_max_qd;
 +
 +	if (!bbr_lfn_min_rtt_fresh(sk))
 +		return false;
 +
-+	/* 1. STARTUP phase on true LFN paths (min_rtt >= 80ms):
-+	 * Separate allowance before cruise floor is learned. If queue builds
-+	 * up (> 2ms) or loss exceeds 5.0%, immediately exit STARTUP.
++	/* STARTUP uses a separate cap before a cruise baseline is available.
++	 * Rejecting this allowance leaves the usual STARTUP exit checks active.
 +	 */
 +	if (bbr->mode == BBR_STARTUP) {
 +		if (bbr->min_rtt_us < BBR_LFN_LFN_RTT_US)
 +			return false;
 +		if (qd > BBR_LFN_LEARN_QDELAY_US)
 +			return false;
++		thresh = bbr_lfn_pct(sk) == 1 ? BBR_LFN_CAP_TENTHS :
++			 min_t(u32, bbr_lfn_pct(sk) * 10, BBR_LFN_CAP_TENTHS);
 +		if (!bbr_lfn_running_rate(bbr, &running) ||
-+		    running > BBR_LFN_CAP_TENTHS)
++		    running > thresh)
 +			return false;
 +		return true;
 +	}
 +
-+	/* 2. Steady-state and probing phases */
++	/* Steady-state and probe allowance. */
 +	if (qd > BBR_LFN_ALLOW_QDELAY_US)
 +		return false;
 +
@@ -366,10 +350,11 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 +	if (!bbr_lfn_running_rate(bbr, &running) || running > thresh)
 +		return false;
 +
-+	/* In steady state, tx_in_flight must not exceed roof */
++	/* Include earlier inflight peaks from this round. */
 +	bdp = bbr_bdp(sk, bbr_max_bw(sk), BBR_UNIT);
 +	roof = bbr_lfn_class_roof(bbr);
-+	if (!bdp || tx_in_flight > bbr_lfn_roof_pkts(bdp, roof))
++	if (!bdp || max(tx_in_flight, bbr->round_max_tx) >
++	    bbr_lfn_roof_pkts(bdp, roof))
 +		return false;
 +
 +	return true;
@@ -385,8 +370,9 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 +	    bbr_lfn_pct(sk) <= 0)
 +		return false;
 +
-+	if (bbr->lfn_round_min_qd == ~0U ||
-+	    bbr->lfn_round_min_qd > BBR_LFN_ALLOW_QDELAY_US)
++	if (bbr->lfn_round_invalid || bbr->lfn_round_ecn ||
++	    bbr->lfn_round_min_qd == ~0U ||
++	    bbr->lfn_round_max_qd > BBR_LFN_ALLOW_QDELAY_US)
 +		return false;
 +
 +	if (!bbr_lfn_min_rtt_fresh(sk))
@@ -396,20 +382,8 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 +		return false;
 +
 +	thresh = bbr_lfn_thresh_tenths(sk);
-+	if (!thresh) {
-+		/* During initial 4-round auto bootstrap, exempt strictly
-+		 * unqueued (<= 2ms) clean PROBE_CRUISE rounds up to class cap
-+		 * so background loss > 2% does not collapse bw_lo/inflight_lo
-+		 * before lfn_floor can be learned.
-+		 */
-+		if (bbr_lfn_pct(sk) != 1 || bbr->lfn_slope_bad ||
-+		    bbr->lfn_cruise_rounds >= 4 ||
-+		    bbr->cycle_idx != BBR_BW_PROBE_CRUISE ||
-+		    bbr->lfn_round_non_cruise || bbr->lfn_round_probing ||
-+		    bbr->lfn_round_min_qd > BBR_LFN_LEARN_QDELAY_US)
-+			return false;
-+		thresh = bbr_lfn_class_cap(bbr);
-+	}
++	if (!thresh)
++		return false;
 +
 +	if (!bbr_lfn_round_measured(bbr, &running) || running > thresh)
 +		return false;
@@ -417,64 +391,83 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 +	/* Ensure inflight during this round didn't exceed roof */
 +	bdp = bbr_bdp(sk, bbr_max_bw(sk), BBR_UNIT);
 +	roof = bbr_lfn_class_roof(bbr);
-+	if (!bdp || bbr->lfn_round_max_tx > bbr_lfn_roof_pkts(bdp, roof))
++	if (!bdp || bbr->round_max_tx > bbr_lfn_roof_pkts(bdp, roof))
 +		return false;
 +
 +	return true;
++}
++
++static void bbr_lfn_forget(struct bbr *bbr)
++{
++	bbr->lfn_floor = 0;
++	bbr->lfn_p_cruise = 0;
++	bbr->lfn_p_probe = 0;
++	bbr->lfn_cruise_rounds = 0;
++	bbr->lfn_slope_bad = 0;
++	bbr->lfn_cut_by_queue = 0;
++	bbr->lfn_round_min_qd = ~0U;
++	bbr->lfn_round_max_qd = 0;
++	bbr->lfn_round_invalid = 1;
 +}
 +
 +static void bbr_lfn_note_sample(struct sock *sk, const struct rate_sample *rs)
 +{
 +	struct bbr *bbr = bbr_ca(sk);
 +	u32 tx = bbr_rs_tx_in_flight(rs);
-+	u32 lost = bbr_rs_lost(rs);
++	int pct;
 +
-+	/* DC / LAN / short WiFi: early exit to preserve fast path efficiency */
-+	if (bbr->min_rtt_us == ~0U || bbr->min_rtt_us < BBR_LFN_MIN_PATH_RTT_US)
-+		return;
-+
-+	if (bbr_lfn_pct(sk) <= 0)
-+		return;
-+
-+	bbr->lfn_round_lost  += lost;
-+	bbr->lfn_round_acked += rs->acked_sacked;
-+
-+	/* Accumulate loss/delivery for app-limited ACKs, but skip queue delay
-+	 * and peak inflight tracking without tainting the entire round.
++	/* ACK-local loss and delivery counts remain valid when rate timing
++	 * is unavailable or the application does not fill the window.
 +	 */
-+	if (rs->interval_us <= 0 || rs->is_app_limited)
++	bbr->round_lost += rs->losses;
++	bbr->loss_in_round |= rs->losses > 0;
++	bbr->round_acked += rs->acked_sacked;
++	bbr->round_max_tx = max(bbr->round_max_tx, tx);
++
++	if (bbr->min_rtt_us == ~0U || bbr->min_rtt_us < BBR_LFN_MIN_PATH_RTT_US) {
++		if (bbr->lfn_config_pct) {
++			bbr_lfn_forget(bbr);
++			bbr->lfn_config_pct = 0;
++		}
++		return;
++	}
++	pct = bbr_lfn_pct(sk);
++	if (pct != bbr->lfn_config_pct) {
++		bbr_lfn_forget(bbr);
++		bbr->lfn_config_pct = pct;
++	}
++	if (pct <= 0)
 +		return;
 +
-+	if (tx > bbr->lfn_round_max_tx)
-+		bbr->lfn_round_max_tx = tx;
-+
-+	/* Latch a real probe only. This runs before update_model() clears
-+	 * bw_probe_samples. REFILL is 1.0x, and tx > 1.05*BDP truncates to
-+	 * bdp itself below ~20 packets, so neither may mark a cruise round.
-+	 */
++	/* Track probe phases and congestion for app-limited samples too. */
 +	if (bbr->mode == BBR_PROBE_BW &&
 +	    (bbr->bw_probe_samples || bbr->cycle_idx == BBR_BW_PROBE_UP))
 +		bbr->lfn_round_probing = 1;
-+
 +	if (bbr->mode != BBR_PROBE_BW || bbr->cycle_idx != BBR_BW_PROBE_CRUISE)
 +		bbr->lfn_round_non_cruise = 1;
++	bbr->lfn_round_ecn |= bbr_rs_delivered_ce(rs) > 0;
 +
-+	/* Track minimum queue delay among non-delayed ACKs */
 +	if (rs->rtt_us > 0 && !rs->is_ack_delayed) {
-+		u32 eff_min = bbr_lfn_effective_min_rtt(sk, rs);
-+		u32 qd = (u32)rs->rtt_us > eff_min ?
-+			 (u32)rs->rtt_us - eff_min : 0;
-+		if (qd < bbr->lfn_round_min_qd)
-+			bbr->lfn_round_min_qd = qd;
++		u32 base = bbr_lfn_effective_min_rtt(sk, rs);
++		u32 qd = (u32)rs->rtt_us > base ? (u32)rs->rtt_us - base : 0;
++
++		bbr->lfn_round_max_qd = max(bbr->lfn_round_max_qd, qd);
++		if (rs->interval_us > 0 && !rs->is_app_limited)
++			bbr->lfn_round_min_qd = min(bbr->lfn_round_min_qd, qd);
++		if (qd > BBR_LFN_ALLOW_QDELAY_US)
++			bbr->lfn_cruise_rounds = 0;
 +	}
 +}
 +
 +static void bbr_lfn_round_reset(struct bbr *bbr)
 +{
-+	bbr->lfn_round_lost = 0;
-+	bbr->lfn_round_acked = 0;
-+	bbr->lfn_round_max_tx = 0;
++	bbr->round_lost = 0;
++	bbr->round_acked = 0;
++	bbr->round_max_tx = 0;
 +	bbr->lfn_round_min_qd = ~0U;
++	bbr->lfn_round_max_qd = 0;
++	bbr->lfn_round_invalid = 0;
++	bbr->lfn_round_ecn = 0;
 +	bbr->lfn_round_probing = 0;
 +	bbr->lfn_round_non_cruise = 0;
 +}
@@ -483,7 +476,7 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 +				 u8 prev_cycle_idx)
 +{
 +	struct bbr *bbr = bbr_ca(sk);
-+	u32 rate, bdp, eff_bdp, cap, qd, cruise_hi;
++	u32 rate = 0, bdp, eff_bdp, cap, qd, cruise_hi;
 +	bool measured;
 +
 +	if (!bbr->loss_round_start)
@@ -492,9 +485,7 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 +	if (bbr->min_rtt_us == ~0U ||
 +	    bbr->min_rtt_us < BBR_LFN_MIN_PATH_RTT_US ||
 +	    bbr_lfn_pct(sk) <= 0) {
-+		bbr->lfn_prev_lost = 0;
-+		bbr->lfn_prev_acked = 0;
-+		bbr->lfn_prev_min_qd = ~0U;
++		bbr_lfn_forget(bbr);
 +		goto reset;
 +	}
 +
@@ -502,24 +493,25 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 +	bdp = bbr_bdp(sk, bbr_max_bw(sk), BBR_UNIT);
 +	eff_bdp = bbr_bdp(sk, bbr_bw(sk), BBR_UNIT);
 +	cap = bbr_lfn_class_cap(bbr);
-+	qd = bbr->lfn_round_min_qd;
++	qd = bbr->lfn_round_min_qd == ~0U ? ~0U : bbr->lfn_round_max_qd;
 +	/* 1.05*BDP truncates to bdp for bdp < 20; keep two packets of
 +	 * TSO / delayed-ACK slack so a full cruise round can still learn.
 +	 */
 +	cruise_hi = bdp ? max_t(u32, div_u64((u64)bdp * BBR_LFN_CRUISE_NUM, 100),
 +				 bdp + 2) : 0;
 +
-+	/* 1. Cruise Phase learning */
++	/* Update the cruise baseline. */
 +	if (prev_mode == BBR_PROBE_BW &&
 +	    prev_cycle_idx == BBR_BW_PROBE_CRUISE &&
 +	    !bbr->lfn_round_non_cruise &&
 +	    !bbr->lfn_round_probing &&
++	    !bbr->lfn_round_invalid && !bbr->lfn_round_ecn &&
 +	    measured &&
 +	    qd != ~0U && qd <= BBR_LFN_LEARN_QDELAY_US &&
 +	    bbr_lfn_min_rtt_fresh(sk) &&
 +	    eff_bdp &&
-+	    bbr->lfn_round_max_tx * 2 >= eff_bdp &&
-+	    bbr->lfn_round_max_tx <= cruise_hi &&
++	    (u64)bbr->round_max_tx * 2 >= eff_bdp &&
++	    bbr->round_max_tx <= cruise_hi &&
 +	    rate <= cap) {
 +		u32 old_cruise = bbr->lfn_p_cruise;
 +
@@ -527,10 +519,7 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 +		if (bbr->lfn_p_cruise < old_cruise) {
 +			u32 drop = old_cruise - bbr->lfn_p_cruise;
 +
-+			/* Shift p_probe down with falling physical floor so
-+			 * cleaner paths do not falsely trip slope_bad, while
-+			 * preserving relative probe-minus-cruise excess.
-+			 */
++			/* Preserve probe-minus-cruise excess as the baseline falls. */
 +			bbr->lfn_p_probe = bbr->lfn_p_probe > drop ?
 +					   bbr->lfn_p_probe - drop : 0;
 +		}
@@ -538,9 +527,8 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 +		if (bbr->lfn_cruise_rounds < 255)
 +			bbr->lfn_cruise_rounds++;
 +
-+		/* Arm / self-heal at 4 clean cruise rounds: reset probe loss
-+		 * baseline to learned cruise floor (without decaying p_probe
-+		 * on subsequent cruise rounds, so multi-probe slope builds up).
++		/* Reset the probe baseline when confidence reaches four rounds.
++		 * Leave it unchanged on later rounds to retain probe loss history.
 +		 */
 +		if (bbr->lfn_cruise_rounds == 4) {
 +			bbr->lfn_slope_bad = 0;
@@ -552,12 +540,12 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 +		    !bbr->lfn_round_non_cruise &&
 +		    !bbr->lfn_round_probing &&
 +		    measured && rate > cap)) {
-+		/* Persistent queueing or excessive cruise loss: reset confidence */
++		/* Reset confidence after queueing or excessive cruise loss. */
 +		bbr->lfn_cruise_rounds = 0;
 +	}
 +
-+	/* 2. Probe Phase slope check */
-+	if (measured && bbr->lfn_round_probing &&
++	/* Compare probe loss with the cruise baseline. */
++	if (measured && !bbr->lfn_round_invalid && bbr->lfn_round_probing &&
 +	    qd != ~0U && qd <= BBR_LFN_ALLOW_QDELAY_US) {
 +		bbr->lfn_p_probe = bbr_lfn_ewma_step(bbr->lfn_p_probe, rate, 1000);
 +		if (bbr->lfn_cruise_rounds >= 4 &&
@@ -567,27 +555,24 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 +		}
 +	}
 +
-+	/* 3. Inflight_hi rapid recovery after queue-induced cut (e.g. Starlink handoff).
-+	 * Restrict to true LFN (>= 80ms) or paths with > 2% learned background floor
-+	 * so normal 20-80ms congested links do not sawtooth against stale max_bw.
++	/* Restore a queue-induced cut on high-RTT or high-baseline-loss paths.
++	 * Using max_bw on other paths can repeatedly overshoot after congestion.
 +	 */
 +	if (bbr->lfn_cut_by_queue &&
 +	    (bbr->min_rtt_us >= BBR_LFN_LFN_RTT_US ||
 +	     bbr->lfn_floor > BBR_LFN_STOCK_TENTHS) &&
 +	    bbr->inflight_hi != ~0U && bdp &&
 +	    bbr->inflight_hi < bdp &&
-+	    !bbr->lfn_slope_bad &&
++	    !bbr->lfn_slope_bad && !bbr->lfn_round_invalid &&
++	    !bbr->lfn_round_ecn && bbr_lfn_min_rtt_fresh(sk) &&
 +	    measured && (rate == 0 || rate <= bbr->lfn_floor) &&
 +	    qd != ~0U && qd <= BBR_LFN_LEARN_QDELAY_US) {
 +		bbr->inflight_hi = bdp;
 +		if (bbr->inflight_lo != ~0U && bbr->inflight_lo < bdp)
 +			bbr->inflight_lo = bdp;
 +		bbr->lfn_cut_by_queue = 0;
++		bbr->try_fast_path = 0;
 +	}
-+
-+	bbr->lfn_prev_lost = bbr->lfn_round_lost;
-+	bbr->lfn_prev_acked = bbr->lfn_round_acked;
-+	bbr->lfn_prev_min_qd = bbr->lfn_round_min_qd;
 +
 +reset:
 +	bbr_lfn_round_reset(bbr);
@@ -602,17 +587,36 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
  				      const struct rate_sample *rs)
  {
  	const struct bbr *bbr = bbr_ca(sk);
-@@ -1206,7 +1711,8 @@
- 	if (rs_lost > 0 && rs_tx_in_flight) {
- 		loss_thresh = (u64)rs_tx_in_flight * bbr_param(sk, loss_thresh) >>
- 				BBR_SCALE;
+-	u32 loss_thresh, ecn_thresh;
++	u32 ecn_thresh;
++	u64 loss_thresh, loss_total;
+ 	u32 rs_lost = bbr_rs_lost(rs);
+-	u32 rs_tx_in_flight = bbr_rs_tx_in_flight(rs);
+ 
+-	if (rs_lost > 0 && rs_tx_in_flight) {
+-		loss_thresh = (u64)rs_tx_in_flight * bbr_param(sk, loss_thresh) >>
+-				BBR_SCALE;
 -		if (rs_lost > loss_thresh) {
-+		if (rs_lost > loss_thresh &&
-+		    !bbr_lfn_loss_tolerated(sk, rs)) {
- 			return true;
- 		}
- 	}
-@@ -1420,8 +1926,8 @@
+-			return true;
+-		}
+-	}
++#ifdef HAVE_RATE_SAMPLE_LOST
++	loss_total = bbr_rs_tx_in_flight(rs);
++#else
++	/* Mainline losses are ACK-local. Check the aggregate even when this
++	 * ACK marks no new loss; preserve the native 5/256 integer boundary.
++	 */
++	rs_lost = bbr->round_lost;
++	loss_total = (u64)bbr->round_acked + bbr->round_lost;
++#endif
++	loss_thresh = loss_total * bbr_param(sk, loss_thresh) >> BBR_SCALE;
++	if (rs_lost && loss_total && rs_lost > loss_thresh &&
++	    !bbr_lfn_loss_tolerated(sk, rs))
++		return true;
+ 
+ 	if (bbr_rs_delivered_ce(rs) > 0 && rs->delivered > 0 &&
+ 	    bbr->ecn_eligible && !!bbr_param(sk, ecn_thresh)) {
+@@ -1420,8 +1933,8 @@ static void bbr_adapt_lower_bounds(struct sock *sk,
  		bbr_ecn_lower_bounds(sk, &ecn_inflight_lo);
  	}
  
@@ -623,7 +627,7 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
  		bbr_init_lower_bounds(sk, true);
  		bbr_loss_lower_bounds(sk, &bbr->bw_lo, &bbr->inflight_lo);
  	}
-@@ -1672,9 +2178,31 @@
+@@ -1672,9 +2185,30 @@ static void bbr_handle_inflight_too_high(struct sock *sk,
  	 * samples are not known to be robustly probing bw).
  	 */
  	if (!rs->is_app_limited) {
@@ -645,8 +649,7 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 +					sample_qd = (u32)rs->rtt_us - eff_min;
 +			}
 +
-+			if ((bbr->lfn_round_min_qd != ~0U &&
-+			     bbr->lfn_round_min_qd > BBR_LFN_ALLOW_QDELAY_US) ||
++			if (bbr->lfn_round_max_qd > BBR_LFN_ALLOW_QDELAY_US ||
 +			    sample_qd > BBR_LFN_ALLOW_QDELAY_US)
 +				queue_high = true;
 +		}
@@ -655,7 +658,28 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
  	}
  	if (bbr->mode == BBR_PROBE_BW && bbr->cycle_idx == BBR_BW_PROBE_UP)
  		bbr_start_bw_probe_down(sk);
-@@ -2082,6 +2610,7 @@
+@@ -2047,7 +2581,8 @@ static bool bbr_run_fast_path(struct sock *sk, bool *update_model,
+ 
+ 	if (bbr_param(sk, fast_path) && bbr->try_fast_path &&
+ 	    rs->is_app_limited && ctx->sample_bw < bbr_max_bw(sk) &&
+-	    !bbr->loss_in_round && !bbr->ecn_in_round ) {
++	    !bbr->loss_in_round && !bbr->ecn_in_round &&
++	    !bbr_rs_lost(rs) && !bbr_rs_delivered_ce(rs)) {
+ 		prev_mode = bbr->mode;
+ 		prev_min_rtt_us = bbr->min_rtt_us;
+ 		bbr_check_drain(sk, rs, ctx);
+@@ -2066,9 +2601,7 @@ static bool bbr_run_fast_path(struct sock *sk, bool *update_model,
+ 	return false;
+ }
+ 
+-/* cong_control is 2-arg (4.13..6.x) but 4-arg again on 7.0+; the probe
+- * detects which one the target kernel has.
+- */
++/* Linux 6.10 added ack and flag arguments to cong_control. */
+ #ifdef TCP_CONGESTION_OPS_CONG_CONTROL_HAS_4_ARGS
+ static void bbr_main(struct sock *sk, u32 ack, int flag,
+ 		     const struct rate_sample *rs)
+@@ -2082,6 +2615,7 @@ static void bbr_main(struct sock *sk, const struct rate_sample *rs)
  	bool update_model = true;
  	u32 bw, round_delivered;
  	int ce_ratio = -1;
@@ -663,7 +687,7 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
  
  	if (unlikely(!bbr))
  		return;
-@@ -2097,6 +2626,9 @@
+@@ -2097,6 +2631,9 @@ static void bbr_main(struct sock *sk, const struct rate_sample *rs)
  	bbr->ecn_in_round  |= (bbr->ecn_eligible && bbr_rs_is_ece(rs));
  	bbr_calculate_bw_sample(sk, rs, &ctx);
  	bbr_update_latest_delivery_signals(sk, rs, &ctx);
@@ -673,7 +697,7 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
  
  	if (bbr_run_fast_path(sk, &update_model, rs, &ctx))
  		goto out;
-@@ -2112,6 +2644,8 @@
+@@ -2112,29 +2649,57 @@ static void bbr_main(struct sock *sk, const struct rate_sample *rs)
  	bbr_bound_cwnd_for_inflight_model(sk);
  
  out:
@@ -682,7 +706,10 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
  	bbr_advance_latest_delivery_signals(sk, rs, &ctx);
  	bbr->prev_ca_state = inet_csk(sk)->icsk_ca_state;
  	bbr->loss_in_cycle |= bbr_rs_lost(rs) > 0;
-@@ -2121,20 +2655,47 @@
+ 	bbr->ecn_in_cycle  |= bbr_rs_delivered_ce(rs) > 0;
++	bbr_update_diag(sk);
+ }
+ 
  __bpf_kfunc static void bbr_init(struct sock *sk)
  {
  	struct tcp_sock *tp = tcp_sk(sk);
@@ -726,14 +753,20 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 +	bbr->lfn_cruise_rounds = 0;
 +	bbr->lfn_slope_bad = 0;
 +	bbr->lfn_cut_by_queue = 0;
-+	bbr->lfn_prev_lost = 0;
-+	bbr->lfn_prev_acked = 0;
-+	bbr->lfn_prev_min_qd = ~0U;
++	bbr->lfn_config_pct = bbr_lfn_pct(sk);
 +	bbr_lfn_round_reset(bbr);
  
  	bbr->init_cwnd = min(0x7FU, tcp_snd_cwnd(tp));
  	bbr->prior_cwnd = bbr_init_prior_cwnd(tp);
-@@ -2223,8 +2784,13 @@
+@@ -2213,6 +2778,7 @@ __bpf_kfunc static void bbr_init(struct sock *sk)
+ 	if (bbr_can_use_ecn(sk))
+ 		tp->ecn_flags |= TCP_ECN_ECT_PERMANENT;
+ #endif
++	bbr_update_diag(sk);
+ 	/* On mainline, ECT marking + ECN negotiation is driven by the
+ 	 * TCP_CONG_NEEDS_ECN ops flag, enabled at register time when the
+ 	 * ecn_low module parameter is set.
+@@ -2223,8 +2789,13 @@ static void bbr_release(struct sock *sk)
  {
  	struct bbr **slot = bbr_ca_slot(sk);
  
@@ -749,31 +782,129 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
  }
  
  /* BBR marks the current round trip as a loss round. */
-@@ -2369,11 +2935,12 @@
+@@ -2364,48 +2935,75 @@ static enum tcp_bbr_phase bbr_get_phase(struct bbr *bbr)
+ }
+ #endif /* HAVE_TCP_BBR_INFO_V2 */
+ 
++/* Publish the inline diagnostic snapshot under socket serialization. */
++static void bbr_update_diag(struct sock *sk)
++{
++	struct bbr *bbr = *bbr_ca_slot(sk);
++	struct tcp_bbr_info *diag = &bbr_priv(sk)->diag;
++	u64 bw;
++
++	if (!bbr)
++		return;
++	bw = bbr_bw_bytes_per_sec(sk, bbr_bw(sk));
++	WRITE_ONCE(diag->bbr_bw_lo, (u32)bw);
++	WRITE_ONCE(diag->bbr_bw_hi, (u32)(bw >> 32));
++	WRITE_ONCE(diag->bbr_min_rtt, bbr->min_rtt_us);
++	WRITE_ONCE(diag->bbr_pacing_gain, bbr->pacing_gain);
++	WRITE_ONCE(diag->bbr_cwnd_gain, bbr->cwnd_gain);
++#ifdef HAVE_TCP_BBR_INFO_V2
++	{
++		u64 bw_hi = bbr_bw_bytes_per_sec(sk, bbr_max_bw(sk));
++		u64 bw_lo = bbr->bw_lo == ~0U ?
++			~0ULL : bbr_bw_bytes_per_sec(sk, bbr->bw_lo);
++
++		WRITE_ONCE(diag->bbr_bw_hi_lsb, (u32)bw_hi);
++		WRITE_ONCE(diag->bbr_bw_hi_msb, (u32)(bw_hi >> 32));
++		WRITE_ONCE(diag->bbr_bw_lo_lsb, (u32)bw_lo);
++		WRITE_ONCE(diag->bbr_bw_lo_msb, (u32)(bw_lo >> 32));
++		WRITE_ONCE(diag->bbr_mode, bbr->mode);
++		WRITE_ONCE(diag->bbr_phase, (__u8)bbr_get_phase(bbr));
++		WRITE_ONCE(diag->bbr_version, (__u8)BBR_VERSION);
++		WRITE_ONCE(diag->bbr_inflight_lo, bbr->inflight_lo);
++		WRITE_ONCE(diag->bbr_inflight_hi, bbr->inflight_hi);
++		WRITE_ONCE(diag->bbr_extra_acked, bbr_extra_acked(sk));
++	}
++#endif
++}
++
+ static size_t bbr_get_info(struct sock *sk, u32 ext, int *attr,
+ 			    union tcp_cc_info *info)
  {
- 	if (ext & (1 << (INET_DIAG_BBRINFO - 1)) ||
- 	    ext & (1 << (INET_DIAG_VEGASINFO - 1))) {
+-	if (ext & (1 << (INET_DIAG_BBRINFO - 1)) ||
+-	    ext & (1 << (INET_DIAG_VEGASINFO - 1))) {
 -		struct bbr *bbr = bbr_ca(sk);
-+		struct bbr *bbr = *bbr_ca_slot(sk);
- 		u64 bw;
- 		struct tcp_bbr_info *bbr_info = &info->bbr;
- 
+-		u64 bw;
+-		struct tcp_bbr_info *bbr_info = &info->bbr;
+-
 -		if (unlikely(!bbr))
-+		/* inet_diag holds no socket lock; never allocate from here. */
-+		if (unlikely(!bbr || bbr->sk != sk))
- 			return 0;
- 		bw = bbr_bw_bytes_per_sec(sk, bbr_bw(sk));
+-			return 0;
+-		bw = bbr_bw_bytes_per_sec(sk, bbr_bw(sk));
+-
+-		memset(bbr_info, 0, sizeof(*bbr_info));
+-		/* These five fields exist in every tcp_bbr_info UAPI. */
+-		bbr_info->bbr_bw_lo		= (u32)bw;
+-		bbr_info->bbr_bw_hi		= (u32)(bw >> 32);
+-		bbr_info->bbr_min_rtt		= bbr->min_rtt_us;
+-		bbr_info->bbr_pacing_gain	= bbr->pacing_gain;
+-		bbr_info->bbr_cwnd_gain		= bbr->cwnd_gain;
++	const struct tcp_bbr_info *diag = &bbr_priv(sk)->diag;
++
++	if (!(ext & ((1 << (INET_DIAG_BBRINFO - 1)) |
++		     (1 << (INET_DIAG_VEGASINFO - 1)))))
++		return 0;
++
++	/* A concurrent CC switch may overwrite ca_priv. Read only inline
++	 * scalars; the old heap pointer may already have been freed.
++	 */
++	memset(&info->bbr, 0, sizeof(info->bbr));
++#define BBR_DIAG_READ(field) info->bbr.field = READ_ONCE(diag->field)
++	BBR_DIAG_READ(bbr_bw_lo);
++	BBR_DIAG_READ(bbr_bw_hi);
++	BBR_DIAG_READ(bbr_min_rtt);
++	BBR_DIAG_READ(bbr_pacing_gain);
++	BBR_DIAG_READ(bbr_cwnd_gain);
+ #ifdef HAVE_TCP_BBR_INFO_V2
+-		{
+-			u64 bw_hi = bbr_bw_bytes_per_sec(sk, bbr_max_bw(sk));
+-			u64 bw_lo = bbr->bw_lo == ~0U ?
+-				~0ULL : bbr_bw_bytes_per_sec(sk, bbr->bw_lo);
+-
+-			bbr_info->bbr_bw_hi_lsb		= (u32)bw_hi;
+-			bbr_info->bbr_bw_hi_msb		= (u32)(bw_hi >> 32);
+-			bbr_info->bbr_bw_lo_lsb		= (u32)bw_lo;
+-			bbr_info->bbr_bw_lo_msb		= (u32)(bw_lo >> 32);
+-			bbr_info->bbr_mode		= bbr->mode;
+-			bbr_info->bbr_phase		= (__u8)bbr_get_phase(bbr);
+-			bbr_info->bbr_version		= (__u8)BBR_VERSION;
+-			bbr_info->bbr_inflight_lo	= bbr->inflight_lo;
+-			bbr_info->bbr_inflight_hi	= bbr->inflight_hi;
+-			bbr_info->bbr_extra_acked	= bbr_extra_acked(sk);
+-		}
++	BBR_DIAG_READ(bbr_bw_hi_lsb);
++	BBR_DIAG_READ(bbr_bw_hi_msb);
++	BBR_DIAG_READ(bbr_bw_lo_lsb);
++	BBR_DIAG_READ(bbr_bw_lo_msb);
++	BBR_DIAG_READ(bbr_mode);
++	BBR_DIAG_READ(bbr_phase);
++	BBR_DIAG_READ(bbr_version);
++	BBR_DIAG_READ(bbr_inflight_lo);
++	BBR_DIAG_READ(bbr_inflight_hi);
++	BBR_DIAG_READ(bbr_extra_acked);
+ #endif
+-		*attr = INET_DIAG_BBRINFO;
+-		return sizeof(*bbr_info);
+-	}
+-	return 0;
++#undef BBR_DIAG_READ
++	*attr = INET_DIAG_BBRINFO;
++	return sizeof(info->bbr);
+ }
  
-@@ -2467,9 +3034,102 @@
+ __bpf_kfunc static void bbr_set_state(struct sock *sk, u8 new_state)
+@@ -2467,9 +3065,96 @@ static struct tcp_congestion_ops tcp_bbr_cong_ops __read_mostly = {
  	.set_state	= bbr_set_state,
  };
  
 +static int bbr_lfn_loss_thresh_pct = 1;
 +static int bbr_lfn_min_rtt_fresh_ms = 15000;
-+module_param_named(lfn_loss_thresh_pct, bbr_lfn_loss_thresh_pct, int, 0644);
++module_param_named(lfn_loss_thresh_pct, bbr_lfn_loss_thresh_pct, int, 0444);
 +MODULE_PARM_DESC(lfn_loss_thresh_pct,
 +		 "LFN loss tolerance: 0 off, 1 auto (default), 2-5 manual percent");
-+module_param_named(lfn_min_rtt_fresh_ms, bbr_lfn_min_rtt_fresh_ms, int, 0644);
++module_param_named(lfn_min_rtt_fresh_ms, bbr_lfn_min_rtt_fresh_ms, int, 0444);
 +MODULE_PARM_DESC(lfn_min_rtt_fresh_ms,
 +		 "max age (ms) of BBR min_rtt for LFN tolerance; 0 disables the check");
 +
@@ -797,13 +928,7 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 +	},
 +	{ }
 +};
-+/*
-+ * 6.11 made sysctl_check_table() walk exactly @table_size entries instead of
-+ * stopping at the NULL-procname sentinel, so the sentinel must not be counted
-+ * in.  Handing ARRAY_SIZE() to register_net_sysctl_sz() makes the kernel
-+ * validate the empty terminator, reject the whole table (-EINVAL "procname is
-+ * null"/"No proc_handler"), fail bbr_net_init() and abort the module load.
-+ */
++/* Size-based sysctl validation includes every entry; exclude the sentinel. */
 +#define BBR_SYSCTL_NENTRIES	(ARRAY_SIZE(bbr_sysctl_template) - 1)
 +#endif
 +
@@ -851,9 +976,10 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
 +
  static int __init bbr_register(void)
  {
+-	BUILD_BUG_ON(sizeof(struct bbr *) > ICSK_CA_PRIV_SIZE);
 +	int ret;
 +
- 	BUILD_BUG_ON(sizeof(struct bbr *) > ICSK_CA_PRIV_SIZE);
++	BUILD_BUG_ON(sizeof(struct bbr_ca_priv) > ICSK_CA_PRIV_SIZE);
 +	if (bbr_lfn_loss_thresh_pct < 0 ||
 +	    bbr_lfn_loss_thresh_pct > bbr_lfn_pct_max)
 +		return -EINVAL;
@@ -867,7 +993,7 @@ Signed-off-by: QiuSimons <45143996+QiuSimons@users.noreply.github.com>
  
  	tcp_bbr_cong_ops.flags = TCP_CONG_NON_RESTRICTED;
  #ifdef HAVE_TCP_CONG_WANTS_CE_EVENTS
-@@ -2483,12 +3143,18 @@
+@@ -2483,12 +3168,18 @@ static int __init bbr_register(void)
  	if (bbr_ecn_low)
  		tcp_bbr_cong_ops.flags |= TCP_CONG_NEEDS_ECN;
  #endif

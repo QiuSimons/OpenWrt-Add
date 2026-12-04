@@ -66,7 +66,26 @@ Relocate bbr_ca definition to tcp_bbr3.c to allow struct bbr access.
 -	dkms remove tcp_bbr_modules/1.0 --all
 --- a/bbr_compat.h
 +++ b/bbr_compat.h
-@@ -19,8 +19,40 @@
+@@ -1,15 +1,8 @@
+ /* SPDX-License-Identifier: (BSD-3-Clause OR GPL-2.0) */
+ /*
+- * bbr_compat.h - compatibility shim for building BBRv3 (tcp_bbr3.c) on
+- * kernels that lack the BBRv3-era TCP stack extensions (i.e. any mainline
+- * kernel; the extensions currently only exist in Google's bbr tree).
+- *
+- * Deliberately NO LINUX_VERSION_CODE branching: all feature knowledge comes
+- * from kernel_config.h, which is generated at build time by gen_kconfig.py.
+- * The generator test-compiles one small module per probe in kapi_checklist
+- * against the *actual* target kernel tree and emits HAVE_* macros. This
+- * survives distro/vendor kernels that backport arbitrary subsets of newer
+- * APIs, where version-based checks would guess wrong.
++ * BBRv3 compatibility with mainline TCP APIs.
++ * OpenWrt builds select APIs using kernel version guards instead of the
++ * upstream compile probes. Vendor backports may need additional guards.
+  */
+ #pragma once
+ 
+@@ -19,27 +12,54 @@
  #include <net/tcp.h>
  #include <net/inet_connection_sock.h>
  
@@ -109,7 +128,17 @@ Relocate bbr_ca definition to tcp_bbr3.c to allow struct bbr access.
  
  struct bbr;	/* defined in tcp_bbr3.c */
  
-@@ -36,10 +68,6 @@
+ /* --------------------------------------------------------------------------
+  * struct bbr allocation
+  *
+- * struct bbr for BBRv3 is ~200 bytes; icsk_ca_priv is 104 bytes on every
+- * mainline kernel (<= 6.6). We therefore keep a pointer in icsk_ca_priv and
+- * kzalloc() the real state block in bbr_init(); bbr_release() frees it.
++ * BBR state exceeds ICSK_CA_PRIV_SIZE. Store a pointer in icsk_ca_priv;
++ * bbr_init() allocates the state and bbr_release() frees it.
+  * ------------------------------------------------------------------------ */
+ static inline struct bbr **bbr_ca_slot(struct sock *sk)
+ {
  	return (struct bbr **)inet_csk_ca(sk);
  }
  
@@ -120,7 +149,7 @@ Relocate bbr_ca definition to tcp_bbr3.c to allow struct bbr access.
  
  /* --------------------------------------------------------------------------
   * snd_cwnd accessors (added in ~5.15; older kernels access tp->snd_cwnd)
-@@ -106,9 +134,11 @@
+@@ -106,9 +126,11 @@
  #define TCP_ECN_OK		1
  #endif
  
@@ -132,7 +161,7 @@ Relocate bbr_ca definition to tcp_bbr3.c to allow struct bbr access.
  
  /* --------------------------------------------------------------------------
   * enum tcp_ca_event: CA_EVENT_TLP_RECOVERY is Google-tree only. The core
-@@ -266,6 +296,7 @@
+@@ -266,6 +288,7 @@
   * extended struct tcp_bbr_info). Needed to fill bbr_phase on kernels whose
   * UAPI lacks it.
   * ------------------------------------------------------------------------ */
@@ -140,7 +169,7 @@ Relocate bbr_ca definition to tcp_bbr3.c to allow struct bbr access.
  #ifndef HAVE_TCP_BBR_PHASE
  enum tcp_bbr_phase {
  	BBR_PHASE_STARTUP,
-@@ -278,6 +309,7 @@
+@@ -278,6 +301,7 @@
  	BBR_PHASE_INVALID,
  };
  #endif
