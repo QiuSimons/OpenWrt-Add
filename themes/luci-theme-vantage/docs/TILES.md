@@ -329,4 +329,4 @@ Two traps on the way there (from a provider's field report, #129):
 - The ACL is read once a page: a provider installed or granted while
   the dashboard is open shows after a reload.
 - No actions, tables, free-form charts, colours or markup: numbers,
-  short texts and one list of 8 rows, drawn by the dashboard.
+  short texts and two lists of 8 rows, drawn by the dashboard.

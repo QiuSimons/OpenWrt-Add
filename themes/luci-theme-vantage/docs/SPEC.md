@@ -275,7 +275,9 @@ everywhere: theme dir `vantage`, media URL `/luci-static/vantage`, uci
   shows no conditions); the System and Kernel Log filters
   are wrapping rows, and the log (a read-only viewer) keeps its own text
   size on touch and wraps on phones, where it grows to its text so that
-  LuCI's Scroll to tail and Scroll to head reach its ends. Phone cards
+  LuCI's Scroll to tail and Scroll to head reach its ends (in a browser
+  without CSS `field-sizing` it cannot grow, and keeps LuCI's unwrapped
+  lines there instead). Phone cards
   use one inset for every cell, hide empty cells, and give LuCI's wide
   columns (descriptions, addresses) the card's width. A tooltip is never
   clipped by the box that holds it and is sized to its text.
@@ -1389,8 +1391,8 @@ the contract. For provider authors: [`docs/TILES.md`](TILES.md).
   `bit/s`, else the item is left out) in the dashboard's own formats;
   `rate` only on a counter of `''` or `B` that is not negative; `max`
   above 0 and not with `rate`; `trend` values only. `rows` (#188),
-  instead of a value or a text: a list, one a tile (a second is left
-  out), of rows of 1-3 texts of up to 48 characters, the first 8 rows
+  instead of a value or a text: a list, two a tile (a third is left
+  out; one before 1.3.1, #194), of rows of 1-3 texts of up to 48 characters, the first 8 rows
   whose first text shows of the first 32 looked at (texts with nothing
   to see dropped; a list without a row left out, as is one with `rate`
   or rows that are not a list); `total`, a whole number from the rows

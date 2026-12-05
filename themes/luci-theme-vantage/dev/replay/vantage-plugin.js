@@ -283,37 +283,47 @@ function storeSections(store, config) {
 }
 
 /* The uci work of set_alias and set_port against a minimal cursor:
-     { sections(): [ { '.name', '.type', ... } ], add(type) -> sid,
+     { sections(): [ { '.name', '.type', ... } ], add(type, name) -> sid,
        set(sid, opt, value), del(sid, opt?), commit() -> bool,
        revert()? }
+   A new section gets a name of its own (the plugin's free_name): one
+   that libuci makes up for an unnamed section can be the name of a
+   section that is there.
    One named section a key (the plugin's store_name): kind and opt are
    the section type and the option that holds the key, same(s) whether a
    section is the key's */
+function freeName(kind, sections) {
+	const used = new Set(sections.map(s => s['.name']));
+	let n = 1;
+	while (used.has(kind + n)) n++;
+	return kind + n;
+}
+
 function storeName(uci, kind, opt, key, same, name, icon, max) {
-	const all = uci.sections().filter(s => s['.type'] === kind);
-	const mine = all.filter(same).map(s => s['.name']);
-	let op;
+	const sections = uci.sections(), all = sections.filter(s => s['.type'] === kind);
+	const mine = all.filter(same);
+	let sid = mine.length ? mine[0]['.name'] : null, op;
 	if (name === '') {
-		if (!mine.length) return { ok: true, op: 'none' };
-		mine.forEach(sid => uci.del(sid));
+		if (!sid) return { ok: true, op: 'none' };
+		mine.forEach(s => uci.del(s['.name']));
 		op = 'delete';
 	}
-	else if (mine.length) {
-		uci.set(mine[0], opt, key);
-		uci.set(mine[0], 'name', name);
-		if (icon !== '') uci.set(mine[0], 'icon', icon);
-		else uci.del(mine[0], 'icon');
-		mine.slice(1).forEach(sid => uci.del(sid));
-		op = 'set';
-	}
 	else {
-		if (all.length >= max) return { ok: false, error: 'too-many' };
-		const sid = uci.add(kind);
-		if (!sid) return { ok: false, error: 'failed' };
+		if (sid) {
+			/* one section a key: update the first, drop duplicates */
+			mine.slice(1).forEach(s => uci.del(s['.name']));
+			if (icon === '' && mine[0].icon != null) uci.del(sid, 'icon');
+			op = 'set';
+		}
+		else {
+			if (all.length >= max) return { ok: false, error: 'too-many' };
+			sid = uci.add(kind, freeName(kind, sections));
+			if (!sid) return { ok: false, error: 'failed' };
+			op = 'add';
+		}
 		uci.set(sid, opt, key);
 		uci.set(sid, 'name', name);
 		if (icon !== '') uci.set(sid, 'icon', icon);
-		op = 'add';
 	}
 	if (!uci.commit()) {
 		/* a failed commit leaves the change pending: drop it */
@@ -356,13 +366,13 @@ function setQuiet(uci, args) {
 	const mac = normMac(args.mac);
 	if (!mac || isMulticast(mac)) return { ok: false, error: 'invalid-mac' };
 	if (typeof args.quiet !== 'boolean') return { ok: false, error: 'invalid-value' };
-	const quiet = uci.sections().filter(s => s['.type'] === 'quiet');
+	const sections = uci.sections(), quiet = sections.filter(s => s['.type'] === 'quiet');
 	const mine = quiet.filter(s => normMac(s.mac) === mac).map(s => s['.name']);
 	let op;
 	if (args.quiet) {
 		if (mine.length) return { ok: true, op: 'none', mac };
 		if (quiet.length >= MAX_QUIET) return { ok: false, error: 'too-many' };
-		const sid = uci.add('quiet');
+		const sid = uci.add('quiet', freeName('quiet', sections));
 		if (!sid) return { ok: false, error: 'failed' };
 		uci.set(sid, 'mac', mac);
 		op = 'add';
@@ -580,7 +590,7 @@ function storeCursor(store) {
 			const r = u('get', {});
 			return ok(r) ? Object.values(r.result[1].values || {}) : [];
 		},
-		add: type => { const r = u('add', { type }); return ok(r) ? r.result[1].section : null; },
+		add: (type, name) => { const r = u('add', { type, name }); return ok(r) ? r.result[1].section : null; },
 		set: (sid, opt, value) => u('set', { section: sid, values: { [opt]: value } }),
 		del: (sid, opt) => u('delete', opt == null ? { section: sid } : { section: sid, option: opt }),
 		commit: () => ok(u('commit', {}))

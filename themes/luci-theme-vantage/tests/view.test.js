@@ -3473,6 +3473,11 @@ test('search: clients by name, MAC or address, a paired access point\'s with its
 	assert.deepEqual(find('den'), [ [ 'client', 'den-nas', '192.0.2.42 · via ap-den' ], [ 'client', 'den-phone', '192.0.2.31 · Harbor-5G · via ap-den' ] ]);
 	assert.deepEqual(find('ap-den'), find('den'));
 	assert.deepEqual(find('zzz'), []);
+	/* a port's name (config port) finds the hosts on that port of this device */
+	self.portNames = load('vantage.names').portMap([ { '.type': 'port', device: 'lan2', name: 'Upstairs switch' }, { '.type': 'port', device: 'lan1', name: 'Cellar' } ]);
+	assert.deepEqual(find('upstairs'), [ [ 'client', 'office-printer', '192.0.2.41 · lan' ] ]);
+	assert.deepEqual(find('cellar'), [], 'lan1 is this device\'s port, not the one of the access point that den-nas is on');
+	self.portNames = null;
 	/* what a click on the row does: the client's details, by its MAC */
 	self.searchEntries('living')[0].run();
 	self.searchEntries('nas')[0].run();
@@ -4289,6 +4294,12 @@ test('a port\'s drawer (#196): what its cell says and the hosts on it; its name 
 	assert.deepEqual([ vlan.name, vlan.sub, vlan.kv, vlan.hosts.map(n => n.textContent), vlan.actions.map(b => b.textContent) ], [ 'eth0.1', 'Port', { Traffic: '↓ 2 Mbit/s · ↑ 1 Mbit/s' }, [ 'nas' ], [ 'Name this port' ] ]);
 	/* a deep link: a port of the tile or a device a host is on, nothing else */
 	assert.deepEqual([ 'switch0 2', 'eth0.1', 'eth0', 'eth0.2', '<b>' ].map(id => sw.portKnown(id)), [ true, true, false, false, false ], 'not the switch\'s CPU side, which is no port and has no host');
+	/* the line's VLAN device, opened from its gateway's details: no port of the tile, and the line's all the same: ↓ from the internet, and whose line */
+	sw.m.uplinks = [ { iface: 'wan', dev: 'eth0.2', statsDev: 'eth0.2' } ];
+	sw.m.wiredHosts.push({ mac: '00:00:5e:00:53:22', name: 'gateway', port: 'eth0.2' });
+	sw.st.devRates['eth0.2'] = { rx: 9e6, tx: 1e6 };
+	assert.deepEqual([ sw.portKnown('eth0.2'), portDrawer(sw, 'eth0.2').kv ], [ true, { Traffic: '↓ 9 Mbit/s · ↑ 1 Mbit/s', Uplink: 'wan' } ]);
+	assert.deepEqual(portDrawer(sw, 'eth0.1').kv, { Traffic: '↓ 2 Mbit/s · ↑ 1 Mbit/s' }, 'the LAN side as before');
 	/* names and devices reach the drawer as text */
 	const hostile = '<img src=x onerror=alert(1)>';
 	const odd = portsTile({ devs: { [hostile]: pEth(), lan1: pDsa() }, hosts: [ { mac: '00:00:5e:00:53:31', port: hostile } ] });
@@ -4745,6 +4756,13 @@ test('offline: a quick filter beside the others, only while a named device is in
 	self.paint1();
 	assert.deepEqual([ self.ui.chip, menuOf(self) ], [ 'all', [ 'All 2*', 'lan1 1', 'lan2 1' ] ]);
 	assert.ok(rowsOf(self).every(r => r.length === 5), 'the wired list\'s own rows');
+	/* a port named meanwhile: the menu that is there takes the name, as it takes new counts */
+	const items = self.el.filterMenu.children.slice();
+	for (const n of items) n.querySelector = sel => n.find(sel.slice(1))[0];
+	self.portNames = load('vantage.names').portMap([ { '.type': 'port', device: 'lan1', name: 'Office' } ]);
+	self.paintClients();
+	assert.deepEqual(menuOf(self), [ 'All 2*', 'Office 1', 'lan2 1' ]);
+	assert.ok(self.el.filterMenu.children.every((n, i) => n === items[i]), 'in place: not rebuilt');
 }));
 
 test('offline: counted nowhere else: not as a client, in no health check, in no talker', () => withFakeDom(() => {

@@ -1,11 +1,15 @@
 // Test double for ucode's uci module (tests/plugin.test.js): config
-// vantage held in global STUB = { sections: [ ... ], seq, committed,
-// fail_commit, reverted }, and read-only configs wireless and network in
+// vantage held in global STUB = { sections: [ ... ], committed,
+// fail_commit, fail_set, no_config, reverted }, and read-only configs wireless and network in
 // STUB.wireless and STUB.network (absent when null; network 'no load',
 // the harness's default when a case gives none: the run stops if it is
 // loaded at all). Fails closed: a cursor made with
 // arguments, a read of any other config, or a change to any config but
 // vantage stops the run, so a plugin that tries one fails its tests.
+// So does `add`: libuci names an unnamed section by its place in the
+// file, which can be the name of a section that is there (the plugin's
+// free_name). A new section is set under a name, as libuci takes it;
+// fail_set: the option whose set fails, no_config: vantage does not load.
 'use strict';
 
 function only(conf, allowed, what) {
@@ -36,7 +40,10 @@ function cursor(...args) {
 			if (conf == 'network' && global.STUB.network == 'no load')
 				die('uci stub: config network loaded where it may not be');
 
-			return conf == 'vantage' || global.STUB[conf] != null;
+			if (conf == 'vantage')
+				return global.STUB.no_config ? null : true;
+
+			return global.STUB[conf] != null;
 		},
 
 		foreach: function(conf, stype, fn) {
@@ -51,40 +58,45 @@ function cursor(...args) {
 		},
 
 		add: function(conf, stype) {
-			only(conf, [ 'vantage' ], 'add');
-
-			let sid = sprintf('cfg%06x', ++global.STUB.seq);
-			push(global.STUB.sections, { '.name': sid, '.type': stype, '.anonymous': true });
-			return sid;
+			die(sprintf('uci stub: add of a %J section (its name could be a section\'s that is there)', stype));
 		},
 
+		// three arguments: a new section sid of type opt
 		set: function(conf, sid, opt, val) {
 			only(conf, [ 'vantage' ], 'set');
 
 			let s = find(sid);
 
-			if (!s)
+			if (val == null) {
+				if (s || !match(sid, /^[A-Za-z0-9_]+$/))
+					die(sprintf('uci stub: section %J made twice or misnamed', sid));
+
+				push(global.STUB.sections, { '.name': sid, '.type': opt, '.anonymous': false });
+				return true;
+			}
+
+			if (!s || opt == global.STUB.fail_set)
 				return null;
 
 			s[opt] = val;
 			return true;
 		},
 
+		// as libuci: an option or a section that is not there is an error
 		delete: function(conf, sid, opt) {
 			only(conf, [ 'vantage' ], 'delete');
 
-			if (opt != null) {
-				let s = find(sid);
+			let s = find(sid);
 
-				if (s)
-					delete s[opt];
+			if (!s || (opt != null && !(opt in s)))
+				return null;
 
-				return !!s;
-			}
+			if (opt != null)
+				delete s[opt];
+			else
+				global.STUB.sections = filter(global.STUB.sections, (x) => x['.name'] != sid);
 
-			let before = length(global.STUB.sections);
-			global.STUB.sections = filter(global.STUB.sections, (s) => s['.name'] != sid);
-			return length(global.STUB.sections) < before;
+			return true;
 		},
 
 		commit: function(conf) {
