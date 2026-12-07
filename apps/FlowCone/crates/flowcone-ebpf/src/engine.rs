@@ -718,7 +718,7 @@ fn claim_arena_slot<A: PortArenaOps>(
 
 // HASH nodes may be recycled; validate the candidate against the stable slot.
 #[inline(always)]
-fn canonical_binding<A: PortArenaOps>(
+fn canonical_binding<A: PortArenaOps, const HELP: bool>(
     map: &Array<A>,
     cfg: &GlobalConfig,
     token: u64,
@@ -729,7 +729,23 @@ fn canonical_binding<A: PortArenaOps>(
     }
     let port = arena_token_index(token);
     let ptr = map.get_ptr_mut(port as u32)?;
-    let header = unsafe { acquire_arena_header(A::header(ptr)) };
+    let hp = A::header(ptr);
+    let mut header = unsafe { acquire_arena_header(hp) };
+    if HELP
+        && arena_phase(header) == ARENA_INITIALIZING
+        && arena_generation(header) == arena_token_generation(token)
+    {
+        // Only a successful NOEXIST insert exposes this unique generation.
+        // Acquire the prepared lease before releasing the fully initialized slot.
+        let lp = <A::Value as BindingOps>::lease_ptr(A::binding(ptr));
+        let ready = unsafe { atomic_cmpxchg_u64(lp, 0, 0) };
+        if lease_phase(ready) != LEASE_ACTIVE || lease_state(ready) & LEASE_PUBLISH_DONE == 0 {
+            return None;
+        }
+        header = flowcone_common::commit_indexed_slot(header, |old, new| unsafe {
+            atomic_cmpxchg_u64(hp, old, new)
+        })?;
+    }
     if arena_phase(header) != ARENA_ACTIVE
         || arena_generation(header) != arena_token_generation(token)
     {
@@ -1337,7 +1353,7 @@ macro_rules! arena_mapping {
             let key: $key = $make_key(&src_ip, src_port);
             // Do not retain the recyclable HASH value pointer.
             let token = unsafe { atomic_load_u64($ob.get_ptr(&key)?) };
-            let value = canonical_binding(&$arena, cfg, token, Some(&key))?;
+            let value = canonical_binding::<_, false>(&$arena, cfg, token, Some(&key))?;
             refresh_inbound_lease(value, now, cfg.timeout_sec, !is_short_lived)?;
             Some(arena_token_index(token).to_be())
         }
@@ -1378,6 +1394,13 @@ macro_rules! arena_mapping {
                     let key: $key = $make_key(request.src_ip, source_port);
                     if let Some(existing) = $ob.get_ptr(&key) {
                         let token = unsafe { atomic_load_u64(existing) };
+                        if let Some(value) =
+                            canonical_binding::<_, true>(&$arena, cfg, token, Some(&key))
+                            && refresh_inbound_lease(value, request.now, cfg.timeout_sec, !short)
+                                .is_some()
+                        {
+                            return arena_token_index(token).to_be();
+                        }
                         // Never mutate a potentially recycled HASH index pointer.
                         $push(&key, arena_token_index(token), SESSION_EVENT_RETIRED);
                         report_gc_retry();
@@ -1419,19 +1442,6 @@ macro_rules! arena_mapping {
                 }
                 <$arena_ty as PortArenaOps>::set_identity(slot, cfg.$config_epoch);
                 let key: $key = $make_key(request.src_ip, source_port);
-                if $ob.insert(&key, &token, BPF_NOEXIST).is_err() {
-                    fail_arena_publication(slot, token, None);
-                    return $lookup(cfg, *request.src_ip, source_port, now_sec(), short)
-                        .unwrap_or(0);
-                }
-                let Some(owner) = $ob.get_ptr_mut(&key) else {
-                    fail_arena_publication(slot, token, None);
-                    return 0;
-                };
-                if unsafe { atomic_load_u64(owner) } != token {
-                    fail_arena_publication(slot, token, None);
-                    return 0;
-                }
                 let binding = <$arena_ty as PortArenaOps>::binding(slot);
                 let lease_ptr = <$value as BindingOps>::lease_ptr(binding);
                 let pending = unsafe { atomic_load_u64(lease_ptr) };
@@ -1442,18 +1452,37 @@ macro_rules! arena_mapping {
                 if lease_phase(pending) != LEASE_PENDING
                     || unsafe { atomic_cmpxchg_u64(lease_ptr, pending, active) } != pending
                 {
-                    fail_arena_publication(slot, token, Some(owner));
+                    fail_arena_publication(slot, token, None);
                     return 0;
                 }
-                let active_header = arena_header(
-                    arena_generation(initializing),
-                    ARENA_ACTIVE,
-                    arena_reserved(initializing),
-                );
-                if unsafe { atomic_cmpxchg_u64(header_ptr, initializing, active_header) }
-                    != initializing
+                // The slot remains invisible to ingress until the key has a unique owner.
+                if $ob.insert(&key, &token, BPF_NOEXIST).is_err() {
+                    fail_arena_publication(slot, token, None);
+                    let Some(owner) = $ob.get_ptr(&key) else {
+                        return 0;
+                    };
+                    let winner = unsafe { atomic_load_u64(owner) };
+                    let Some(value) =
+                        canonical_binding::<_, true>(&$arena, cfg, winner, Some(&key))
+                    else {
+                        return 0;
+                    };
+                    return if refresh_inbound_lease(value, now_sec(), cfg.timeout_sec, !short)
+                        .is_some()
+                    {
+                        arena_token_index(winner).to_be()
+                    } else {
+                        0
+                    };
+                }
+                if flowcone_common::commit_indexed_slot(initializing, |old, new| unsafe {
+                    atomic_cmpxchg_u64(header_ptr, old, new)
+                })
+                .is_none()
                 {
-                    fail_arena_publication(slot, token, Some(owner));
+                    // A helper may already have committed and GC retired this slot.
+                    // Never roll back a generation after making its index visible.
+                    report_gc_retry();
                     return 0;
                 }
                 // ACTIVE is committed; a lost event must not roll back the mapping.

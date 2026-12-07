@@ -164,6 +164,11 @@ service_triggers() {
 	config_get_bool enable_v6 config enable_v6 0
 	config_get interface config interface ""
 
+	if [ -z "$interface" ] || [ "$interface" = auto ]; then
+		procd_add_raw_trigger 'interface.*' 1000 /etc/init.d/flowcone reload
+		return 0
+	fi
+
 	procd_add_reload_interface_trigger "wan"
 	if [ "$enable_v6" -eq 1 ]; then
 		procd_add_reload_interface_trigger "wan6"
@@ -174,7 +179,9 @@ service_triggers() {
 			procd_add_reload_interface_trigger "$wan6_iface"
 		fi
 	fi
-	if [ -n "$interface" ] && [ "$interface" != "auto" ] && [ "$interface" != "wan" ] && [ "$interface" != "wan6" ] && [ "$interface" != "$wan6_iface" ] && [ ! -e "/sys/class/net/$interface" ]; then
+	if [ "$interface" != "wan" ] && [ "$interface" != "$wan6_iface" ] &&
+	   { [ "$interface" != "wan6" ] || [ "$enable_v6" -eq 0 ]; } &&
+	   [ ! -e "/sys/class/net/$interface" ]; then
 		procd_add_reload_interface_trigger "$interface"
 	fi
 }

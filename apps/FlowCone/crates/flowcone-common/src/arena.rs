@@ -47,6 +47,16 @@ pub const fn arena_header_with_phase(header: u64, phase: u64) -> u64 {
         | ((phase & ARENA_PHASE_MASK) << HEADER_PHASE_SHIFT)
 }
 
+/// Commit an initialized slot after its unique index exists. A competing caller may
+/// already have committed the exact same generation and metadata.
+#[inline(always)]
+pub fn commit_indexed_slot(initializing: u64, cas: impl FnOnce(u64, u64) -> u64) -> Option<u64> {
+    debug_assert_eq!(arena_phase(initializing), ARENA_INITIALIZING);
+    let active = arena_header_with_phase(initializing, ARENA_ACTIVE);
+    let observed = cas(initializing, active);
+    (observed == initializing || observed == active).then_some(active)
+}
+
 /// Generation exhaustion quarantines the slot to prevent ABA on wraparound.
 #[inline(always)]
 pub const fn arena_next_generation(header: u64) -> Option<u64> {
@@ -222,6 +232,34 @@ mod tests {
             arena_token(u16::MAX, ARENA_GENERATION_MAX, ARENA_RETIRED),
             u64::MAX
         );
+    }
+
+    #[test]
+    fn indexed_publication_can_be_completed_by_either_cpu() {
+        use core::cell::Cell;
+        let init = arena_header(7, ARENA_INITIALIZING, 3);
+        let active = arena_header_with_phase(init, ARENA_ACTIVE);
+        let header = Cell::new(init);
+        let commit = || {
+            commit_indexed_slot(init, |old, new| {
+                let seen = header.get();
+                if seen == old {
+                    header.set(new);
+                }
+                seen
+            })
+        };
+        // The index is visible but its publisher has not returned from insert.
+        assert_eq!(commit(), Some(active)); // competitor
+        assert_eq!(commit(), Some(active)); // publisher resumes
+        for stale in [
+            arena_header(7, ARENA_RETIRED, 3),
+            arena_header(8, ARENA_INITIALIZING, 3),
+        ] {
+            header.set(stale);
+            assert_eq!(commit(), None);
+            assert_eq!(header.get(), stale);
+        }
     }
 
     #[test]

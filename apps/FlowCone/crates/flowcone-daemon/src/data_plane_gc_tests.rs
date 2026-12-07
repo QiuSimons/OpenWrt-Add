@@ -710,6 +710,16 @@ fn icmp_quote_translation(test: &GameGc) {
 
 fn canonical_refresh_and_candidates(test: &mut GameGc) {
     test.packet(false, GAME_PORT);
+    // Pause the publisher after NOEXIST exposes the prepared generation. No
+    // other program runs while this private TEST_RUN fixture is being seeded.
+    let winner = test.token(INTERNAL_PORT).unwrap();
+    let mut prepared = test.snapshot(PUBLIC_PORT);
+    let committed = prepared.header;
+    prepared.header = flowcone_common::arena_header_with_phase(committed, ARENA_INITIALIZING);
+    test.set_snapshot(PUBLIC_PORT, prepared);
+    test.packet(false, GAME_PORT);
+    assert_eq!(test.snapshot(PUBLIC_PORT).header, committed);
+    assert_eq!(test.token(INTERNAL_PORT), Some(winner));
     test.packet(true, GAME_PORT);
     // The other family may change WAN without invalidating this binding.
     let configs: [GlobalConfig; 2] =
