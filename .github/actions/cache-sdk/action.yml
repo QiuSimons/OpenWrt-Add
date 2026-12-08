@@ -1,0 +1,93 @@
+name: Cache OpenWrt SDK image
+description: Restore an SDK image by registry digest, or pull and cache it once.
+inputs:
+  arch:
+    description: OpenWrt package architecture
+    required: true
+  sdk:
+    description: OpenWrt release
+    required: true
+outputs:
+  image:
+    description: Local SDK image tag
+    value: ${{ steps.resolve.outputs.image }}
+runs:
+  using: composite
+  steps:
+    - name: Resolve SDK image digest
+      id: resolve
+      shell: bash
+      env:
+        SDK_ARCH: ${{ inputs.arch }}
+        SDK_VERSION: ${{ inputs.sdk }}
+      run: |
+        set -euo pipefail
+        [[ "$SDK_ARCH" =~ ^[a-zA-Z0-9_]+$ ]]
+        [[ "$SDK_VERSION" =~ ^[a-zA-Z0-9._-]+$ ]]
+        image="docker.io/openwrt/sdk:${SDK_ARCH}-${SDK_VERSION}"
+        digest=""
+        for attempt in 1 2 3; do
+          if digest=$(docker buildx imagetools inspect "$image" --format '{{.Manifest.Digest}}'); then
+            break
+          fi
+          if [ "$attempt" -eq 3 ]; then exit 1; fi
+        done
+        [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+        echo "image=$image" >> "$GITHUB_OUTPUT"
+        echo "digest=$digest" >> "$GITHUB_OUTPUT"
+        echo "archive=$RUNNER_TEMP/sdk-images/${SDK_ARCH}-${SDK_VERSION}/image.tar" >> "$GITHUB_OUTPUT"
+        echo "key=sdk-image-v1-${RUNNER_OS}-${RUNNER_ARCH}-${SDK_ARCH}-${SDK_VERSION}-${digest#sha256:}" >> "$GITHUB_OUTPUT"
+
+    - name: Restore SDK image archive
+      id: cache
+      continue-on-error: true
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ steps.resolve.outputs.archive }}
+        key: ${{ steps.resolve.outputs.key }}
+
+    - name: Load or pull SDK image
+      id: load
+      shell: bash
+      env:
+        SDK_IMAGE: ${{ steps.resolve.outputs.image }}
+        SDK_DIGEST: ${{ steps.resolve.outputs.digest }}
+        SDK_ARCHIVE: ${{ steps.resolve.outputs.archive }}
+      run: |
+        set -euo pipefail
+        started=$SECONDS
+        if [ -s "$SDK_ARCHIVE" ]; then
+          if docker load --input "$SDK_ARCHIVE" && docker image inspect "$SDK_IMAGE" >/dev/null; then
+            echo "SDK cache loaded in $((SECONDS - started))s"
+            echo "pulled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "::warning::SDK archive could not be loaded; pulling from the registry"
+        fi
+        docker pull --platform linux/amd64 "docker.io/openwrt/sdk@$SDK_DIGEST"
+        docker tag "docker.io/openwrt/sdk@$SDK_DIGEST" "$SDK_IMAGE"
+        echo "SDK pulled in $((SECONDS - started))s"
+        mkdir -p "$(dirname "$SDK_ARCHIVE")"
+        if docker save --output "$SDK_ARCHIVE" "$SDK_IMAGE"; then
+          echo "pulled=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "::warning::SDK archive export failed; using the pulled image without caching"
+          rm -f -- "$SDK_ARCHIVE"
+          echo "pulled=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    # Save immediately so the indexing job can reuse the x86_64 image in this run.
+    # actions/cache compresses the tar with zstd; avoid double compression here.
+    - name: Save SDK image archive
+      if: steps.load.outputs.pulled == 'true'
+      continue-on-error: true
+      uses: actions/cache/save@v6
+      with:
+        path: ${{ steps.resolve.outputs.archive }}
+        key: ${{ steps.resolve.outputs.key }}
+
+    - name: Release SDK archive disk space
+      shell: bash
+      env:
+        SDK_ARCHIVE: ${{ steps.resolve.outputs.archive }}
+      run: rm -f -- "$SDK_ARCHIVE"

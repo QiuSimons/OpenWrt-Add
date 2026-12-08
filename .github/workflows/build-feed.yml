@@ -301,14 +301,19 @@ jobs:
         run: |
           mkdir -p cached_apks artifacts
 
+      - name: Prepare cached OpenWrt SDK
+        id: sdk-image
+        uses: ./.github/actions/cache-sdk
+        with:
+          arch: ${{ matrix.arch }}
+          sdk: ${{ matrix.sdk }}
+
       - name: Compile Packages in OpenWrt SDK Container
         shell: bash
         run: |
           set -euo pipefail
 
-          image="docker.io/openwrt/sdk:${{ matrix.arch }}-${{ matrix.sdk }}"
-          echo "Pulling SDK image ${image}..."
-          docker pull "${image}"
+          image="${{ steps.sdk-image.outputs.image }}"
 
           docker run --rm \
             --user root \
@@ -425,17 +430,21 @@ jobs:
           mkdir -p public/keys
           cp certs/custom-feed.rsa.pub public/keys/custom-feed.rsa.pub
 
+      - name: Prepare cached SDK for indexing
+        id: sdk-image
+        uses: ./.github/actions/cache-sdk
+        with:
+          arch: x86_64
+          sdk: ${{ fromJson(needs.resolve-sdks.outputs.sdks)[0] }}
+
       - name: Generate Signed Index (packages.adb) for Each Architecture
         shell: bash
-        env:
-          SDK_TAG: ${{ fromJson(needs.resolve-sdks.outputs.sdks)[0] }}
         run: |
           set -euo pipefail
 
           # 使用 SDK 镜像内置的 apk 工具生成 packages.adb
-          image="docker.io/openwrt/sdk:x86_64-${SDK_TAG}"
-          echo "Using SDK image ${image} for indexing"
-          docker pull "${image}"
+          image="${{ steps.sdk-image.outputs.image }}"
+          echo "Using cached SDK image ${image} for indexing"
 
           docker run --rm --user root \
             -v "${PWD}/public:/public" \
@@ -473,8 +482,25 @@ jobs:
           done
           exit 1
 
-  # 不写 if：默认 success() 依赖链正是想要的语义——构建失败(闸门拦下)就不发布、不部署。
-  # run 212 之所以一个插件就卡死全量更新，是因为闸门把"可发布"和"不可发布"混为一谈。
+  cleanup-caches:
+    name: Prune old CI cache generations
+    needs: [prebuild, build-packages, publish-feed]
+    # Job completion includes actions/cache post-save hooks. Cleanup must wait
+    # for every producer, including failed jobs, but not delay feed deployment.
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v7
+      - name: Keep the latest cache per family and ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 core/scripts/prune_actions_cache.py --keep 1 --apply
+
+  # 构建失败时不发布、不部署；缓存清理不影响发布依赖链。
   deploy-feed:
     name: Deploy to GitHub Pages
     needs: publish-feed
