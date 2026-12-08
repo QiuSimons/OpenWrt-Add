@@ -152,9 +152,11 @@ return view.extend({
 					if (hasUciChanges) {
 						if (!ui.changes || typeof ui.changes.apply !== 'function')
 							throw new Error(_('Unable to apply service settings'));
-						return ui.changes.apply(mode == '0').then(function(result) {
+						var applyResult = ui.changes.apply(mode == '0');
+						return Promise.resolve(applyResult).then(function(result) {
 							if (result === false || (result && result.success === false))
 								throw new Error(_('Failed to apply service settings'));
+							return { applyPending: applyResult === undefined };
 						});
 					}
 
@@ -166,7 +168,8 @@ return view.extend({
 					}
 
 					daeu.showNotification(null, E('p', _('Configuration saved.')), 'info');
-				}).then(function() {
+				}).then(function(result) {
+					if (result && result.applyPending) return;
 					self._editorDirty = false;
 					self._configMap._configDirty = false;
 				});
