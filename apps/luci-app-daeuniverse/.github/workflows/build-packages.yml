@@ -144,7 +144,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: honk-core-${{ matrix.arch }}
-          path: honk/files/honk-core.bin
+          path: |
+            honk/files/honk-core.bin
+            honk/files/honk-core.bin.stamp
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
@@ -189,7 +191,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: dae-core-${{ matrix.arch }}
-          path: dae/files/dae.bin
+          path: |
+            dae/files/dae.bin
+            dae/files/dae.bin.stamp
           if-no-files-found: error
           retention-days: 1
           compression-level: 0

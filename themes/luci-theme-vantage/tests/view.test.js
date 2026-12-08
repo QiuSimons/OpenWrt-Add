@@ -3048,7 +3048,7 @@ test('paired access points: the list and the drawers show the address as text an
    its sort, the bars' scale) and in its details, and Top talkers still
    does not rank it. One that shares its port there, and every host on a
    device without the add-on, are shown as before */
-test('paired access points: a host behind one, alone on its port there, has the rate the access point reports; Top talkers does not rank it', t => withFakeDom(() => {
+test('paired access points: a host behind one, alone on its port there, has the rate the access point reports, and Top talkers ranks it by that (#204)', t => withFakeDom(() => {
 	const savedL = global.L;
 	global.L = { url: (...p) => '/cgi-bin/luci/' + p.join('/') };
 	t.after(() => { global.L = savedL; });
@@ -3095,9 +3095,13 @@ test('paired access points: a host behind one, alone on its port there, has the 
 	const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
 	assert.match(src, /all\.forEach\(function\(c\) \{ var r = wired \? self\.listRate\(c\) : st\.staRates\[c\.mac\];/, 'the bars are scaled by what the list shows');
 
-	/* Top talkers ranks by portRate, which a paired access point's host has none of */
+	/* Top talkers ranks a wired host by ownRate: no port of its own here (portRate), one at ap-hall */
 	assert.equal(self.portRate(host), null);
-	assert.deepEqual(self.talkers(m).map(x => x.mac), [ '00:00:5e:00:53:32' ], 'the host alone on lan2 here, not the one behind ap-hall');
+	assert.deepEqual(self.ownRate(host), { rx: 2000, tx: 50000 });
+	assert.deepEqual(self.talkers(m).map(x => x.mac), [ '00:00:5e:00:53:31', '00:00:5e:00:53:41', '00:00:5e:00:53:32' ],
+		'the printer as ap-hall counts it, the host only ap-hall has, the host alone on lan2 here');
+	/* sharing its port there too it has no rate, and no row */
+	assert.ok(!page(shared).talkers(shared).some(x => x.mac === '00:00:5e:00:53:31'));
 }));
 
 /* the model keeps the other access points that list an entry on it (ap.also,
@@ -4468,15 +4472,18 @@ function talkModel(extra) {
 }
 const TALK_RATES = { lan2: { rx: 1000, tx: 3000 }, lan1: { rx: 7e6, tx: 7e6 }, eth0: { rx: 9e6, tx: 1e6 }, eth1: { rx: 5e6, tx: 5e6 } };
 
-test('top talkers: wired hosts with a port to themselves rank with the stations; a shared port, the gateway and a line\'s port stay out', () => {
+test('top talkers: wired hosts with a port to themselves rank with the stations, a paired access point\'s clients among them (#204); a shared port, the gateway and a line\'s port stay out', () => {
 	const self = Object.create(view);
 	const m = talkModel({ clients: [ { mac: '00:00:5e:00:53:a1', name: 'phone' }, { mac: '00:00:5e:00:53:a2', name: 'theirs', ap: { id: AP_ID, rate: { rx: 9e9, tx: 9e9 } } } ] });
 	self.st = { devRates: TALK_RATES, staRates: { '00:00:5e:00:53:a1': { rx: 500, tx: 1500 }, '00:00:5e:00:53:a2': { rx: 9e9, tx: 9e9 } } };
 	/* the model in hand, before it is the view's (ingest, rerender) */
 	self.m = { uplinks: [], wiredHosts: [] };
 	const t = self.talkers(m);
-	assert.deepEqual(t.map(x => [ x.name, x.down, x.up, !!x.wired ]), [ [ 'h1', 3000, 1000, true ], [ 'phone', 1500, 500, false ] ],
-		'by live total: the host alone on lan2 by its port, the station; a paired access point\'s host and station are not ranked, whatever they report');
+	assert.deepEqual(t.map(x => [ x.name, x.down, x.up, !!x.wired ]), [ [ 'theirs', 9e9, 9e9, false ], [ 'h6', 9000, 4000, true ], [ 'h1', 3000, 1000, true ] ],
+		'by live total: a paired access point\'s station and its host alone on a port there as it reports them, the host alone on lan2 by its port; three at most, which leaves the phone out');
+	/* without the access point's: this device's own, as before */
+	const own = Object.assign({}, m, { clients: [ m.clients[0] ], wiredHosts: m.wiredHosts.filter(c => !c.ap) });
+	assert.deepEqual(self.talkers(own).map(x => [ x.name, x.down, x.up, !!x.wired ]), [ [ 'h1', 3000, 1000, true ], [ 'phone', 1500, 500, false ] ]);
 	/* what the Clients list shows for each is what ranks it */
 	const h = n => m.wiredHosts[n - 1];
 	assert.deepEqual([ self.portRate(h(1)), self.portRate(h(6)) ], [ TALK_RATES.lan2, { rx: 4000, tx: 9000 } ]);
@@ -4484,10 +4491,11 @@ test('top talkers: wired hosts with a port to themselves rank with the stations;
 	/* the port's rate is the line's, not theirs, however much it is */
 	self.m = m;
 	assert.deepEqual([ 4, 5 ].map(n => [ self.portRate(h(n)) !== null, self.talkHost(h(n)) ]), [ [ true, false ], [ true, false ] ]);
-	assert.deepEqual(m.wiredHosts.filter(c => self.talkHost(c)).map(c => c.name), [ 'h1', 'h2', 'h3', 'h8' ]);
+	assert.deepEqual(m.wiredHosts.filter(c => self.talkHost(c)).map(c => c.name), [ 'h1', 'h2', 'h3', 'h6', 'h7', 'h8' ]);
 	/* a backup line whose port is unknown leaves nobody out, as on the path */
 	m.uplinks[1].port = null;
-	assert.deepEqual(self.talkers(m).map(x => x.name), [ 'h5', 'h1', 'phone' ]);
+	assert.deepEqual(self.talkers(m).map(x => x.name), [ 'theirs', 'h5', 'h6' ]);
+	assert.deepEqual(self.talkers(Object.assign({}, own, { uplinks: m.uplinks })).map(x => x.name), [ 'h5', 'h1', 'phone' ]);
 	assert.deepEqual(self.wiredPorts(), [ 'eth1', 'lan1', 'lan2', 'lan3' ]);
 	/* three at most */
 	const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
@@ -4499,6 +4507,8 @@ test('top talkers: a wired host\'s row is a station\'s, to and from the device t
 	const self = Object.create(dview);
 	const sta = { mac: '00:00:5e:00:53:a1', name: 'phone', icon: 'desktop' };
 	const m = talkModel({ wired: false, radios: [ { id: 'radio0' } ], clients: [ sta ] });
+	/* this device's own: a paired access point's are in the next test */
+	m.wiredHosts = m.wiredHosts.filter(h => !h.ap);
 	self.m = m;
 	/* the same counters on the radio and on the port */
 	self.st = { devRates: TALK_RATES, staRates: { '00:00:5e:00:53:a1': { rx: 1000, tx: 3000 } } };
@@ -4541,6 +4551,33 @@ test('top talkers: a wired host\'s row is a station\'s, to and from the device t
 		assert.match(body.textContent, /Portlan2/);
 		assert.match(body.textContent, /Traffic↓ 3 kbit\/s · ↑ 1 kbit\/s/, 'the wired details, the same way round');
 	} finally { global.L = savedL; }
+}));
+
+test('top talkers: a paired access point\'s client is a row like the others, and says whose it is (#204)', () => withFakeDom(() => {
+	const self = Object.create(dview);
+	const ap = { id: AP_ID, name: 'ap-hall', addr: '192.0.2.10' };
+	const m = talkModel({ wired: false, radios: [ { id: 'radio0' } ], clients: [ { mac: '00:00:5e:00:53:a1', name: 'phone', icon: 'desktop' },
+		{ mac: '00:00:5e:00:53:a2', name: 'tablet', icon: 'desktop', ap: Object.assign({ rate: { rx: 2000, tx: 8000 } }, ap) } ] });
+	self.m = m;
+	self.st = { devRates: TALK_RATES, staRates: { '00:00:5e:00:53:a1': { rx: 500, tx: 1500 }, '00:00:5e:00:53:a2': { rx: 2000, tx: 8000 } } };
+	self.st.talkers = self.talkers(m);
+	self.el = { talkers: new FNode('div') };
+	const opened = [];
+	self.openDrawer = (kind, id) => opened.push([ kind, id ]);
+	self.paintTalkers();
+	const rows = self.el.talkers.children, via = r => (r.find('vt-talk-via')[0] || { textContent: null }).textContent;
+	assert.deepEqual(rows.map(r => [ r.getAttribute('class'), r.find('vt-talk-name')[0].textContent, via(r) ]),
+		[ [ 'vt-talk-row', 'h6', 'via ap-hall' ], [ 'vt-talk-row', 'tablet', 'via ap-hall' ], [ 'vt-talk-row', 'h1', null ] ], 'ap-hall\'s wired host and its station, then this device\'s own');
+	assert.equal(rows[1].find('vt-talk-sub')[0].getAttribute('title'), 'To device 8 kbit/s, from device 2 kbit/s', 'the same way round');
+	rows[0].on.click();
+	rows[1].on.click();
+	assert.deepEqual(opened, [ [ 'client', '00:00:5e:00:53:06' ], [ 'client', '00:00:5e:00:53:a2' ] ], 'each opens its details');
+	/* one this device hears on a shared port and ap-hall has alone on one of its own */
+	const behind = Object.assign({}, m.wiredHosts[1], { behind: Object.assign({ port: 'lan2', rate: { rx: 1e6, tx: 3e6 } }, ap) });
+	self.m = Object.assign({}, m, { wiredHosts: [ behind ].concat(m.wiredHosts.filter(h => h.name !== 'h2')) });
+	self.st.talkers = self.talkers(self.m);
+	self.paintTalkers();
+	assert.deepEqual([ self.el.talkers.children[0] ].map(r => [ r.find('vt-talk-name')[0].textContent, via(r) ]), [ [ 'h2', 'via ap-hall' ] ]);
 }));
 
 test('top talkers: without Wi-Fi the empty tile says why, and never names Wi-Fi', () => withFakeDom(() => {
@@ -5222,14 +5259,18 @@ test('top talkers: a paired access point itself is not ranked, alone on its port
 	const m = talkModel();
 	self.st = { devRates: TALK_RATES, staRates: {} };
 	self.m = m;
-	assert.deepEqual(self.talkers(m).map(x => x.name), [ 'h1' ]);
+	assert.deepEqual(self.talkers(m).map(x => x.name), [ 'h6', 'h1' ]);
 	/* h1 is ap-hall: its stations went to their own list, which left it alone on lan2 with the port's whole rate */
 	m.accessPoints = [ { id: AP_ID, name: 'ap-hall', mac: m.wiredHosts[0].mac } ];
 	assert.equal(self.talkHost(m.wiredHosts[0]), false);
-	assert.deepEqual(self.talkers(m), []);
+	assert.deepEqual(self.talkers(m).map(x => x.name), [ 'h6' ], 'its client is a row, it is not');
+	/* nor where it is a station here (a wireless link to this device): what it moves is its clients' */
+	m.clients = [ { mac: m.wiredHosts[0].mac, name: 'ap-hall' }, { mac: '00:00:5e:00:53:a1', name: 'phone' } ];
+	self.st.staRates = { [m.wiredHosts[0].mac]: { rx: 9e6, tx: 9e6 }, '00:00:5e:00:53:a1': { rx: 500, tx: 1500 } };
+	assert.deepEqual(self.talkers(m).map(x => x.name), [ 'h6', 'phone' ]);
 	/* an access point that is not reporting has no MAC to tell it by: nothing else is left out for it */
 	m.accessPoints = [ { id: AP_ID, name: 'ap-hall', mac: null } ];
-	assert.deepEqual(self.talkers(m).map(x => x.name), [ 'h1' ]);
+	assert.deepEqual(self.talkers(m).map(x => x.name), [ 'ap-hall', 'h6', 'h1' ]);
 });
 
 test('search: a named device that is offline is found, said to be offline, and opens its details', () => {

@@ -12,3 +12,6 @@ dist/
 target/
 honk-src/
 dae-src/
+
+/AGENTS.md
+/tests/

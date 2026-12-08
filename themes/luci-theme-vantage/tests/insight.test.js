@@ -374,13 +374,21 @@ test('health: a weak station of a paired access point is no signal warning here,
 	assert.deepEqual([ theirs.level, theirs.value ], [ 'info', 'No clients' ]);
 });
 
-test('top talkers: a paired access point\'s stations push none of this device\'s out', () => {
+/* #204: the Clients list has a paired access point's clients with their
+   rates; until 1.3.2 Top talkers left them out */
+test('top talkers: a paired access point\'s stations rank with this device\'s, by the rate it reports (#204)', () => {
 	const clients = [ { mac: 'a', name: 'Here' }, { mac: 'b', name: 'There', ap: { id: '0123456789abcdef' } } ];
-	const t = insight.topTalkers(clients, { a: { rx: 1000, tx: 1000 }, b: { rx: 9e9, tx: 9e9 } }, 5);
-	assert.deepEqual(t.map(x => [ x.mac, x.share ]), [ [ 'a', 1 ] ]);
-	/* nor with wired hosts beside them */
-	const w = insight.topTalkers(clients, { a: { rx: 1000, tx: 1000 }, b: { rx: 9e9, tx: 9e9 } }, 5, [ { mac: 'c', name: 'Wired' } ], { c: { rx: 500, tx: 500 } });
-	assert.deepEqual(w.map(x => x.mac), [ 'a', 'c' ]);
+	const rates = { a: { rx: 1000, tx: 3000 }, b: { rx: 2000, tx: 10000 } };
+	const t = insight.topTalkers(clients, rates, 5);
+	assert.deepEqual(t.map(x => [ x.mac, x.down, x.up, x.share ]), [ [ 'b', 10000, 2000, 0.75 ], [ 'a', 3000, 1000, 0.25 ] ]);
+	/* one its report has no rate for is no row */
+	assert.deepEqual(insight.topTalkers(clients, { a: rates.a }, 5).map(x => [ x.mac, x.share ]), [ [ 'a', 1 ] ]);
+	/* a mesh peer stays out there as here */
+	const node = clients.concat({ mac: 'p', name: 'Node', peer: true, ap: { id: '0123456789abcdef' } });
+	assert.deepEqual(insight.topTalkers(node, Object.assign({ p: { rx: 9e9, tx: 9e9 } }, rates), 5).map(x => x.mac), [ 'b', 'a' ]);
+	/* and with wired hosts beside them */
+	const w = insight.topTalkers(clients, rates, 5, [ { mac: 'c', name: 'Wired' } ], { c: { rx: 500, tx: 500 } });
+	assert.deepEqual(w.map(x => x.mac), [ 'b', 'a', 'c' ]);
 });
 
 /* review F4: the collector answers its first call before it has fetched

@@ -23,8 +23,15 @@ CURRENT_COMMIT="$(grep -E "^${REV_VAR}:=" "$MAKEFILE" | cut -d= -f2)"
 CURRENT_URL="$(grep -E "^${URL_VAR}:=" "$MAKEFILE" | cut -d= -f2)"
 CURRENT_VERSION="$(grep -E '^PKG_VERSION:=' "$MAKEFILE" | cut -d= -f2)"
 
-COMMIT="$(git ls-remote "$TARGET_URL" "refs/heads/${TARGET_BRANCH}" | awk '{print $1}')"
-[ -n "$COMMIT" ] || { echo "Error: failed to resolve commit from $TARGET_URL ($TARGET_BRANCH)" >&2; exit 1; }
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+# Resolve both values from the same immutable snapshot, even if the branch moves.
+git clone --bare --depth 1 --filter=blob:none -q --single-branch -b "${TARGET_BRANCH}" "$TARGET_URL" "$TMP_DIR"
+COMMIT="$(git --git-dir="$TMP_DIR" rev-parse HEAD)"
+[[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "Error: invalid upstream revision" >&2; exit 1; }
+COMMIT_DATE="$(git --git-dir="$TMP_DIR" show -s --date=format:%Y.%m.%d --format="%cd" "$COMMIT")"
+[[ "$COMMIT_DATE" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}$ ]] || { echo "Error: invalid upstream date" >&2; exit 1; }
 
 SHORT_COMMIT="${COMMIT:0:7}"
 
@@ -33,11 +40,6 @@ if [ "$COMMIT" = "$CURRENT_COMMIT" ] && [ "$TARGET_URL" = "$CURRENT_URL" ] && [[
     exit 0
 fi
 
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
-
-git clone --bare --depth 1 --filter=blob:none -q --single-branch -b "${TARGET_BRANCH}" "$TARGET_URL" "$TMP_DIR"
-COMMIT_DATE="$(git --git-dir="$TMP_DIR" log -1 --date=format:%Y.%m.%d --format="%cd")"
 NEW_VERSION="${COMMIT_DATE}~${SHORT_COMMIT}"
 
 sed -i -E "s|^PKG_VERSION:=.*|PKG_VERSION:=${NEW_VERSION}|" "$MAKEFILE"

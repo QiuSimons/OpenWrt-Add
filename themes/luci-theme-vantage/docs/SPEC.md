@@ -223,7 +223,11 @@ everywhere: theme dir `vantage`, media URL `/luci-static/vantage`, uci
   in pages and in modals alike: header rows are hidden (not a named grid
   section's per-row name cell, which heads its card) and cells lose the
   fixed row height. Between 721 and 1180 px wide tables scroll inside
-  their card, never the page.
+  their card, never the page. A table's header row sticks under the top
+  bar while the page scrolls; in a box that scrolls on its own (an app's
+  list with a height, #206) it sticks at that box's top, which the
+  theme's script tells from the box's overflow when the table comes
+  and when the window is resized.
 - **Wide screens**: the content column is 1320 px wide, centred; on
   windows past about 1920 px it grows with them, keeping about 200 px
   clear on each side, up to 2400 px, so a 2K or 4K screen at 100 %
@@ -496,10 +500,13 @@ text around it so it looks the same size.
   shows for it. A host on a shared port has none and stays out (the row
   would name a port, not a device), and so do the gateway and whoever
   else is on a line's port, whose traffic is the line's. A paired access
-  point's clients are not ranked, its stations and its wired hosts
-  alike: they push none of this device's own out. Nor is the access
-  point itself, which is alone on its port once its stations are
-  listed as its own: that port's traffic is theirs.
+  point's clients rank with this device's own (since 1.3.2, #204; before,
+  they were left out so that they pushed none of this device's out, and
+  a satellite's busiest client was in the Clients list beside the tile
+  but not in it): its stations and its wired hosts alone on a port
+  there, by the rate it reports for them, each row saying "via" and its
+  name. Not the access point itself, as a wired host or as a station
+  here: with its clients ranked as their own, what it moves is theirs.
   Every row reads the same way round: a port counts like a radio, so
   what this device sent is the device's download. A wired host's row
   opens its details. The tile exists without Wi-Fi too, which gives a
@@ -693,8 +700,10 @@ text around it so it looks the same size.
   what listens behind it, so no map is a warning or a health check.
   With the service on and no map, or off (the answer cannot tell the
   two apart: both list none), it says "No IPv4 port maps right now.";
-  when the maps cannot be read (no answer, or none of its rules can be
-  read) it says it cannot tell, never that there are none. LuCI's
+  when the maps cannot be read (no answer, none of its rules can be
+  read, or no rules and an error text in their place, as one build of
+  the plugin answers, #205) it says it cannot tell, never that there
+  are none. LuCI's
   plugin reads the IPv4 maps only (fw4's `upnp_prerouting` chain, or
   iptables' `MINIUPNPD`); what miniupnpd opens for a device's IPv6
   address (a pinhole, unless `ipv6_disable` is set) is in no reply the
@@ -1711,7 +1720,8 @@ dashboard package itself stays read-only.
   point reports is the host's in the Clients list (Live, its sort) and
   in its details, said to be counted by the access point on its port;
   one that shares that port there stays without traffic of its own, as
-  on a shared port of this device. Top talkers does not rank it. An
+  on a shared port of this device. Top talkers ranks it by that rate
+  (since 1.3.2). An
   access point plugged into another paired one is
   drawn under it: its branch further in (three steps at most), its wire
   from that one, the port in its tooltip. For that this device must

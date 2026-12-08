@@ -122,6 +122,11 @@ test('model.upnp: the plugin\'s answer, checked: by external port, then protocol
 	for (const r of [ null, undefined, 'x', 7, [], [ rule('TCP', 80, '192.0.2.5', 80) ], {}, { rules: 'x' }, { rules: {} }, { result: 'OK' } ])
 		assert.equal(model.upnp(r), null, JSON.stringify(r));
 	assert.deepEqual(model.upnp({ rules: [] }), { maps: [], more: false });
+	/* nor is an error text in the rules' place (#205: a build of the plugin that answers so when it could not read the firewall) */
+	assert.equal(model.upnp({ rules: [], error: 'Unable to read port mapping firewall rules' }), null);
+	for (const e of [ '', null, 7, {} ]) assert.deepEqual(model.upnp({ rules: [], error: e }), { maps: [], more: false }, 'no text is no error: ' + JSON.stringify(e));
+	/* and rules that came with one are read as ever */
+	assert.equal(model.upnp({ rules: [ rule('TCP', 80, '192.0.2.5', 80) ], error: 'x' }).maps.length, 1);
 	/* the answer of a real router (OpenWrt 24.10.8, luci-app-upnp 26.301), its form exactly: num as text, a lease
 	   with its end, host_hint null where no hint names the address */
 	const real = JSON.parse('{ "rules": [ { "num": "1", "proto": "TCP", "extport": 51413, "intaddr": "192.0.2.23", "intport": 51413, "descr": "Transmission at 51413", "expires": 592, "host_hint": null } ] }');

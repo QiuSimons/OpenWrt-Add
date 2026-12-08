@@ -413,6 +413,20 @@ test('a wrapped System or Kernel Log grows to its text, so Scroll to tail and he
 			for (const s of r.sel) assert.ok(!/textarea/.test(s) || s === '#content_syslog > textarea', 'another text box grows: ' + s);
 });
 
+test('a table in a scroller of its own: its header sticks at that scroller\'s top, not a top bar\'s height into it (#206)', () => {
+	/* the header cells stick by --stick-top, on the page the top bar's height */
+	const sticky = themeRules.filter((r) => /position:\s*sticky/.test(r.body) && r.sel.some((s) => /> \.th$|thead \.th$/.test(s)));
+	assert.ok(sticky.length);
+	for (const r of sticky) assert.match(r.body, /top:\s*var\(--stick-top\)/);
+	/* the mark menu-vantage.js sets takes that height away at every width, and does nothing else */
+	const own = themeRules.filter((r) => r.sel.some((s) => s.includes('vt-own-scroll')));
+	assert.equal(own.length, 1);
+	assert.deepEqual(own[0].sel, [ '.vt-own-scroll' ]);
+	assert.ok(!own[0].media, 'at every width');
+	assert.match(own[0].body, /^\s*--stick-top:\s*0px;\s*$/);
+	assert.match(menuJs, /t\.classList\.toggle\('vt-own-scroll', t\._vtOwn\);/);
+});
+
 test('VM sweep: phone cards: one inset, empty cells go, wide columns and zone forwards span the card, lone buttons stay buttons', () => {
 	assert.match(phoneOf((s) => s === ':is(.vt-main, .modal) .table .tr > .td:nth-child(n)'), /padding:\s*4px var\(--card-px\)/);
 	assert.match(phoneOf((s) => s === ':is(.vt-main, .modal) .table .tr > .td[data-title]:empty'), /display:\s*none/);

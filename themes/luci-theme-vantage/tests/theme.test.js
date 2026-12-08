@@ -1449,6 +1449,34 @@ test('translated column titles: the columns the English rule keeps on one line t
 	for (const t of list) assert.ok(!src.includes("_('" + t + "')"), t + ' stays out of the theme catalogue');
 });
 
+/* #206: vantage.css keeps a table's header under the top bar (--stick-top);
+   in a box that scrolls on its own that offset is counted from the box's
+   top and the header covered the first rows */
+test('a table in a scroller of its own is told from a table in the page (#206)', () => {
+	const start = src.indexOf('function ownScroller(');
+	const ownScroller = new Function(src.slice(start, src.indexOf('\n}\n', start) + 3) + '\nreturn ownScroller;')();
+	const node = (overflowX, overflowY, parentElement) => ({ s: { overflowX, overflowY }, parentElement: parentElement || null });
+	const styleOf = n => n.s;
+	const main = node('visible', 'visible'), section = node('visible', 'visible', main);
+	const table = p => node('visible', 'visible', p);
+	assert.equal(ownScroller(table(section), main, styleOf), false, 'in the page');
+	assert.equal(ownScroller(table(node('auto', 'auto', section)), main, styleOf), true, 'an app\'s list with a height');
+	assert.equal(ownScroller(table(node('auto', 'visible', section)), main, styleOf), true, 'a sideways scroller');
+	assert.equal(ownScroller(table(node('visible', 'visible', node('visible', 'scroll', section))), main, styleOf), true, 'further up');
+	assert.equal(ownScroller(table(node('hidden', 'hidden', section)), main, styleOf), true, 'a box that cuts what it holds places the header too');
+	assert.equal(ownScroller(node('auto', 'visible', section), main, styleOf), true, 'the table scrolls itself');
+	assert.equal(ownScroller(table(node('clip', 'clip', section)), main, styleOf), false, 'clip makes no scroller');
+	/* the page's own scroller is not one: nothing from the content's root up is asked */
+	const asked = [], root = node('hidden', 'auto');
+	assert.equal(ownScroller(table(node('visible', 'visible', root)), root, n => { asked.push(n); return n.s; }), false);
+	assert.ok(asked.length === 2 && !asked.includes(root));
+	/* the scan marks a table when it comes, and all of them again after a resize */
+	const scan = src.slice(src.indexOf('\tsetupNumerals() {'), src.indexOf('\t/* --------------------------------------------------------- tooltips */'));
+	assert.match(scan, /if \(t\._vtOwn !== undefined && !again\) return;\n\t\t\tt\._vtOwn = ownScroller\(t, main, el => window\.getComputedStyle\(el\)\);/);
+	assert.match(scan, /const scan = \(\) => \{\n\t\t\tqueued = false;\n\t\t\town\(false\);/);
+	assert.match(scan, /window\.addEventListener\('resize', \(\) => \{[\s\S]*?own\(true\);/);
+});
+
 /* The tab's title (1.1): while the dashboard says something needs
    attention, how many things do, in front of "Page · hostname" */
 test('tab title: the count while the dashboard warns or errs, a plain mark without one, nothing otherwise', () => {

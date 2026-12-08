@@ -2,7 +2,7 @@
 
 export const DEFAULT_HOST = "0.0.0.0";
 export const DEFAULT_PORT = "9527";
-export const DEFAULT_SECRET = "daeuniverse114514";
+export const DEFAULT_SECRET = "dae114514";
 
 export function parse_host_port(addr) {
 	let res = { host: "", port: "" };
@@ -249,12 +249,8 @@ function is_valid_socket_addr(addr) {
 	if (!m) return false;
 	let port = +m[4];
 	if (port < 1 || port > 65535) return false;
-	if (m[3]) {
-		for (let _, o in split(m[3], ".")) {
-			if (+o < 0 || +o > 255) return false;
-		}
-	}
-	return true;
+	let address = iptoarr(m[2] || m[3]);
+	return address != null && length(address) == (m[2] ? 16 : 4);
 }
 
 // dae is checked by `dae validate -c`; honk has no validate command, so check
