@@ -438,6 +438,23 @@ test('client rates, the poll alone: the only station roams from wl0 to wl1: its 
 	assert.deepEqual(c.self.st.staRates[A], { rx: 8000, tx: 16000 }, 'then one of two readings on wl1');
 }));
 
+test('client rates, the poll alone: the only station comes from a paired access point: the rate that one counted is not kept for its first reading here', () => router(async c => {
+	c.pick = '5';
+	let here = false;
+	REPLIES['iwinfo assoclist'] = device => Promise.resolve(here && device === 'wl0' ? [ { mac: A.toUpperCase(), signal: -50, rx: { bytes: c.bytes[A] }, tx: { bytes: 2 * c.bytes[A] } } ] : []);
+	const step = async bytes => { c.t += 5000; c.bytes[A] = bytes; await c.poll(); };
+	await c.poll();
+	await step(0);
+	/* as the access point's report left it (noteRates: theirs), the station not yet heard here */
+	c.self.st.staRates[A] = { rx: 9000, tx: 72000 };
+	here = true;
+	await step(5000);
+	assert.equal(c.client(A).ifname, 'wl0');
+	assert.equal(c.self.st.staRates[A], undefined, 'no reading here before this one: no rate');
+	await step(10000);
+	assert.deepEqual(c.self.st.staRates[A], { rx: 8000, tx: 16000 }, 'then one of two readings here');
+}));
+
 /* Per-device traffic (luci-app-vantage-traffic) follows the pick saved for
    every browser: its plugin reads every 2 s where a read is quick enough.
    The lane asks it then, never waiting for it, and its answer is taken in

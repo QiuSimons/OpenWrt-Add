@@ -1671,6 +1671,15 @@ test('paired access points: the wire is the port or another VLAN of its device; 
 	const m = build(report({ wired: [], macs: [ HALL_MAC, IOT_BR, FAR, '00:00:5e:00:53:f0', GW_MAC ] }));
 	assert.deepEqual(listed(m), [ [ HALL_MAC, 'eth0.1', 1 ], [ OTHER, 'eth0.3', 1 ], [ FAR, 'lan2', 1 ] ],
 		'its bridge on another VLAN of the wire is gone, and so is its station there; an address heard on another port stays');
+	/* the host left alone on eth0.3 still has that station's traffic in its port's counters: no rate of its own from
+	   them (mixed). The access point's own port lost nothing, and before the report nothing had moved */
+	assert.deepEqual(m.wiredHosts.map(h => [ h.mac, !!h.mixed, h.shared ]), [ [ HALL_MAC, false, false ], [ OTHER, true, false ], [ FAR, false, false ] ]);
+	assert.ok(before.wiredHosts.every(h => !h.mixed));
+	/* the access point left alone on its own port by its own station and address is not: that port's traffic is its clients' */
+	const single = build(report({ wired: [], macs: [ HALL_MAC, IOT_BR ] }), [ { mac: '00:00:5e:00:53:22', port: 'eth0.1', bridge: 'br-lan', seen: 1 } ]);
+	assert.deepEqual(single.wiredHosts.filter(h => h.mac === HALL_MAC).map(h => [ h.peers, !!h.mixed ]), [ [ 2, false ] ], 'with a host beside it: shared, as ever');
+	const alone = model.build(router({ aps: [ ap(AP1, 'ap-hall', report({ wired: [] })) ] }, { fdb: [ { mac: HALL_MAC, port: 'lan1', bridge: 'br-lan', seen: 1 }, { mac: STA, port: 'lan1', bridge: 'br-lan', seen: 1 } ] }));
+	assert.deepEqual(alone.wiredHosts.filter(h => h.port === 'lan1').map(h => [ h.mac, h.peers, h.shared, !!h.mixed ]), [ [ HALL_MAC, 1, false, false ] ]);
 	const sta = m.clients.filter(c => c.mac === STA)[0];
 	assert.deepEqual([ sta.ap.name, sta.ap.node ], [ 'ap-hall', 'phy1-ap0' ], 'the station is the access point\'s');
 	assert.deepEqual(m.wiredHosts.filter(h => h.mac === HALL_MAC).length, 1, 'and the access point itself stays, once');

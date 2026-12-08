@@ -122,8 +122,11 @@ test('model.upnp: the plugin\'s answer, checked: by external port, then protocol
 	for (const r of [ null, undefined, 'x', 7, [], [ rule('TCP', 80, '192.0.2.5', 80) ], {}, { rules: 'x' }, { rules: {} }, { result: 'OK' } ])
 		assert.equal(model.upnp(r), null, JSON.stringify(r));
 	assert.deepEqual(model.upnp({ rules: [] }), { maps: [], more: false });
-	/* nor is an error text in the rules' place (#205: a build of the plugin that answers so when it could not read the firewall) */
-	assert.equal(model.upnp({ rules: [], error: 'Unable to read port mapping firewall rules' }), null);
+	/* nor is an error text in the rules' place (#205: a build of the plugin that answers so when it could not read the
+	   firewall): the plugin's own word that it could not tell, which is an answer of the plugin's all the same */
+	assert.deepEqual(model.upnp({ rules: [], error: 'Unable to read port mapping firewall rules' }), { failed: true });
+	/* rules of which none can be read stay no answer, with an error text or without */
+	assert.equal(model.upnp({ rules: [ {} ], error: 'x' }), null);
 	for (const e of [ '', null, 7, {} ]) assert.deepEqual(model.upnp({ rules: [], error: e }), { maps: [], more: false }, 'no text is no error: ' + JSON.stringify(e));
 	/* and rules that came with one are read as ever */
 	assert.equal(model.upnp({ rules: [ rule('TCP', 80, '192.0.2.5', 80) ], error: 'x' }).maps.length, 1);
@@ -338,6 +341,11 @@ test('UPnP: the tile exists from the first answer that can be read, maps or none
 		assert.equal(noted(self, u), false, JSON.stringify(u));
 		assert.equal(self.st.upnp, null);
 	}
+	/* the plugin's own error as the first answer (#205: it never read the firewall for this router): the tile is there
+	   and cannot tell, where it used to stay away until a readable answer had come */
+	const failing = Object.assign(Object.create(view), { st: {} });
+	assert.equal(noted(failing, { reply: { rules: [], error: 'Unable to read port mapping firewall rules' }, at: 1 }), true);
+	assert.equal(failing.st.upnp, null, 'not "no maps"');
 	assert.equal(noted(self, { reply: { rules: [] }, at: 5 }), true, 'the service on with no map, or off: no map either way');
 	assert.deepEqual(self.st.upnp, { maps: [], more: false, at: 5 });
 	/* a failed call, an answer that cannot be read: the tile stays and has nothing to read (not "no maps") */
@@ -444,6 +452,9 @@ test('UPnP tile: no map, or nothing to read, said in words, never an all-clear f
 	/* no tile: nothing painted */
 	const off = tile(undefined);
 	assert.deepEqual([ off.m.upnp, off.el.upnp.childNodes.length, off.el.upnpSum.textContent ], [ false, 0, '' ]);
+	/* the plugin's own error from the first answer on (#205): the tile, and that it cannot tell */
+	const failing = tile({ rules: [], error: 'Unable to read port mapping firewall rules' });
+	assert.deepEqual([ failing.m.upnp, failing.el.upnp.textContent, failing.el.upnpSum.textContent ], [ true, 'Can\'t tell right now: the port maps could not be read.', '' ]);
 	const self = tile({ rules: [] });
 	/* none: of IPv4, which is all the reply lists; that IPv6 openings are not listed, said beside it */
 	assert.deepEqual(self.el.upnp.children.map(n => [ n.tag, n.getAttribute('class'), n.textContent ]),

@@ -389,6 +389,9 @@ test('top talkers: a paired access point\'s stations rank with this device\'s, b
 	/* and with wired hosts beside them */
 	const w = insight.topTalkers(clients, rates, 5, [ { mac: 'c', name: 'Wired' } ], { c: { rx: 500, tx: 500 } });
 	assert.deepEqual(w.map(x => x.mac), [ 'b', 'a', 'c' ]);
+	/* a device once, whichever list has it twice (two interfaces' replies between which it moved): one row, counted once */
+	const twice = insight.topTalkers(clients.concat({ mac: 'a', name: 'Here again' }), rates, 5, [ { mac: 'b', name: 'There, wired' } ], { b: rates.b });
+	assert.deepEqual(twice.map(x => [ x.mac, x.name, x.share, !!x.wired ]), [ [ 'b', 'There', 0.75, false ], [ 'a', 'Here', 0.25, false ] ]);
 });
 
 /* review F4: the collector answers its first call before it has fetched

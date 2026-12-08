@@ -219,8 +219,8 @@ everywhere: theme dir `vantage`, media URL `/luci-static/vantage`, uci
   (centred, scrolling from its first item when the categories do not
   fit) with a bottom sheet for flyouts; the top bar and this bottom bar
   are frosted (translucent over a blur), and solid on iPhones and iPads
-  (`@supports (-webkit-touch-callout: none)`, which only WebKit there
-  knows), because Safari 26 colours its own bars from the fixed
+  (`@supports (-webkit-touch-callout: none)`, which only WebKit on
+  Apple's touch systems knows, visionOS among them), because Safari 26 colours its own bars from the fixed
   elements at the page's edges and a translucent one left them in the
   other theme's colour after a switch; forms stack; the page's action
   bar keeps one row (labels wrap inside their buttons) and its Save &
@@ -511,7 +511,10 @@ text around it so it looks the same size.
   but not in it): its stations and its wired hosts alone on a port
   there, by the rate it reports for them, each row saying "via" and its
   name. Not the access point itself, as a wired host or as a station
-  here: with its clients ranked as their own, what it moves is theirs.
+  here (by the MAC it was paired with or another address it calls its
+  own, such as the radio of a wireless link): with its clients ranked
+  as their own, what it moves is theirs. A device is one row, whichever
+  list has it twice.
   Every row reads the same way round: a port counts like a radio, so
   what this device sent is the device's download. A wired host's row
   opens its details. The tile exists without Wi-Fi too, which gives a
@@ -742,7 +745,9 @@ text around it so it looks the same size.
   that page; an object that goes away later is asked for once a minute.
   A call that fails otherwise is asked again with the next slow poll;
   the last answer stands while it is under a minute old. The tile
-  exists from the first answer that can be read and then stays for the
+  exists from the first answer that can be read, or that is the
+  plugin's own error in place of the maps (#205: "can't tell" from the
+  start, not no tile), and then stays for the
   session; its layout is the WireGuard tile's: the same stored layouts,
   one that does not mention it gets it where the default has it (after
   the WireGuard tile, two columns wide on a wide screen), and one
@@ -1726,7 +1731,12 @@ dashboard package itself stays read-only.
   in its details, said to be counted by the access point on its port;
   one that shares that port there stays without traffic of its own, as
   on a shared port of this device. Top talkers ranks it by that rate
-  (since 1.3.2). An
+  (since 1.3.2), on a line's port too. A host that an access point's
+  stations and addresses leave alone on its port here (their access
+  point's own address on another VLAN of the wire) still has their
+  traffic in that port's counters: it is `mixed`, gets no rate from the
+  port, and says so as a shared port does; the rate its access point
+  counts for it stands. An
   access point plugged into another paired one is
   drawn under it: its branch further in (three steps at most), its wire
   from that one, the port in its tooltip. For that this device must
