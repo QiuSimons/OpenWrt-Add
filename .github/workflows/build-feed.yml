@@ -302,7 +302,6 @@ jobs:
           mkdir -p cached_apks artifacts
 
       - name: Compile Packages in OpenWrt SDK Container
-        continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
@@ -325,7 +324,10 @@ jobs:
             "${image}" \
             bash /build.sh
 
-          sudo chown -R "$USER:$USER" "${{ github.workspace }}/artifacts" "${{ github.workspace }}/cached_apks"
+      - name: Restore artifact ownership
+        if: always()
+        shell: bash
+        run: sudo chown -R "$USER:$USER" "${{ github.workspace }}/artifacts" "${{ github.workspace }}/cached_apks"
 
       - name: Show Built Files
         if: always()
@@ -339,7 +341,6 @@ jobs:
       # 失败的插件优先用增量缓存里的上一版 apk 顶替，避免从 feed 里掉包；
       # 只有"预期包一个都产不出来"时本步骤才失败，从而不发布、不部署。
       - name: Verify package manifest
-        if: always()
         shell: bash
         run: |
           set -euo pipefail
@@ -350,14 +351,15 @@ jobs:
             --allow-missing core/assets/build-allow-missing.conf
 
       - name: Prepare Staging Artifacts
-        if: always()
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist
           shopt -s nullglob
-          find artifacts/bin/ -type f -name "*.apk" -exec cp {} dist/ \; 2>/dev/null || true
-          echo "Total APKs successfully prepared: $(ls -1 dist/*.apk 2>/dev/null | wc -l)"
+          find artifacts/bin/ -type f -name "*.apk" -exec cp {} dist/ \;
+          packages=(dist/*.apk)
+          [ "${#packages[@]}" -gt 0 ] || { echo "::error::No APK files prepared"; exit 1; }
+          echo "Total APKs successfully prepared: ${#packages[@]}"
 
       - name: Upload build logs
         if: always()
@@ -370,7 +372,6 @@ jobs:
           retention-days: 3
 
       - name: Upload Build Artifacts
-        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: apks-${{ matrix.arch }}-${{ matrix.sdk }}
@@ -378,7 +379,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Save Incremental Package Cache
-        if: always() && hashFiles('cached_apks/fingerprints.json') != ''
+        if: success() && hashFiles('cached_apks/fingerprints.json') != ''
         continue-on-error: true
         uses: actions/cache/save@v6
         with:

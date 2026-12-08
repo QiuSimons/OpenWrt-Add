@@ -42,13 +42,22 @@ export GITHUB_ACTIONS=""
 export UPSTREAM_URL="${UPSTREAM_URL:-https://downloads.openwrt.org}"
 
 cat << 'WGETRC_EOF' > ~/.wgetrc
+dns_timeout = 15
 connect_timeout = 15
-read_timeout = 30
-tries = 3
+read_timeout = 60
+tries = 5
+waitretry = 5
 retry_connrefused = on
+retry_on_host_error = on
+retry_on_http_error = 429,500,502,503,504
+continue = on
 WGETRC_EOF
 
-[ ! -f setup.sh ] || bash setup.sh
+if [ -f setup.sh ]; then
+    mkdir -p /artifacts/logs
+    set -o pipefail
+    bash setup.sh 2>&1 | tee /artifacts/logs/00-sdk-setup.log
+fi
 
 [ -f feeds.conf.default ] || { echo "feeds.conf.default missing"; exit 1; }
 cp feeds.conf.default feeds.conf
