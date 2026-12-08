@@ -9,6 +9,12 @@ packages are listed at
 
 ## 1.3.2 - unreleased
 
+- **Theme: Safari's own bars on iPhones and iPads follow the theme**
+  (#199, [@Avinava](https://github.com/Avinava)). After a switch between
+  light and dark in the page, Safari 26 kept its status area and the
+  strip around its toolbar in the other theme's colour. The top bar and
+  the phone's bottom bar are solid there now, which is what Safari takes
+  its colours from; other browsers keep the frosted bars.
 - **Dashboard: Top talkers ranks a paired access point's clients too**
   (#204, [@MohdMusab](https://github.com/MohdMusab)). With
   `luci-app-vantage-aps` the Clients list showed a satellite's clients

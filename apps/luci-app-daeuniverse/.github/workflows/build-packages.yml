@@ -234,17 +234,16 @@ jobs:
         run: |
           sed -i '/depends on KERNEL_DEBUG_INFO_BTF/d' honk/Makefile dae/Makefile
 
-      - name: Configure Fastly CDN and anti-stall timeouts for OpenWrt SDK
+      - name: Configure SDK download retries and resume
         shell: bash
         run: |
           f=$(find "${RUNNER_WORKSPACE}/../_actions/openwrt/gh-action-sdk" -name "entrypoint.sh" -print -quit 2>/dev/null)
-          if [ -n "$f" ] && [ -f "$f" ]; then
-            sed -i \
+          [ -n "$f" ] && [ -f "$f" ] || { echo "::error::SDK action entrypoint not found"; exit 1; }
+          sed -i \
               -e '2i export UPSTREAM_URL="https://downloads.openwrt.org"' \
-              -e '2i printf "connect_timeout = 15\\nread_timeout = 30\\ntries = 3\\nwaitretry = 2\\nretry_connrefused = on\\n" > ~/.wgetrc' \
+              -e '2i printf "dns_timeout = 15\\nconnect_timeout = 15\\nread_timeout = 60\\ntries = 5\\nwaitretry = 5\\nretry_connrefused = on\\nretry_on_host_error = on\\nretry_on_http_error = 429,500,502,503,504\\ncontinue = on\\n" > ~/.wgetrc' \
               "$f"
-            echo "Configured Fastly CDN and anti-stall wgetrc in $f"
-          fi
+          echo "Configured SDK download retries in $f"
 
       - name: Build packages
         uses: openwrt/gh-action-sdk@main
