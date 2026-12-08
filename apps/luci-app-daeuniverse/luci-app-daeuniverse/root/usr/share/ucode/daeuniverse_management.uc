@@ -247,10 +247,12 @@ export function save_config(core, files) {
 	let seen = {};
 	let total = 0;
 	for (let _, file in files) {
+		if (type(file) != "object" || type(file.path) != "string" || type(file.content) != "string")
+			return { success: false, code: "invalid_config_files", message: "Invalid configuration file" };
 		let allowed = false;
 		for (let _, name in names)
 			if (file.path == "/etc/daeuniverse/" + core + "/" + name) allowed = true;
-		if (!allowed || type(file.content) != "string" || seen[file.path])
+		if (!allowed || seen[file.path])
 			return { success: false, code: "invalid_config_files", message: "Invalid configuration file" };
 		seen[file.path] = true;
 		total += length(file.content);

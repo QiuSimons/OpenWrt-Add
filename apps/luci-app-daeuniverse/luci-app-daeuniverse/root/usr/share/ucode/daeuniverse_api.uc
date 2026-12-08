@@ -169,10 +169,16 @@ function unquote_scalar(val) {
 	return s;
 }
 
-function quote_scalar(val) {
+function quote_scalar(val, raw) {
 	let s = "" + (val == null ? "" : val);
-	let escaped = replace(s, "'", "\\'");
-	return "'" + escaped + "'";
+	// The core strips surrounding quotes but does not unescape their contents.
+	if (raw != null && unquote_scalar(raw) == s) return raw;
+	let trailing = match(s, /(\\+)$/);
+	if (!match(s, /[\r\n]/) && (!trailing || length(trailing[1]) % 2 == 0)) {
+		if (index(s, "'") == -1) return "'" + s + "'";
+		if (index(s, '"') == -1) return '"' + s + '"';
+	}
+	die("Unable to represent API scalar without changing its value");
 }
 
 export function parse_api_config(raw_content) {
@@ -197,6 +203,7 @@ export function parse_api_config(raw_content) {
 		secret: "",
 		host: "",
 		port: "",
+		raw_scalars: {},
 		extra_lines: {}
 	};
 
@@ -212,6 +219,8 @@ export function parse_api_config(raw_content) {
 		if (!kv) continue;
 		let k = kv[1];
 		let v = trim(kv[2]);
+		if (k == "listen" || k == "secret" || k == "ui")
+			res.raw_scalars[k] = v;
 		if (k == "enabled") {
 			has_enabled = true;
 			res.enabled = parse_bool(v, false);
@@ -253,15 +262,38 @@ function is_valid_socket_addr(addr) {
 	return address != null && length(address) == (m[2] ? 16 : 4);
 }
 
+function is_loopback_listener(listen) {
+	let address = iptoarr(parse_host_port(listen).host);
+	if (!address) return false;
+	if (length(address) == 4) return address[0] == 127;
+	if (length(address) != 16 || address[15] != 1) return false;
+	for (let i = 0; i < 15; i++)
+		if (address[i] != 0) return false;
+	return true;
+}
+
 // dae is checked by `dae validate -c`; honk has no validate command, so check
 // the native_api fields here.
 export function validate_api_for_core(core, cfg) {
 	if (!cfg || core == "dae") return { ok: true };
+	if (cfg.secret && (match(cfg.secret, /[^!-~]/) || index(cfg.secret, ",") != -1)) {
+		return { ok: false, code: "native_secret_invalid", message: "native_api.secret must be visible ASCII without commas or whitespace." };
+	}
+	if (cfg.password_auth && cfg.secret) {
+		return { ok: false, code: "native_auth_conflict", message: "native_api.password_auth requires an empty secret." };
+	}
+	if (cfg.password_auth && cfg.allow_anonymous_loopback) {
+		return { ok: false, code: "native_auth_conflict", message: "native_api.password_auth cannot be combined with anonymous loopback." };
+	}
 	if (cfg.config_write && (!cfg.secret || cfg.secret == "") && !cfg.password_auth) {
 		return { ok: false, code: "native_secret_required", message: "native_api.config_write requires secret or password_auth." };
 	}
 	if (cfg.enabled && !is_valid_socket_addr(cfg.listen)) {
 		return { ok: false, code: "native_listen_not_numeric", message: "native_api.listen must be a numeric IP:port (for example 0.0.0.0:9527)." };
+	}
+	if (cfg.enabled && !cfg.secret && !cfg.password_auth &&
+	    !(cfg.allow_anonymous_loopback && is_loopback_listener(cfg.listen))) {
+		return { ok: false, code: "native_secret_required", message: "native_api requires secret, password_auth, or explicitly anonymous loopback." };
 	}
 	return { ok: true };
 };
@@ -282,17 +314,18 @@ export function strip_api_blocks(raw_content) {
 export function render_api_file(core, cfg, raw_existing) {
 	let indent = (core == "dae") ? "    " : "        ";
 	let body = [];
+	let raw = cfg.raw_scalars || {};
 	push(body, indent + "enabled: " + (cfg.enabled ? "true" : "false"));
 	if (cfg.listen && cfg.listen != "")
-		push(body, indent + "listen: " + quote_scalar(cfg.listen));
+		push(body, indent + "listen: " + quote_scalar(cfg.listen, raw.listen));
 	if (cfg.secret != null && cfg.secret != "")
-		push(body, indent + "secret: " + quote_scalar(cfg.secret));
+		push(body, indent + "secret: " + quote_scalar(cfg.secret, raw.secret));
 	if (cfg.allow_anonymous_loopback)
 		push(body, indent + "allow_anonymous_loopback: true");
 	if (cfg.password_auth && core != "dae")
 		push(body, indent + "password_auth: true");
 	if (cfg.ui && cfg.ui != "")
-		push(body, indent + "ui: " + quote_scalar(cfg.ui));
+		push(body, indent + "ui: " + quote_scalar(cfg.ui, raw.ui));
 	push(body, indent + "config_write: " + (cfg.config_write ? "true" : "false"));
 
 	for (let k in sort(keys(cfg.extra_lines || {}))) {

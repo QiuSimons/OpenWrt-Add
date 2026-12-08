@@ -237,7 +237,7 @@ function triggerDashboardDownload(url, type, logBox, progressWrap, onFinish) {
 	progressWrap.style.display = 'block';
 	logBox.innerText = _('Initializing download task...\n');
 
-	var ticks = 0, stale = 0, lastStatus = '', lastLog = '', pollFn = null;
+	var ticks = 0, stale = 0, idleTicks = 0, lastStatus = '', lastLog = '', pollFn = null;
 	var statusError = false, logBeforeError = '';
 
 	if (activeDownloadCancel)
@@ -311,6 +311,8 @@ function triggerDashboardDownload(url, type, logBox, progressWrap, onFinish) {
 					logBox.scrollTop = logBox.scrollHeight;
 				}
 
+				idleTicks = (sResp.status === 'IDLE') ? idleTicks + 1 : 0;
+
 				if (sResp.status === 'SUCCESS') {
 					stop();
 					logBox.scrollTop = logBox.scrollHeight;
@@ -318,6 +320,8 @@ function triggerDashboardDownload(url, type, logBox, progressWrap, onFinish) {
 						onFinish(true);
 				} else if (sResp.status === 'FAILED') {
 					fail(null);
+				} else if (idleTicks >= 5) {
+					fail(_('Download task did not start. Check the system log.'));
 				} else if (stale > DOWNLOAD_STALE_TICKS) {
 					fail(_('Download task stopped reporting progress.'));
 				}
@@ -350,6 +354,7 @@ function bindConfigSave(m, core) {
 	m._configDirty = false;
 	var save = m.save;
 	m.save = function(callback, silent) {
+		m._pendingConfig = {};
 		return save.call(this, function() {
 			return Promise.resolve().then(function() {
 				return callback ? callback() : null;
@@ -390,6 +395,9 @@ function configFileOption(m, o, path, onChange) {
 		m._pendingConfig[path] = content;
 		m._configDirty = true;
 		if (onChange) onChange();
+	};
+	o.remove = function(section_id) {
+		return this.write(section_id, '');
 	};
 }
 

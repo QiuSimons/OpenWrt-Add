@@ -554,3 +554,9 @@ msgstr "获取日志失败："
 
 msgid "Retrying automatically."
 msgstr "正在自动重试。"
+
+msgid "Download task did not start. Check the system log."
+msgstr "下载任务未能启动，请检查系统日志。"
+
+msgid "Indentation left unchanged: multiline or incomplete string."
+msgstr "检测到跨行或未闭合字符串，已保留原有缩进。"

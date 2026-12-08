@@ -20,19 +20,24 @@ COMMITTED=0
 if [ ! -d "$RUN_DIR" ]; then
     mkdir -m 700 "$RUN_DIR" || exit 1
 fi
-[ "$(stat -c %u "$RUN_DIR")" = "$(id -u)" ] || exit 1
+[ "$(ucode -e 'import { stat } from "fs"; let dir = stat(ARGV[0]); if (!dir) exit(1); print(dir.uid);' -- "$RUN_DIR")" = "$(id -u)" ] || exit 1
 chmod 700 "$RUN_DIR" || exit 1
 for state in download.log download.status download.lock; do
     [ ! -L "$RUN_DIR/$state" ] || exit 1
 done
-# Hold the lock in the parent while the worker runs.
+# The worker inherits the same lock, so it stays held if the parent is killed.
 if [ "$LOCKED" = 0 ]; then
+    # shellcheck disable=SC2016 # The child shell expands its own positional parameters.
     exec ucode -e '
         import { open } from "fs";
-        let lock = open(ARGV[0], "ae", 0600);
+        let lock = open(ARGV[0], "a", 0600);
         if (!lock || !lock.lock("xn")) exit(1);
-        exit(system(["/bin/sh", ARGV[1], "--locked", ARGV[2], ARGV[3], ARGV[4]]));
-    ' -- "$RUN_DIR/download.lock" "$0" "$TARGET_DIR" "$DOWNLOAD_URL" "$TARGET_TYPE"
+        let rc = system(["/bin/sh", ARGV[1], "--locked", ARGV[2], ARGV[3], ARGV[4]]);
+        // Repair abrupt worker exits before releasing the parent lock.
+        if (rc != 0)
+            system(["/bin/sh", "-c", "tmp=$(mktemp \"$1/status.XXXXXX\") && printf \"FAILED\\n\" > \"$tmp\" && mv -f \"$tmp\" \"$1/download.status\"", "sh", ARGV[5]]);
+        exit(rc);
+    ' -- "$RUN_DIR/download.lock" "$0" "$TARGET_DIR" "$DOWNLOAD_URL" "$TARGET_TYPE" "$RUN_DIR"
 fi
 : > "$LOG_FILE" || exit 1
 log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG_FILE"; }
@@ -93,7 +98,7 @@ download_file "$DOWNLOAD_URL" "$ARCHIVE_FILE" && [ -s "$ARCHIVE_FILE" ] || fail 
 set_status EXTRACTING || exit 1
 EXTRACT_DIR="$TMP_DIR/extracted"
 mkdir "$EXTRACT_DIR" || fail 'Cannot create extraction directory'
-magic=$(od -An -tx1 -N4 "$ARCHIVE_FILE" | tr -d ' \n')
+magic=$(ucode -e 'import { readfile } from "fs"; let bytes = readfile(ARGV[0], 4); if (!bytes) exit(1); print(hexenc(bytes));' -- "$ARCHIVE_FILE") || fail 'Cannot inspect archive'
 case "$magic" in
     1f8b08*)
         tar -tzf "$ARCHIVE_FILE" > "$TMP_DIR/names" 2>> "$LOG_FILE" &&

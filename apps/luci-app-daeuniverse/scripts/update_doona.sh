@@ -34,7 +34,28 @@ echo "==> Updating embedded Doona dashboard..."
 echo "Target directory: $TARGET_DIR"
 
 TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+STAGE_DIR=""
+COMMITTED=0
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    if [ -n "$STAGE_DIR" ]; then
+        if [ "$COMMITTED" -eq 0 ] && [ -d "$STAGE_DIR/old" ]; then
+            if [ -e "$TARGET_DIR" ] || [ -L "$TARGET_DIR" ] ||
+               ! mv -T "$STAGE_DIR/old" "$TARGET_DIR"; then
+                echo "Error: rollback failed; old dashboard retained at $STAGE_DIR/old" >&2
+                rc=1
+            fi
+        fi
+        if [ "$COMMITTED" -eq 1 ] || [ ! -d "$STAGE_DIR/old" ]; then
+            rm -rf "$STAGE_DIR"
+        fi
+    fi
+    rm -rf "$TMP_DIR"
+    exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
 . "$REPO_DIR/luci-app-daeuniverse/root/usr/share/daeuniverse/release_asset.sh"
 EDITION=doona
@@ -56,13 +77,20 @@ fi
 
 [ -f "$DEPLOY_SRC/index.html" ] || { echo "Error: index.html not found in extracted archive." >&2; exit 1; }
 
-# Deploy to target directory
-mkdir -p "$TARGET_DIR"
-rm -rf "${TARGET_DIR:?}"/* "${TARGET_DIR:?}"/.[!.]* 2>/dev/null || true
-cp -rf "$DEPLOY_SRC/"* "$TARGET_DIR/"
-rm -rf "$TARGET_DIR"/*.md "$TARGET_DIR"/LICENSE* "$TARGET_DIR"/NOTICE "$TARGET_DIR"/LICENSES 2>/dev/null || true
-find "$TARGET_DIR" -type d -exec chmod 755 {} +
-find "$TARGET_DIR" -type f -exec chmod 644 {} +
+mkdir -p "$(dirname "$TARGET_DIR")"
+STAGE_DIR=$(mktemp -d "$(dirname "$TARGET_DIR")/.doona-update.XXXXXX")
+mkdir "$STAGE_DIR/new"
+cp -R "$DEPLOY_SRC/." "$STAGE_DIR/new/"
+[ -f "$STAGE_DIR/new/index.html" ] || { echo 'Error: staged index.html missing' >&2; exit 1; }
+rm -rf "$STAGE_DIR/new"/*.md "$STAGE_DIR/new"/LICENSE* "$STAGE_DIR/new"/NOTICE "$STAGE_DIR/new"/LICENSES
+find "$STAGE_DIR/new" -type d -exec chmod 755 {} +
+find "$STAGE_DIR/new" -type f -exec chmod 644 {} +
+if [ -e "$TARGET_DIR" ]; then
+    [ -d "$TARGET_DIR" ] || { echo 'Error: dashboard target is not a directory' >&2; exit 1; }
+    mv "$TARGET_DIR" "$STAGE_DIR/old"
+fi
+mv -T "$STAGE_DIR/new" "$TARGET_DIR"
+COMMITTED=1
 
 echo "==> Successfully embedded Doona dashboard into $TARGET_DIR"
 ls -lh "$TARGET_DIR"
