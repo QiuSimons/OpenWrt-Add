@@ -18,6 +18,7 @@ KEY_PATTERNS = [
     re.compile(r"(?P<family>prebuilt-bin-(?:aarch64_generic|x86_64))-[0-9a-f]{64}"),
     re.compile(r"(?P<family>prebuild-(?:gomod|cargo)-(?:aarch64_generic|x86_64))-[0-9a-f]{64}"),
     re.compile(r"(?P<family>sdk-image-v1-Linux-X64-(?:aarch64_generic|x86_64)-[0-9][0-9A-Za-z._-]*)-[0-9a-f]{64}"),
+    re.compile(r"(?P<family>sdk-ready-v2-Linux-X64-(?:aarch64_generic|x86_64)-[0-9][0-9A-Za-z._-]*)-[0-9a-f]{64}-[0-9a-f]{64}"),
     re.compile(r"(?P<family>setup-zig-cache-v2-prebuild-zig-x86_64-linux-[0-9][0-9A-Za-z.+-]*)--[0-9]+-[0-9]+"),
 ]
 
@@ -26,7 +27,8 @@ def cache_family(key):
     for pattern in KEY_PATTERNS:
         match = pattern.fullmatch(key)
         if match:
-            return match['family']
+            # Raw and initialized images are generations of the same SDK cache.
+            return match['family'].replace('sdk-ready-v2-', 'sdk-image-v1-', 1)
     return None
 
 

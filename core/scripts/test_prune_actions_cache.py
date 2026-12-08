@@ -51,6 +51,14 @@ class CacheCleanupTests(unittest.TestCase):
         for key in ['setup-zig-tarball-zig-x86_64-linux-0.17.1', 'other-cache', 'x86_64-25.12.6-dl-bad']:
             self.assertIsNone(cache_family(key))
 
+    def test_initialized_sdk_replaces_raw_image_generation(self):
+        raw = entry(1, family='sdk-image-v1-Linux-X64-x86_64-25.12.6')
+        ready = entry(2, family='sdk-ready-v2-Linux-X64-x86_64-25.12.6')
+        ready['key'] += '-' + 'a'*64
+        self.assertEqual(cache_family(ready['key']), cache_family(raw['key']))
+        self.assertEqual(select_obsolete([raw, ready], REF), [raw])
+        self.assertEqual(select_obsolete([raw], REF), [])
+
     def test_refuses_zero_retention(self):
         with self.assertRaises(ValueError):
             select_obsolete([], REF, keep=0)

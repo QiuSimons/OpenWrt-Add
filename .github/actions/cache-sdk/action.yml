@@ -1,5 +1,5 @@
-name: Cache OpenWrt SDK image
-description: Restore an SDK image by registry digest, or pull and cache it once.
+name: Cache initialized OpenWrt SDK
+description: Cache the verified SDK after setup.sh downloads and extracts it.
 inputs:
   arch:
     description: OpenWrt package architecture
@@ -24,10 +24,11 @@ runs:
         set -euo pipefail
         [[ "$SDK_ARCH" =~ ^[a-zA-Z0-9_]+$ ]]
         [[ "$SDK_VERSION" =~ ^[a-zA-Z0-9._-]+$ ]]
-        image="docker.io/openwrt/sdk:${SDK_ARCH}-${SDK_VERSION}"
+        source_image="docker.io/openwrt/sdk:${SDK_ARCH}-${SDK_VERSION}"
+        image="openwrt-sdk-ready:${SDK_ARCH}-${SDK_VERSION}"
         digest=""
         for attempt in 1 2 3; do
-          if digest=$(docker buildx imagetools inspect "$image" --format '{{.Manifest.Digest}}'); then
+          if digest=$(docker buildx imagetools inspect "$source_image" --format '{{.Manifest.Digest}}'); then
             break
           fi
           if [ "$attempt" -eq 3 ]; then exit 1; fi
@@ -36,7 +37,25 @@ runs:
         echo "image=$image" >> "$GITHUB_OUTPUT"
         echo "digest=$digest" >> "$GITHUB_OUTPUT"
         echo "archive=$RUNNER_TEMP/sdk-images/${SDK_ARCH}-${SDK_VERSION}/image.tar" >> "$GITHUB_OUTPUT"
-        echo "key=sdk-image-v1-${RUNNER_OS}-${RUNNER_ARCH}-${SDK_ARCH}-${SDK_VERSION}-${digest#sha256:}" >> "$GITHUB_OUTPUT"
+        # Add only the SDK initialization layer to the upstream image.
+        dockerfile="$RUNNER_TEMP/sdk-initialize.Dockerfile"
+        cat > "$dockerfile" <<'DOCKERFILE'
+        ARG SDK_BASE
+        FROM ${SDK_BASE}
+        USER buildbot
+        WORKDIR /builder
+        ENV UPSTREAM_URL=https://downloads.openwrt.org
+        RUN set -eu; \
+            printf 'dns_timeout = 15\nconnect_timeout = 15\nread_timeout = 60\ntries = 5\nwaitretry = 5\nretry_connrefused = on\nretry_on_host_error = on\nretry_on_http_error = 429,500,502,503,504\ncontinue = on\n' > ~/.wgetrc; \
+            if [ ! -x scripts/feeds ]; then bash setup.sh; fi; \
+            test -x scripts/feeds; \
+            test -f feeds.conf.default; \
+            rm -f setup.sh
+        LABEL org.openwrt.sdk.initialized="1"
+        DOCKERFILE
+        echo "dockerfile=$dockerfile" >> "$GITHUB_OUTPUT"
+        init_hash=$(sha256sum "$dockerfile" | cut -d ' ' -f 1)
+        echo "key=sdk-ready-v2-${RUNNER_OS}-${RUNNER_ARCH}-${SDK_ARCH}-${SDK_VERSION}-${digest#sha256:}-${init_hash}" >> "$GITHUB_OUTPUT"
 
     - name: Restore SDK image archive
       id: cache
@@ -46,40 +65,43 @@ runs:
         path: ${{ steps.resolve.outputs.archive }}
         key: ${{ steps.resolve.outputs.key }}
 
-    - name: Load or pull SDK image
+    - name: Load or initialize SDK
       id: load
       shell: bash
       env:
         SDK_IMAGE: ${{ steps.resolve.outputs.image }}
         SDK_DIGEST: ${{ steps.resolve.outputs.digest }}
         SDK_ARCHIVE: ${{ steps.resolve.outputs.archive }}
+        SDK_DOCKERFILE: ${{ steps.resolve.outputs.dockerfile }}
       run: |
         set -euo pipefail
         started=$SECONDS
         if [ -s "$SDK_ARCHIVE" ]; then
-          if docker load --input "$SDK_ARCHIVE" && docker image inspect "$SDK_IMAGE" >/dev/null; then
+          if docker load --input "$SDK_ARCHIVE" &&
+             [ "$(docker image inspect --format '{{ index .Config.Labels "org.openwrt.sdk.initialized" }}' "$SDK_IMAGE")" = "1" ]; then
             echo "SDK cache loaded in $((SECONDS - started))s"
-            echo "pulled=false" >> "$GITHUB_OUTPUT"
+            echo "built=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          echo "::warning::SDK archive could not be loaded; pulling from the registry"
+          echo "::warning::Initialized SDK archive could not be loaded; rebuilding"
         fi
-        docker pull --platform linux/amd64 "docker.io/openwrt/sdk@$SDK_DIGEST"
-        docker tag "docker.io/openwrt/sdk@$SDK_DIGEST" "$SDK_IMAGE"
-        echo "SDK pulled in $((SECONDS - started))s"
+        docker build --platform linux/amd64 --progress=plain \
+          --build-arg "SDK_BASE=docker.io/openwrt/sdk@$SDK_DIGEST" \
+          --tag "$SDK_IMAGE" - < "$SDK_DOCKERFILE"
+        echo "SDK initialized in $((SECONDS - started))s"
         mkdir -p "$(dirname "$SDK_ARCHIVE")"
         if docker save --output "$SDK_ARCHIVE" "$SDK_IMAGE"; then
-          echo "pulled=true" >> "$GITHUB_OUTPUT"
+          echo "built=true" >> "$GITHUB_OUTPUT"
         else
-          echo "::warning::SDK archive export failed; using the pulled image without caching"
+          echo "::warning::SDK archive export failed; using the initialized image without caching"
           rm -f -- "$SDK_ARCHIVE"
-          echo "pulled=false" >> "$GITHUB_OUTPUT"
+          echo "built=false" >> "$GITHUB_OUTPUT"
         fi
 
     # Save immediately so the indexing job can reuse the x86_64 image in this run.
     # actions/cache compresses the tar with zstd; avoid double compression here.
     - name: Save SDK image archive
-      if: steps.load.outputs.pulled == 'true'
+      if: steps.load.outputs.built == 'true'
       continue-on-error: true
       uses: actions/cache/save@v6
       with:
