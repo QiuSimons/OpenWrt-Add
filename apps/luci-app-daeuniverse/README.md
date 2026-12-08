@@ -80,6 +80,19 @@ make package/luci-app-daeuniverse/compile V=s
 
 在 `menuconfig` 中取消 `DAEU_WITH_HONK` 或 `DAEU_WITH_DAE` 可只打包一个核心。
 
+## Honk 配置布局
+
+全局设置支持“合并配置”和“拆分配置”，`config.d/api.dae` 始终独立。
+
+- 合并：其他生效配置写入主文件，隐藏 DNS、节点和路由编辑页。
+- 拆分：DNS 写入 `dns.dae`，节点、订阅和分组写入 `node.dae`，路由写入 `route.dae`，其余段落留在主文件，并恢复对应编辑页。
+
+段落顺序保留，不按名称去重。操作前先保存或撤销页面修改；转换后点击“重载并刷新”。写入失败会回滚，重载失败会保留错误和备份路径。
+
+备份最多 3 份、合计 16 MiB，超限时删除最早的备份，包括失败转换的备份。单份备份超限或清理失败时停止转换。
+
+仅支持默认路径下的 Honk 文件配置，不支持数据库模式、外部或嵌套 include；无法转换时会报错。
+
 ## Doona 控制面板
 
 ![Doona 控制面板](PIC/PIC.jpg)
