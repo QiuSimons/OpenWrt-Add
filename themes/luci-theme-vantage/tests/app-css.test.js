@@ -175,3 +175,11 @@ test('clients: a network\'s heading (#178) is no sticky column header, and spans
 	assert.match(cards[1], /\.vt-app \.vt-ctable tr\.vt-group \{[^}]*grid-column: 1 \/ -1/, 'a line of its own across the cards');
 	assert.match(cards[1], /\.vt-app \.vt-ctable tr\.vt-group th \{[^}]*display: block/);
 });
+
+test('a chart band\'s "no data" label goes by the text\'s size: the band\'s own em, 60 px at the default (#208)', () => {
+	assert.match(css, /\.vt-app \.vt-mult-gap \{ container-type: inline-size; \}\s*@container \(max-width: 5\.72em\) \{ \.vt-app \.vt-mult-gap span \{ display: none; \} \}/);
+	/* the band's text is the smallest of the scale: 5.72 of it is the 60 px the label of the default size needs */
+	assert.match(rules.find(r => r.sel === '.vt-app .vt-mult-gap' && /font-size/.test(r.body)).body, /font-size:\s*var\(--vt-fs-micro\)/);
+	assert.ok(Math.abs(5.72 * 10.5 - 60) < 0.1);
+	assert.doesNotMatch(css, /@container \(max-width: 60px\)/);
+});

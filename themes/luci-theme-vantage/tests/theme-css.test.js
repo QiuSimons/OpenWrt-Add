@@ -384,8 +384,15 @@ test('VM sweep: Status -> Firewall (nftables) chains are cards, cells beat the v
 });
 
 test('VM sweep: log viewers keep their size on touch and wrap on phones; the filter rows wrap', () => {
-	const touch = themeRules.find((r) => /pointer: coarse\), \(max-width: 720px\)/.test(r.media) && /font-size:\s*16px/.test(r.body));
+	const touch = themeRules.find((r) => /pointer: coarse\), \(max-width: 720px\)/.test(r.media) && /font-size:\s*max\(16px, var\(--fs-lg\)\)/.test(r.body));
 	assert.ok(touch.sel.includes('.vt-main textarea:not([readonly])') && !touch.sel.includes('.vt-main textarea'));
+	/* fields outside the page and its dialogs have the floor too: the login's, and the palette's at every width (#208) */
+	assert.ok(touch.sel.includes('.vt-login input'));
+	assert.match(bodyOf((s) => s === '.vt-pal-input'), /font:\s*400 max\(16px, var\(--fs-lg\)\)\/1 var\(--font\)/);
+	/* a text box's lines stay apart with larger text: 20 px as ever at the default sizes of 13 and 16 px */
+	const field = themeRules.find((r) => !r.media && r.sel.includes('.vt-main textarea') && r.sel.includes('.modal textarea') && /line-height:/.test(r.body));
+	assert.match(field.body, /line-height:\s*max\(20px, 1\.25em\)/);
+	assert.doesNotMatch(themeCss.replace(/font:[^;]*\/20px var\(--mono\)/, ''), /line-height:\s*\d+px|font:[^;{}]*\/\d+px/, 'no other line height in px around text of the scale');
 	/* LuCI puts wrap="off" and an inline white-space on them */
 	assert.match(phoneOf((s) => s === '.vt-main textarea[readonly]'), /white-space:\s*pre-wrap\s*!important/);
 	assert.match(bodyOf((s) => s === '#content_syslog > div:has(> :is(input, select))'), /flex-wrap:\s*wrap/);
@@ -434,6 +441,12 @@ test('VM sweep: phone cards: one inset, empty cells go, wide columns and zone fo
 	assert.match(phoneOf((s) => /\.td\[data-title\]:is\(\.col-7, \.col-8, \.col-9, \.col-10\)$/.test(s)), /flex-basis:\s*100%/);
 	/* (the rule splitter cuts this selector at its inner comma) */
 	assert.match(phoneOf((s) => s.startsWith('#connections .tr:not(.table-titles) > .td:is(:nth-child(3)')), /overflow-wrap:\s*anywhere/);
+	/* a card's cell there is as high as its label and value: not the table's row height, which larger text overran (#208) */
+	const conn = themeRules.filter((r) => r.sel.includes('#connections .tr > .td') && /(^|[\s;])height:/.test(r.body));
+	assert.deepEqual(conn.map((r) => [ /max-width: 720px/.test(r.media || ''), /(^|[\s;])height:\s*([^;]+)/.exec(r.body)[2] ]), [ [ false, '40px' ], [ true, 'auto' ] ], 'the table\'s row height, then the card\'s own, and none after it');
+	assert.match(conn[1].body, /padding-top:\s*4px;\s*padding-bottom:\s*4px/);
+	/* Channel Analysis: a label wider than the plot keeps its beginning (larger text makes one sooner) */
+	assert.ok(menuJs.includes('const dx = Math.max(Math.min(0, right - (b.x + b.width)), Math.min(0, 4 - b.x));'));
 	assert.match(phoneOf((s) => s === '#cbi-firewall-zone .tr > .td:has(.zone-forwards)'), /flex-basis:\s*100%/);
 	/* Software's Install… is a div.btn directly in the actions cell */
 	for (const r of themeRules)

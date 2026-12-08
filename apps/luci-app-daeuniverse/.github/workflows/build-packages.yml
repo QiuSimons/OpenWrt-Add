@@ -22,6 +22,11 @@ permissions:
   contents: write
   actions: write
 
+# Serialize cache producers and their cleanup for each ref.
+concurrency:
+  group: build-packages-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   OPENWRT_MAJORS: '24 25'
 
@@ -134,6 +139,7 @@ jobs:
         uses: mlugg/setup-zig@v2
         with:
           version: ${{ steps.honk-toolchain.outputs.zig_version }}
+          cache-key: ${{ matrix.arch }}
 
       - name: Build honk-core binary
         shell: bash
@@ -234,19 +240,14 @@ jobs:
         run: |
           sed -i '/depends on KERNEL_DEBUG_INFO_BTF/d' honk/Makefile dae/Makefile
 
-      - name: Configure SDK download retries and resume
+      - name: Cache initialized SDK in the Docker image
         shell: bash
         run: |
-          f=$(find "${RUNNER_WORKSPACE}/../_actions/openwrt/gh-action-sdk" -name "entrypoint.sh" -print -quit 2>/dev/null)
-          [ -n "$f" ] && [ -f "$f" ] || { echo "::error::SDK action entrypoint not found"; exit 1; }
-          sed -i \
-              -e '2i export UPSTREAM_URL="https://downloads.openwrt.org"' \
-              -e '2i printf "dns_timeout = 15\\nconnect_timeout = 15\\nread_timeout = 60\\ntries = 5\\nwaitretry = 5\\nretry_connrefused = on\\nretry_on_host_error = on\\nretry_on_http_error = 429,500,502,503,504\\ncontinue = on\\n" > ~/.wgetrc' \
-              "$f"
-          echo "Configured SDK download retries in $f"
+          python3 scripts/prepare_sdk_cache.py \
+            "${RUNNER_WORKSPACE}/../_actions/openwrt/gh-action-sdk/f5813d30eeef3534b58ac7e79c5d8842b6035434"
 
       - name: Build packages
-        uses: openwrt/gh-action-sdk@main
+        uses: openwrt/gh-action-sdk@f5813d30eeef3534b58ac7e79c5d8842b6035434 # main
         env:
           CONTAINER: docker.io/openwrt/sdk
           ARCH: ${{ matrix.arch }}-${{ matrix.sdk }}
@@ -298,6 +299,22 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
+
+  cleanup-caches:
+    name: Keep latest cache per architecture and SDK major
+    runs-on: ubuntu-latest
+    needs: [prebuild-honk, build]
+    # Job dependencies include post hooks, where setup-zig saves its new cache.
+    if: ${{ always() && !cancelled() }}
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Prune obsolete cache generations
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/prune_ci_caches.py --apply
 
   release:
     name: Publish release

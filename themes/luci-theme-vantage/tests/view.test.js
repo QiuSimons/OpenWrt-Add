@@ -5294,6 +5294,35 @@ test('offline: an address the host hints give now comes before the one remembere
 
 /* --------------------------- from the review of the 1.1 batch: what it found wrong */
 
+test('the chart\'s time axis: a minute\'s label that runs into an end or into the one kept before it is hidden; the ends stay (#208)', () => {
+	const at = (left, width) => ({ style: {}, getBoundingClientRect: () => ({ left, right: left + width, width }) });
+	const shown = ns => ns.map(n => n.style.visibility !== 'hidden');
+	/* room for all: "5 min ago" 0..50, minutes around 100, 160 and 220, "now" from 280 */
+	let first = at(0, 50), last = at(280, 20), ticks = [ at(205, 30), at(145, 30), at(85, 30) ];
+	dview.fitTicks(first, ticks, last);
+	assert.deepEqual(shown(ticks), [ true, true, true ]);
+	/* a narrow axis with larger text: the middle label reaches into both ends */
+	first = at(0, 72); last = at(98, 40); ticks = [ at(60, 44) ];
+	dview.fitTicks(first, ticks, last);
+	assert.deepEqual(shown(ticks.concat(first, last)), [ false, true, true ]);
+	/* minutes that run into each other: from the left, each next to the one kept; in whatever order they were made */
+	first = at(0, 40); last = at(300, 20); ticks = [ at(220, 60), at(180, 60), at(110, 60), at(60, 60) ];
+	dview.fitTicks(first, ticks, last);
+	assert.deepEqual(shown(ticks), [ false, true, false, true ], '60..120 kept, 110 hits it, 180..240 kept, 220 hits it');
+	/* closer than 4 px counts as touching; a label the layout hides (no width) is no neighbour */
+	first = at(0, 40); last = at(200, 20); ticks = [ at(43, 30), at(100, 0), at(100, 30), at(168, 30) ];
+	dview.fitTicks(first, ticks, last);
+	assert.deepEqual(shown(ticks), [ false, true, true, false ]);
+	/* and so between two minutes: 2 px after the one kept is too close, 4 px is not */
+	first = at(0, 40); last = at(300, 20); ticks = [ at(60, 30), at(92, 30), at(126, 30) ];
+	dview.fitTicks(first, ticks, last);
+	assert.deepEqual(shown(ticks), [ true, false, true ]);
+	/* nothing to measure with (no layout): nothing is hidden */
+	ticks = [ { style: {} } ];
+	dview.fitTicks({ style: {} }, ticks, { style: {} });
+	assert.deepEqual(shown(ticks), [ true ]);
+});
+
 test('top talkers: a paired access point itself is not ranked, alone on its port with its clients\' traffic', () => {
 	const self = Object.create(view);
 	const m = talkModel();
