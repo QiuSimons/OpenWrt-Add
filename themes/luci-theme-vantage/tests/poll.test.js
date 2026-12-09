@@ -33,7 +33,8 @@ function fakeBrowser() {
 		requestAnimationFrame: fn => { b.frames.push(fn); return b.frames.length; },
 		setTimeout: (fn, ms) => { const id = ++b.seq; b.timers.push({ id, fn, at: b.now + ms }); return id; },
 		clearTimeout: id => { b.timers = b.timers.filter(t => t.id !== id); },
-		getComputedStyle: () => ({ getPropertyValue: () => '14' })
+		/* the grid's gap in pixels, as the browser computes it from --vt-gap; the root at the default size */
+		getComputedStyle: () => ({ rowGap: '14px', fontSize: '16px' })
 	};
 	b.document = { scrollingElement: { scrollTop: 0 }, activeElement: null };
 	b.frame = () => { const f = b.frames; b.frames = []; f.forEach(fn => fn()); };

@@ -55,8 +55,9 @@ test('counts and speeds follow the level and stay bounded', () => {
 test('the grid is the tile\'s dot grid in app.css', () => {
 	const css = fs.readFileSync(path.join(RES, 'vantage/app.css'), 'utf8');
 	const rule = css.match(/\.vt-hero::before \{[^}]*\}/)[0];
+	/* in rem (a hairline of 1px for the dot's place); the scene counts in sixteenths of it */
 	assert.match(rule, new RegExp(`circle at ${bd.DOT}px ${bd.DOT}px`));
-	assert.match(rule, new RegExp(`/ ${bd.GRID}px ${bd.GRID}px`));
+	assert.match(rule, new RegExp(`/ ${bd.GRID / 16}rem ${bd.GRID / 16}rem`));
 	assert.match(css, /\.vt-backdrop \{[^}]*position: absolute; left: 0; top: 0; pointer-events: none/);
 });
 
@@ -135,7 +136,8 @@ test('mount: one frame loop, 20 a second on a quiet uplink, none in the backgrou
 	set('ResizeObserver', class { observe() {} disconnect() {} });
 	set('IntersectionObserver', class { constructor(cb) { io = cb; } observe() {} disconnect() {} });
 	set('MutationObserver', class { constructor(cb) { themeFlip = cb; } observe(el, o) { observing = o.attributeFilter.join(); } disconnect() { observing = false; } });
-	const ctx = { setTransform() {}, clearRect() { painted++; }, save() {}, restore() {}, beginPath() {}, rect() {}, clip() {}, stroke() {}, fill() {}, fillStyle: '#000', strokeStyle: '#000' };
+	let drawn = null;
+	const ctx = { setTransform(a) { drawn = { scale: a }; }, clearRect(x, y, w, h) { painted++; drawn.w = w; drawn.h = h; }, save() {}, restore() {}, beginPath() {}, rect() {}, clip() {}, stroke() {}, fill() {}, fillStyle: '#000', strokeStyle: '#000' };
 	const canvas = { style: {}, setAttribute() {}, getContext: () => ctx, isConnected: true, parentNode: null };
 	set('document', { hidden: false, hasFocus: () => true, documentElement: {}, createElement: () => canvas, addEventListener: add(on.doc), removeEventListener: rem(on.doc) });
 	set('window', { devicePixelRatio: 1, addEventListener: add(on.win), removeEventListener: rem(on.win),
@@ -208,6 +210,13 @@ test('mount: one frame loop, 20 a second on a quiet uplink, none in the backgrou
 		assert.equal(Object.values(on.doc).flat().length + Object.values(on.win).flat().length, 0, 'every listener removed');
 		assert.deepEqual(Object.keys(mq), [], 'media listeners removed');
 		assert.equal(observing, false, 'theme observer disconnected');
+		/* the scene counts in the stylesheet's units: the canvas covers the same pixels, drawn opts.unit times as large,
+		   so the lattice stays on the stylesheet's dots at any text size; a unit is a pixel without it */
+		assert.deepEqual([ canvas.style.width, canvas.width, drawn ], [ '1200px', 1200, { scale: 1, w: 1200, h: 700 } ]);
+		const big = bd.mount(host, band, 'grid', { unit: () => 2 });
+		big.update({ down: 2e4, up: 1e4 }); run(200);
+		assert.deepEqual([ canvas.style.width, canvas.style.height, canvas.width, canvas.height, drawn ], [ '1200px', '700px', 1200, 700, { scale: 2, w: 600, h: 350 } ]);
+		big.stop();
 	}
 	finally {
 		names.forEach(n => { if (saved[n]) Object.defineProperty(global, n, saved[n]); else delete global[n]; });

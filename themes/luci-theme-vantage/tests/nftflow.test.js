@@ -302,9 +302,32 @@ function loadFlow(json, luci) {
 	Object.assign(global, { E, _: (s) => s, N_: (n, a, b) => n === 1 ? a : b });
 	if (!String.prototype.format)
 		Object.defineProperty(String.prototype, 'format', { value: function(...a) { let i = 0; return this.replace(/%[sdh]/g, () => String(a[i++])); } });
-	const flow = new Function('window', 'document', 'L', 'localStorage', ...params, src)({ matchMedia: () => ({ matches: false }) }, { createTextNode: textNode }, L, { getItem: () => null, setItem() {} }, ...values);
+	const flow = new Function('window', 'document', 'L', 'localStorage', ...params, src)({ matchMedia: () => ({ matches: false }), getComputedStyle: (el) => ({ fontSize: el.fontSize }) },
+		{ createTextNode: textNode }, L, { getItem: () => null, setItem() {} }, ...values);
 	return { flow, asked };
 }
+
+test('nftflow: the chart runs across while it fits, and is tried again when its width or its text\'s size changed', () => {
+	const { flow } = loadFlow({ nftables: [] }, {});
+	/* a chart whose row needs 46 widths of its text's size */
+	let tried = 0;
+	const el = { offsetWidth: 900, fontSize: '13px', vertical: false,
+		classList: { remove: () => { tried++; el.vertical = false; }, toggle: (c, on) => { el.vertical = !!on; } },
+		querySelectorAll: () => [ { get clientWidth() { return el.offsetWidth; }, get scrollWidth() { return Math.max(el.offsetWidth, 46 * parseFloat(el.fontSize)); } } ] };
+	const chart = Object.assign(Object.create(flow), { el });
+	chart.fit();
+	assert.deepEqual([ el.vertical, tried ], [ false, 1 ], '598 px of chart in 900');
+	chart.fit(); chart.fit();
+	assert.equal(tried, 1, 'the same width and text: not tried again (a switch changes the height alone)');
+	el.fontSize = '26px'; chart.fit();
+	assert.deepEqual([ el.vertical, tried ], [ true, 2 ], 'twice the text in the same width: it runs down');
+	el.fontSize = '13px'; chart.fit();
+	assert.deepEqual([ el.vertical, tried ], [ false, 3 ], 'and across again');
+	el.offsetWidth = 500; chart.fit();
+	assert.deepEqual([ el.vertical, tried ], [ true, 4 ], 'a narrower page');
+	el.offsetWidth = 0; chart.fit();
+	assert.equal(tried, 4, 'hidden: nothing to measure');
+});
 
 const port = (n) => ({ match: { op: '==', left: { payload: { protocol: 'tcp', field: 'dport' } }, right: n } });
 /* one chain, one commented rule: the same count, comment and (no) jump in both reads */

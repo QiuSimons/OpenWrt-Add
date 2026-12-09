@@ -1012,7 +1012,9 @@ const REPORT_UBUS = {
 			tx: { rate: 650000, bytes: 2000, mhz: 80, mcs: 7, nss: 2, he: true, he_gi: 1, he_dcm: 0 } },
 		{ mac: MAC(33), signal: -70, authorized: false, rx: {}, tx: {} },
 		{ mac: 'junk' } ] },
-	'iwinfo assoclist ra0': { results: [ { mac: MAC(34), signal: -60, rx: { rate: 72000, bytes: 5 }, tx: { rate: 72000, bytes: 6 } } ] },
+	/* MediaTek's driver: "authorized: false" for every station it has (#214) */
+	'iwinfo assoclist ra0': { results: [ { mac: MAC(34), signal: -60, authorized: false, rx: { rate: 72000, bytes: 5 }, tx: { rate: 72000, bytes: 6 } },
+		{ mac: MAC(35), signal: -61, authorized: false, rx: { rate: 72000, bytes: 7 }, tx: { rate: 72000, bytes: 8 } } ] },
 	'network.interface dump': { interface: [
 		{ interface: 'lan', l3_device: 'br-lan', route: [ { target: '0.0.0.0', mask: 0, nexthop: '192.0.2.1' } ] },
 		{ interface: 'loopback', l3_device: 'lo', route: [] } ] },
@@ -1038,8 +1040,15 @@ test('report: SSIDs, stations, and the wired hosts past the uplink', { skip: NO_
 				rx_phy: { mhz: 80, mcs: 9, nss: 2, ht: false, vht: true, he: false, eht: false, sgi: true },
 				/* he_gi 1 is 1.6 µs, the middle one of HE's three: not a short guard interval */
 				tx_phy: { mhz: 80, mcs: 7, nss: 2, ht: false, vht: false, he: true, eht: false, sgi: false } },
+			/* "authorized: false" leaves none out (#214): this device's own dashboard lists it too */
+			{ mac: MAC(33), ifname: 'phy0-ap0', signal: -70, rx_rate: null, tx_rate: null, rx_bytes: null, tx_bytes: null, connected: null,
+				rx_phy: { mhz: null, mcs: null, nss: null, ht: false, vht: false, he: false, eht: false, sgi: false },
+				tx_phy: { mhz: null, mcs: null, nss: null, ht: false, vht: false, he: false, eht: false, sgi: false } },
 			/* a driver that says nothing of the link: every number unknown */
 			{ mac: MAC(34), ifname: 'ra0', signal: -60, rx_rate: 72000, tx_rate: 72000, rx_bytes: 5, tx_bytes: 6, connected: null,
+				rx_phy: { mhz: null, mcs: null, nss: null, ht: false, vht: false, he: false, eht: false, sgi: false },
+				tx_phy: { mhz: null, mcs: null, nss: null, ht: false, vht: false, he: false, eht: false, sgi: false } },
+			{ mac: MAC(35), ifname: 'ra0', signal: -61, rx_rate: 72000, tx_rate: 72000, rx_bytes: 7, tx_bytes: 8, connected: null,
 				rx_phy: { mhz: null, mcs: null, nss: null, ht: false, vht: false, he: false, eht: false, sgi: false },
 				tx_phy: { mhz: null, mcs: null, nss: null, ht: false, vht: false, he: false, eht: false, sgi: false } } ],
 		ports: { lan2: { speed: 100, rx_bytes: 300, tx_bytes: 400, hosts: 1 }, lan3: { speed: null, rx_bytes: 500, tx_bytes: 600, hosts: 2 } },
@@ -1066,16 +1075,162 @@ test('report: the stations on a network\'s VLAN interfaces are that network\'s',
 	});
 	const { out, calls } = reportRun({ ubus, arp: [ [ '192.0.2.1', '0x1', '0x2', MAC(64), '*', 'br-lan' ] ] });
 	assert.deepEqual(out.ssids.map(s => s.ifname), [ 'phy0-ap0', 'ra0' ], 'no network of its own');
-	assert.deepEqual(out.stations.map(s => [ s.mac, s.ifname ]), [ [ MAC(32), 'phy0-ap0' ], [ MAC(34), 'ra0' ], [ MAC(40), 'phy0-ap0' ] ],
+	const listed = [ [ MAC(32), 'phy0-ap0' ], [ MAC(33), 'phy0-ap0' ], [ MAC(34), 'ra0' ], [ MAC(35), 'ra0' ], [ MAC(40), 'phy0-ap0' ] ];
+	assert.deepEqual(out.stations.map(s => [ s.mac, s.ifname ]), listed,
 		'under its network, a MAC once, none from an interface whose network is not known');
-	assert.deepEqual(out.stations[2], { mac: MAC(40), ifname: 'phy0-ap0', signal: -50, rx_rate: 1000, tx_rate: 2000, rx_bytes: 1, tx_bytes: 2, connected: null,
+	assert.deepEqual(out.stations[4], { mac: MAC(40), ifname: 'phy0-ap0', signal: -50, rx_rate: 1000, tx_rate: 2000, rx_bytes: 1, tx_bytes: 2, connected: null,
 		rx_phy: { mhz: null, mcs: null, nss: null, ht: false, vht: false, he: false, eht: false, sgi: false },
 		tx_phy: { mhz: null, mcs: null, nss: null, ht: false, vht: false, he: false, eht: false, sgi: false } });
 	assert.deepEqual(calls.filter(c => c.startsWith('iwinfo assoclist ')).map(c => c.slice(17)).sort(), [ 'phy0-ap0', 'phy0-ap0.sta1', 'ra0', 'wlan0.1', 'wlan0.3' ]);
 	/* the router reads them as any station of that network */
 	const [ n ] = runModule([ [ 'normalize', out ] ]);
-	assert.deepEqual(n.stations.map(s => [ s.mac, s.ifname ]), [ [ MAC(32), 'phy0-ap0' ], [ MAC(34), 'ra0' ], [ MAC(40), 'phy0-ap0' ] ]);
+	assert.deepEqual(n.stations.map(s => [ s.mac, s.ifname ]), listed);
 	assert.deepEqual(n.macs, out.macs);
+});
+
+/* #214: MediaTek's driver (mtwifi) answers "authorized: false" for every station, and the report left all of them out:
+   the router showed the access point's networks and wired hosts and not one of its 43 Wi-Fi clients */
+test('report: stations a driver calls not authorized are listed, as the device\'s own dashboard lists them (#214)', { skip: NO_UCODE }, () => {
+	const sta = (i) => ({ mac: '00:00:5e:00:53:' + (0x80 + i).toString(16), signal: -50 - (i % 30), authorized: false, rx: { rate: 72000, bytes: 100 + i }, tx: { rate: 72000, bytes: 200 + i } });
+	const ubus = Object.assign({}, REPORT_UBUS, {
+		'iwinfo devices': { devices: [ 'apcli0', 'rax0', 'apclix0', 'ra0' ] },
+		'iwinfo info apcli0': { mode: 'Client' }, 'iwinfo info apclix0': { mode: 'Client' },
+		'iwinfo info rax0': { mode: 'Master', ssid: 'Home', bssid: MAC(16), frequency: 5180, channel: 36 },
+		'iwinfo assoclist rax0': { results: [ 0, 1, 2 ].map(sta) },
+		'iwinfo assoclist ra0': { results: Array.from({ length: 40 }, (_, i) => sta(3 + i)) }
+	});
+	const { out } = reportRun({ ubus, arp: [ [ '192.0.2.1', '0x1', '0x2', MAC(64), '*', 'br-lan' ] ] });
+	assert.deepEqual(out.stations.map(s => s.ifname).reduce((n, k) => (n[k] = (n[k] || 0) + 1, n), {}), { rax0: 3, ra0: 40 });
+	assert.equal(new Set(out.stations.map(s => s.mac)).size, 43);
+	assert.deepEqual(out.stations[3], { mac: '00:00:5e:00:53:83', ifname: 'ra0', signal: -53, rx_rate: 72000, tx_rate: 72000, rx_bytes: 103, tx_bytes: 203, connected: null,
+		rx_phy: { mhz: null, mcs: null, nss: null, ht: false, vht: false, he: false, eht: false, sgi: false },
+		tx_phy: { mhz: null, mcs: null, nss: null, ht: false, vht: false, he: false, eht: false, sgi: false } });
+	/* and the router takes all of them from it */
+	const [ n ] = runModule([ [ 'normalize', out ] ]);
+	assert.equal(n.stations.length, 43);
+});
+
+/* With every station listed whatever "authorized" says (#214), a MAC was still listed once, first come. A station that
+   moved between two networks of one access point is listed by both for a while, by the one it left often as not
+   authorized: asked first, that row put the station on the SSID it had left */
+test('report: a station two of its networks list is on the one that says authorized, else on the one it joined last; a sole row stays whatever it says', { skip: NO_UCODE }, () => {
+	const arp = [ [ '192.0.2.1', '0x1', '0x2', MAC(64), '*', 'br-lan' ] ];
+	const row = (n, more) => Object.assign({ mac: MAC(n), signal: -50, rx: { rate: 1000, bytes: 10 }, tx: { rate: 2000, bytes: 20 } }, more);
+	/* phy0-ap0 is asked first, then ra0 */
+	const report = (first, second) => reportRun({ ubus: Object.assign({}, REPORT_UBUS, { 'iwinfo assoclist phy0-ap0': { results: first }, 'iwinfo assoclist ra0': { results: second } }), arp }).out;
+	const run = (first, second) => report(first, second).stations.map(s => [ s.mac, s.ifname, s.signal ]);
+	/* left phy0-ap0 for ra0: it is where the row says authorized, with that row's values, at its first place in the list */
+	assert.deepEqual(run([ row(40, { authorized: false, signal: -80 }), row(41, { authorized: false }) ], [ row(42, { authorized: true }), row(40, { authorized: true, signal: -45 }) ]),
+		[ [ MAC(40), 'ra0', -45 ], [ MAC(41), 'phy0-ap0', -50 ], [ MAC(42), 'ra0', -50 ] ]);
+	/* left ra0 for phy0-ap0: the first row is the one already */
+	assert.deepEqual(run([ row(40, { authorized: true, signal: -45 }) ], [ row(40, { authorized: false, signal: -80 }) ]), [ [ MAC(40), 'phy0-ap0', -45 ] ]);
+	/* a row that does not say is not one that says true */
+	assert.deepEqual(run([ row(40, { signal: -80 }) ], [ row(40, { authorized: true, signal: -45 }) ]), [ [ MAC(40), 'ra0', -45 ] ]);
+	/* both say the same (a vendor driver's false for every station, or true twice): the one connected for the shorter
+	   time, which it joined last */
+	for (const authorized of [ false, true ]) {
+		assert.deepEqual(run([ row(40, { authorized, connected_time: 3600, signal: -80 }) ], [ row(40, { authorized, connected_time: 5, signal: -45 }) ]), [ [ MAC(40), 'ra0', -45 ] ], 'joined ra0 last, ' + authorized);
+		assert.deepEqual(run([ row(40, { authorized, connected_time: 5, signal: -45 }) ], [ row(40, { authorized, connected_time: 3600, signal: -80 }) ]), [ [ MAC(40), 'phy0-ap0', -45 ] ], 'joined phy0-ap0 last, ' + authorized);
+		/* as long on both, or one that does not say how long: the first row, as for a station listed once */
+		assert.deepEqual(run([ row(40, { authorized, connected_time: 5, signal: -80 }) ], [ row(40, { authorized, connected_time: 5, signal: -45 }) ]), [ [ MAC(40), 'phy0-ap0', -80 ] ], 'as long, ' + authorized);
+		assert.deepEqual(run([ row(40, { authorized, signal: -80 }) ], [ row(40, { authorized, connected_time: 5, signal: -45 }) ]), [ [ MAC(40), 'phy0-ap0', -80 ] ], 'the first does not say, ' + authorized);
+		assert.deepEqual(run([ row(40, { authorized, connected_time: 3600, signal: -80 }) ], [ row(40, { authorized, signal: -45 }) ]), [ [ MAC(40), 'phy0-ap0', -80 ] ], 'the second does not say, ' + authorized);
+	}
+	/* "authorized" decides before the time connected does */
+	assert.deepEqual(run([ row(40, { authorized: true, connected_time: 3600, signal: -80 }) ], [ row(40, { authorized: false, connected_time: 5, signal: -45 }) ]), [ [ MAC(40), 'phy0-ap0', -80 ] ]);
+	/* a station only one network lists stays, authorized or not (#214) */
+	assert.deepEqual(run([ row(40, { authorized: false }) ], [ row(41, { authorized: false }) ]), [ [ MAC(40), 'phy0-ap0', -50 ], [ MAC(41), 'ra0', -50 ] ]);
+	/* a full list (256) still moves a station it holds, in its place, and takes no new one */
+	const mac = i => '02:00:5e:00:' + (i >> 8).toString(16).padStart(2, '0') + ':' + (i & 255).toString(16).padStart(2, '0');
+	const crowd = Array.from({ length: 256 }, (_, i) => ({ mac: mac(i), signal: -50, authorized: false, rx: { bytes: 1 }, tx: { bytes: 1 } }));
+	const full = report(crowd, [ { mac: mac(300), signal: -40, authorized: true, rx: { bytes: 1 }, tx: { bytes: 1 } }, { mac: mac(7), signal: -40, authorized: true, rx: { bytes: 1 }, tx: { bytes: 1 } } ]);
+	assert.deepEqual([ full.stations.length, full.stations.map(s => s.mac).join() === crowd.map(s => s.mac).join(), full.stations.filter(s => s.ifname === 'ra0').map(s => [ s.mac, s.signal ]) ],
+		[ 256, true, [ [ mac(7), -40 ] ] ]);
+	/* and the router has it once, on that network */
+	const [ n ] = runModule([ [ 'normalize', report([ row(40, { authorized: false }) ], [ row(40, { authorized: true }) ]) ] ]);
+	assert.deepEqual(n.stations.map(s => [ s.mac, s.ifname ]), [ [ MAC(40), 'ra0' ] ]);
+});
+
+/* Qualcomm's qcawificfg80211 answers no station dump, so iwinfo has 0 bytes for every station of its interfaces. With
+   those stations listed (#214) the report sent the 0s, and from two reports the router made 0 bit/s for a busy client:
+   shown as idle, ranked as measured. This device's own dashboard asks its plugin for the driver's counters there
+   (luci.vantage stations, #182) and takes a station's bytes only as a pair; the report asks the same */
+test('report: where iwinfo has no bytes for any station of an interface, the driver\'s counters from the dashboard\'s plugin, both or none: never iwinfo\'s 0', { skip: NO_UCODE }, () => {
+	const arp = [ [ '192.0.2.1', '0x1', '0x2', MAC(64), '*', 'br-lan' ] ];
+	const ap = (ssid, n, frequency, channel) => ({ mode: 'Master', ssid, bssid: MAC(n), frequency, channel });
+	const sta = (n, more) => Object.assign({ mac: MAC(n).toUpperCase(), signal: -50, authorized: false, rx: { rate: 1000, bytes: 0, packets: 0 }, tx: { rate: 2000, bytes: 0, packets: 0 } }, more);
+	const base = Object.assign({}, REPORT_UBUS, {
+		'iwinfo devices': { devices: [ 'ath0', 'ath1', 'ath2', 'phy0-ap0', 'ra0' ] },
+		'iwinfo info ath0': ap('Home', 18, 5180, 36), 'iwinfo info ath1': ap('Home', 19, 2437, 6), 'iwinfo info ath2': ap('Guest', 20, 2437, 6),
+		'iwinfo assoclist ath0': { results: [ sta(40), sta(41), sta(42), sta(43) ] },
+		/* Wi-Fi DS carries ath1's frames past the host: the plugin has no station to answer for */
+		'iwinfo assoclist ath1': { results: [ sta(44) ] }, 'luci.vantage stations ath1': { stations: {} },
+		/* no answer at all for ath2 (no such method, rpcd not answering); one of its stations without any byte field */
+		'iwinfo assoclist ath2': { results: [ sta(45), { mac: MAC(46), signal: -60 } ] },
+		/* another driver's interface, where iwinfo has bytes: a station that has moved nothing yet beside one that has.
+		   iwinfo's stay, its 0 too, and the plugin is not asked (what it would say is not taken) */
+		'iwinfo assoclist ra0': { results: [ sta(47), sta(48, { tx: { rate: 2000, bytes: 9 } }) ] },
+		'luci.vantage stations ra0': { stations: { [MAC(47)]: { rx_bytes: 111, tx_bytes: 222 } } }
+	});
+	/* the driver about ath0: both byte counters; bytes one way; packets alone; nothing for the fourth */
+	const run = (rx, tx) => reportRun({ ubus: Object.assign({}, base, { 'luci.vantage stations ath0': { stations: {
+		[MAC(40)]: { rx_bytes: rx, tx_bytes: tx, rx_packets: 7, tx_packets: 9 }, [MAC(41)]: { rx_bytes: 5, rx_packets: 1, tx_packets: 1 }, [MAC(42)]: { rx_packets: 3, tx_packets: 4 } } } }), arp });
+	const first = run(7000, 9000);
+	assert.deepEqual(first.out.stations.map(s => [ s.mac, s.ifname, s.rx_bytes, s.tx_bytes ]), [
+		[ MAC(40), 'ath0', 7000, 9000 ], [ MAC(41), 'ath0', null, null ], [ MAC(42), 'ath0', null, null ], [ MAC(43), 'ath0', null, null ],
+		[ MAC(44), 'ath1', null, null ], [ MAC(45), 'ath2', null, null ], [ MAC(46), 'ath2', null, null ],
+		[ MAC(32), 'phy0-ap0', 1000, 2000 ], [ MAC(33), 'phy0-ap0', null, null ],
+		[ MAC(47), 'ra0', 0, 0 ], [ MAC(48), 'ra0', 0, 9 ] ]);
+	/* the rest of such a station as iwinfo has it */
+	assert.deepEqual(first.out.stations[1], { mac: MAC(41), ifname: 'ath0', signal: -50, rx_rate: 1000, tx_rate: 2000, rx_bytes: null, tx_bytes: null, connected: null,
+		rx_phy: { mhz: null, mcs: null, nss: null, ht: false, vht: false, he: false, eht: false, sgi: false },
+		tx_phy: { mhz: null, mcs: null, nss: null, ht: false, vht: false, he: false, eht: false, sgi: false } });
+	/* asked once for an interface whose stations all read 0, by their MACs as the report lists them; not where iwinfo has bytes */
+	assert.deepEqual(first.calls.filter(c => c.startsWith('luci.vantage stations')), [ 'luci.vantage stations ath0 ' + [ 40, 41, 42, 43 ].map(MAC).join(),
+		'luci.vantage stations ath1 ' + MAC(44), 'luci.vantage stations ath2 ' + MAC(45) + ',' + MAC(46) ]);
+	assert.deepEqual(first.calls.filter(c => c.startsWith('iwinfo assoclist ')).length, 5, 'iwinfo once an interface, as before');
+	/* the router, 10 s and 8000 bytes later: a rate from the driver's counters, none (not 0 bit/s) without a sample, and
+	   0 bit/s where iwinfo counted and nothing moved */
+	const [ before, now ] = runModule([ [ 'normalize', first.out ], [ 'normalize', run(15000, 9000).out ] ]);
+	assert.deepEqual(runModule([ [ 'view', now, before, 10 ] ])[0].stations.map(s => [ s.mac, s.rx, s.tx ]), [
+		[ MAC(40), 6400, 0 ], [ MAC(41), null, null ], [ MAC(42), null, null ], [ MAC(43), null, null ], [ MAC(44), null, null ], [ MAC(45), null, null ], [ MAC(46), null, null ],
+		[ MAC(32), 0, 0 ], [ MAC(33), null, null ], [ MAC(47), 0, 0 ], [ MAC(48), 0, 0 ] ]);
+	/* the plugin answers for 128 stations a call: so many are asked about, the first, and the others have no sample */
+	const mac = i => '02:00:5e:00:00:' + i.toString(16).padStart(2, '0');
+	const crowd = Array.from({ length: 130 }, (_, i) => sta(0, { mac: mac(i) }));
+	const big = reportRun({ ubus: Object.assign({}, base, { 'iwinfo assoclist ath0': { results: crowd },
+		'luci.vantage stations ath0': { stations: Object.fromEntries(crowd.slice(0, 128).map((s, i) => [ s.mac, { rx_bytes: 100 + i, tx_bytes: 200 + i } ])) } }), arp });
+	assert.deepEqual(big.calls.filter(c => c.startsWith('luci.vantage stations ath0 ')), [ 'luci.vantage stations ath0 ' + crowd.slice(0, 128).map(s => s.mac).join() ]);
+	assert.deepEqual(big.out.stations.filter(s => s.ifname === 'ath0').map(s => [ s.rx_bytes, s.tx_bytes ]),
+		crowd.map((s, i) => i < 128 ? [ 100 + i, 200 + i ] : [ null, null ]));
+	/* an interface without stations: nothing to ask about */
+	const empty = reportRun({ ubus: Object.assign({}, base, { 'iwinfo assoclist ath0': { results: [] }, 'iwinfo assoclist ath1': { results: [ 'junk', { mac: 'junk' } ] } }), arp });
+	assert.deepEqual(empty.calls.filter(c => c.startsWith('luci.vantage stations')), [ 'luci.vantage stations ath2 ' + MAC(45) + ',' + MAC(46) ]);
+	/* an answer that is no counter is no sample: a text, a negative, a number past 64 bits, a list, no table */
+	for (const bad of [ { rx_bytes: '5', tx_bytes: 6 }, { rx_bytes: -1, tx_bytes: 2 }, { rx_bytes: 5, tx_bytes: 1e30 }, [ 5, 6 ], 'x', null ]) {
+		const r = reportRun({ ubus: Object.assign({}, base, { 'luci.vantage stations ath0': { stations: { [MAC(40)]: bad, [MAC(41)]: { rx_bytes: 1, tx_bytes: 2 } } } }), arp });
+		assert.deepEqual(r.out.stations.slice(0, 2).map(s => [ s.rx_bytes, s.tx_bytes ]), [ [ null, null ], [ 1, 2 ] ], JSON.stringify(bad));
+	}
+	for (const reply of [ 'x', [ 1 ], { stations: 'x' }, { stations: [ { rx_bytes: 1, tx_bytes: 2 } ] } ])
+		assert.deepEqual(reportRun({ ubus: Object.assign({}, base, { 'luci.vantage stations ath0': reply }), arp }).out.stations.slice(0, 4).map(s => [ s.rx_bytes, s.tx_bytes ]),
+			[ [ null, null ], [ null, null ], [ null, null ], [ null, null ] ], JSON.stringify(reply));
+});
+
+/* The router's side of a station without a byte sample (rx_bytes and tx_bytes null: its access point's driver has no
+   counters for it, see the report). Nothing new for a router: a report has always sent null for a count its driver
+   did not give, and 1.3.2's normalize() and view() are these */
+test('vantage.aps: a station without a byte sample is kept and has no rate, in that report and in the next; 0 bit/s only between two samples', { skip: NO_UCODE }, () => {
+	const rep = bytes => ({ v: 1, name: 'ap', ssids: [ { ifname: 'w0', ssid: 's', freq: 5180, channel: 36 } ],
+		stations: [ Object.assign({ mac: MAC(32), ifname: 'w0', signal: -50, rx_rate: 1, tx_rate: 2, connected: 3 }, bytes) ] });
+	/* null for both, the fields left out, bytes, and 0 that was counted */
+	const norm = runModule([ { rx_bytes: null, tx_bytes: null }, {}, { rx_bytes: 1000, tx_bytes: 2000 }, { rx_bytes: 0, tx_bytes: 0 } ].map(b => [ 'normalize', rep(b) ]));
+	assert.deepEqual(norm.map(r => r.stations.map(s => [ s.mac, s.rx_bytes, s.tx_bytes ])), [ [ [ MAC(32), null, null ] ], [ [ MAC(32), null, null ] ], [ [ MAC(32), 1000, 2000 ] ], [ [ MAC(32), 0, 0 ] ] ]);
+	const [ none, , sample, zero ] = norm;
+	const views = runModule([ [ 'view', none, none, 10 ], [ 'view', none, sample, 10 ], [ 'view', sample, none, 10 ], [ 'view', zero, zero, 10 ], [ 'view', sample, zero, 10 ] ]);
+	assert.deepEqual(views.map(v => [ v.stations[0].rx, v.stations[0].tx ]), [ [ null, null ], [ null, null ], [ null, null ], [ 0, 0 ], [ 800, 1600 ] ],
+		'no sample twice; none now; none before; nothing moved; moved');
+	/* what the dashboard gets of such a station: everything but a rate */
+	assert.deepEqual(views[1].stations[0], { mac: MAC(32), ifname: 'w0', signal: -50, rxRate: 1, txRate: 2, rx: null, tx: null, connected: 3, rxPhy: null, txPhy: null });
 });
 
 test('report: at most 32 VLAN interfaces are asked, none whose BSSID two networks share, and 64 of its own addresses', { skip: NO_UCODE }, () => {
@@ -1090,7 +1245,7 @@ test('report: at most 32 VLAN interfaces are asked, none whose BSSID two network
 	const shared = Object.assign({}, REPORT_UBUS, { 'iwinfo devices': { devices: [ 'phy0-ap0', 'ra0', 'wlan0.1' ] }, 'iwinfo info wlan0.1': vlan(MAC(16)),
 		'iwinfo info ra0': Object.assign({}, REPORT_UBUS['iwinfo info ra0'], { bssid: MAC(16) }), 'iwinfo assoclist wlan0.1': { results: [ { mac: MAC(40), signal: -50 } ] } });
 	const s = reportRun({ ubus: shared, arp });
-	assert.deepEqual([ asked(s).sort(), s.out.stations.map(x => x.mac) ], [ [ 'phy0-ap0', 'ra0' ], [ MAC(32), MAC(34) ] ]);
+	assert.deepEqual([ asked(s).sort(), s.out.stations.map(x => x.mac) ], [ [ 'phy0-ap0', 'ra0' ], [ MAC(32), MAC(33), MAC(34), MAC(35) ] ]);
 	/* 70 more devices, each with an address: the first 64 of them all, in order */
 	const devs = Object.fromEntries(Array.from({ length: 70 }, (_, i) => [ 'x' + i, '02:00:5e:00:54:' + i.toString(16).padStart(2, '0') ]));
 	const own = reportRun({ ubus: REPORT_UBUS, arp, devs }).out.macs;

@@ -4,7 +4,9 @@
 // other, the last one from then on. STUB is global STUB, else the JSON
 // file named by -D STUBFILE.
 // Every call is recorded in STUB.calls (and appended to -D CALLSFILE as
-// JSON lines), so a test can hold a script to the calls it may make.
+// JSON lines), so a test can hold a script to the calls it may make; the
+// MACs a call names (args.macs) are recorded after its key, not looked
+// up by.
 'use strict';
 
 import { readfile, open } from 'fs';
@@ -31,12 +33,14 @@ function connect() {
 			else if (type(args) == 'object' && type(args.name) == 'string')
 				k += ' ' + args.name;
 
-			push(s.calls ?? (s.calls = []), k);
+			let said = (type(args) == 'object' && type(args.macs) == 'array') ? k + ' ' + join(',', args.macs) : k;
+
+			push(s.calls ?? (s.calls = []), said);
 
 			if (type(global.CALLSFILE) == 'string') {
 				let f = open(global.CALLSFILE, 'a');
 
-				f.write(sprintf('%J\n', k));
+				f.write(sprintf('%J\n', said));
 				f.close();
 			}
 

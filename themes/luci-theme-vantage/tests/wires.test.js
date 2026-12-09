@@ -78,9 +78,9 @@ test('resample: equal steps along the curve, direction of travel without jumps',
 test('keyframes: transform only, numbers only', () => {
 	const f = wires.keyframes([ [ 1, 2, 90 ], [ 3.456, 4, -0.04 ] ]);
 	assert.deepEqual(f, [
-		{ transform: 'translate(1.00px, 2.00px) rotate(90.0deg)' },
-		{ transform: 'translate(3.46px, 4.00px) rotate(-0.0deg)' }
-	]);
+		{ transform: 'translate(0.0625rem, 0.1250rem) rotate(90.0deg)' },
+		{ transform: 'translate(0.2160rem, 0.2500rem) rotate(-0.0deg)' }
+	], 'in rem, a sixteenth a unit: the dots keep to the wire at any text size');
 });
 
 test('dots and speed: one dot per 16 px, 32 px per 1.6 / 1.05 / 0.6 s', () => {

@@ -399,6 +399,33 @@ test('tailscale tile: the subnets other devices route, each over its device\'s n
 	assert.deepEqual(model.tile(many).items.filter(x => x.rows).map(x => [ x.label, x.rows.length, x.more ]), [ [ 'Devices online', 2, 0 ], [ 'Routes from other devices', 8, 4 ] ]);
 });
 
+/* a device's routes past its sixteenth are still routes: every prefix of
+   the form counts, wherever it is in the list, so "+n more" is what is
+   left; eight are sent, and this router's own line stays as it was */
+test('tailscale tile: every route of a device counts, past its sixteenth too; eight are sent', { skip: NO_SOCKET }, () => {
+	const peer = (o) => Object.assign({ ID: 'n' + o.DNSName, Online: true, TailscaleIPs: [ '198.51.100.40' ] }, o);
+	const hosts = (n, at) => Array.from({ length: n }, (_, i) => '203.0.113.' + ((at || 0) + i) + '/32');
+	const [ one, late, two, own ] = tiles([
+		{ status: status(s => { delete s.ExitNodeStatus; s.Peer = { a: peer({ DNSName: 'wren.ts.net.', PrimaryRoutes: hosts(17) }) }; }) },
+		/* what is no route does not count, and does not take a route's place: 16 of those, then five routes */
+		{ status: status(s => { delete s.ExitNodeStatus; s.Peer = { a: peer({ DNSName: 'wren.ts.net.',
+			PrimaryRoutes: [ '0.0.0.0/0', '::/0', 'x/8', 7, null, '192.0.2.0', '198.51.100.0/33', '2001:db8:2::/129' ].concat([ '0.0.0.0/0', '::/0', 'x/8', 7, null, '192.0.2.0', '198.51.100.0/33', '2001:db8:2::/129' ], hosts(5)) }) }; }) },
+		{ status: status(s => { delete s.ExitNodeStatus; s.Peer = {
+			a: peer({ DNSName: 'wren.ts.net.', PrimaryRoutes: hosts(40, 100) }),
+			b: peer({ DNSName: 'dove.ts.net.', PrimaryRoutes: hosts(3) }),
+			c: peer({ DNSName: 'gone.ts.net.', Online: false, PrimaryRoutes: hosts(30, 50) })
+		}; }) },
+		{ status: status(s => { s.Peer = {}; s.Self.PrimaryRoutes = hosts(17); }) }
+	]);
+	const list = t => item(t, 'Routes from other devices');
+	assert.deepEqual([ list(one).rows, list(one).total ], [ hosts(8).map(p => [ p, 'wren' ]), 17 ]);
+	assert.deepEqual(model.tile(one).items.filter(x => x.rows).map(x => [ x.label, x.rows.length, x.more ]), [ [ 'Devices online', 2, 0 ], [ 'Routes from other devices', 8, 9 ] ], '+9 more: 17 less the eight shown');
+	assert.deepEqual(list(late), { label: 'Routes from other devices', total: 5, rows: hosts(5).map(p => [ p, 'wren' ]) });
+	assert.deepEqual([ list(two).rows, list(two).total ], [ hosts(3).map(p => [ p, 'dove' ]).concat(hosts(5, 100).map(p => [ p, 'wren' ])), 43 ], 'the devices by name; one that is offline has none');
+	/* this router's own, on its line: as many as before */
+	assert.deepEqual([ item(own, 'Subnet routes'), list(own) ], [ { label: 'Subnet routes', text: hosts(16).join(', ') }, undefined ]);
+});
+
 /* ------------------------------------------------------ the service */
 
 /* The service as procd runs it, under doubles of ubus, uloop and

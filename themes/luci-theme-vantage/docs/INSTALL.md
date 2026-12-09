@@ -921,8 +921,8 @@ community package with this one, its page and service included.
 
 In LuCI: **System → System → Language and Style → Design**, pick a theme,
 then **Save & Apply**. Vantage is listed as `Vantage`. The light / dark /
-auto switch in Vantage's top bar (Appearance, with the login and network
-path backgrounds) is saved on the router for every browser, in
+auto switch in Vantage's top bar (Appearance, with the Text size and the
+login and network path backgrounds) is saved on the router for every browser, in
 `/etc/config/vantage_theme`, and so are the dashboard's layout and chart
 style; it doesn't touch any other configuration.
 
@@ -1374,7 +1374,7 @@ Then reload the page. To remove Vantage entirely, see
   [Tailscale tile](#tailscale-tile-optional).
 - **The theme's Appearance.** The theme's own permission group,
   `luci-theme-vantage`, may write `/etc/config/vantage_theme` and nothing
-  else. It exists to save the colour mode, the backgrounds, what shows next
+  else. It exists to save the colour mode, the Text size, the backgrounds, what shows next
   to the logo, and the dashboard's layout and chart style for every browser, but it grants plain
   `uci set`, so nothing limits option names or sizes when writing. The theme
   and dashboard only use values that pass their checks when reading, so a bad

@@ -87,11 +87,12 @@ class El {
 
 function setup(dispatchpath, nodespec) {
 	const timers = [];
-	let now = 0, seq = 0;
+	let now = 0, seq = 0, rootPx = 16;
 	/* window events: the palette asks whoever listens (vantage:palette) */
 	const heard = {};
 	const window = {
 		innerWidth: 1440,
+		getComputedStyle: () => ({ fontSize: rootPx + 'px' }),
 		setTimeout: (fn, ms) => { timers.push({ id: ++seq, at: now + (ms || 0), fn }); return seq; },
 		clearTimeout: id => { const i = timers.findIndex(t => t.id === id); if (i >= 0) timers.splice(i, 1); },
 		requestAnimationFrame: () => 0,
@@ -170,7 +171,7 @@ function setup(dispatchpath, nodespec) {
 	const btn = document.querySelector('button.vt-crumb-switch');
 	const rail = document.querySelector('li.vt-rail-item');
 	const key = (el, k, more) => el.dispatch('keydown', Object.assign({ key: k }, more));
-	return { shell, document, window, fly, btn, rail, advance, key, search: document.getElementById('vt-search-btn') };
+	return { shell, document, window, fly, btn, rail, advance, key, search: document.getElementById('vt-search-btn'), rem: px => { rootPx = px; } };
 }
 
 const isOpen = (fly, btn) => !fly.hidden && fly.classList.contains('is-switch') && btn.getAttribute('aria-expanded') === 'true';
@@ -182,6 +183,18 @@ test('switcher: a disclosure on the current crumb of a page with page tabs', () 
 	assert.equal(btn.getAttribute('aria-controls'), 'vt-flyout');
 	assert.equal(btn.getAttribute('aria-haspopup'), null, 'a region of links, not a menu');
 	assert.equal(setup([ 'admin', 'status', 'overview' ]).btn, null, 'no page tabs, no switch');
+});
+
+test('switcher: the dropdown stays inside the window: 20rem at its widest, at any text size', () => {
+	const s = setup([ 'admin', 'status', 'realtime', 'load' ]);
+	const at = () => { if (isOpen(s.fly, s.btn)) s.btn.click(); s.btn.click(); assert.ok(isOpen(s.fly, s.btn)); return s.fly.style['--x']; };
+	assert.equal(at(), '192px', 'under the crumb, 8 px before it');
+	s.window.innerWidth = 500;
+	assert.equal(at(), '172px', '320 px and a margin of 8 from the right edge');
+	s.rem(24);
+	assert.equal(at(), '12px', 'a rem of 24 px (Text size 1.5×): 480 px');
+	s.rem(32);
+	assert.equal(at(), '8px', 'never off the left edge');
 });
 
 test('switcher: a rail timer left pending does not close it', () => {

@@ -597,22 +597,27 @@ function checkPluginSource(src) {
 	assert.doesNotMatch(src, /(^|[^.\w])call\s*\(/m, 'the call() builtin is banned in the plugin');
 	/* fs: only the thermal zones under /sys/class/thermal, the
 	   bridges' forwarding counts (brforward) under /sys/class/net, the
-	   board description, and whether a device has a phy80211 link or a
-	   brforward of its own (access: a Wi-Fi interface, a bridge) */
+	   board description, whether a device has a phy80211 link or a
+	   brforward of its own (access: a Wi-Fi interface, a bridge), and of
+	   the names' own config: its file's text, compared and never passed
+	   on (whether someone wrote it between a change's read and its
+	   commit), and whether its override is there (access) */
 	assert.match(src, /^const THERMAL = '\/sys\/class\/thermal';$/m);
 	assert.match(src, /^const NET = '\/sys\/class\/net';$/m);
 	assert.match(src, /^const BOARD = '\/etc\/board\.json';$/m);
 	const fsCalls = [ ...src.matchAll(/\b(lsdir|readfile|access)\(([^,)]*)/g) ].map(m => m[1] + '(' + m[2]);
 	assert.ok(fsCalls.length >= 6, 'found the fs calls');
-	for (const c of fsCalls) assert.match(c, /^(lsdir\(THERMAL$|readfile\(THERMAL \+ '\/' \+ n \+ '\/(temp|type)'|lsdir\(NET$|readfile\(NET \+ '\/' \+ n \+ '\/brforward'|readfile\(BOARD|access\(NET \+ '\/' \+ dev \+ '\/phy80211'|access\(NET \+ '\/' \+ d \+ '\/(brforward|phy80211)')$/, c);
-	/* each check at its own place: the neighbours' two in plain_dev(), which only neighbours() calls, on a
+	for (const c of fsCalls) assert.match(c, /^(lsdir\(THERMAL$|readfile\(THERMAL \+ '\/' \+ n \+ '\/(temp|type)'|lsdir\(NET$|readfile\(NET \+ '\/' \+ n \+ '\/brforward'|readfile\(BOARD|readfile\(CONFIG_FILE|access\(CONFIG_OVERRIDE|access\(NET \+ '\/' \+ dev \+ '\/phy80211'|access\(NET \+ '\/' \+ d \+ '\/(brforward|phy80211)')$/, c);
+	/* each check at its own place: the override's in write_names(), before any change of the names; the
+	   neighbours' two in plain_dev(), which only neighbours() calls, on a
 	   device's name and the name before its first dot, and the one of cfg80211_dev(), which the survey and
 	   the stations call for the interface asked about before anything else */
 	assert.deepEqual([ ...src.matchAll(/^.*\baccess\b.*$/gm) ].map(m => m[0].trim()), [
 		'import { access, lsdir, readfile } from \'fs\';',
+		'if (access(CONFIG_OVERRIDE))',
 		"return !access(NET + '/' + d + '/brforward') && !access(NET + '/' + d + '/phy80211');",
 		"return netdev(dev) && dev != '.' && dev != '..' && access(NET + '/' + dev + '/phy80211');"
-	], `"access" may appear only on its import, in plain_dev() and in cfg80211_dev()${REWORD}`);
+	], `"access" may appear only on its import, in write_names(), in plain_dev() and in cfg80211_dev()${REWORD}`);
 	assert.deepEqual([ ...src.matchAll(/^.*\bcfg80211_dev\b.*$/gm) ].map(m => m[0].trim()).filter(l => !l.startsWith('//')), [
 		'function cfg80211_dev(dev) {',
 		'if (!cfg80211_dev(dev))',
@@ -632,20 +637,34 @@ function checkPluginSource(src) {
 	assert.match(src, /\breadfile\(BOARD, BOARD_MAX\)/, 'board.json read with its bound');
 
 	/* uci: four cursors made without arguments, `uci` on CONFIG
-	   ('vantage': store_name, for set_alias and set_port, and set_quiet), `wl`, which only loads
+	   ('vantage': store_name, for set_alias and set_port, and store_quiet, for set_quiet), which it loads by its
+	   path alone (CONFIG_FILE: libuci keeps no staged changes for a config loaded so; by its name it
+	   reads in what others staged, and a commit writes that too) and never reverts (a revert drops
+	   every change staged for the config, whoever staged it), `wl`, which only loads
 	   WIRELESS ('wireless') and walks its qcawifi (whether Wi-Fi DS is
 	   turned off, for stations), wifi-device and wifi-iface sections, and `nw`, which only loads NETWORK
 	   ('network') and walks its switch_vlan sections; every other mention
 	   of these names is one of those calls */
 	assert.deepEqual([ ...src.matchAll(/^.*\bcursor\b.*$/gm) ].map(m => m[0].trim()), [ 'import { cursor } from \'uci\';', 'let wl = cursor();', 'let uci = cursor();', 'let uci = cursor();', 'let nw = cursor();' ],
 		`"cursor" may appear only on its import and the four cursor() lines${REWORD}`);
-	const body = src.replace(/^.*\bcursor\b.*$/gm, '');
+	/* the names' file: read as text before its load and again before its commit, by store_name and by
+	   store_quiet, and nowhere else. Its override: a path in libuci's own directory of them, which holds
+	   the word; that one line, whole, and the one check */
+	const OVERRIDE = "const CONFIG_OVERRIDE = '/var/run/uci/vantage';";
+	assert.equal(src.split('\n').filter(l => l === OVERRIDE).length, 1, 'the override\'s path');
+	assert.deepEqual([ ...src.matchAll(/^.*\bCONFIG_OVERRIDE\b.*$/gm) ].map(m => m[0].trim()), [ OVERRIDE, 'if (access(CONFIG_OVERRIDE))' ], `CONFIG_OVERRIDE: its definition and its check${REWORD}`);
+	const body = src.replace(/^.*\bcursor\b.*$/gm, '').replace(OVERRIDE, '');
 	assert.match(src, /^const CONFIG = 'vantage';$/m);
+	assert.match(src, /^const CONFIG_FILE = '\/etc\/config\/vantage';$/m);
+	const once = [ 'let text = readfile(CONFIG_FILE);', 'if (!uci.load(CONFIG_FILE))', 'if (readfile(CONFIG_FILE) != text)' ];
+	assert.deepEqual([ ...src.matchAll(/^.*\bCONFIG_FILE\b.*$/gm) ].map(m => m[0].trim()), [ "const CONFIG_FILE = '/etc/config/vantage';" ].concat(once, once),
+		`CONFIG_FILE: its definition, and twice its read, its load and its second read${REWORD}`);
+	assert.deepEqual([ ...src.matchAll(/^.*\btext\b.*$/gm) ].map(m => m[0].trim()).filter(l => !l.startsWith('//')), [ once[0], once[2], once[0], once[2] ], `"text" is the names' file as read, compared and nothing else${REWORD}`);
 	const calls = [ ...body.matchAll(/\buci\b(?:\.(\w+)\(([^,)]*))?/g) ];
 	assert.ok(calls.length >= 5, 'found the uci calls');
-	for (const m of calls) assert.equal(m[2], 'CONFIG', `"${m[0]}": "uci" may appear only as uci.<method>(CONFIG, ...)${REWORD}`);
-	/* a new section is set under a name of the plugin's choosing (free_name): the name libuci makes up for an added one can be a section's that is there, whose options the new one's would replace */
-	assert.deepEqual([ ...new Set(calls.map(m => m[1])) ].sort(), [ 'commit', 'delete', 'foreach', 'load', 'revert', 'set' ], `the plugin's uci methods, and no add${REWORD}`);
+	for (const m of calls) assert.equal(m[2], (m[1] === 'load') ? 'CONFIG_FILE' : 'CONFIG', `"${m[0]}": "uci" may appear only as uci.load(CONFIG_FILE) and uci.<method>(CONFIG, ...)${REWORD}`);
+	/* a new section is set under a name of the plugin's making (section_id): the name libuci makes up for an added one can be a section's that is there, whose options the new one's would replace */
+	assert.deepEqual([ ...new Set(calls.map(m => m[1])) ].sort(), [ 'commit', 'delete', 'foreach', 'load', 'set' ], `the plugin's uci methods, and no add or revert${REWORD}`);
 	assert.match(src, /^const WIRELESS = 'wireless';/m);
 	assert.deepEqual([ ...body.matchAll(/\bwl\b(?:\.(\w+)\(([^,)]*))?/g) ].map(m => m[0]), [ 'wl.load(WIRELESS', 'wl.foreach(WIRELESS', 'wl.foreach(WIRELESS', 'wl.foreach(WIRELESS' ],
 		`"wl" may appear only as wl.load(WIRELESS) and three wl.foreach(WIRELESS, ...)${REWORD}`);
@@ -734,9 +753,18 @@ test('the plugin source rules catch writes, other configs and calls, and names p
 		'third cursor': add('let w = cursor(); w.load(\'network\');'),
 		'write through wl': add('wl.set(WIRELESS, \'x\', \'encryption\', \'none\');'),
 		'wl by reference': add('let w2 = wl;'),
-		'uci by reference': plugin.replace('\tif (!uci.load(CONFIG))\n', '\tlet u = uci; u.set(\'wireless\', \'x\', \'encryption\', \'none\');\n\tif (!uci.load(CONFIG))\n'),
-		'uci on wireless': plugin.replace('\tif (!uci.load(CONFIG))\n', '\tif (!uci.load(WIRELESS))\n'),
+		'uci by reference': plugin.replace('\tif (!uci.load(CONFIG_FILE))\n', '\tlet u = uci; u.set(\'wireless\', \'x\', \'encryption\', \'none\');\n\tif (!uci.load(CONFIG_FILE))\n'),
+		'uci on wireless': plugin.replace('\tif (!uci.load(CONFIG_FILE))\n', '\tif (!uci.load(WIRELESS))\n'),
+		'the names loaded by name, with what others staged': plugin.replace('\tif (!uci.load(CONFIG_FILE))\n', '\tif (!uci.load(CONFIG))\n'),
+		'another file loaded as the names': plugin.replace('const CONFIG_FILE = \'/etc/config/vantage\';', 'const CONFIG_FILE = \'/etc/config/wireless\';'),
+		'the names\' path given another value': plugin.replace('\tif (!uci.load(CONFIG_FILE))\n', '\tCONFIG_FILE = \'/etc/config/wireless\';\n\tif (!uci.load(CONFIG_FILE))\n'),
+		'a revert, which drops what others staged': plugin.replace('\tif (!uci.commit(CONFIG))\n', '\tif (!uci.commit(CONFIG) && uci.revert(CONFIG))\n'),
 		'a section added under a made-up name': plugin.replace('ok = uci.set(CONFIG, sid, kind);', 'sid = uci.add(CONFIG, kind);'),
+		'another file read as the names\' text': plugin.replace('\tlet text = readfile(CONFIG_FILE);\n', '\tlet text = readfile(\'/etc/shadow\');\n'),
+		'the names\' text passed on': plugin.replace('\tif (!uci.commit(CONFIG))\n', '\tif (!uci.commit(CONFIG) && text)\n'),
+		'a commit without the second read': plugin.replace('\tif (readfile(CONFIG_FILE) != text)\n\t\treturn null;\n', ''),
+		'the override looked for elsewhere': plugin.replace('const CONFIG_OVERRIDE = \'/var/run/uci/vantage\';', 'const CONFIG_OVERRIDE = \'/var/run/vantage\';'),
+		'the names written underneath an override': plugin.replace('\tif (access(CONFIG_OVERRIDE))\n', '\tif (false)\n'),
 		'nw on wireless': plugin.replace('nw.load(NETWORK)', 'nw.load(WIRELESS)'),
 		'nw walks interfaces': plugin.replace('nw.foreach(NETWORK, \'switch_vlan\'', 'nw.foreach(NETWORK, \'interface\''),
 		'nw writes': plugin.replace('\tif (nw.load(NETWORK))', '\tnw.set(NETWORK, \'lan\', \'proto\', \'none\');\n\tif (nw.load(NETWORK))'),
@@ -2201,6 +2229,10 @@ const REPORT_PINS = [
 		'let devs = ubus.call(\'iwinfo\', \'devices\')?.devices;',
 		'let i = ubus.call(\'iwinfo\', \'info\', { device: dev });',
 		'let a = ubus.call(\'iwinfo\', \'assoclist\', { device: dev })?.results;',
+		/* a station's bytes where iwinfo has none for any station of an interface (Qualcomm's qcawificfg80211): the dashboard's
+		   plugin asks the driver, read-only and after its own checks, as for the dashboard; the report only asks, by the
+		   interface and the MACs iwinfo named, both checked */
+		'let got = (dry && length(macs)) ? ubus.call(\'luci.vantage\', \'stations\', { device: dev, macs })?.stations : null;',
 		'let lan = null, gw = null, dump = ubus.call(\'network.interface\', \'dump\')?.interface;',
 		'let hosts = ubus.call(\'luci.vantage\', \'wired\')?.hosts, uplinks = {}, any = false;',
 		/* the switch chip's counters (#156): the dashboard's plugin runs ethtool, the report only asks */

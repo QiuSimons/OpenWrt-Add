@@ -65,26 +65,33 @@ function fakeNet(dir, entries) {
 /* run cases through a plugin (the real one unless given its source),
    reading its bridges from a fake /sys/class/net with `entries` (default
    3) records on br-lan, and /etc/board.json from `board` (an object, or
-   text as it is; none when left out): the harness's spawnSync result */
+   text as it is; none when left out): the harness's spawnSync result.
+   The names' file and its override are two paths of the test's: the uci
+   double holds the config, the first has its text, written again when a
+   case has someone else commit (others); the second is there for a case
+   with override */
 function spawnUcode(cases, source, entries, board) {
 	const dir = mkTmp('vantage-plugin-');
 	const file = path.join(dir, 'cases.json');
 	const plugin = path.join(dir, 'luci.vantage');
 	const boardFile = path.join(dir, 'board.json');
+	const namesFile = path.join(dir, 'vantage'), override = path.join(dir, 'override');
 	try {
 		const src = source == null ? fs.readFileSync(PLUGIN, 'utf8') : source;
 		fs.writeFileSync(file, JSON.stringify(cases));
 		if (board != null) fs.writeFileSync(boardFile, typeof board === 'string' ? board : JSON.stringify(board));
 		const net = fakeNet(dir, entries == null ? 3 : entries);
 		fs.writeFileSync(plugin, src.replace(/^const NET = .*$/m, () => 'const NET = ' + JSON.stringify(net) + ';')
-			.replace(/^const BOARD = .*$/m, () => 'const BOARD = ' + JSON.stringify(boardFile) + ';'));
+			.replace(/^const BOARD = .*$/m, () => 'const BOARD = ' + JSON.stringify(boardFile) + ';')
+			.replace(/^const CONFIG_FILE = .*$/m, () => 'const CONFIG_FILE = ' + JSON.stringify(namesFile) + ';')
+			.replace(/^const CONFIG_OVERRIDE = .*$/m, () => 'const CONFIG_OVERRIDE = ' + JSON.stringify(override) + ';'));
 		const args = [ '-L', path.join(__dirname, 'ucode/stubs') ];
 		const lib = path.join(path.dirname(UCODE), '../lib/ucode');
 		if (fs.existsSync(lib)) args.push('-L', lib);
-		args.push('-D', 'PLUGIN=' + plugin, '-D', 'CASES=' + file, '-D', 'NET=' + net, path.join(__dirname, 'ucode/harness.uc'));
+		args.push('-D', 'PLUGIN=' + plugin, '-D', 'CASES=' + file, '-D', 'NET=' + net, '-D', 'VANTAGE_FILE=' + namesFile, '-D', 'OVERRIDE=' + override, path.join(__dirname, 'ucode/harness.uc'));
 		return spawnSync(UCODE, args, { encoding: 'utf8' });
 	} finally {
-		for (const f of [ file, plugin, boardFile ].concat(BRIDGES.map(b => path.join(dir, 'net', b, 'brforward')))) if (fs.existsSync(f)) fs.unlinkSync(f);
+		for (const f of [ file, plugin, boardFile, namesFile, override ].concat(BRIDGES.map(b => path.join(dir, 'net', b, 'brforward')))) if (fs.existsSync(f)) fs.unlinkSync(f);
 		for (const d of BRIDGES.map(b => 'net/' + b).concat(WIFI_NET.map(w => 'net/' + w + '/phy80211'), WIFI_NET.map(w => 'net/' + w), QCA_NET.map(q => 'net/' + q + '/phy80211'), QCA_NET.map(q => 'net/' + q), [ 'net/ra0', 'net/eth0', 'net', '' ])) if (fs.existsSync(path.join(dir, d))) fs.rmdirSync(path.join(dir, d));
 	}
 }
@@ -122,8 +129,8 @@ function spawnUcodeReply(c, entries) {
 	return JSON.parse(r.stdout)[0].reply;
 }
 
-/* run cases through the real plugin: [ { status, reply, sections } ];
-   a wired case's bridges hold what its dump has */
+/* run cases through the real plugin: [ { status, reply, sections,
+   committed } ]; a wired case's bridges hold what its dump has */
 function runUcode(cases) {
 	const r = spawnUcode(cases.map(c => c.method === 'wired' && (Array.isArray(c.fdb) || c.fdb === null) && !c.brforward ? Object.assign({ brforward: brforward(c.fdb) }, c) : c));
 	assert.equal(r.status, 0, r.stderr);
@@ -152,8 +159,8 @@ function runShim(cases) {
 			commit: () => { if (c.fail_commit) return false; committed = true; return true; },
 			revert: () => { reverted = true; }
 		};
-		if (!Object.prototype.hasOwnProperty.call(shim.POLICY, c.method)) return { status: 3, reply: null, sections: orig, reverted };
-		if (!shim.argsOk(c.method, c.args)) return { status: 2, reply: null, sections: orig, reverted };
+		if (!Object.prototype.hasOwnProperty.call(shim.POLICY, c.method)) return { status: 3, reply: null, sections: orig, committed, reverted };
+		if (!shim.argsOk(c.method, c.args)) return { status: 2, reply: null, sections: orig, committed, reverted };
 		const reply = c.method === 'wireless'
 			? shim.wirelessReply((c.ubus || {})['network.wireless status'] ?? null, c.wireless_uci ?? null, d => NETDEVS.includes(d), c.ifaces ?? null)
 			: c.method === 'wired' ? wiredShim(c)
@@ -164,7 +171,7 @@ function runShim(cases) {
 			: c.method === 'set_quiet' ? shim.setQuiet(cursor, c.args || {})
 			: c.method === 'set_port' ? shim.setPort(cursor, c.args || {})
 			: shim.setAlias(cursor, c.args || {});
-		return { status: 0, reply, sections: committed ? sections : orig, reverted };
+		return { status: 0, reply, sections: committed ? sections : orig, committed, reverted };
 	});
 }
 
@@ -624,17 +631,49 @@ const STATION_CASES = [
    the file (cfg + its number + a hash of its type), and a config restored
    from `uci -n export` keeps such names: RESTORED is the second of two
    ports after the first was deleted, whose name is the one libuci gives
-   the next port added. The plugin picks <type><n>, the first that no
-   section of any type has */
+   the next port added. The plugin makes the name of the section's key:
+   <type>_<the MAC without its colons>, <type>_<the device's name, each
+   character a section's name cannot hold as _ and its two hex digits>.
+   No other station or port gets that name, whatever was removed before:
+   <type><n>, counted up, was given out again, and a change someone had
+   staged for the removed section then went into another device's (the
+   libuci tests below). Where a section that is not the key's holds the
+   name, made by hand, nothing is written */
 const RESTORED = named(portSec('cfg03614a', 'lan2', 'Two'));
+const ID_DEVICES = [ 'a.b', 'a-b', 'a_b', 'a_2eb', 'a2eb', 'ab', 'A.b', 'x'.repeat(15), '.-_'.repeat(5) ];
 const NEW_NAME_CASES = [
 	{ method: 'set_port', sections: [ RESTORED ], args: { device: 'lan3', name: 'Three' } },
+	/* the counted names of before stay as they are, and none is counted on */
 	{ method: 'set_port', sections: [ named(portSec('port1', 'lan1', 'One')), named(client('port2', MAC, 'TV')), portSec('cfg04614a', 'lan2', 'Two') ], args: { device: 'lan3', name: 'Three' } },
 	{ method: 'set_alias', sections: [ named(client('client1', '00:00:5e:00:53:22', 'Other')), named(quietSec('client3', MAC)) ], args: { mac: MAC, name: 'TV' } },
-	{ method: 'set_quiet', sections: [ named(quietSec('quiet1', '00:00:5e:00:53:22')), named(client('quiet2', MAC, 'TV')) ], args: { mac: MAC, quiet: true } }
+	{ method: 'set_quiet', sections: [ named(quietSec('quiet1', '00:00:5e:00:53:22')), named(client('quiet2', MAC, 'TV')) ], args: { mac: MAC, quiet: true } },
+	/* the name is a section's of another key, or of another type: refused */
+	{ method: 'set_alias', sections: [ named(client('client_00005e005321', '00:00:5e:00:53:22', 'Other')) ], args: { mac: MAC, name: 'TV' } },
+	{ method: 'set_port', sections: [ named(client('port_lan3', MAC, 'TV')) ], args: { device: 'lan3', name: 'Three' } },
+	{ method: 'set_quiet', sections: [ named(quietSec('quiet_00005e005321', '00:00:5e:00:53:22')) ], args: { mac: MAC, quiet: true } },
+	/* the key's own section under that name: updated, as under any name */
+	{ method: 'set_alias', sections: [ named(client('client_00005e005321', MAC, 'Old')) ], args: { mac: MAC, name: 'TV' } }
+].concat(ID_DEVICES.map(device => ({ method: 'set_port', args: { device, name: 'x' } })));
+
+/* A name stored as asked already (review 1.3.3 #6): the reply of any other
+   save, and no commit, which would put a new file in the old one's place.
+   Whatever differs is written: the name, the icon, the spelling of the
+   stored MAC, a duplicate */
+const STORED = [ client('a', MAC, 'TV', 'tv'), portSec('p', 'lan3', 'Desk switch') ];
+const UNCHANGED_CASES = [
+	{ method: 'set_alias', sections: STORED, args: { mac: MAC, name: 'TV', icon: 'tv' } },
+	{ method: 'set_alias', sections: STORED, args: { mac: '00-00-5E-00-53-21', name: '  TV ', icon: 'tv' } },
+	{ method: 'set_port', sections: STORED, args: { device: 'lan3', name: 'Desk switch' } },
+	{ method: 'set_port', sections: STORED, args: { device: 'lan3', name: 'Desk switch', icon: '' } },
+	{ method: 'set_alias', sections: STORED, args: { mac: MAC, name: 'TV' } },
+	{ method: 'set_alias', sections: STORED, args: { mac: MAC, name: 'TV', icon: 'phone' } },
+	{ method: 'set_alias', sections: STORED, args: { mac: MAC, name: 'Tv', icon: 'tv' } },
+	{ method: 'set_port', sections: STORED, args: { device: 'lan3', name: 'Desk switch', icon: 'ap' } },
+	{ method: 'set_alias', sections: [ client('a', MAC.toUpperCase(), 'TV') ], args: { mac: MAC, name: 'TV' } },
+	{ method: 'set_alias', sections: [ client('a', MAC, 'TV'), client('b', MAC, 'TV') ], args: { mac: MAC, name: 'TV' } }
 ];
 
-const ALL = BEHAVIOUR.concat(NAME_CASES, MAC_CASES, SURVEY_CASES, QCA_CASES, VLAN_CASES, NEIGH_CASES, STATION_CASES, PORT_CASES, NEW_NAME_CASES);
+const ALL = BEHAVIOUR.concat(NAME_CASES, MAC_CASES, SURVEY_CASES, QCA_CASES, VLAN_CASES, NEIGH_CASES, STATION_CASES, PORT_CASES, NEW_NAME_CASES, UNCHANGED_CASES);
 
 /* -------------------------------------------------------------- tests */
 
@@ -663,7 +702,7 @@ test('MACs: the stand-in and names.js normalise alike; multicast is refused', ()
 test('stand-in: set_alias keeps one section per MAC, caps at 512, refuses bad input', () => {
 	const r = runShim(BEHAVIOUR);
 	assert.deepEqual(r[0].reply, { ok: true, op: 'add', mac: MAC });
-	assert.deepEqual(r[0].sections, [ named(client('client1', MAC, 'TV', 'tv')) ]);
+	assert.deepEqual(r[0].sections, [ named(client('client_00005e005321', MAC, 'TV', 'tv')) ]);
 	assert.deepEqual(r[3].reply, { ok: false, error: 'invalid-icon' });
 	assert.deepEqual(r[4].sections, [ Object.assign(client('cfgold', MAC, 'New', 'phone')) ]);
 	assert.deepEqual(r[5].sections, [ client('cfgold', MAC, 'New') ]);
@@ -692,12 +731,12 @@ test('stand-in: set_alias keeps one section per MAC, caps at 512, refuses bad in
 test('stand-in: set_port keeps one section a device, caps at 64, refuses bad input; names.js takes the same devices and icons', () => {
 	const r = runShim(PORT_CASES);
 	assert.deepEqual(r[0].reply, { ok: true, op: 'add', device: 'lan3' });
-	assert.deepEqual(r[0].sections, [ named(portSec('port1', 'lan3', 'Upstairs access point', 'ap')) ]);
+	assert.deepEqual(r[0].sections, [ named(portSec('port_lan3', 'lan3', 'Upstairs access point', 'ap')) ]);
 	assert.deepEqual([ r[1].reply, r[1].sections ], [ { ok: true, op: 'set', device: 'lan3' }, [ client('a', MAC, 'TV'), portSec('p', 'lan3', 'Desk switch') ] ], 'the icon removed, a station\'s name untouched');
 	assert.deepEqual(r[2].sections, [ portSec('p', 'lan3', 'Only', 'printer'), portSec('r', 'lan4', 'Other') ], 'its duplicates dropped');
 	assert.deepEqual([ r[3].reply, r[3].sections ], [ { ok: true, op: 'delete', device: 'lan3' }, [ portSec('r', 'lan4', 'Other') ] ]);
 	assert.deepEqual(r[4].reply, { ok: true, op: 'none', device: 'lan3' }, 'no name removes, and there was none');
-	assert.deepEqual(r[5].sections, [ named(portSec('port1', 'eth0.1', 'Switch')) ], 'a VLAN\'s device is a device');
+	assert.deepEqual(r[5].sections, [ named(portSec('port_eth0_2e1', 'eth0.1', 'Switch')) ], 'a VLAN\'s device is a device');
 	assert.deepEqual(r.slice(6, 13).map(x => x.reply.error), [ 'invalid-device', 'invalid-device', 'invalid-device', 'invalid-device', 'invalid-name', 'name-too-long', 'invalid-icon' ]);
 	assert.deepEqual([ r[13].reply, r[13].sections, r[13].reverted ], [ { ok: false, error: 'failed' }, [], true ], 'a failed commit drops the pending change');
 	assert.deepEqual(r.slice(14, 16).map(x => x.status), [ 2, 2 ]);
@@ -718,14 +757,60 @@ test('stand-in: set_port keeps one section a device, caps at 64, refuses bad inp
 });
 
 
-test('a new section gets a name that no section has: one restored from an export keeps its name and its options', () => {
+test('a new section is named after its key, as no other station or port ever is, and never takes a name that a section has: one restored from an export keeps its name and its options', () => {
 	for (const r of [ runShim(NEW_NAME_CASES), runUcode(NEW_NAME_CASES) ]) {
-		assert.deepEqual([ r[0].reply, r[0].sections ], [ { ok: true, op: 'add', device: 'lan3' }, [ RESTORED, named(portSec('port1', 'lan3', 'Three')) ] ], 'lan2 keeps its name');
+		assert.deepEqual([ r[0].reply, r[0].sections ], [ { ok: true, op: 'add', device: 'lan3' }, [ RESTORED, named(portSec('port_lan3', 'lan3', 'Three')) ] ], 'lan2 keeps its name');
 		assert.deepEqual(r[1].sections.map(x => [ x['.name'], x['.type'], x.device || x.mac, x.name ]),
-			[ [ 'port1', 'port', 'lan1', 'One' ], [ 'port2', 'client', MAC, 'TV' ], [ 'cfg04614a', 'port', 'lan2', 'Two' ], [ 'port3', 'port', 'lan3', 'Three' ] ], 'past the names of every type');
-		assert.deepEqual(r[2].sections.map(x => x['.name']), [ 'client1', 'client3', 'client2' ]);
-		assert.deepEqual(r[3].sections.map(x => [ x['.name'], x['.type'] ]), [ [ 'quiet1', 'quiet' ], [ 'quiet2', 'client' ], [ 'quiet3', 'quiet' ] ]);
+			[ [ 'port1', 'port', 'lan1', 'One' ], [ 'port2', 'client', MAC, 'TV' ], [ 'cfg04614a', 'port', 'lan2', 'Two' ], [ 'port_lan3', 'port', 'lan3', 'Three' ] ], 'beside the names of before, of every type');
+		assert.deepEqual(r[2].sections.map(x => x['.name']), [ 'client1', 'client3', 'client_00005e005321' ]);
+		assert.deepEqual(r[3].sections.map(x => [ x['.name'], x['.type'] ]), [ [ 'quiet1', 'quiet' ], [ 'quiet2', 'client' ], [ 'quiet_00005e005321', 'quiet' ] ]);
+		for (const i of [ 4, 5, 6 ])
+			assert.deepEqual([ r[i].reply, r[i].sections, r[i].committed ], [ { ok: false, error: 'failed' }, NEW_NAME_CASES[i].sections, false ], 'case ' + i + ': the section that holds the name stays as it is');
+		assert.deepEqual([ r[7].reply, r[7].sections ], [ { ok: true, op: 'set', mac: MAC }, [ named(client('client_00005e005321', MAC, 'TV')) ] ]);
+		/* a device's name to a section's: one for each, in the characters libuci takes */
+		const ids = r.slice(8).map(x => x.sections[0]['.name']);
+		assert.deepEqual(ids, [ 'port_a_2eb', 'port_a_2db', 'port_a_5fb', 'port_a_5f2eb', 'port_a2eb', 'port_ab', 'port_A_2eb', 'port_' + 'x'.repeat(15), 'port_' + '_2e_2d_5f'.repeat(5) ]);
+		assert.equal(new Set(ids).size, ID_DEVICES.length);
+		for (const id of ids) assert.match(id, /^[A-Za-z0-9_]+$/);
 	}
+});
+
+test('a name stored as asked already is not written again; whatever differs is', () => {
+	for (const r of [ runShim(UNCHANGED_CASES) ].concat(NO_UCODE ? [] : [ runUcode(UNCHANGED_CASES) ])) {
+		assert.deepEqual(r.map(x => x.reply), [ 0, 1, 4, 5, 6, 8, 9 ].reduce((a, i) => { a[i] = { ok: true, op: 'set', mac: MAC }; return a; }, Array(10).fill({ ok: true, op: 'set', device: 'lan3' })), 'the reply of any save');
+		assert.deepEqual(r.map(x => x.committed), [ false, false, false, false, true, true, true, true, true, true ]);
+		for (const x of r.slice(0, 4)) assert.deepEqual(x.sections, STORED);
+		assert.deepEqual(r.slice(4).map(x => x.sections.map(q => [ q.mac || q.device, q.name, q.icon ])), [
+			[ [ MAC, 'TV', undefined ], [ 'lan3', 'Desk switch', undefined ] ], [ [ MAC, 'TV', 'phone' ], [ 'lan3', 'Desk switch', undefined ] ], [ [ MAC, 'Tv', 'tv' ], [ 'lan3', 'Desk switch', undefined ] ],
+			[ [ MAC, 'TV', 'tv' ], [ 'lan3', 'Desk switch', 'ap' ] ], [ [ MAC, 'TV', undefined ] ], [ [ MAC, 'TV', undefined ] ] ]);
+	}
+});
+
+/* What the uci double shows of libuci here: a cursor commits what it
+   read, with its change; `others` are sections that someone else commits,
+   one after each read of the names (review 1.3.3 #1). And the override of
+   the config's file, there for a case with `override` (#5) */
+test('the real plugin: a commit someone else makes between a name\'s read and its write is kept, the name made again from a fresh read, three times at most; nothing is written underneath an override', { skip: NO_UCODE }, () => {
+	const theirs = n => Array.from({ length: n }, (_, i) => named(portSec('theirs' + i, 'wan' + i, 'Theirs')));
+	const mine = [ client('a', MAC, 'Old'), quietSec('q', MAC) ];
+	const CALLS = [ [ 'set_alias', { mac: MAC, name: 'New' } ], [ 'set_alias', { mac: MAC, name: '' } ], [ 'set_port', { device: 'lan3', name: 'Three' } ], [ 'set_quiet', { mac: MAC, quiet: false } ],
+		[ 'set_quiet', { mac: '00:00:5e:00:53:22', quiet: true } ] ];
+	const run = extra => runUcode(CALLS.map(([ method, args ]) => Object.assign({ method, args, sections: mine }, extra())));
+	const quiet = runUcode(CALLS.map(([ method, args ]) => ({ method, args, sections: mine })));
+	assert.deepEqual(quiet.map(x => x.reply.op), [ 'set', 'delete', 'add', 'delete', 'add' ]);
+	for (const n of [ 1, 2 ]) {
+		const r = run(() => ({ others: theirs(n) }));
+		assert.deepEqual(r.map(x => [ x.reply, x.committed ]), quiet.map(x => [ x.reply, true ]), n + ' commits of theirs: the change is made all the same');
+		/* their sections, and the change as it is without them: the cursor that wrote had read them */
+		r.forEach((x, i) => assert.deepEqual(x.sections.slice().sort((a, b) => a['.name'] < b['.name'] ? -1 : 1), quiet[i].sections.concat(theirs(n)).sort((a, b) => a['.name'] < b['.name'] ? -1 : 1), 'call ' + i));
+	}
+	/* someone who commits after every read */
+	for (const x of run(() => ({ others: theirs(3) })))
+		assert.deepEqual([ x.reply, x.committed, x.sections ], [ { ok: false, error: 'failed' }, false, mine.concat(theirs(3)) ], 'refused; their three commits stand, and nothing of the change');
+	for (const x of run(() => ({ override: true })).concat(runUcode([ { method: 'set_alias', override: true, sections: mine, args: { mac: MAC, name: 'Old' } } ])))
+		assert.deepEqual([ x.reply, x.committed, x.sections ], [ { ok: false, error: 'failed' }, false, mine ], 'underneath an override: refused, whatever is asked');
+	/* what is no change at all is still told so: bad input first */
+	assert.deepEqual(runUcode([ { method: 'set_alias', override: true, args: { mac: 'x', name: 'New' } } ])[0].reply, { ok: false, error: 'invalid-mac' });
 });
 
 /* the uci double refuses `add`, fails the set of a case's fail_set option
@@ -744,10 +829,9 @@ test('the real plugin: a step that fails is no success and commits nothing; a co
 		/* no icon stored, none given: nothing to remove, and no failure for it */
 		{ method: 'set_port', sections: stored, args: { device: 'lan3', name: 'New', icon: '' } }
 	]);
-	for (const x of r.slice(0, 7)) {
+	/* and no revert, which would drop what others staged: the double stops a run that makes one */
+	for (const x of r.slice(0, 7))
 		assert.deepEqual(x.reply, { ok: false, error: 'failed' });
-		assert.equal(x.reverted, false, 'nothing was staged: no revert, which would drop what others staged');
-	}
 	assert.deepEqual(r[0].sections, []);
 	for (const i of [ 1, 2, 4, 5 ]) assert.deepEqual(r[i].sections, stored, 'case ' + i);
 	assert.deepEqual([ r[7].reply, r[7].sections[1] ], [ { ok: true, op: 'set', device: 'lan3' }, portSec('p', 'lan3', 'New') ]);
@@ -1250,11 +1334,16 @@ test('ucode plugin: thermal reads the same file system alike', { skip: NO_UCODE 
 	assert.deepEqual(JSON.parse(r.stdout), { zones: ZONES_OUT });
 });
 
+/* all but `reverted`: the stand-in drops what a failed commit left in the
+   replay's cursor; the plugin stages nothing (it loads its config by its
+   path), so it has nothing to drop and never reverts: on a router that
+   drops what others staged (the uci double stops a run that does it) */
 test('ucode plugin: same results as the stand-in for every case', { skip: NO_UCODE }, () => {
 	const u = runUcode(ALL), s = runShim(ALL);
 	assert.equal(u.length, ALL.length);
 	for (let i = 0; i < ALL.length; i++)
-		assert.deepEqual(norm(u[i]), norm(s[i]), `case ${i}: ${JSON.stringify(ALL[i]).slice(0, 160)}`);
+		assert.deepEqual(norm(u[i]), norm({ status: s[i].status, reply: s[i].reply, sections: s[i].sections, committed: s[i].committed }), `case ${i}: ${JSON.stringify(ALL[i]).slice(0, 160)}`);
+	assert.deepEqual(ALL.map((c, i) => c.fail_commit ? u[i].reply : null).filter(Boolean), Array(3).fill({ ok: false, error: 'failed' }), 'a commit that fails is a failure, three times: set_alias, set_quiet, set_port');
 });
 
 test('ucode plugin: a name over 1152 bytes is refused before it is decoded', { skip: NO_UCODE }, () => {
@@ -1285,6 +1374,8 @@ test('ucode plugin: the test doubles stop a copy that writes wireless, reads ano
 		'commit wireless': 'wl.commit(WIRELESS);',
 		'read network': "wl.load('network');",
 		'cursor on another directory': "cursor('/etc/init.d');",
+		'the names loaded by name, with what others staged': "cursor().load('vantage');",
+		'a revert, which drops what others staged': "cursor().revert('vantage');",
 		'another ubus call': "connect().call('file', 'read', { path: '/etc/shadow' });",
 		'a netlink write': 'rtnl.request(rtnl.const.RTM_DELNEIGH, 0, { family: rtnl.const.AF_BRIDGE });',
 		'a survey where none was asked for': "nl80211.request(nl80211.const.NL80211_CMD_GET_SURVEY, nl80211.const.NLM_F_DUMP, { dev: 'phy2g-ap0' });",
@@ -1401,4 +1492,277 @@ test('stand-in: set_quiet keeps one quiet section per MAC, beside the names; off
 	assert.deepEqual([ pick(QUIET[8]).status, pick(QUIET[9]).status, pick(QUIET[10]).status ], [ 2, 2, 2 ], 'rpcd refuses a string, a number, an unknown argument');
 	assert.deepEqual(pick(QUIET[11]).reply, { ok: false, error: 'too-many' }, '512 quiet sections');
 	assert.equal(pick(QUIET[12]).reply.op, 'add', '512 names do not count');
+});
+
+/* ------------------------------------------- the names under libuci */
+
+/* set_alias, set_port and set_quiet under libuci itself, where the doubles
+   above cannot tell: what a call does to changes someone else has staged
+   (`uci set` at a shell, not committed yet), to a commit of theirs that
+   lands while it runs, and to the file. Every uci command and every
+   cursor made without arguments shares one staging directory, /tmp/.uci,
+   and libuci reads it for every config it loads by name, whatever save
+   directory a cursor is given.
+   Needs a ucode with its uci module, in the binary's own lib directory or
+   in UCODE_UCI=<the directory of a uci.so>; skipped otherwise (CI builds
+   ucode without it). The plugin runs as a copy whose paths are the
+   test's: CONF for /etc/config, SHARED for /tmp/.uci, and a file of its
+   own for the config's override in /var/run/uci; the other person works
+   on the same two directories, with no override directory at all (the
+   cursor's third argument, empty). libuci still looks into this
+   machine's own /tmp/.uci, which no workstation has: skipped where it
+   holds a vantage. */
+function libuciArgs() {
+	const args = [], lib = UCODE && path.join(path.dirname(UCODE), '../lib/ucode');
+	if (lib && fs.existsSync(lib)) args.push('-L', lib);
+	if (process.env.UCODE_UCI) args.push('-L', process.env.UCODE_UCI);
+	return args;
+}
+const NO_LIBUCI = NO_UCODE || (spawnSync(UCODE, libuciArgs().concat([ '-e', "import { cursor } from 'uci'; cursor();" ])).status !== 0
+	? 'ucode without its uci module (set UCODE_UCI=<the directory of a uci.so built from libuci>)'
+	: fs.existsSync('/tmp/.uci/vantage') ? 'this machine has staged changes of a config vantage of its own' : false);
+const NOT_AS_ROOT = NO_LIBUCI || (process.getuid && process.getuid() === 0 ? 'root writes a file whatever its mode' : false);
+
+/* steps, in order: { call, args }: the dashboard's call, its reply;
+   { stage: [ [ section, option, value ] | [ section, type ] | [ section ] ] }:
+   the other person's `uci set` (a section alone: `uci delete`), saved as
+   the command saves it; with commit: true, or that alone: their
+   `uci commit vantage`.
+   A call's `meanwhile`: such steps of the other person, one after each
+   time the plugin has read the names, so between that read and its
+   commit. The plugin's cursor is libuci's own on the test's directories,
+   behind an object that passes its five calls on and takes the next of
+   `meanwhile` after a load: the plugin's text has no seam for it */
+const LIBUCI_STEPS = `
+import { cursor } from 'uci';
+import { readfile } from 'fs';
+
+function other(s) {
+	let c = cursor(CONF, SHARED, ''), ok = c.load('vantage') === true;
+
+	for (let x in s.stage ?? [])
+		ok = ((length(x) == 1) ? c.delete('vantage', x[0]) : c.set('vantage', ...x)) === true && ok;
+
+	return ok && (s.commit ? c.commit('vantage') : c.save('vantage')) === true;
+}
+
+let meanwhile = [];
+
+global.names_cursor = function() {
+	let c = cursor(CONF, SHARED, '');
+
+	return {
+		load: function(...a) {
+			let r = c.load(...a), s = shift(meanwhile);
+
+			if (s && !other(s))
+				die('the other person\\'s step failed');
+
+			return r;
+		},
+		foreach: (...a) => c.foreach(...a),
+		set: (...a) => c.set(...a),
+		delete: (...a) => c.delete(...a),
+		commit: (...a) => c.commit(...a)
+	};
+};
+
+let plugin = loadfile(PLUGIN, { raw_mode: true })()['luci.vantage'], out = [];
+
+for (let s in json(readfile(STEPS))) {
+	if (s.call) {
+		meanwhile = s.meanwhile ?? [];
+		push(out, plugin[s.call].call({ args: s.args }));
+	}
+	else {
+		push(out, other(s));
+	}
+}
+
+print(sprintf('%J', out), '\\n');
+`;
+
+const NAMES_FILE = "config vantage 'main'\n\nconfig client 'client1'\n\toption mac '00:00:5e:00:53:21'\n\toption name 'TV'\n\nconfig port 'port1'\n\toption device 'lan3'\n\toption name 'Desk switch'\n\n";
+
+/* a config directory with NAMES_FILE (0600, as the package installs it), an
+   empty staging directory, no override and the plugin's copy: { conf,
+   shared, file, staged, override, run(steps) -> results, text(), pending() } */
+function libuciBed() {
+	const dir = mkTmp('vantage-names-');
+	const conf = path.join(dir, 'config'), shared = path.join(dir, 'staged'), mods = path.join(dir, 'mods'), over = path.join(dir, 'override');
+	const file = path.join(conf, 'vantage'), staged = path.join(shared, 'vantage'), override = path.join(over, 'vantage'), plugin = path.join(dir, 'luci.vantage');
+	for (const d of [ conf, shared, mods, over ]) fs.mkdirSync(d);
+	fs.writeFileSync(file, NAMES_FILE, { mode: 0o600 });
+	/* the doubles of everything but uci, which is libuci's here */
+	for (const m of [ 'rtnl.uc', 'nl80211.uc', 'ubus.uc' ]) fs.copyFileSync(path.join(__dirname, 'ucode/stubs', m), path.join(mods, m));
+	const made = 'let uci = names_cursor();', paths = { CONFIG_FILE: file, CONFIG_OVERRIDE: override };
+	let src = fs.readFileSync(PLUGIN, 'utf8').split('let uci = cursor();').join(made);
+	assert.equal(src.split(made).length - 1, 2, 'the two cursors of the names are on the test\'s directories');
+	for (const [ name, to ] of Object.entries(paths)) {
+		const line = new RegExp('^const ' + name + " = '/.*$", 'm');
+		assert.match(src, line, name);
+		src = src.replace(line, () => 'const ' + name + ' = ' + JSON.stringify(to) + ';');
+	}
+	assert.doesNotMatch(src, /['"]\/(etc\/config|var\/run|tmp)\b/, 'and no string of the copy is a path in the machine\'s own /etc/config, /var/run or /tmp');
+	fs.writeFileSync(plugin, src);
+	return {
+		conf, shared, file, staged, override,
+		run(steps) {
+			const stepsFile = path.join(dir, 'steps.json');
+			fs.writeFileSync(stepsFile, JSON.stringify(steps));
+			const r = spawnSync(UCODE, [ '-L', mods ].concat(libuciArgs(), [ '-D', 'PLUGIN=' + plugin, '-D', 'STEPS=' + stepsFile, '-D', 'CONF=' + conf, '-D', 'SHARED=' + shared, '-e', LIBUCI_STEPS ]), { encoding: 'utf8' });
+			assert.equal(r.status, 0, r.stderr);
+			return JSON.parse(r.stdout);
+		},
+		text: () => fs.readFileSync(file, 'utf8'),
+		/* what is staged and not committed, as the staging file holds it */
+		pending: () => fs.existsSync(staged) ? fs.readFileSync(staged, 'utf8') : ''
+	};
+}
+
+const NAMING = [
+	{ call: 'set_alias', args: { mac: '00:00:5e:00:53:22', name: 'Hall printer', icon: 'printer' } },
+	{ call: 'set_alias', args: { mac: MAC, name: 'Television' } },
+	{ call: 'set_port', args: { device: 'lan4', name: 'Upstairs access point', icon: 'ap' } },
+	{ call: 'set_port', args: { device: 'lan3', name: '' } },
+	{ call: 'set_quiet', args: { mac: MAC, quiet: true } }
+];
+const PRINTER = "config client 'client_00005e005322'\n\toption mac '00:00:5e:00:53:22'\n\toption name 'Hall printer'\n\toption icon 'printer'\n\n";
+const NAMED = "config vantage 'main'\n\nconfig client 'client1'\n\toption mac '00:00:5e:00:53:21'\n\toption name 'Television'\n\n" + PRINTER +
+	"config port 'port_lan4'\n\toption device 'lan4'\n\toption name 'Upstairs access point'\n\toption icon 'ap'\n\n" +
+	"config quiet 'quiet_00005e005321'\n\toption mac '00:00:5e:00:53:21'\n\n";
+/* a config as libuci writes it: a blank line before the first section too */
+const written = t => t.replace(/^\n/, '');
+
+test('libuci: naming neither sees, commits nor drops what someone else has staged; their own commit still applies it', { skip: NO_LIBUCI }, () => {
+	const b = libuciBed();
+	assert.deepEqual(b.run([ { stage: [ [ 'main', 'example', 'draft' ] ] } ]), [ true ]);
+	const theirs = b.pending();
+	assert.equal(theirs, "vantage.main.example='draft'\n", 'staged as `uci set` leaves it');
+	assert.deepEqual(b.run(NAMING), [
+		{ ok: true, op: 'add', mac: '00:00:5e:00:53:22' }, { ok: true, op: 'set', mac: MAC },
+		{ ok: true, op: 'add', device: 'lan4' }, { ok: true, op: 'delete', device: 'lan3' }, { ok: true, op: 'add', mac: MAC } ]);
+	assert.equal(written(b.text()), NAMED, 'the names are committed, and nothing else: no "draft"');
+	assert.equal(b.pending(), theirs, 'their change is still staged, as they left it');
+	assert.deepEqual([ fs.readdirSync(b.conf), fs.readdirSync(b.shared) ], [ [ 'vantage' ], [ 'vantage' ] ], 'nothing of the plugin\'s is left in either directory');
+	assert.equal(fs.statSync(b.file).mode & 0o777, 0o600, 'the file keeps its mode');
+	/* their own commit, later: their change and the names */
+	assert.deepEqual(b.run([ { commit: true } ]), [ true ]);
+	assert.equal(written(b.text()), NAMED.replace("config vantage 'main'\n", "config vantage 'main'\n\toption example 'draft'\n"));
+	assert.equal(b.pending(), '');
+});
+
+test('libuci: a name that cannot be written is refused, and what someone else has staged stays staged', { skip: NOT_AS_ROOT }, () => {
+	const b = libuciBed();
+	assert.deepEqual(b.run([ { stage: [ [ 'main', 'example', 'draft' ] ] } ]), [ true ]);
+	const theirs = b.pending();
+	/* a read-only /etc/config beside a writable /tmp */
+	fs.chmodSync(b.file, 0o400);
+	fs.chmodSync(b.conf, 0o500);
+	try {
+		assert.deepEqual(b.run(NAMING), Array(5).fill({ ok: false, error: 'failed' }));
+		assert.equal(b.text(), NAMES_FILE, 'nothing written');
+		assert.equal(b.pending(), theirs, 'their change is still staged: nothing of the failed calls joined it, nothing of theirs was dropped');
+		assert.deepEqual([ fs.readdirSync(b.conf), fs.readdirSync(b.shared) ], [ [ 'vantage' ], [ 'vantage' ] ]);
+	} finally {
+		fs.chmodSync(b.conf, 0o700);
+		fs.chmodSync(b.file, 0o600);
+	}
+	/* writable again: their commit applies their change, and no name of the calls that failed */
+	assert.deepEqual(b.run([ { commit: true } ]), [ true ]);
+	assert.equal(written(b.text()), NAMES_FILE.replace("config vantage 'main'\n", "config vantage 'main'\n\toption example 'draft'\n"));
+});
+
+test('libuci: naming reads what is committed; a change someone staged for a section is theirs to commit, and never lands on another device', { skip: NO_LIBUCI }, () => {
+	const b = libuciBed();
+	/* staged: another name for the TV, a station of their own, and the port's section gone */
+	assert.deepEqual(b.run([ { stage: [ [ 'client1', 'name', 'Theirs' ], [ 'mine', 'client' ], [ 'mine', 'mac', '00:00:5e:00:53:23' ], [ 'mine', 'name', 'Staged' ], [ 'port1' ] ] } ]), [ true ]);
+	const theirs = b.pending();
+	assert.deepEqual(b.run([
+		{ call: 'set_alias', args: { mac: MAC, name: 'Ours' } },
+		/* not committed, so not there yet: a section of its own, under the name of its MAC */
+		{ call: 'set_alias', args: { mac: '00:00:5e:00:53:23', name: 'Lamp' } },
+		/* still there for the plugin, whatever is staged */
+		{ call: 'set_port', args: { device: 'lan3', name: 'Switch' } }
+	]), [ { ok: true, op: 'set', mac: MAC }, { ok: true, op: 'add', mac: '00:00:5e:00:53:23' }, { ok: true, op: 'set', device: 'lan3' } ]);
+	assert.equal(written(b.text()), "config vantage 'main'\n\nconfig client 'client1'\n\toption mac '00:00:5e:00:53:21'\n\toption name 'Ours'\n\n" +
+		"config port 'port1'\n\toption device 'lan3'\n\toption name 'Switch'\n\nconfig client 'client_00005e005323'\n\toption mac '00:00:5e:00:53:23'\n\toption name 'Lamp'\n\n");
+	assert.equal(b.pending(), theirs);
+	/* their commit: their changes over the names, as over any commit made since they staged */
+	assert.deepEqual(b.run([ { commit: true } ]), [ true ]);
+	assert.equal(written(b.text()), "config vantage 'main'\n\nconfig client 'client1'\n\toption mac '00:00:5e:00:53:21'\n\toption name 'Theirs'\n\n" +
+		"config client 'client_00005e005323'\n\toption mac '00:00:5e:00:53:23'\n\toption name 'Lamp'\n\nconfig client 'mine'\n\toption mac '00:00:5e:00:53:23'\n\toption name 'Staged'\n\n");
+	/* a change staged for a section the dashboard then removes does not stop their commit */
+	assert.deepEqual(b.run([ { stage: [ [ 'client_00005e005323', 'icon', 'iot' ] ] }, { call: 'set_alias', args: { mac: '00:00:5e:00:53:23', name: '' } }, { commit: true } ]), [ true, { ok: true, op: 'delete', mac: '00:00:5e:00:53:23' }, true ]);
+	const tv = "config vantage 'main'\n\nconfig client 'client1'\n\toption mac '00:00:5e:00:53:21'\n\toption name 'Theirs'\n\n";
+	assert.equal(written(b.text()), tv);
+	/* and the section of the next device named is not the removed one under
+	   its name (review 1.3.3 #2): staged, another name for the TV in client1
+	   and a port of theirs; the dashboard removes the TV's name and names a
+	   printer and a port; their commit leaves the printer its name */
+	assert.deepEqual(b.run([
+		{ stage: [ [ 'port1', 'port' ], [ 'port1', 'device', 'lan3' ], [ 'port1', 'name', 'Desk switch' ] ], commit: true },
+		{ stage: [ [ 'client1', 'name', 'Living room TV' ], [ 'port1', 'name', 'Rack' ] ] },
+		{ call: 'set_alias', args: { mac: MAC, name: '' } },
+		{ call: 'set_port', args: { device: 'lan3', name: '' } },
+		NAMING[0],
+		NAMING[2]
+	]), [ true, true, { ok: true, op: 'delete', mac: MAC }, { ok: true, op: 'delete', device: 'lan3' }, { ok: true, op: 'add', mac: '00:00:5e:00:53:22' }, { ok: true, op: 'add', device: 'lan4' } ]);
+	const named2 = "config vantage 'main'\n\n" + PRINTER + "config port 'port_lan4'\n\toption device 'lan4'\n\toption name 'Upstairs access point'\n\toption icon 'ap'\n\n";
+	assert.equal(written(b.text()), named2);
+	assert.deepEqual(b.run([ { commit: true } ]), [ true ]);
+	assert.equal(written(b.text()), named2, 'the printer is no "Living room TV", the access point\'s port no "Rack"');
+});
+
+test('libuci: a commit someone else makes between a name\'s read and its write is kept: the name is made again from a fresh read, three times at most', { skip: NO_LIBUCI }, () => {
+	const b = libuciBed();
+	/* `uci set vantage.port1.name=...; uci commit vantage`, once the plugin has read the names */
+	const theirs = n => ({ stage: [ [ 'port1', 'name', 'Rack ' + n ] ], commit: true });
+	assert.deepEqual(b.run([ { call: 'set_alias', args: { mac: MAC, name: 'Television' }, meanwhile: [ theirs(1) ] } ]), [ { ok: true, op: 'set', mac: MAC } ]);
+	assert.equal(written(b.text()), NAMES_FILE.replace("'TV'", "'Television'").replace("'Desk switch'", "'Rack 1'"), 'their commit and the name, both');
+	/* twice in a row, and for a new section, a quiet one and a removal alike */
+	assert.deepEqual(b.run([
+		{ call: 'set_port', args: { device: 'lan4', name: 'Upstairs' }, meanwhile: [ theirs(2), theirs(3) ] },
+		{ call: 'set_quiet', args: { mac: MAC, quiet: true }, meanwhile: [ theirs(4) ] },
+		{ call: 'set_alias', args: { mac: MAC, name: '' }, meanwhile: [ theirs(5) ] }
+	]), [ { ok: true, op: 'add', device: 'lan4' }, { ok: true, op: 'add', mac: MAC }, { ok: true, op: 'delete', mac: MAC } ]);
+	const now = "config vantage 'main'\n\nconfig port 'port1'\n\toption device 'lan3'\n\toption name 'Rack 5'\n\nconfig port 'port_lan4'\n\toption device 'lan4'\n\toption name 'Upstairs'\n\n" +
+		"config quiet 'quiet_00005e005321'\n\toption mac '00:00:5e:00:53:21'\n\n";
+	assert.equal(written(b.text()), now);
+	/* someone who commits after every read: refused after the third, their commits stand, nothing of the change is written */
+	assert.deepEqual(b.run([ { call: 'set_port', args: { device: 'lan4', name: 'Never' }, meanwhile: [ theirs(6), theirs(7), theirs(8), theirs(9) ] } ]), [ { ok: false, error: 'failed' } ]);
+	assert.equal(written(b.text()), now.replace('Rack 5', 'Rack 8'), 'three reads, three commits of theirs');
+	assert.deepEqual([ fs.readdirSync(b.conf), b.pending() ], [ [ 'vantage' ], '' ], 'and nothing of the plugin\'s left behind');
+});
+
+test('libuci: while the config has an override, nothing is written underneath it', { skip: NO_LIBUCI }, () => {
+	const b = libuciBed();
+	/* /var/run/uci/vantage: what a read by name gets instead of the file */
+	fs.writeFileSync(b.override, "config vantage 'main'\n");
+	assert.deepEqual(b.run(NAMING), Array(5).fill({ ok: false, error: 'failed' }));
+	assert.equal(b.text(), NAMES_FILE, 'the file underneath is as it was');
+	fs.unlinkSync(b.override);
+	assert.deepEqual(b.run(NAMING.slice(1, 2)), [ { ok: true, op: 'set', mac: MAC } ], 'written again once the override is gone');
+});
+
+test('libuci: a name saved as it is stored is not written again: the file stays the one it was, comments and all', { skip: NO_LIBUCI }, () => {
+	const b = libuciBed();
+	const text = '# the names of this house\n' + NAMES_FILE + "config quiet\n\toption mac '00:00:5e:00:53:21'\n";
+	fs.writeFileSync(b.file, text);
+	const ino = fs.statSync(b.file).ino;
+	assert.deepEqual(b.run([
+		{ call: 'set_alias', args: { mac: MAC, name: 'TV' } },
+		{ call: 'set_alias', args: { mac: '00-00-5E-00-53-21', name: ' TV ', icon: '' } },
+		{ call: 'set_port', args: { device: 'lan3', name: 'Desk switch' } },
+		{ call: 'set_quiet', args: { mac: MAC, quiet: true } },
+		{ call: 'set_alias', args: { mac: '00:00:5e:00:53:22', name: '' } },
+		{ call: 'set_quiet', args: { mac: '00:00:5e:00:53:22', quiet: false } }
+	]), [ { ok: true, op: 'set', mac: MAC }, { ok: true, op: 'set', mac: MAC }, { ok: true, op: 'set', device: 'lan3' },
+		{ ok: true, op: 'none', mac: MAC }, { ok: true, op: 'none', mac: '00:00:5e:00:53:22' }, { ok: true, op: 'none', mac: '00:00:5e:00:53:22' } ]);
+	assert.equal(b.text(), text, 'not a byte of it changed');
+	assert.equal(fs.statSync(b.file).ino, ino, 'and it is the same file, not a new one in its place');
+	/* a change is written, as libuci writes a config: without its comments */
+	assert.deepEqual(b.run([ { call: 'set_alias', args: { mac: MAC, name: 'TV', icon: 'tv' } } ]), [ { ok: true, op: 'set', mac: MAC } ]);
+	assert.doesNotMatch(b.text(), /#/);
+	assert.match(b.text(), /option name 'TV'\n\toption icon 'tv'\n/);
 });

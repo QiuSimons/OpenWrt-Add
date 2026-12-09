@@ -73,7 +73,7 @@ test('found on a real router: links to absent pages, a wrapping handle bar, clip
 	}
 	for (const r of rules.filter((x) => /container:/.test(x.body) && /\.vt-(hero|sys|clients|cell)$/.test(x.sel)))
 		assert.match(r.body, /\bvtcell\b/, r.sel);
-	assert.match(css, /@container vtcell \(max-width: 340px\) \{ \.vt-app \.vt-ov-lr \{ display: none; \} \}/);
+	assert.match(css, /@container vtcell \(max-width: 21\.25rem\) \{ \.vt-app \.vt-ov-lr \{ display: none; \} \}/);
 	/* text-only node sub-lines are blocks, so their ellipsis shows */
 	assert.ok(rules.some((r) => r.sel === '.vt-app .vt-node-sub:not(:has(> *))' && /display:\s*block/.test(r.body)));
 });
@@ -89,7 +89,7 @@ test('other lines to the internet (#88): the main row as with one line, the othe
 	assert.match(rule('.vt-app .vt-node-kicker-tag').body, /flex-wrap:\s*wrap/);
 	assert.match(rule('.vt-app .vt-node-name').body, /text-overflow:\s*ellipsis/);
 	/* the phone layout puts every part back in the one column */
-	const phone = /@container vthero \(max-width: 700px\) \{([\s\S]*?)\n\}/.exec(css)[1];
+	const phone = /@container vthero \(max-width: 43\.75rem\) \{([\s\S]*?)\n\}/.exec(css)[1];
 	assert.match(phone, /\.vt-path-lines \{ grid-template-rows: none; \}/);
 	assert.match(phone, /\.vt-path-lines > \.vt-node-gw, [^{]*\.vt-path-lines > \.vt-branches, \.vt-app \.vt-lines \{ grid-area: auto; \}/);
 	/* "default route" keeps its case in the upper-case kicker */
@@ -104,17 +104,17 @@ test('Customize\'s notes are not the hint, which phones hide', () => {
 });
 
 test('network path: the radio column is 172px, wider when a radio\'s text needs it (#122)', () => {
-	const fixed = rules.find(r => r.sel === '.vt-app .vt-branch' && /minmax\(136px, 172px\)/.test(r.body));
+	const fixed = rules.find(r => r.sel === '.vt-app .vt-branch' && /minmax\(8\.5rem, 10\.75rem\)/.test(r.body));
 	assert.ok(fixed, 'without subgrid: the fixed column');
 	const sup = /@supports \(grid-template-columns: subgrid\)\s*\{([\s\S]*?)\n\}/.exec(css);
 	assert.ok(sup, 'the shared column needs subgrid');
-	assert.match(sup[1], /\.vt-app \.vt-branches \{[^}]*grid-template-columns: minmax\(172px, max-content\) minmax\(0, 1fr\)/);
+	assert.match(sup[1], /\.vt-app \.vt-branches \{[^}]*grid-template-columns: minmax\(10\.75rem, max-content\) minmax\(0, 1fr\)/);
 	assert.match(sup[1], /\.vt-app \.vt-branch \{ grid-template-columns: subgrid; \}/);
-	assert.match(sup[1], /\.vt-app \.vt-branch > \.vt-node:first-child:not\(\.vt-node-net:only-child\) \{ max-width: 240px; \}/, 'up to 240px');
+	assert.match(sup[1], /\.vt-app \.vt-branch > \.vt-node:first-child:not\(\.vt-node-net:only-child\) \{ max-width: 15rem; \}/, 'up to 15rem');
 	/* a network alone spans both columns; one leading to its own port (#178) is in the radio column */
 	assert.match(rules.find(r => r.sel === '.vt-app .vt-branch > .vt-node-net:only-child').body, /grid-column: 1 \/ -1/);
 	assert.ok(!rules.some(r => r.sel === '.vt-app .vt-branch > .vt-node-net'), 'never for one with a port beside it');
-	const mid = /@container vthero \(max-width: 1020px\)\s*\{([\s\S]*?)\n\}/.exec(css);
+	const mid = /@container vthero \(max-width: 63\.75rem\)\s*\{([\s\S]*?)\n\}/.exec(css);
 	assert.ok(mid.index > sup.index, 'medium widths come after and win');
 	assert.match(mid[1], /\.vt-app \.vt-branches \{ display: flex; \}/, 'medium widths keep the stacked branches');
 });
@@ -142,8 +142,8 @@ test('paired access points: their rows, branches and wider nodes only under .vt-
 			assert.match(part, /\.vt-path-(mesh|sib)\b/, `${part.trim()} applies without a paired access point`);
 	/* the SSID nodes keep their 260px unless an access point is paired */
 	const bare = rules.filter(r => r.sel === '.vt-app .vt-branch-ssids .vt-node');
-	assert.deepEqual(bare.map(r => r.body.trim()), [ 'max-width: 260px;', 'max-width: none; align-self: stretch;' ]);
-	assert.ok(!rules.some(r => /340px/.test(r.body) && !/\.vt-path-mesh/.test(r.sel)), 'no 340px node outside');
+	assert.deepEqual(bare.map(r => r.body.trim()), [ 'max-width: 16.25rem;', 'max-width: none; align-self: stretch;' ]);
+	assert.ok(!rules.some(r => /340px/.test(r.body) && !/\.vt-path-mesh/.test(r.sel)), 'no 21.25rem node outside');
 	/* a narrow node (a phone): the address column goes, the name keeps its room */
 	assert.match(css, /@container vtleaf \(max-width: 27em\)\s*\{[^@}]*\}\s*\.vt-app \.vt-path-mesh \.vt-leaf-ip \{ display: none; \}/);
 });
@@ -170,10 +170,24 @@ test('Ports tile: a note wraps between its label and its counts', () => {
 test('clients: a network\'s heading (#178) is no sticky column header, and spans the cards of the narrow layout', () => {
 	const head = rules.find(r => r.sel === '.vt-app .vt-ctable tr.vt-group th');
 	assert.match(head.body, /position:\s*static/, 'the column headers\' sticky top is theirs');
-	const cards = /@container vtcl \(max-width: 919px\)\s*\{([\s\S]*?)\n\}/.exec(css);
+	const cards = /@container vtcl \(max-width: 57\.4375rem\)\s*\{([\s\S]*?)\n\}/.exec(css);
 	assert.ok(cards);
 	assert.match(cards[1], /\.vt-app \.vt-ctable tr\.vt-group \{[^}]*grid-column: 1 \/ -1/, 'a line of its own across the cards');
 	assert.match(cards[1], /\.vt-app \.vt-ctable tr\.vt-group th \{[^}]*display: block/);
+});
+
+test('a narrow phone or a larger Text size: no card, radio row or tile title is wider than its tile', () => {
+	/* a table narrower than one card gets one as wide as it is */
+	const cards = /@container vtcl \(max-width: 57\.4375rem\)\s*\{([\s\S]*?)\n\}/.exec(css);
+	assert.match(cards[1], /\.vt-app \.vt-ctable tbody \{[^}]*grid-template-columns: repeat\(auto-fill, minmax\(min\(100%, 18\.75rem\), 1fr\)\)/);
+	/* a radio's summary: the client count gives way first, then the channel; the band and the rate stay whole */
+	const part = cls => rules.find(r => r.sel === '.vt-app .' + cls).body;
+	assert.match(part('vt-rsum-sub'), /min-width: 0; flex-shrink: 1000; overflow: hidden; text-overflow: ellipsis/);
+	assert.match(part('vt-rsum-main'), /min-width: 0; overflow: hidden; text-overflow: ellipsis/);
+	assert.doesNotMatch(part('vt-rsum-main'), /flex-shrink/);
+	assert.doesNotMatch(part('vt-rsum-rate'), /overflow|min-width/);
+	/* a title longer than its tile is wide takes a second line */
+	assert.match(part('vt-tile-title > span'), /min-width: 0; white-space: normal/);
 });
 
 test('a chart band\'s "no data" label goes by the text\'s size: the band\'s own em, 60 px at the default (#208)', () => {
@@ -182,4 +196,67 @@ test('a chart band\'s "no data" label goes by the text\'s size: the band\'s own 
 	assert.match(rules.find(r => r.sel === '.vt-app .vt-mult-gap' && /font-size/.test(r.body)).body, /font-size:\s*var\(--vt-fs-micro\)/);
 	assert.ok(Math.abs(5.72 * 10.5 - 60) < 0.1);
 	assert.doesNotMatch(css, /@container \(max-width: 60px\)/);
+});
+
+test('a larger Text size on a phone: no node of the stacked path is wider than its box, a paired access point\'s client rows stay in their node, and a stat tile\'s wrapped part is not cut at its start (#208)', () => {
+	/* the stacked layouts: one column on a phone, the branches at medium widths, the compact path below the wide layout */
+	const stacked = [ ...css.matchAll(/@container vthero \(max-width: (?:63\.75|43\.75)rem\)\s*\{([\s\S]*?)\n\}/g) ].map(m => m[1]).join('\n');
+	const inner = [ ...stacked.matchAll(/([^{}]+)\{([^{}]*)\}/g) ].map(m => ({ sel: m[1].trim(), body: m[2] }));
+	const floors = inner.filter(r => /(?:^|[;\s])min-width:\s*[^;]*rem/.test(r.body));
+	assert.deepEqual(floors.map(r => r.sel.replace(/\s+/g, ' ')).sort(), [
+		'.vt-app .vt-branch > .vt-node',
+		'.vt-app .vt-lines > .vt-node',
+		'.vt-app .vt-node-gw, .vt-app .vt-node-ap',
+		'.vt-app .vt-path.vt-path-compact .vt-lines > .vt-node',
+		'.vt-app .vt-path.vt-path-compact > .vt-node-gw, .vt-app .vt-path.vt-path-compact > .vt-node-ap'
+	]);
+	for (const r of floors) {
+		/* 13.75rem is 330 px at Text size 1.5×, and a 390 px phone's tile leaves 298 */
+		assert.match(r.body, /(?:^|[;\s])min-width:\s*min\([\d.]+rem, 100%\)/, `${r.sel}: a least width in rem alone is wider than a phone's tile at a larger text size`);
+		assert.match(r.body, /(?:^|[;\s])max-width:\s*100%/, `${r.sel}: its own text must not widen it past its box`);
+	}
+	/* a radio or an access point at a branch's head keeps its 15rem limit, and its branch's width where that is less */
+	assert.match(stacked, /@supports \(grid-template-columns: subgrid\) \{\s*\.vt-app \.vt-branch > \.vt-node:first-child:not\(\.vt-node-net:only-child\) \{ max-width: min\(15rem, 100%\); \}\s*\}/);
+	/* client rows in a node too narrow for a name beside its numbers: the name on its own line, the numbers wrap, none wider than the node */
+	const narrow = /@container vtleaf \(max-width: 16em\)\s*\{([\s\S]*?)\n\}/.exec(css);
+	assert.ok(narrow, 'a step below the one that drops the address');
+	const leaf = sel => (new RegExp(sel.replace(/[.>:,]/g, '\\$&') + ' \\{([^}]*)\\}').exec(narrow[1]) || [])[1] || '';
+	assert.match(leaf('.vt-app .vt-path-mesh .vt-leaf-rows'), /grid-template-columns:\s*minmax\(0, 1fr\);/);
+	assert.match(leaf('.vt-app .vt-path-mesh .vt-leaf-row'), /display:\s*flex;\s*flex-wrap:\s*wrap/);
+	assert.match(leaf('.vt-app .vt-path-mesh .vt-leaf-name'), /flex:\s*0 0 100%/);
+	assert.match(leaf('.vt-app .vt-path-mesh .vt-leaf-sig, .vt-app .vt-path-mesh .vt-leaf-rate'), /max-width:\s*100%;\s*overflow:\s*hidden;\s*text-overflow:\s*ellipsis/);
+	/* the compact path: under 16.5rem the name's cell of a line two levels in is narrower than a band (a 2.4 GHz
+	   one was cut by 5 px on a 320 px phone, a 5 GHz one by 31 px at Text size 1.5× on a 390 px one): the name
+	   on a row of its own, the count under it, the rate at that row's end */
+	const tight = /@container vthero \(max-width: 16\.5rem\)\s*\{([\s\S]*?)\n\}/.exec(css);
+	assert.ok(tight, 'a step below the one with the short rates');
+	const line = sel => (new RegExp(sel.replace(/[.>:,]/g, '\\$&') + ' \\{([^}]*)\\}').exec(tight[1]) || [])[1] || '';
+	assert.match(line('.vt-app .vt-path.vt-path-compact .vt-branches .vt-node'), /display:\s*flex;\s*flex-wrap:\s*wrap/);
+	assert.match(line('.vt-app .vt-path.vt-path-compact .vt-cl-name'), /flex:\s*0 0 100%/);
+	assert.match(line('.vt-app .vt-path.vt-path-compact .vt-cl-num'), /flex:\s*0 1 auto/, 'the count gives way, not the name or the rate');
+	assert.match(line('.vt-app .vt-path.vt-path-compact .vt-cl-dn'), /min-width:\s*0;\s*margin-left:\s*auto/);
+	assert.ok(css.indexOf('@container vthero (max-width: 16.5rem)') > css.indexOf('grid-template-columns: subgrid; column-gap: 0;'), 'after the rules that make a line a subgrid');
+	/* the band of a paired access point's network is not squeezed with the name */
+	assert.match(rules.find(r => r.sel === '.vt-app .vt-node-title.vt-ssid-name > .vt-band').body, /flex:\s*none/);
+	/* a stat tile's part that is wider than the card breaks inside: its further lines start under its text, not .9em under the clip */
+	const part = rules.find(r => r.sel === '.vt-app .vt-chip-reason .vt-part').body;
+	assert.match(part, /padding-inline-start:\s*\.9em/);
+	assert.match(part, /text-indent:\s*-\.9em/, 'the first line and its dot start where they did');
+	assert.match(rules.find(r => r.sel === '.vt-app .vt-chip-reason .vt-part::before').body, /text-indent:\s*0/, 'the dot is not shifted in its own box');
+});
+
+test('touch: what was 44 px for a finger in 1.3.2 keeps that floor in a browser whose own text size is smaller (rem alone would shrink it)', () => {
+	/* a radio's summary row: 44px until the lengths became rem; 2.75rem alone is 33 px where the browser's text is 12 px */
+	assert.match(rules.find(r => r.sel === '.vt-app .vt-rsum').body, /(?:^|[;\s])min-height:\s*max\(44px, 2\.75rem\);/);
+	/* no size of 2.75rem (the 44 px of old) without its floor, but the drawer's two pictures, which nobody taps */
+	const bare = rules.filter(r => /(?:^|[;\s])(?:min-)?(?:height|width):\s*2\.75rem/.test(r.body)).map(r => r.sel);
+	assert.deepEqual(bare, [ '.vt-app .vt-drawer-title .vt-av', '.vt-app .vt-drawer-ico' ]);
+	/* the controls' height on touch has it already, and every control takes it from there */
+	const touch = [ ...css.matchAll(/@media \(pointer: coarse\)\s*\{([\s\S]*?)\n\}/g) ].map(m => m[1]).join('\n');
+	assert.match(touch, /--vt-ctl:\s*var\(--v-ctl-h, max\(44px, 2\.25rem\)\)/);
+	/* what is that high by its own text and padding, and a kind's chip that wide */
+	assert.match(touch, /\.vt-app \.vt-chip, \.vt-app \.vt-talk-row, \.vt-app \.vt-ssid, \.vt-app \.vt-ctable tr\.vt-row,\s*\.vt-app \.vt-path > \.vt-node, \.vt-app \.vt-lines > \.vt-node, \.vt-app \.vt-branches \.vt-node \{ min-height: max\(44px, 2\.75rem\); \}/);
+	assert.match(touch, /\.vt-app \.vt-kind \{ min-width: max\(44px, 2\.75rem\); \}/);
+	/* never a line of the compact path, which is lower by design: it keeps the height it had */
+	assert.match(touch, /\.vt-app \.vt-path\.vt-path-compact \.vt-branches \.vt-node \{ min-height: auto; \}/);
 });

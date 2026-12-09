@@ -250,6 +250,42 @@ test('topTalkers: ranked by live total, share of the sum, zero traffic left out'
 	assert.deepEqual(peer.map(x => [ x.mac, x.share ]), [ [ 'b', 0.75 ], [ 'a', 0.25 ] ]);
 });
 
+test('topTalkers: the rows\' whole percentage points never add up to more than 100 (largest remainder)', () => {
+	const talk = (totals, n) => insight.topTalkers(totals.map((t, i) => ({ mac: 'm' + i, name: 'M' + i })), Object.fromEntries(totals.map((t, i) => [ 'm' + i, { rx: 0, tx: t } ])), n || totals.length);
+	const pcts = (totals, n) => talk(totals, n).map(x => x.pct);
+	const sum = l => l.reduce((a, b) => a + b, 0);
+	/* 33.5, 33.5 and 33 %: each rounded on its own they would read 34, 34 and 33 */
+	assert.deepEqual(talk([ 335e3, 335e3, 330e3 ]).map(x => +(x.share * 100).toFixed(1)), [ 33.5, 33.5, 33 ]);
+	assert.deepEqual(pcts([ 335e3, 335e3, 330e3 ]), [ 34, 33, 33 ], 'the point left over goes to the larger remainder, the first of two alike');
+	/* thirds, and sixths: the points left go by the largest remainders, down the ranking */
+	assert.deepEqual(pcts([ 1, 1, 1 ]), [ 34, 33, 33 ]);
+	assert.deepEqual(pcts([ 1, 1, 1, 1, 1, 1 ]), [ 17, 17, 17, 17, 16, 16 ]);
+	assert.deepEqual(pcts([ 665, 335 ]), [ 67, 33 ]);
+	/* two remainders alike: the point is the higher row's, also where the shares are no round binary numbers: 23 and 17 Mbit/s are 57.5 and
+	   42.5 %, and 0.575 * 100 is a hair under 57.5 as the machine counts */
+	assert.deepEqual(pcts([ 23e6, 17e6 ]), [ 58, 42 ]);
+	for (let a = 21; a < 40; a += 2) assert.deepEqual(pcts([ a * 1e6, (40 - a) * 1e6 ]), [ Math.ceil(a * 2.5), Math.floor((40 - a) * 2.5) ], a + ' and ' + (40 - a) + ' Mbit/s');
+	assert.deepEqual(pcts([ 3e5, 3e5, 2e5 ]), [ 38, 37, 25 ]);
+	assert.deepEqual(pcts([ 29, 71 ].reverse()), [ 71, 29 ]);
+	/* nothing to hand out: as they are */
+	assert.deepEqual([ pcts([ 30e6, 10e6 ]), pcts([ 5 ]), pcts([]) ], [ [ 75, 25 ], [ 100 ], [] ]);
+	/* the rows shown are the first of all that are ranked: their points are part of the same hundred */
+	assert.deepEqual(pcts([ 335, 335, 326, 4 ], 3), [ 34, 33, 33 ], '33.5, 33.5, 32.6 and 0.4 %: rounded each on its own, the three shown would read 34, 34 and 33');
+	assert.deepEqual(pcts([ 335, 335, 326, 4 ]), [ 34, 33, 33, 0 ]);
+	/* whatever the rates: every row within a point of its share, all of them exactly 100, any first rows no more */
+	let seed = 7;
+	const rnd = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+	for (let round = 0; round < 300; round++) {
+		const totals = Array.from({ length: 1 + Math.floor(rnd() * 9) }, () => 1 + Math.floor(rnd() * (round % 3 ? 1e9 : 50)));
+		const t = talk(totals);
+		assert.equal(sum(t.map(x => x.pct)), 100, JSON.stringify(totals));
+		assert.ok(sum(t.slice(0, 3).map(x => x.pct)) <= 100);
+		for (const x of t) assert.ok(Number.isInteger(x.pct) && x.pct >= 0 && Math.abs(x.pct - x.share * 100) < 1, JSON.stringify([ totals, x ]));
+	}
+	/* the share itself (the bar's length) is as before */
+	assert.equal(talk([ 30e6, 10e6 ])[0].share, 0.75);
+});
+
 /* #129: a wired host with a port to itself has the port's rate. A port's
    counters and a station's run the same way, as this device counts them:
    tx is what it sent to the device */
