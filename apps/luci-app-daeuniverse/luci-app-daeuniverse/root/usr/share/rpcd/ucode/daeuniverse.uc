@@ -32,7 +32,7 @@ function call_layout(method, mode) {
 			message: "Unable to load configuration layout support: " + e.message };
 	}
 	return layout_module[method](mode);
-}
+};
 
 return {
 	"luci.daeuniverse": {
