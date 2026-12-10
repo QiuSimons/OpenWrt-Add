@@ -374,7 +374,7 @@ return view.extend({
 					daeu.showNotification(null, E('p', _('Token: ') + val), 'info', 3000);
 				}
 			}
-		}, [ _('Token: '), tokenText ]);
+		}, [ E('span', {}, [ _('Token: '), tokenText ]) ]);
 		var btnExternalOpen = E('a', { 'href': '#', 'target': '_blank', 'class': 'cbi-button cbi-button-action', 'title': _('Open independently in a new tab') }, _('New Tab'));
 		var iframe = E('iframe', { 'id': 'dash_iframe', 'src': 'about:blank', 'allow': 'fullscreen; clipboard-read; clipboard-write' });
 
@@ -670,7 +670,7 @@ return view.extend({
 				statusEndpointPill.innerText = targetHost + ':' + port;
 				if (data.secret) {
 					tokenText.innerText = data.secret;
-					tokenPill.style.display = 'inline-block';
+					tokenPill.style.display = 'inline-flex';
 				} else {
 					tokenPill.style.display = 'none';
 				}
