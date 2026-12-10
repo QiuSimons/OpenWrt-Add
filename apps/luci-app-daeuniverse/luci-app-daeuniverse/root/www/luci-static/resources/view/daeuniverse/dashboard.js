@@ -121,10 +121,11 @@ return view.extend({
 			'		min-height: 520px;',
 			'	}',
 			'	.dash-toolbar-info { width: 100%; gap: 3px; }',
-			'	.dash-toolbar-actions { width: 100%; flex-wrap: wrap; gap: 4px; align-items: stretch; }',
+			'	.dash-toolbar-actions { width: 100%; flex-wrap: wrap; gap: 3px; align-items: stretch; }',
 			'	.dash-toolbar-actions > * { flex: 1 1 auto; }',
-			'	.dash-toolbar-actions select { width: auto !important; margin: 0 !important; font-size: 12px !important; }',
-			'	.dash-toolbar-actions .btn, .dash-toolbar-actions .cbi-button { padding: 3px 6px !important; font-size: 12px !important; text-align: center; }',
+			'	.dash-toolbar-actions > *:last-child { flex-grow: 0; }',
+			'	.dash-toolbar-actions select { width: auto !important; margin: 0 !important; font-size: 11px !important; padding: 5px 22px 5px 8px !important; }',
+			'	.dash-toolbar-actions .btn, .dash-toolbar-actions .cbi-button { padding: 3px 5px !important; font-size: 12px !important; text-align: center; }',
 			'}',
 			'.dash-log-box {',
 			'	max-height: 150px; overflow-y: auto; font-family: var(--font-mono, monospace);',
@@ -333,21 +334,21 @@ return view.extend({
 			E('div', { 'style': 'margin-top: 16px;' }, [ download.button ])
 		]);
 
-		var httpsAlert = E('div', { 'class': 'alert-message warning', 'style': 'display: none; margin-bottom: 10px; justify-content: space-between; align-items: center;' }, [
-			E('div', {}, [
+		var httpsAlert = E('div', { 'class': 'alert-message warning', 'style': 'display: none; margin-bottom: 10px; flex-wrap: wrap; gap: 8px; align-items: center;' }, [
+			E('div', { 'style': 'flex: 1 1 20em; min-width: 0;' }, [
 				E('strong', {}, _('HTTPS access detected:') + ' '),
 				E('span', {}, _('Modern browsers may block HTTP iframe resources under HTTPS. If the dashboard fails to display, open it in a new tab.'))
 			]),
-			E('a', { 'href': '#', 'target': '_blank', 'class': 'cbi-button cbi-button-action', 'style': 'white-space: nowrap; margin-left: 10px;' }, _('Open in New Tab'))
+			E('a', { 'href': '#', 'target': '_blank', 'class': 'cbi-button cbi-button-action', 'style': 'white-space: nowrap; margin-left: auto;' }, _('Open in New Tab'))
 		]);
 
 		var servicePortLabel = E('span', { 'class': 'daeu_port_label' }, profile.defaultPort);
-		var serviceStopAlert = E('div', { 'class': 'alert-message warning', 'style': 'display: none; margin-bottom: 10px; justify-content: space-between; align-items: center;' }, [
-			E('div', {}, [
+		var serviceStopAlert = E('div', { 'class': 'alert-message warning', 'style': 'display: none; margin-bottom: 10px; flex-wrap: wrap; gap: 8px; align-items: center;' }, [
+			E('div', { 'style': 'flex: 1 1 20em; min-width: 0;' }, [
 				E('strong', {}, _('Service is currently not running:') + ' '),
 				E('span', {}, [ _('Dashboard API port ('), servicePortLabel, _(') is not listening. Start the service to display data.') ])
 			]),
-			E('a', { 'href': L.url('admin/services/daeuniverse/global'), 'class': 'cbi-button cbi-button-action', 'style': 'white-space: nowrap; margin-left: 10px;' }, _('Open Global Settings'))
+			E('a', { 'href': L.url('admin/services/daeuniverse/global'), 'class': 'cbi-button cbi-button-action', 'style': 'white-space: nowrap; margin-left: auto;' }, _('Open Global Settings'))
 		]);
 
 		var statusServicePill = E('span', { 'class': 'label success' }, coreTag + ' ' + _('Running'));
