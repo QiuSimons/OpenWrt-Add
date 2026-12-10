@@ -26,7 +26,7 @@ FlowCone 在 WAN 接口的 TCX 入站和出站链执行 UDP 地址转换，提�
   - **Software Flowtable**：TC Ingress 执行 DNAT、TC Egress 执行 SNAT，出入 Netfilter 协议栈呈现对称五元组，支持内核软件流表加速。
   - **动态防火墙联动**：OpenWrt 环境自动注入 `table inet fw4` 并在 `/usr/share/nftables.d/chain-pre/` 与 `/etc/nftables.d/flowcone.nft` 持久化；通用 Linux 自动探测注入 `nat` 与 `filter` 链。
   - **失效回退**：守护进程定期续期防火墙规则；退出或异常终止后恢复系统 Masquerade。
-- **L2 自适应**：支持裸 Ethernet、802.1Q/802.1ad VLAN、PPPoE 及 RAWIP/TUN/WireGuard 接口。
+- **L2 自适应**：支持裸 Ethernet、802.1Q/802.1ad VLAN、PPPoE 及 RAWIP/TUN/WireGuard 接口。其他 ARPHRD 类型（如 SIT/GRE/IPIP 隧道）保持 NAT 关闭，日志会打印实际 type。
 - **与其他 BPF 程序共存**：挂载于 TCX 链尾并定期检查挂载状态，保留已有报文标记；可用 `--bypass-mark` 排除指定标记的流量。
 
 ---

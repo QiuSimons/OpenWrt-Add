@@ -63,14 +63,19 @@ impl FirewallManager {
             bypass_val,
             verbose,
         } = *cfg;
-        check_hardware_offload_warning();
 
-        let deletes = nft_ruleset_text()
-            .map(|text| build_delete_script(&find_all_flowcone_rules(&text)))
-            .unwrap_or_default();
+        let Some(text) = nft_ruleset_text() else {
+            eprintln!("flowcone: cannot enumerate nft rules, deferring sync");
+            return false;
+        };
+        let base_chains = parse_nft_base_chains(&text);
+        let deletes = build_delete_script(&find_all_flowcone_rules(&text));
+        let has_table = |name: &str| {
+            text.lines()
+                .any(|line| line.split('{').next().is_some_and(|s| s.trim() == name))
+        };
 
-        if has_table_inet_fw4() {
-            let base_chains = get_existing_base_chains();
+        if has_table("table inet fw4") {
             let nat6_chains = nat6_postrouting_chains(&base_chains);
             let generic_tables = collect_generic_tables(&nat6_chains, &[], false, enable_v6);
             if !ensure_fw4_sets() {
@@ -133,7 +138,6 @@ impl FirewallManager {
             return ok;
         }
 
-        let base_chains = get_existing_base_chains();
         let postrouting_nat_chains: Vec<&NftBaseChain> = base_chains
             .iter()
             .filter(|c| {
@@ -152,7 +156,7 @@ impl FirewallManager {
             .collect();
 
         let mut body = String::new();
-        if nft_table_exists("inet", "flowcone") {
+        if has_table("table inet flowcone") {
             body.push_str("delete table inet flowcone\n");
         }
 

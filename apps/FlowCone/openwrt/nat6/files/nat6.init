@@ -115,7 +115,7 @@ signal_flowcone_resync() {
 start() {
 	if [ "$(uci -q get firewall.@defaults[0].nat6)" != "1" ]; then
 		rm -f /tmp/nat6-flowcone.mode
-		nft list table ip6 nat >/dev/null 2>&1 && stop
+		nft list table ip6 flowcone_nat6 >/dev/null 2>&1 && stop
 		return 0
 	fi
 	local fc_v6=0
@@ -128,7 +128,7 @@ start() {
 	if ! ip -6 route show default dev "$device" 2>/dev/null | grep -q "^default via "; then
 		if [ -n "$gateway" ]; then
 			mkdir -p /var/run
-			if ip -6 r replace default via "$gateway" dev "$device" metric 2048 2>/dev/null; then
+			if ip -6 r add default via "$gateway" dev "$device" metric 2048 2>/dev/null; then
 				printf '%s|%s\n' "$gateway" "$device" > "$NAT6_ROUTE_FILE"
 			fi
 		elif ! ip -6 route show default dev "$device" 2>/dev/null | grep -q "^default"; then
@@ -150,12 +150,12 @@ start() {
 	# Recreate the table atomically, whether or not it exists.
 	# FlowCone restores its UDP exemption after the update.
 	if ! nft -f - <<-EOF
-		add table ip6 nat
-		delete table ip6 nat
-		add table ip6 nat
-		add chain ip6 nat prerouting { type nat hook prerouting priority 0; }
-		add chain ip6 nat postrouting { type nat hook postrouting priority 100; }
-		add rule ip6 nat postrouting oifname "$nft_device" masquerade
+		add table ip6 flowcone_nat6
+		delete table ip6 flowcone_nat6
+		add table ip6 flowcone_nat6
+		add chain ip6 flowcone_nat6 prerouting { type nat hook prerouting priority 0; }
+		add chain ip6 flowcone_nat6 postrouting { type nat hook postrouting priority 100; }
+		add rule ip6 flowcone_nat6 postrouting oifname "$nft_device" masquerade
 	EOF
 	then
 		logger -p error -t network -s "nat6: atomic IPv6 NAT update failed; existing nftables rules retained."
@@ -166,7 +166,7 @@ start() {
 }
 
 stop() {
-	nft delete table ip6 nat 2>/dev/null
+	nft delete table ip6 flowcone_nat6 2>/dev/null
 	rm -f /tmp/nat6-flowcone.mode
 	if [ -s "$NAT6_ROUTE_FILE" ]; then
 		local rt_gw="" rt_dev=""
@@ -193,7 +193,7 @@ EOF
 
 restart() {
 	if [ "$(uci -q get firewall.@defaults[0].nat6)" != "1" ]; then
-		nft list table ip6 nat >/dev/null 2>&1 && stop
+		nft list table ip6 flowcone_nat6 >/dev/null 2>&1 && stop
 		return 0
 	fi
 	stop

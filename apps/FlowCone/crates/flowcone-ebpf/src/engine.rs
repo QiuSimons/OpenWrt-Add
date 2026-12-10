@@ -204,7 +204,7 @@ pub fn push_event_v4(key: &EndpointKey4, port: u16, flags: u16) {
         }
         entry.submit(0);
     } else {
-        let _ = GC_FLAGS.set(0, &1, 0);
+        report_gc_retry();
     }
 }
 
@@ -221,7 +221,7 @@ pub fn push_event_v6(key: &EndpointKey6, port: u16, flags: u16) {
         }
         entry.submit(0);
     } else {
-        let _ = GC_FLAGS.set(0, &1, 0);
+        report_gc_retry();
     }
 }
 
@@ -239,7 +239,7 @@ fn push_port_exhausted_v4() {
         }
         entry.submit(0);
     } else {
-        let _ = GC_FLAGS.set(0, &1, 0);
+        report_gc_retry();
     }
 }
 
@@ -254,7 +254,7 @@ fn push_port_exhausted_v6() {
         }
         entry.submit(0);
     } else {
-        let _ = GC_FLAGS.set(0, &1, 0);
+        report_gc_retry();
     }
 }
 
@@ -501,7 +501,13 @@ impl BindingOps for BindingValue6 {
 
 #[inline(always)]
 pub(crate) fn report_gc_retry() {
-    let _ = GC_FLAGS.set(0, &1, 0);
+    if let Some(ptr) = GC_FLAGS.get_ptr_mut(0) {
+        unsafe {
+            if core::ptr::read_volatile(ptr) == 0 {
+                core::ptr::write_volatile(ptr, 1);
+            }
+        }
+    }
 }
 
 // Refresh the canonical lease only when its clock or timeout class changes.
@@ -643,7 +649,7 @@ impl PortArenaOps for PortArena4 {
     }
     #[inline(always)]
     fn config_matches(ptr: *const Self, cfg: &GlobalConfig) -> bool {
-        unsafe { (*ptr).wan_ip == cfg.wan_ip4 }
+        unsafe { (*ptr).config_identity == cfg.frag_epoch4 && (*ptr).wan_ip == cfg.wan_ip4 }
     }
 }
 
@@ -685,7 +691,9 @@ impl PortArenaOps for PortArena6 {
     }
     #[inline(always)]
     fn config_matches(ptr: *const Self, cfg: &GlobalConfig) -> bool {
-        unsafe { ipv6_eq(&(*ptr).wan_ip, &cfg.wan_ip6) }
+        unsafe {
+            (*ptr).config_identity == cfg.frag_epoch6 && ipv6_eq(&(*ptr).wan_ip, &cfg.wan_ip6)
+        }
     }
 }
 
@@ -1386,9 +1394,6 @@ macro_rules! arena_mapping {
                 let cfg = request.cfg;
                 let source_port = request.port_flags as u16;
                 let short = request.port_flags >> 16 != 0;
-                if let Some(port) = $lookup(cfg, *request.src_ip, source_port, request.now, short) {
-                    return port;
-                }
                 {
                     // Reuse the key's stack space for the allocation candidate.
                     let key: $key = $make_key(request.src_ip, source_port);

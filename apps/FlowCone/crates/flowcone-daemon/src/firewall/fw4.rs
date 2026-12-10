@@ -27,22 +27,54 @@ pub(crate) const SET_DEFS_FILE: &str = "/etc/nftables.d/flowcone.nft";
 pub(crate) const FLOWCONE_TAG_START: &str = "# --- flowcone start ---";
 pub(crate) const FLOWCONE_TAG_END: &str = "# --- flowcone end ---";
 
-/// Check if hardware flow offload is enabled in nftables flowtables.
-pub(crate) fn check_hardware_offload_warning() {
-    let Ok(out) = Command::new("nft").args(["list", "flowtables"]).output() else {
-        return;
-    };
-    if out.status.success() {
-        let text = String::from_utf8_lossy(&out.stdout);
-        if text.contains("flags offload") {
-            eprintln!(
-                "flowcone: warning: Hardware Flow Offloading (flags offload) is detected!\n\
-                     Hardware offloading directs packets through the switch ASIC/PPE, bypassing CPU TC egress.\n\
-                     This will cause private IP leakage and broken NAT.\n\
-                     Please disable Hardware Offloading in OpenWrt ('uci set firewall.@defaults[0].flow_offloading_hw=0 && uci commit firewall && fw4 reload')."
-            );
+/// Match the named device in the same flowtable stanza as the offload flag.
+fn hardware_offloads_device(text: &str, iface: &str) -> bool {
+    let mut in_table = false;
+    let mut device = false;
+    let mut hardware = false;
+    for line in text.lines() {
+        let words = tokens(line.trim());
+        match words.first().map(String::as_str) {
+            Some("flowtable") => {
+                in_table = true;
+                device = false;
+                hardware = false;
+            }
+            Some("}") => in_table = false,
+            Some("devices") if in_table => {
+                device |= words
+                    .iter()
+                    .skip_while(|w| w.as_str() != "{")
+                    .skip(1)
+                    .take_while(|w| w.as_str() != "}")
+                    .any(|w| w != "," && w.trim_matches('"') == iface)
+            }
+            Some("flags") if in_table => hardware |= words.iter().skip(1).any(|w| w == "offload"),
+            _ => {}
+        }
+        if device && hardware {
+            return true;
         }
     }
+    false
+}
+
+pub(crate) fn hardware_offloads_wan(iface: &str) -> Option<bool> {
+    nft_output(&["-t", "list", "ruleset"]).map(|text| hardware_offloads_device(&text, iface))
+}
+
+#[cfg(test)]
+#[test]
+fn hardware_offload_is_scoped_to_one_flowtable() {
+    let rules = "flowtable lan {
+ devices = { lan0 }
+ flags offload
+}
+flowtable wan {
+ devices = { wan0 }
+}";
+    assert!(hardware_offloads_device(rules, "lan0"));
+    assert!(!hardware_offloads_device(rules, "wan0"));
 }
 
 pub(crate) fn has_table_inet_fw4() -> bool {

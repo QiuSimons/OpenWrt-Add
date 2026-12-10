@@ -391,19 +391,28 @@ pub(crate) fn get_iface_addrs(
 
 /// Detect L2 header length for interface. Returns 14 for Ethernet
 /// (`ARPHRD_ETHER = 1`), 0 for PPP/NONE/RAWIP/TUN/WireGuard.
-fn l2_len_for_arp_type(dev_type: u16) -> u32 {
-    if dev_type == ARPHRD_ETHER { 14 } else { 0 }
+fn l2_len_for_arp_type(dev_type: u16) -> Option<u32> {
+    match dev_type {
+        ARPHRD_ETHER => Some(14),
+        512 | 519 | 65534 => Some(0), // PPP, RAWIP, NONE (TUN and WireGuard)
+        _ => None,
+    }
+}
+
+/// Reads the ARPHRD type so callers can report why a link is unsupported.
+pub(crate) fn get_iface_arp_type(ifname: &str) -> Option<u16> {
+    let type_path = format!("/sys/class/net/{}/type", ifname);
+    let content = std::fs::read_to_string(type_path).ok()?;
+    content.trim().parse::<u16>().ok()
 }
 
 pub(crate) fn get_iface_l2_len(ifname: &str) -> Option<u32> {
-    let type_path = format!("/sys/class/net/{}/type", ifname);
-    let content = std::fs::read_to_string(type_path).ok()?;
-    let dev_type = content.trim().parse::<u16>().ok()?;
-    Some(l2_len_for_arp_type(dev_type))
+    l2_len_for_arp_type(get_iface_arp_type(ifname)?)
 }
 
 /// rtnetlink multicast groups: link state and IPv4/IPv6 address changes.
 const RTNLGRP_LINK: u32 = 1;
+const RTNLGRP_TC: u32 = 4;
 const RTNLGRP_IPV4_IFADDR: u32 = 5;
 const RTNLGRP_IPV6_IFADDR: u32 = 9;
 
@@ -460,6 +469,7 @@ impl EventMonitor {
         .map_err(|_| NetlinkError::Socket)?;
 
         let groups = (1u32 << (RTNLGRP_LINK - 1))
+            | (1u32 << (RTNLGRP_TC - 1))
             | (1u32 << (RTNLGRP_IPV4_IFADDR - 1))
             | (1u32 << (RTNLGRP_IPV6_IFADDR - 1));
         bind(&sock, &SocketAddrNetlink::new(0, groups)).map_err(|_| NetlinkError::Socket)?;
@@ -660,17 +670,17 @@ mod tests {
 
     #[test]
     fn test_l2_len_for_arp_type() {
-        assert_eq!(super::l2_len_for_arp_type(1), 14);
-        assert_eq!(super::l2_len_for_arp_type(512), 0);
-        assert_eq!(super::l2_len_for_arp_type(772), 0);
-        assert_eq!(super::l2_len_for_arp_type(65534), 0);
+        assert_eq!(super::l2_len_for_arp_type(1), Some(14));
+        assert_eq!(super::l2_len_for_arp_type(512), Some(0));
+        assert_eq!(super::l2_len_for_arp_type(772), None);
+        assert_eq!(super::l2_len_for_arp_type(65534), Some(0));
     }
 
     #[test]
     fn test_get_iface_l2_len_unknown_and_loopback() {
         assert_eq!(get_iface_l2_len("does-not-exist-xyz"), None);
         if std::path::Path::new("/sys/class/net/lo").exists() {
-            assert_eq!(get_iface_l2_len("lo"), Some(0));
+            assert_eq!(get_iface_l2_len("lo"), None);
         }
     }
 

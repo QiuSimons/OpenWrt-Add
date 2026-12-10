@@ -173,10 +173,21 @@ function find_api_block(content, include_clash, empty_experimental) {
 	return null;
 }
 
-function split_inline_api_fields(content) {
-	let out = "", single = false, double = false, escaped = false;
+// ucode's regexp anchor '^' also matches at the start of later lines, so a
+// regexp cannot tell whether a field begins at exactly position i.
+function is_field_start(content, i) {
 	let tab = sprintf("%c", 9);
-	let fields = /^[ \t]+[a-zA-Z0-9_]+[ \t]*:/;
+	let j = i;
+	while (j < length(content) && (substr(content, j, 1) == " " || substr(content, j, 1) == tab)) j++;
+	let name = j;
+	while (j < length(content) && match(substr(content, j, 1), /[A-Za-z0-9_]/)) j++;
+	if (j == name) return false;
+	while (j < length(content) && (substr(content, j, 1) == " " || substr(content, j, 1) == tab)) j++;
+	return substr(content, j, 1) == ":";
+};
+function split_inline_api_fields(content) {
+	let out = "", single = false, double = false, escaped = false, line_start = false;
+	let tab = sprintf("%c", 9);
 
 	for (let i = 0; i < length(content); i++) {
 		let c = substr(content, i, 1);
@@ -192,14 +203,19 @@ function split_inline_api_fields(content) {
 		} else if (c == "\"" && !single) {
 			double = !double;
 			out += c;
-		} else if (!single && !double && (c == " " || c == tab) && match(substr(content, i), fields)) {
+		} else if (!single && !double && (c == " " || c == tab) && !line_start && is_field_start(content, i)) {
 			out += sprintf("%c", 10);
+			line_start = true;
 		} else {
 			out += c;
 		}
+		if (c == "\n" || c == "\r")
+			line_start = true;
+		else if (c != " " && c != tab)
+			line_start = false;
 	}
 	return out;
-}
+};
 export function parse_api_config(raw_content) {
 	let clean = strip_dae_comments(raw_content || "");
 	let found = find_api_block(clean);

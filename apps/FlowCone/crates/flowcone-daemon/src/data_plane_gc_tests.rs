@@ -134,6 +134,7 @@ impl GameGc {
                 true,
                 aya::VerifierLogLevel::STATS,
                 mode,
+                u16::MAX,
             )?)
         })
         .expect("load embedded arena BPF and validated TC programs");
@@ -745,6 +746,19 @@ fn canonical_refresh_and_candidates(test: &mut GameGc) {
         arena_generation(test.snapshot(PUBLIC_PORT).header),
         generation
     );
+    // A recycled WAN address with a newer identity must reject the old mapping.
+    for (index, original) in configs.iter().enumerate() {
+        let mut changed = *original;
+        match test.family {
+            Family::V4 => changed.frag_epoch4 = changed.frag_epoch4.wrapping_add(1),
+            Family::V6 => changed.frag_epoch6 = changed.frag_epoch6.wrapping_add(1),
+        }
+        array_set(&mut test.plane.bpf, "CONFIG", index as u32, changed);
+    }
+    let input = test.packet_input(true, GAME_PORT);
+    let (action, output) = test.run_input(true, &input);
+    assert_eq!(action, -1);
+    assert_eq!(output, input, "old identity must not translate a packet");
     // Restore the epoch expected by fragment fixtures after all invocations return.
     for (index, original) in configs.into_iter().enumerate() {
         array_set(&mut test.plane.bpf, "CONFIG", index as u32, original);

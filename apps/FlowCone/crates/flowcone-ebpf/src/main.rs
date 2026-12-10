@@ -265,7 +265,7 @@ pub static LOCAL_PORT_CACHE_V6: PerCpuArray<PerCpuPortCache> = PerCpuArray::with
 // A v4 sentinel wakes the daemon for recovery in either family.
 #[inline(always)]
 fn signal_fragment_pressure() {
-    let _ = GC_FLAGS.set(0, &1, 0);
+    engine::report_gc_retry();
     if let Some(p) = PORT_FLAGS.get_ptr_mut(0) {
         unsafe {
             if core::ptr::read_volatile(p) != 0 {

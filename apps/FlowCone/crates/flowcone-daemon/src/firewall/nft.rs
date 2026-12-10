@@ -295,7 +295,7 @@ pub(crate) fn nat6_postrouting_chains(chains: &[NftBaseChain]) -> Vec<&NftBaseCh
         .iter()
         .filter(|c| {
             c.family == "ip6"
-                && c.table == "nat"
+                && matches!(c.table.as_str(), "nat" | "flowcone_nat6")
                 && c.hook == "postrouting"
                 && c.chain_type == "nat"
         })
@@ -642,7 +642,10 @@ pub(crate) fn parse_nft_base_chains(output: &str) -> Vec<NftBaseChain> {
                 let chain_part = trimmed[6..brace_idx].trim();
                 current_chain = chain_part.to_string();
             }
-        } else if trimmed.contains("hook ") && trimmed.contains("type ") {
+        } else if trimmed.starts_with("type ")
+            && !current_chain.is_empty()
+            && trimmed.contains("hook ")
+        {
             let mut chain_type = String::new();
             let mut hook = String::new();
             let mut prio = String::new();
@@ -685,12 +688,6 @@ pub(crate) fn parse_nft_base_chains(output: &str) -> Vec<NftBaseChain> {
     }
 
     chains
-}
-
-pub(crate) fn get_existing_base_chains() -> Vec<NftBaseChain> {
-    nft_output(&["list", "chains"])
-        .map(|text| parse_nft_base_chains(&text))
-        .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1046,6 +1043,20 @@ table ip6 nat { # handle 11
             .expect("ip forward rule");
         assert!(!ip_fwd_rule.contains("ip6 saddr"));
         assert!(ip_fwd_rule.contains("ip saddr @flowcone_fwd4"));
+    }
+
+    #[test]
+    fn legacy_and_private_nat6_tables_can_coexist_during_upgrade() {
+        let chains = ["nat", "flowcone_nat6", "other"]
+            .map(|table| chain("ip6", table, "postrouting", "postrouting", "nat"));
+        let found = nat6_postrouting_chains(&chains);
+        assert_eq!(
+            found
+                .iter()
+                .map(|chain| chain.table.as_str())
+                .collect::<Vec<_>>(),
+            ["nat", "flowcone_nat6"]
+        );
     }
 
     #[test]

@@ -53,8 +53,11 @@ const methods = {
 	status: {
 		call: function(req) {
 			const pid = get_flowcone_pid();
+			const state = pid ? match(readfile('/var/run/flowcone.status') || '', /^(\d+) ([01]) ([01])\s*$/) : null;
 			return {
 				running: pid != null,
+				ready4: state && +state[1] == pid && state[2] == '1',
+				ready6: state && +state[1] == pid && state[3] == '1',
 				pid: pid,
 				memory: pid ? get_process_memory(pid) : null
 			};

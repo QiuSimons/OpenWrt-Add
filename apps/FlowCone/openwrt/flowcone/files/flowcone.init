@@ -122,6 +122,7 @@ start_service() {
 		--manage-nft "$manage_nft" \
 		${bypass_mark:+--bypass-mark "$bypass_mark"} \
 		${mark:+--mark "$mark"}
+	procd_set_param env FLOWCONE_PROCD_STATUS=1
 	procd_set_param respawn
 	procd_set_param stdout 1
 	procd_set_param stderr 1
