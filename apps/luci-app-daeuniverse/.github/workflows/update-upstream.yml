@@ -17,6 +17,7 @@ permissions:
 jobs:
   update:
     name: Update honk, dae, and doona
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
 
     steps:
@@ -47,13 +48,14 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-          if git status --porcelain luci-app-daeuniverse | grep -q 'luci-app-daeuniverse'; then
+          dashboard=luci-app-daeuniverse/root/etc/daeuniverse/doona
+          git add -- honk/Makefile dae/Makefile "$dashboard"
+          if ! git diff --cached --quiet -- "$dashboard"; then
             current_rel=$(grep '^PKG_RELEASE:=' luci-app-daeuniverse/Makefile | head -n 1 | cut -d= -f2)
             new_rel=$((current_rel + 1))
             sed -i "s/^PKG_RELEASE:=.*/PKG_RELEASE:=${new_rel}/" luci-app-daeuniverse/Makefile
+            git add -- luci-app-daeuniverse/Makefile
           fi
-
-          git add honk/Makefile dae/Makefile luci-app-daeuniverse
 
           if git diff --cached --quiet; then
             echo "changed=false" >> "$GITHUB_OUTPUT"

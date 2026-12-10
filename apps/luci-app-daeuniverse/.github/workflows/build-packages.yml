@@ -63,12 +63,19 @@ jobs:
       - name: Resolve latest SDK releases
         id: matrix
         shell: bash
+        env:
+          REQUESTED_MAJORS: ${{ inputs.openwrt_majors }}
         run: |
           set -euo pipefail
 
-          raw_majors="${{ inputs.openwrt_majors }}"
-          majors=$(echo "${raw_majors:-$OPENWRT_MAJORS}" | tr ',' ' ')
-          echo "Target major versions: ${majors}"
+          requested=${REQUESTED_MAJORS:-$OPENWRT_MAJORS}
+          requested=${requested//,/ }
+          if [[ ! $requested =~ ^[[:blank:]]*[0-9]+([[:blank:]]+[0-9]+)*[[:blank:]]*$ ]]; then
+            echo "::error::Expected a space-separated list of OpenWrt major versions"
+            exit 1
+          fi
+          read -r -a majors <<< "$requested"
+          echo "Target major versions: ${majors[*]}"
 
           tags=""
           for i in {1..3}; do
@@ -83,7 +90,7 @@ jobs:
           fi
 
           sdks=()
-          for major in $majors; do
+          for major in "${majors[@]}"; do
             latest=$(echo "$tags" | grep -E "^${major}\.[0-9.]+$" | sort -V | tail -n 1 || true)
             [ -z "$latest" ] && latest=$(echo "$tags" | grep -E "^${major}\." | sort -V | tail -n 1 || true)
 
@@ -284,10 +291,17 @@ jobs:
             cp "$f" "dist/${new_name}"
           done < <(find bin/packages -type f \( -name '*.ipk' -o -name '*.apk' \) -print0)
 
-          compgen -G 'dist/*' >/dev/null || {
-            echo "::error::No package files were copied to dist"
-            exit 1
-          }
+          required=(honk dae)
+          if [[ '${{ matrix.arch }}' == x86_64 ]]; then
+            required+=(luci-app-daeuniverse luci-i18n-daeuniverse-zh-cn)
+          fi
+          for package in "${required[@]}"; do
+            compgen -G "dist/${package}_*.ipk" >/dev/null ||
+            compgen -G "dist/${package}-[0-9]*.apk" >/dev/null || {
+              echo "::error::Missing package: $package"
+              exit 1
+            }
+          done
 
           ls -lah dist
 

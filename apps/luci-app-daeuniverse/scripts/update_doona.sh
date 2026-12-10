@@ -10,8 +10,6 @@ if [ "$TARGET_DIR" = "--lite" ]; then
     TARGET_DIR="$REPO_DIR/luci-app-daeuniverse/root/etc/daeuniverse/doona-lite"
 elif [ -z "$TARGET_DIR" ]; then
     TARGET_DIR="$REPO_DIR/luci-app-daeuniverse/root/etc/daeuniverse/doona"
-elif case "$TARGET_DIR" in *lite*) true ;; *) false ;; esac; then
-    IS_LITE=1
 fi
 
 REPO_REAL="$(cd "$REPO_DIR" && pwd -P)"
@@ -22,6 +20,7 @@ if [ "$TARGET_LEXICAL" != "$TARGET_REAL" ]; then
     exit 1
 fi
 TARGET_DIR="$TARGET_REAL"
+[ "${TARGET_DIR##*/}" != doona-lite ] || IS_LITE=1
 case "$TARGET_DIR" in
     "$REPO_REAL"/*) ;;
     *)
@@ -29,6 +28,11 @@ case "$TARGET_DIR" in
         exit 1
         ;;
 esac
+
+if [ -e "$TARGET_DIR" ] && [ ! -f "$TARGET_DIR/index.html" ]; then
+    echo "Error: refusing to replace a directory without a dashboard index: $TARGET_DIR" >&2
+    exit 1
+fi
 
 echo "==> Updating embedded Doona dashboard..."
 echo "Target directory: $TARGET_DIR"

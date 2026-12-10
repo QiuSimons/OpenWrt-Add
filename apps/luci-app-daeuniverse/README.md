@@ -49,7 +49,7 @@ OpenWrt 透明代理 LuCI 插件，包含两个核心包：**honk**（`honk-core
 
 ### 1. 预编译 `honk-core`
 
-需要 Rust、`zig`、`bpf-linker`、`cargo-zigbuild`、`clang`、`llvm` 与 `file`。`honk/honk_toolchain.sh` 按 honk 的 commit 读取工具链版本。
+需要 Rust、`zig`、`bpf-linker`、`cargo-zigbuild`、`clang`、`llvm` 与 `file`。`honk/honk_toolchain.sh` 按 honk 的 commit 读取 bpf-linker 版本和校验和，CI 使用最新版 Zig。
 
 ```bash
 ./honk/build_honk_core.sh x86_64
@@ -78,7 +78,7 @@ make package/dae/compile V=s
 make package/luci-app-daeuniverse/compile V=s
 ```
 
-在 `menuconfig` 中取消 `DAEU_WITH_HONK` 或 `DAEU_WITH_DAE` 可只打包一个核心。
+在 `menuconfig` 中取消 `DAEU_WITH_HONK` 或 `DAEU_WITH_DAE` 可只打包一个核心。仅安装 dae 时，首次启用前在全局设置中选择 dae。每个核心的默认预编译输出只保留最后一次构建的架构；需要同时保存两个架构时，用第二个参数指定不同输出路径。
 
 ## CI 缓存
 
@@ -116,6 +116,8 @@ GitHub 会淘汰超过 7 天未访问的缓存；仓库额度不足时也可能�
 Doona 静态资源随 `luci-app-daeuniverse` 安装到 `/etc/daeuniverse/doona`，两个核心的原生 API 默认指向该目录。
 
 两个核心默认监听 `0.0.0.0:9527`，固定 secret 为 `dae114514`。
+
+在 LuCI 的「控制面板」页选择面板类型。全局设置提供同一页面的入口。
 
 面板下载依赖 `curl` 和 InfoZIP `unzip`，通过公开 release 页面读取实际资源链接。
 

@@ -14,7 +14,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --upstream) UPSTREAM_REPO="$2"; shift 2 ;;
         --branch)   TARGET_BRANCH="$2"; shift 2 ;;
-        *) shift ;;
+        *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
 done
 
@@ -35,15 +35,15 @@ COMMIT_DATE="$(git --git-dir="$TMP_DIR" show -s --date=format:%Y.%m.%d --format=
 
 SHORT_COMMIT="${COMMIT:0:7}"
 
-if [ "$COMMIT" = "$CURRENT_COMMIT" ] && [ "$TARGET_URL" = "$CURRENT_URL" ] && [[ "$CURRENT_VERSION" == *~${SHORT_COMMIT} ]]; then
+NEW_VERSION="${COMMIT_DATE}~${SHORT_COMMIT}"
+
+if [ "$COMMIT" = "$CURRENT_COMMIT" ] && [ "$TARGET_URL" = "$CURRENT_URL" ] && [ "$CURRENT_VERSION" = "$NEW_VERSION" ]; then
     echo "$(basename "$(dirname "$MAKEFILE")") is already up-to-date (${SHORT_COMMIT})."
     exit 0
 fi
 
-NEW_VERSION="${COMMIT_DATE}~${SHORT_COMMIT}"
-
-sed -i -E "s|^PKG_VERSION:=.*|PKG_VERSION:=${NEW_VERSION}|" "$MAKEFILE"
-sed -i -E "s|^${REV_VAR}:=.*|${REV_VAR}:=${COMMIT}|" "$MAKEFILE"
-sed -i -E "s|^${URL_VAR}:=.*|${URL_VAR}:=${TARGET_URL}|" "$MAKEFILE"
+sed -i -E -e "s|^PKG_VERSION:=.*|PKG_VERSION:=${NEW_VERSION}|" \
+    -e "s|^${REV_VAR}:=.*|${REV_VAR}:=${COMMIT}|" \
+    -e "s|^${URL_VAR}:=.*|${URL_VAR}:=${TARGET_URL}|" "$MAKEFILE"
 
 echo "Updated $(basename "$(dirname "$MAKEFILE")") to ${NEW_VERSION} (${COMMIT})."
