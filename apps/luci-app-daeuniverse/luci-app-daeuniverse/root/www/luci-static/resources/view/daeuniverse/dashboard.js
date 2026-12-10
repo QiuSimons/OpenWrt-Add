@@ -65,7 +65,7 @@ return view.extend({
 			var optNone = E('option', { 'value': 'none' }, _('None'));
 			if (dashType === 'none') optNone.selected = true;
 			sel.appendChild(optNone);
-			Object.keys(dash.profiles).forEach(function(k) {
+			dash.order.forEach(function(k) {
 				var opt = E('option', { 'value': k }, dash.profiles[k].label());
 				if (k === dashType) opt.selected = true;
 				sel.appendChild(opt);
@@ -88,20 +88,6 @@ return view.extend({
 			'	border-radius: var(--radius-base, 4px);',
 			'	overflow: hidden;',
 			'}',
-			'#dash_iframe_wrap.fullscreen {',
-			'	position: fixed !important;',
-			'	top: 0 !important;',
-			'	left: 0 !important;',
-			'	right: 0 !important;',
-			'	bottom: 0 !important;',
-			'	width: 100vw !important;',
-			'	height: 100vh !important;',
-			'	height: 100dvh !important;',
-			'	z-index: 999999 !important;',
-			'	border: none !important;',
-			'	border-radius: 0 !important;',
-			'	margin: 0 !important;',
-			'}',
 			'#dash_iframe {',
 			'	width: 100%;',
 			'	height: 100%;',
@@ -122,16 +108,9 @@ return view.extend({
 			'	color: var(--text, var(--text-color-high, currentColor));',
 			'}',
 			'#dash_load_state .dash-load-desc { max-width: 520px; line-height: 1.5; }',
-			'#dash_exit_fullscreen_btn {',
-			'	position: absolute;',
-			'	top: max(12px, env(safe-area-inset-top, 12px));',
-			'	right: max(12px, env(safe-area-inset-right, 12px));',
-			'	z-index: 1000000;',
-			'	display: none;',
-			'	cursor: pointer;',
-			'}',
 			'.dash-toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px; }',
-			'.dash-toolbar-info { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }',
+			'.dash-toolbar-info { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }',
+			'.dash-toolbar-info .label { flex: 1 1 auto; white-space: nowrap; padding: 0 5px; letter-spacing: normal; }',
 			'.dash-toolbar-actions { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; flex-shrink: 0; }',
 			'.dash-toolbar-actions select { width: auto !important; max-width: 120px !important; margin: 0 !important; }',
 			'.dash-toolbar-actions > * { white-space: nowrap !important; flex-shrink: 0; }',
@@ -141,11 +120,11 @@ return view.extend({
 			'		height: calc(100dvh - 190px);',
 			'		min-height: 520px;',
 			'	}',
-			'	.dash-toolbar-info { width: 100%; display: flex; align-items: center; justify-content: flex-start; gap: 4px; flex-wrap: nowrap !important; }',
-			'	.dash-toolbar-info .label { font-size: 11px !important; padding: 2px 5px !important; white-space: nowrap !important; flex-shrink: 0 !important; }',
-			'	.dash-toolbar-actions { width: 100%; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }',
-			'	.dash-toolbar-actions select { width: auto !important; max-width: 90px !important; margin: 0 !important; padding: 2px 18px 2px 6px !important; font-size: 12px !important; height: 26px !important; line-height: 20px !important; flex: 0 0 auto !important; }',
-			'	.dash-toolbar-actions .btn, .dash-toolbar-actions .cbi-button { padding: 3px 6px !important; font-size: 12px !important; flex: 0 0 auto !important; }',
+			'	.dash-toolbar-info { width: 100%; gap: 3px; }',
+			'	.dash-toolbar-actions { width: 100%; flex-wrap: wrap; gap: 4px; align-items: stretch; }',
+			'	.dash-toolbar-actions > * { flex: 1 1 auto; }',
+			'	.dash-toolbar-actions select { width: auto !important; margin: 0 !important; font-size: 12px !important; }',
+			'	.dash-toolbar-actions .btn, .dash-toolbar-actions .cbi-button { padding: 3px 6px !important; font-size: 12px !important; text-align: center; }',
 			'}',
 			'.dash-log-box {',
 			'	max-height: 150px; overflow-y: auto; font-family: var(--font-mono, monospace);',
@@ -209,17 +188,25 @@ return view.extend({
 				)
 			]),
 			E('div', { 'style': 'margin-top: 16px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;' }, [
+				createDashboardSelect(),
 				E('a', { 'href': L.url('admin/services/daeuniverse/api'), 'class': 'cbi-button' }, _('Configure in API Settings')),
 				btnQuickEnable,
 				quickEnableMsg
 			])
 		]);
 
+		var selectDashboardNone = createDashboardSelect();
 		var stateNone = E('div', { 'class': 'cbi-section', 'style': 'display: none;' }, [
 			E('h3', {}, _('Dashboard Disabled')),
 			E('div', { 'class': 'cbi-section-descr' },
 				_('Dashboard type is currently set to "None". Web dashboard and API listener are disabled.')
-			)
+			),
+			E('table', { 'class': 'table', 'style': 'margin: 14px 0;' }, [
+				E('tr', {}, [
+					E('th', { 'style': 'width: 25%; vertical-align: middle;' }, _('Dashboard Type')),
+					E('td', {}, selectDashboardNone)
+				])
+			])
 		]);
 
 		var metaUiDir = E('td', {}, profile.defaultDir);
@@ -323,12 +310,14 @@ return view.extend({
 
 		var download = createDownloadControls(false);
 
+		var selectDashboardMissing = createDashboardSelect();
 		var stateMissingUi = E('div', { 'class': 'cbi-section', 'style': 'display: none;' }, [
 			E('h3', {}, _('%s UI Files Not Found').format(profile.name)),
 			E('div', { 'class': 'cbi-section-descr' },
 				_('Native API is configured, but dashboard files are missing in the UI directory. You can download and deploy it directly.')
 			),
 			E('table', { 'class': 'table', 'style': 'margin: 14px 0;' }, [
+				E('tr', {}, [ E('th', { 'style': 'width: 25%;' }, _('Target Dashboard')), E('td', {}, selectDashboardMissing) ]),
 				E('tr', {}, [ E('th', {}, _('Target Directory (ui)')), metaUiDir ]),
 				E('tr', {}, [ E('th', {}, _('Listen Address & Port')), metaController ]),
 				E('tr', {}, [ E('th', {}, _('API Secret')), metaSecret ])
@@ -362,14 +351,14 @@ return view.extend({
 		]);
 
 		var statusServicePill = E('span', { 'class': 'label success' }, coreTag + ' ' + _('Running'));
-		var statusEndpointPill = E('span', { 'class': 'label notice', 'style': 'font-family: monospace; text-transform: none !important;' });
+		var statusEndpointPill = E('span', { 'class': 'label notice', 'style': 'font-family: monospace; text-transform: none !important; letter-spacing: normal;' });
 		var tokenText = E('span', {
 			'style': 'user-select: all; -webkit-user-select: all; font-weight: bold; text-transform: none !important;',
 			'title': _('Click to copy API Token')
 		});
 		var tokenPill = E('span', {
 			'class': 'label info',
-			'style': 'font-family: monospace; display: none; padding: 2px 6px; cursor: pointer; text-transform: none !important;',
+			'style': 'font-family: monospace; display: none; cursor: pointer; text-transform: none !important; letter-spacing: normal;',
 			'title': _('Click to copy API Token'),
 			'click': function(ev) {
 				ev.stopPropagation();
@@ -451,17 +440,6 @@ return view.extend({
 		}
 		window.addEventListener('resize', onResize);
 
-		var btnExitFullscreen = E('button', {
-			'id': 'dash_exit_fullscreen_btn',
-			'type': 'button',
-			'class': 'btn cbi-button',
-			'title': _('Exit Fullscreen'),
-			'click': function(ev) {
-				ev.stopPropagation();
-				toggleFullscreen(false);
-			}
-		}, ['\u2715 ' + _('Exit Fullscreen')]);
-
 		var loadTitle = E('div', { 'class': 'dash-load-title' });
 		var loadDesc = E('div', { 'class': 'dash-load-desc' });
 		var btnRetryLoad = E('button', {
@@ -472,7 +450,7 @@ return view.extend({
 		}, _('Retry'));
 		var loadStateEl = E('div', { 'id': 'dash_load_state' }, [ loadTitle, loadDesc, btnRetryLoad ]);
 
-		var iframeWrap = E('div', { 'id': 'dash_iframe_wrap' }, [iframe, loadStateEl, btnExitFullscreen]);
+		var iframeWrap = E('div', { 'id': 'dash_iframe_wrap' }, [iframe, loadStateEl]);
 
 		function showLoadOverlay(kind) {
 			if (kind === 'loading') {
@@ -594,55 +572,7 @@ return view.extend({
 			}
 		}, _('Refresh'));
 
-		function toggleFullscreen(enable) {
-			var isFull = (typeof enable === 'boolean') ? enable : !iframeWrap.classList.contains('fullscreen');
-			if (isFull) {
-				iframeWrap.classList.add('fullscreen');
-				document.body.classList.add('dash-body-fullscreen');
-				btnExitFullscreen.style.display = 'inline-flex';
-				btnToggleFullscreen.innerText = _('Exit Fullscreen');
-				if (iframeWrap.requestFullscreen) {
-					iframeWrap.requestFullscreen().catch(function() {});
-				} else if (iframeWrap.webkitRequestFullscreen) {
-					iframeWrap.webkitRequestFullscreen().catch(function() {});
-				}
-			} else {
-				iframeWrap.classList.remove('fullscreen');
-				document.body.classList.remove('dash-body-fullscreen');
-				btnExitFullscreen.style.display = 'none';
-				btnToggleFullscreen.innerText = _('Fullscreen');
-				if (document.fullscreenElement || document.webkitFullscreenElement) {
-					if (document.exitFullscreen) {
-						document.exitFullscreen().catch(function() {});
-					} else if (document.webkitExitFullscreen) {
-						document.webkitExitFullscreen().catch(function() {});
-					}
-				}
-			}
-			applyScale();
-		}
-
-		function onFullscreenChange() {
-			if (!document.fullscreenElement && !document.webkitFullscreenElement && iframeWrap.classList.contains('fullscreen'))
-				toggleFullscreen(false);
-		}
-		function onKeydown(e) {
-			if (e.key === 'Escape' && iframeWrap.classList.contains('fullscreen'))
-				toggleFullscreen(false);
-		}
-		document.addEventListener('fullscreenchange', onFullscreenChange);
-		document.addEventListener('webkitfullscreenchange', onFullscreenChange);
-		document.addEventListener('keydown', onKeydown);
-
-		var btnToggleFullscreen = E('button', {
-			'type': 'button',
-			'class': 'btn cbi-button',
-			'title': _('Toggle fullscreen display'),
-			'click': function() {
-				toggleFullscreen();
-			}
-		}, _('Fullscreen'));
-
+		var selectDashboard = createDashboardSelect();
 
 		var dashToolbar = E('div', { 'class': 'dash-toolbar' }, [
 			E('div', { 'class': 'dash-toolbar-info' }, [
@@ -651,11 +581,11 @@ return view.extend({
 				tokenPill
 			]),
 			E('div', { 'class': 'dash-toolbar-actions' }, [
-				btnToggleFullscreen,
-				btnRefreshIframe,
+				selectDashboard,
+				btnUpdateDashboard,
 				btnScale,
-				btnExternalOpen,
-				btnUpdateDashboard
+				btnRefreshIframe,
+				btnExternalOpen
 			])
 		]);
 
@@ -778,14 +708,10 @@ return view.extend({
 
 		daeu.addElementPoll(dashStatusPollFn, iframe, 5, function() {
 			window.removeEventListener('resize', onResize);
-			document.removeEventListener('fullscreenchange', onFullscreenChange);
-			document.removeEventListener('webkitfullscreenchange', onFullscreenChange);
-			document.removeEventListener('keydown', onKeydown);
 		});
 
 		return E('div', { 'class': 'dash-wrap' }, [
 			style,
-			createDashboardSelect(),
 			rpcError,
 			stateLoading,
 			stateNone,
