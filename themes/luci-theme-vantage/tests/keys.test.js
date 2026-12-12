@@ -74,3 +74,33 @@ test('install commands: packages never install from a folder others can write', 
 	for (const doc of [ 'README.md', 'docs/INSTALL.md' ])
 		assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', doc), 'utf8'), /allow-untrusted[^\n]* \/tmp\/(?!vantage\b)/, doc);
 });
+
+test('install guide: verify exactly the requested APKs and reject incomplete sets', () => {
+	const { spawnSync } = require('child_process');
+	const dir = require('./tmpdir')('vantage-install-');
+	const guide = fs.readFileSync(path.join(__dirname, '../docs/INSTALL.md'), 'utf8');
+	const script = guide.match(/check_vantage_files\(\) \{[\s\S]*?\n\}/)[0];
+	const check = files => spawnSync('sh', [ '-c', script + '\ncheck_vantage_files "$@"', 'verify', ...files ], { cwd: dir }).status;
+	const theme = 'luci-theme-vantage-1.3.5-r1.apk', app = 'luci-app-vantage-1.3.5-r1.apk', lang = 'luci-i18n-vantage-de-1.3.5-r1.apk';
+	const sums = path.join(dir, 'SHA256SUMS');
+	const rows = [ theme, app, lang ].map(file => crypto.createHash('sha256').update(file).digest('hex') + '  ' + file + '\n');
+	fs.writeFileSync(sums, rows.join(''));
+	const put = f => fs.writeFileSync(path.join(dir, f), f);
+	put(theme);
+	assert.equal(check([ theme ]), 0);
+	assert.notEqual(check([ theme, app ]), 0, 'missing file');
+	put(app);
+	assert.equal(check([ app ]), 0);
+	assert.equal(check([ app, theme ]), 0);
+	put(lang);
+	assert.equal(check([ app, lang ]), 0);
+	fs.writeFileSync(sums, rows[0] + rows[0]);
+	assert.notEqual(check([ app ]), 0, 'missing digest');
+	assert.notEqual(check([ theme ]), 0, 'ambiguous digest');
+	assert.notEqual(check([]), 0, 'empty selection');
+	fs.writeFileSync(sums, rows.join(''));
+	fs.writeFileSync(path.join(dir, app), 'wrong');
+	assert.notEqual(check([ theme, app ]), 0, 'damaged file');
+	for (const f of [ 'README.md', 'docs/INSTALL.md' ])
+		assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', f), 'utf8'), /apk upgrade(?:`|\s*$)/m);
+});

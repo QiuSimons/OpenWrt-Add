@@ -488,3 +488,13 @@ test('presence: an access point\'s station that is no longer listed is no "left"
 	p = insight.presence(p.state, [ Object.assign({ mac: 'a' }, { ap: { id: AP } }) ], 5000, 300000, [ AP ]);
 	assert.deepEqual([ p.gone, Object.keys(p.isNew) ], [ [], [] ]);
 });
+
+test('experience: no measured link data cannot earn an excellent score', () => {
+	for (const client of [ {}, { signal: null, tx: { rate: 0 }, legacyOnRadio: true, txPackets: 0, txFailed: 0 } ]) {
+		const e = insight.experience(client);
+		assert.equal(e.score, null);
+		assert.equal(e.grade, 'Not enough data');
+	}
+	assert.equal(insight.experience({ signal: -82 }).score, 30);
+	assert.ok(insight.experience({ txPackets: 400, txFailed: 100 }).score < 100);
+});

@@ -419,6 +419,7 @@ ${themeHead}
 						return null;
 					}
 					var data = res[1];
+					if (opts.filter) return opts.filter(data);
 					if (opts.expect) {
 						var ek = Object.keys(opts.expect);
 						if (ek.length === 1 && ek[0] === '') return data != null ? data : opts.expect[''];

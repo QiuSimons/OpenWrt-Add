@@ -432,3 +432,14 @@ test('traffic view: load() asks about the group once, in its own batch, and keep
 		for (const k of Object.keys(REPLIES)) delete REPLIES[k];
 	}
 });
+
+test('traffic view: no consumer skips both polling paths and clears a previous rate baseline', async () => polls(true, async c => {
+	c.self.m = { wiredHosts: [], uplinks: [] };
+	c.self.st = { trafficPrev: {}, trafficRates: {}, traffic: { every: 2000 } };
+	for (let i = 0; i < 12; i++) { await c.self.fetch(); c.self.takeTraffic(true); c.t += 5000; }
+	assert.equal(c.asked, 0);
+	assert.equal(c.self.st.trafficPrev, null);
+	c.self.m = routerModel();
+	await c.self.fetch();
+	assert.equal(c.asked, 1, 'a shared host appeared');
+}));

@@ -46,12 +46,12 @@ function ifaces() {
 	return [
 		Object.assign({}, base, {
 			interface: LINE.iface, proto: 'dhcp', metric: LINE.metric,
-			'ipv4-address': [ { address: LINE.addr, mask: LINE.mask } ], 'ipv6-address': [],
+			'ipv4-address': [ { address: LINE.addr, mask: LINE.mask } ], 'ipv6-prefix': [], 'ipv6-address': [],
 			route: [ { target: '0.0.0.0', mask: 0, nexthop: LINE.gateway, source: LINE.addr + '/32' } ], 'dns-server': LINE.dns
 		}),
 		Object.assign({}, base, {
 			interface: LINE.iface6, proto: 'dhcpv6', metric: LINE.metric,
-			'ipv4-address': [], 'ipv6-address': [ { address: LINE.addr6, mask: LINE.mask6 } ],
+			'ipv4-address': [], 'ipv6-prefix': [], 'ipv6-address': [ { address: LINE.addr6, mask: LINE.mask6 } ],
 			route: [ { target: '::', mask: 0, nexthop: 'fe80::1', source: '::/0' } ], 'dns-server': []
 		})
 	];

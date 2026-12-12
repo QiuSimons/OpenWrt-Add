@@ -208,6 +208,7 @@ test('--multiwan: a backup WAN beside the recorded uplink, also on top of --wire
 	] });
 	for (const dumpReply of [ recorded, wired.transform('network.interface', 'dump', {}, recorded) ]) {
 		const dump = multiwan.transform('network.interface', 'dump', {}, dumpReply).result[1].interface;
+		for (const i of dump.slice(-2)) assert.ok(Array.isArray(i['ipv6-prefix']) && Array.isArray(i['ipv6-address']), 'LuCI getExpiry reads both arrays');
 		assert.deepEqual(dump.slice(-2).map(i => [ i.interface, i.l3_device ]), [ [ 'wanb', 'eth9' ], [ 'wanb6', 'eth9' ] ]);
 		/* the recorded uplink stays the main line, wanb (and its wanb6) one more */
 		const main = model.resolveUplink(dump, {});

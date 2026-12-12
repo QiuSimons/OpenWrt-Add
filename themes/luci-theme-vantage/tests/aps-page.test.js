@@ -1349,3 +1349,22 @@ test('pair stand-in: codes, keys, addresses, MACs, ports and names checked as va
 	assert.deepEqual([ ...new Set(placed) ].sort(), [ 'a', 'guest', 'lan', 'wan', 'wide', null ].sort());
 	assert.deepEqual(NET_OF_ADDRS.map(a => pair.netOf(a, pair.IFACES)), [ 'lan', 'lan', 'lan', null, null, null, null, null, null, null, null, null ]);
 });
+
+test('aps: an earlier report-only poll cannot overwrite an action refresh', async () => {
+	const self = mount(statusOf(paired), reportOf(paired));
+	const held = [];
+	REPLIES['luci.vantage.pair status'] = () => Promise.resolve(statusOf(paired));
+	REPLIES['vantage.collector report'] = () => new Promise(resolve => held.push(resolve));
+	try {
+		const late = self.tick(), fresh = self.refresh(), offline = reportOf(paired);
+		Object.assign(offline.aps[0], { state: 'offline', error: 'timeout', report: null, age: 75 });
+		held[1](offline);
+		await fresh;
+		held[0](reportOf(paired));
+		await late;
+		assert.equal(rows(self.el.apRows)[0].text, 'Offline, last report 1 min ago');
+	} finally {
+		delete REPLIES['luci.vantage.pair status'];
+		delete REPLIES['vantage.collector report'];
+	}
+});

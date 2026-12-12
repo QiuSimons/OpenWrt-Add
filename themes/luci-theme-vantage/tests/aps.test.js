@@ -392,6 +392,8 @@ test('vantage.aps view: rates from two reports, none across a reset or on a shar
 		wired: [ { mac: MAC(48), port: 'lan2' }, { mac: MAC(49), port: 'lan3' }, { mac: MAC(50), port: 'lan3' } ] };
 	const prev = { stations: [ { mac: MAC(32), rx_bytes: 1000, tx_bytes: 2000 } ], ports: { lan2: { rx_bytes: 0, tx_bytes: 100 }, lan3: { rx_bytes: 0, tx_bytes: 0 } } };
 	const [ v, first ] = runModule([ [ 'view', cur, prev, 10 ], [ 'view', cur, null, 0 ] ]);
+	const [ links ] = runModule([ [ 'view', { ...cur, ssids: [ { freq: 6250, channel: 60 }, { freq: 5975, channel: 5 }, { freq: 5935, channel: 2 } ] }, null, 0 ] ]);
+	assert.deepEqual(links.ssids.map(n => [ n.freq, n.band ]), [ [ null, null ], [ 5975, '6g' ], [ 5935, '6g' ] ]);
 	assert.deepEqual(v.ssids, [ { ifname: 'w0', bssid: null, ssid: 's', freq: 5180, channel: 36, band: '5g' } ]);
 	assert.deepEqual(v.stations, [ { mac: MAC(32), ifname: 'w0', signal: -50, rxRate: 1, txRate: 2, rx: 800, tx: null, connected: 3,
 		rxPhy: { mhz: 80, mcs: 9, nss: 2, ht: false, vht: true, he: false, eht: false, sgi: true }, txPhy: null } ]);

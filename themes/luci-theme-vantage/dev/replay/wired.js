@@ -94,7 +94,7 @@ function iface(n) {
 	return {
 		interface: n.iface, up: n.up, pending: false, available: true, autostart: true, dynamic: false,
 		uptime: n.up ? 86400 : undefined, l3_device: n.up ? n.dev : undefined, device: n.dev, proto: n.proto,
-		'ipv4-address': n.up ? [ { address: n.addr, mask: n.mask } ] : [], 'ipv6-address': [], route: [], 'dns-server': [], data: {}
+		'ipv4-address': n.up ? [ { address: n.addr, mask: n.mask } ] : [], 'ipv6-prefix': [], 'ipv6-address': [], route: [], 'dns-server': [], data: {}
 	};
 }
 

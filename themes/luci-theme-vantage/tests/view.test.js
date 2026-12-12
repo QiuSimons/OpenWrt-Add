@@ -1418,7 +1418,7 @@ test('other lines: a deep link opens a line the device has, the main one by its 
 	assert.deepEqual(at('#uplink=wanb', lines.slice(0, 1)), [ [ 'uplink', '' ] ], 'a line that is gone');
 	/* the main line has an id no interface can have */
 	const self = Object.create(view);
-	self.ui = {};
+	self.ui = { drawer: { kind: 'radio', id: 'radio1' } };
 	self.el = { drawer: { hidden: false } };
 	self.paintDrawer = () => {};
 	self.paintClients = () => {};
@@ -3449,7 +3449,7 @@ test('paired access points: their stations in no warning, picture or head count,
 	self.board = {};
 	global.document.documentElement = { setAttribute() {} };
 	self.paintHead();
-	assert.match(self.el.subline.textContent, /2 clients$/, 'this device\'s two, not the access point\'s');
+	assert.match(self.el.subline.textContent, /2 local Wi-Fi clients$/, 'this device\'s two, not the access point\'s');
 }));
 
 /* #167: a mesh's other nodes are listed with the Wi-Fi clients, said to be peers, and are not counted as clients */
@@ -3469,7 +3469,7 @@ test('a mesh peer: a tag on its row, out of the device\'s client count, and its 
 	self.board = {};
 	global.document.documentElement = { setAttribute() {} };
 	self.paintHead();
-	assert.match(self.el.subline.textContent, /1 client$/, 'the access point interface\'s one');
+	assert.match(self.el.subline.textContent, /1 local Wi-Fi client$/, 'the access point interface\'s one');
 	/* the path as updateHero writes it: the mesh's node counts peers, and says so on hover */
 	assert.deepEqual(hero(m).el.path.find('vt-node-ssid').map(n => [ n.find('vt-tn').map(x => x.textContent).join(''), n.getAttribute('title').split('\n')[0] ]),
 		[ [ '2 peers', 'Show the peers of bh' ], [ '1 client', 'Show the clients of Home' ] ]);
@@ -3765,7 +3765,7 @@ test('paired access points: the collector\'s call is a request of its own, and a
 	const alone = [ ...src.matchAll(/rpc\.declare\(\{ object: '([^']+)', method: '([^']+)'[^\n]*\bnobatch: true[^\n]*\}\)/g) ].map(m => m[1] + ' ' + m[2]);
 	/* and the switch chip's counters (#156), which start ethtool on the router; and LuCI's UPnP status (#185), whose
 	   plugin runs nft inside rpcd */
-	assert.deepEqual(alone, [ 'vantage.collector report', 'luci.vantage.traffic hosts', 'luci.vantage.ports counters', 'luci.upnp get_status' ]);
+	assert.deepEqual(alone, [ 'vantage.collector report', 'luci.vantage.traffic hosts', 'luci.vantage.ports counters', 'luci.wireguard getWgInstances', 'luci.upnp get_status' ]);
 
 	/* it does not answer: the device's own calls are made and answered as always */
 	const first = c.poll();
@@ -4197,7 +4197,7 @@ test('WireGuard: asked with the slow poll, without arguments; the answer and whe
 	assert.equal(c.asked, 4);
 	/* its declaration: LuCI's own object and method, no parameters, a failed call rejected */
 	const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
-	assert.ok(src.includes("var callWireguard = rpc.declare({ object: 'luci.wireguard', method: 'getWgInstances', expect: { '': {} }, reject: true });"));
+	assert.ok(src.includes("var callWireguard = rpc.declare({ object: 'luci.wireguard', method: 'getWgInstances', expect: { '': {} }, reject: true, nobatch: true });"));
 }));
 
 test('WireGuard: where the first answer says the call is not there, it is never asked again on this page', () => wgPolls(async c => {
@@ -5773,7 +5773,7 @@ test('offline: counted nowhere else: not as a client, in no health check, in no 
 	self.board = {};
 	global.document.documentElement = { setAttribute() {} };
 	self.paintHead();
-	assert.match(self.el.subline.textContent, /1 client$/);
+	assert.match(self.el.subline.textContent, /1 local Wi-Fi client$/);
 }));
 
 test('offline: its details show what is known, in the drawer\'s style, and rename or remove the name with the control a connected client has', () => withFakeDom(() => {
@@ -6845,4 +6845,205 @@ test('chart time axis: built once per span, fitted on layout/unfold/font load, a
 	} finally {
 		global.window.requestAnimationFrame = savedRaf;
 	}
+}));
+
+test('presence: nonzero ubus frames and malformed results do not become empty successful samples', { skip: NO_RPC }, async () => {
+	const saved = { L: global.L, document: global.document, now: Date.now };
+	let now = 1.8e12, low = true;
+	Date.now = () => now;
+	global.document = { hidden: false, documentElement: { getAttribute: k => k === 'data-vt-power' && low ? 'low' : null } };
+	global.L = { env: {}, url: (...p) => '/' + p.join('/'), isObject: v => v != null && typeof v === 'object' && !Array.isArray(v),
+		bind: (fn, self, ...args) => fn.bind(self, ...args), raise: (type, fmt, ...args) => { throw new Error(fmt.format(...args)); },
+		resolveDefault: (p, d) => Promise.resolve(p).catch(() => d) };
+	try {
+		const fixture = offRaw(), model = load('vantage.model');
+		const answers = {
+			'system info': { uptime: 42 }, 'network.interface dump': { interface: fixture.ifaces }, 'network.device status': fixture.devs,
+			'luci.vantage wireless': fixture.wifi, 'luci.vantage thermal': { zones: [] }, 'luci.vantage wired': { hosts: fixture.fdb },
+			'hostapd.phy0-ap0 get_clients': { clients: {} }, 'iwinfo assoclist': { results: fixture.assoc['phy0-ap0'] }, 'luci-rpc getHostHints': fixture.hints
+		};
+		for (const [ key, failure, partial ] of [
+			[ 'luci.vantage wireless', [ 7 ], true ], [ 'luci.vantage wired', [ 7 ], true ], [ 'luci.vantage thermal', [ 7 ], false ],
+			[ 'luci-rpc getHostHints', [ 7 ], false ], [ 'iwinfo assoclist', [ 7 ], true ], [ 'iwinfo assoclist', [ 0, {} ], true ],
+			[ 'hostapd.phy0-ap0 get_clients', [ 7 ], false ], [ 'hostapd.phy0-ap0 get_clients', [ 0, {} ], false ]
+		]) {
+			low = !key.startsWith('hostapd');
+			let tries = 0;
+			const frames = Object.fromEntries(Object.entries(answers).map(([ k, value ]) =>
+				[ k, () => ({ result: k === key && ++tries === 1 ? failure : [ 0, value ] }) ]));
+			const self = Object.create(loadView(null, luciRpc(frames)));
+			self.aliases = OFF_NAMES;
+			self.st = { named: {} };
+			const first = await self.fetch(), m = model.build({ ...first, aliases: OFF_NAMES });
+			self.markWired(m, first);
+			self.markOffline(m, first, now);
+			assert.equal(first.lost, false, key);
+			assert.equal(m.wired, false, key);
+			assert.equal(m.clientsPartial, partial, key);
+			if (partial) assert.deepEqual(m.offline, [], key);
+			now += 5000;
+			const next = await self.fetch();
+			assert.equal(tries, 2, key + ' retried on next eligible poll');
+			assert.equal(next.clientsPartial, false);
+			assert.equal(next.assoc['phy0-ap0'].length, 2);
+		}
+	} finally {
+		global.L = saved.L;
+		Date.now = saved.now;
+		if (saved.document === undefined) delete global.document; else global.document = saved.document;
+	}
+});
+
+test('wireguard: skip hidden polls, bound a delayed request and consume its late reply', async () => wgPolls(async c => {
+	await c.poll(0);
+	c.self.lay = { list: [ { id: 'wg', hide: true } ] };
+	for (let i = 0; i < 12; i++) await c.poll(5000);
+	assert.equal(c.asked, 1);
+	c.self.lay.list[0].hide = false;
+	let finish;
+	c.answer = () => new Promise(resolve => { finish = resolve; });
+	const original = global.setTimeout;
+	let deadline;
+	try {
+		global.setTimeout = (fn, ms, ...args) => {
+			if (ms === 2000) { deadline = fn; return 0; }
+			return original(fn, ms, ...args);
+		};
+		const pending = c.self.askWireguard();
+		await new Promise(r => setImmediate(r));
+		deadline();
+		assert.equal(await pending, null);
+		assert.equal(await c.poll(5000), null);
+		assert.equal(c.asked, 2, 'one in flight');
+		finish({ wg0: { peers: [] } });
+		await new Promise(r => setImmediate(r));
+		assert.deepEqual((await c.poll(5000)).reply, { wg0: { peers: [] } });
+		/* hiding clears slow backoff too, so unhiding reads on the next poll */
+		c.self.wgWait = { from: c.t, until: c.t + 60000 };
+		c.self.lay.list[0].hide = true;
+		assert.equal(await c.poll(5000), null);
+		c.self.lay.list[0].hide = false;
+		c.answer = () => Promise.resolve({ wg0: { peers: [] } });
+		assert.deepEqual((await c.poll(5000)).reply, { wg0: { peers: [] } });
+		assert.equal(c.asked, 3, 'unhidden tile does not wait out cleared backoff');
+	} finally { global.setTimeout = original; }
+}));
+
+test('network drill-down uses exact local, paired and aggregate identities', () => {
+	const self = Object.create(view);
+	const a = { ssid: 'Home', ssidId: 'w0' }, b = { ssid: 'Home', ssidId: 'w1' };
+	const via = (id, node) => ({ ssid: 'Home', ap: { id, node } });
+	const data = [ a, b, { ssid: 'Home-5G', ssidId: 'w2' }, via('hall', 'w0'), via('hall', 'w1'), via('den', 'w0') ];
+	self.ui = { filter: '', chip: 'ssid' };
+	self.showClients = chip => assert.equal(chip, 'ssid');
+	const shown = () => data.filter(c => self.matches(c));
+	self.filterSsid('Home', '2g', 'w0');
+	assert.deepEqual(shown(), [ a ]);
+	self.filterSsid('Home', '2g', 'w0', 'hall');
+	assert.deepEqual(shown(), [ data[3] ]);
+	self.filterSsid('Home');
+	assert.deepEqual(shown(), [ a, b, ...data.slice(3) ]);
+	self.ui = { filter: 'home', chip: 'all' };
+	assert.equal(shown().length, data.length, 'typed search remains broad');
+});
+
+test('presence: a clipped bridge keeps positive sightings and suppresses offline claims until coverage returns', async () => {
+	const savedL = global.L, fixture = offRaw(), model = load('vantage.model');
+	const self = Object.create(view);
+	self.st = { named: {} };
+	self.aliases = OFF_NAMES;
+	global.L = { resolveDefault: (p, fallback) => Promise.resolve(p).catch(() => fallback) };
+	let wired = { hosts: fixture.fdb, truncated: true };
+	const answers = {
+		'system info': () => ({ uptime: 1 }), 'network.interface dump': () => fixture.ifaces,
+		'network.device status': () => fixture.devs, 'luci.vantage wireless': () => ({}), 'luci.vantage wired': () => wired
+	};
+	for (const [ key, fn ] of Object.entries(answers)) REPLIES[key] = () => Promise.resolve(fn());
+	const poll = async () => {
+		const raw = await self.fetch(), m = model.build({ ...raw, aliases: OFF_NAMES });
+		self.markOffline(m, raw, raw.at);
+		return m;
+	};
+	try {
+		const partial = await poll();
+		assert.ok(partial.wiredHosts.some(c => c.name === 'NAS'));
+		assert.deepEqual(partial.offline, []);
+		wired = { hosts: [], unavailable: true };
+		assert.deepEqual((await poll()).offline, []);
+		wired = { hosts: [] };
+		assert.ok((await poll()).offline.some(c => c.name === 'NAS' && c.lastSeen));
+	} finally {
+		global.L = savedL;
+		for (const key of Object.keys(answers)) delete REPLIES[key];
+	}
+});
+
+test('presence: partial reads preserve the last baseline without growing unbounded client history', () => {
+	const self = Object.create(view), before = { firstSeen: { original: 10 } };
+	self.st = { presence: before, hist: { net: {} }, clientHist: { original: [] }, bestStd: { original: 'HE' } };
+	self.saveStore = () => {};
+	for (let i = 0; i < 100; i++) {
+		const mac = 'test-' + i;
+		self.st.clientHist[mac] = [];
+		self.st.bestStd[mac] = 'HE';
+		self.keepSeen({ uplinks: [] }, { firstSeen: { [mac]: 20 + i } }, 20 + i, true);
+	}
+	assert.equal(self.st.presence, before);
+	assert.deepEqual(Object.keys(self.st.clientHist), [ 'original', 'test-99' ]);
+	assert.deepEqual(Object.keys(self.st.bestStd), [ 'original', 'test-99' ]);
+	self.keepSeen({ uplinks: [] }, { firstSeen: {} }, 130, false);
+	assert.deepEqual(Object.keys(self.st.clientHist), []);
+});
+
+test('clients: unmeasured experience has no number and sorts last either way', () => withClientsDom(() => {
+	const m = offModel(), self = clientsPage(m);
+	m.clients[0].exp = load('vantage.insight').experience({});
+	for (const dir of [ 1, -1 ]) {
+		self.ui.sorts.wifi = { key: 'exp', dir };
+		self.paint1();
+		const last = self.el.tbody.children.at(-1);
+		assert.equal(last.getAttribute('data-mac'), m.clients[0].mac);
+		assert.equal(last.find('vt-score')[0].hidden, true);
+		assert.match(last.textContent, /Not enough data/);
+	}
+}));
+
+test('clients: selecting an offline AP keeps an empty filter even with other wired hosts', () => withClientsDom(() => {
+	const m = offModel(), self = clientsPage(m, { kind: 'wired', chip: 'ap:' + AP_ID });
+	m.accessPoints = [ { name: 'hall', id: AP_ID, state: 'offline', nodes: [] } ];
+	self.paint1();
+	assert.equal(rowsOf(self).length, 0);
+	assert.match(self.el.clientsEmpty.textContent, /No current report/);
+	assert.equal(self.ui.chip, 'ap:' + AP_ID);
+	self.el.clientsEmpty.children.at(-1).on.click();
+	assert.equal(rowsOf(self).length, m.wiredHosts.length, 'all hosts only after the explicit click');
+}));
+
+test('clients: empty scoped online AP offers Show all clients, and partial empty states stay per tab', () => withClientsDom(() => {
+	const m = offModel();
+	m.wired = true;
+	m.clients = [];
+	m.accessPoints = [ { name: 'hall', id: AP_ID, state: 'ok', nodes: [ { id: 'w0', ssid: 'Guest', band: '5g' } ] } ];
+	const self = clientsPage(m, { kind: 'wifi', chip: 'ssid', scope: { ssid: 'Guest', band: '5g', node: 'w0', ap: AP_ID } });
+	self.paint1();
+	assert.equal(rowsOf(self).length, 0);
+	assert.match(self.el.clientsEmpty.textContent, /Show all clients/);
+	self.el.clientsEmpty.children.at(-1).on.click();
+	assert.equal(self.ui.kind, 'wired', 'clicking Show all clients leaves empty Wi-Fi scope for wired hosts');
+	assert.equal(rowsOf(self).length, m.wiredHosts.length);
+
+	/* truncated wired dump does not label an empty Wi-Fi tab incomplete */
+	const m2 = offModel();
+	m2.clients = [];
+	m2.wiredHosts = [];
+	m2.wifiMissing = false;
+	m2.wiredPartial = true;
+	m2.clientsPartial = true;
+	const s2 = clientsPage(m2, { kind: 'wifi', chip: 'all' });
+	s2.paint1();
+	assert.match(s2.el.clientsEmpty.textContent, /No clients connected/);
+	m2.wired = true;
+	s2.ui.kind = 'wired';
+	s2.paint1();
+	assert.match(s2.el.clientsEmpty.textContent, /Client list incomplete/);
 }));

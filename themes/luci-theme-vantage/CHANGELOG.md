@@ -7,8 +7,29 @@ packages are listed at
 <https://github.com/anothaDev/luci-theme-vantage/releases> and in the
 [signed repositories](https://anothadev.github.io/luci-theme-vantage/).
 
-## 1.3.5 - unreleased
+## 1.3.5 - 2026-12-12
 
+- **Client presence.** An incomplete list now says so. Failed status
+  calls and truncated bridge dumps no longer mark named devices offline.
+  A station with no measurements has no experience score. The headline
+  counts local Wi-Fi clients explicitly.
+- **Network path.** A network opens its own clients, even when other
+  networks share its name or start with it. An unreachable AP keeps
+  its own empty view. Following a branch can temporarily reveal a hidden
+  Clients tile. Reopening details during the close animation works again.
+- **Accessibility.** Health cards retain their link and button roles.
+  Narrow phones give large text and radio labels more room.
+- **Radio readings.** The spectrum omits uncertain channel ranges.
+  Paired APs discard implausible 6 GHz readings. A late live report no
+  longer replaces a newer refresh on the Access points page.
+- **Polling.** Hidden WireGuard and UPnP tiles stop polling after discovery.
+  The dashboard waits up to two seconds for WireGuard in a separate
+  request. Per-device traffic polling pauses when no host can use it.
+  Hidden Clients and Throughput tiles skip rendering until shown.
+- **Installation and publishing.** The guide names packages on upgrade
+  and checks selected APKs individually. Pages checks both feeds against
+  the latest release before deployment. The multi-WAN replay now supplies
+  both IPv6 arrays needed by Status → Overview.
 - **Radios: 802.11be MLO channel width and frequency** (#250,
   [@awsl1414](https://github.com/awsl1414)). Where `iwinfo` has no MLO
   support and reports `NOHT` (and an out-of-band frequency), a radio

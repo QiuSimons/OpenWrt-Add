@@ -1454,8 +1454,10 @@ return baseclass.extend({
 			var stIf = ifs.filter(function(i) { return i.ifname && own(hstat, i.ifname) && num(obj(hstat[i.ifname]).freq) > 0; })[0];
 			var stFreq = stIf ? num(obj(hstat[stIf.ifname]).freq) : 0;
 			var iwFreq = num(info0.frequency || rIw.frequency) || 0;
-			var inBand = function(f) { return f > 0 && (!band || wifi.bandKey(null, f) === band); };
-			var freq = inBand(iwFreq) ? iwFreq : (inBand(stFreq) ? stFreq : (chan && band ? wifi.chanFreq(band, chan) : (iwFreq || stFreq || null)));
+			var limits = wifi.BANDS[band];
+			var inBand = function(f) { return limits && f >= limits.lo && f <= limits.hi; };
+			var fromChannel = wifi.chanFreq(band, chan);
+			var freq = inBand(iwFreq) ? iwFreq : inBand(stFreq) ? stFreq : inBand(fromChannel) ? fromChannel : null;
 			var svNoise = svIf ? self.surveyNoise(raw.survey[svIf.ifname], (inBand(stFreq) ? stFreq : 0) || freq || 0) : null;
 			var noiseRaw = svNoise != null ? svNoise : (finite(info0.noise) ? info0.noise : (finite(rIw.noise) ? rIw.noise : null));
 			var radio = {

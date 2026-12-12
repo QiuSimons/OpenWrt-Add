@@ -246,6 +246,10 @@ request. It then builds the packages with the pinned SDK.
    `tests/view.test.js` checks it), and commit.
 2. Build that commit locally for both releases:
    `dev/build/sdk-build.sh 25.12.6` and `dev/build/sdk-build.sh 24.10.8`.
+   Check the size estimates in `docs/INSTALL.md` against the release
+   builds. Sum the file sizes of the two core packages for the download
+   column. Sum `installed-size` from the SDK's `apk adbdump` and
+   `Installed-Size` from the ipk control files for the installed column.
 3. Commit both builds' hashes, `dist/25.12.6/SHA256SUMS` and
    `dist/24.10.8/SHA256SUMS` in one file, as
    `.release-manifests/v<version>.sha256`, push, then push the tag
@@ -285,9 +289,11 @@ screenshots and video again" ticked, or
 `gh workflow run ci.yml --ref main -f site=true`. The job "Republish the
 site page" fetches the package feeds as they are live, stops unless they
 are the latest release's and the keys on `main` are the live ones, and
-deploys them unchanged with the page from `main`. Don't start it while a
-release is being published, and after a failure start a new run instead
-of re-running an old one.
+deploys them unchanged with the page from `main`. Both Pages jobs use
+the same queue. Before each deployment attempt they compare both checksum
+lists and the signed apk index to the latest release. If a newer release
+has appeared, start a fresh run on main. Avoid rerunning old revisions of
+the workflow that predate these checks.
 
 ### Version numbers
 

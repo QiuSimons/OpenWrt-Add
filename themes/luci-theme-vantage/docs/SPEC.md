@@ -38,6 +38,7 @@ port in one click, finding anything by typing — not from their look.
 | `luci-app-vantage` | dashboard + inspector views under `admin/dashboard` (landing page), its rpcd ACL (reads + its own config only), its rpcd ucode plugin `luci.vantage` (key-free wireless status, temperatures, the wired hosts of its bridges and of its networks without one, the radios' channel survey, validated alias writes), its executable rpcd plugin `luci.vantage.ports` (a DSA switch's own port counters, read with `ethtool -S`), `/etc/config/vantage` | `+luci-base +rpcd +rpcd-mod-iwinfo +rpcd-mod-ucode +ucode-mod-uci +ucode-mod-ubus +ucode-mod-fs +ucode-mod-rtnl +ucode-mod-nl80211` (rpcd-mod-iwinfo, ucode-mod-fs, ucode-mod-rtnl and ucode-mod-nl80211 beyond luci-base; Wi-Fi images already have rtnl and nl80211, as wifi-scripts needs them); reverse DNS (`rpcd-mod-rrdns`), mDNS (`umdns`), `ethtool` (a DSA switch's own counters) and hostapd's ubus objects are optional and degrade |
 | `luci-app-vantage-aps` (optional) | the access points a router's dashboard shows, over SSH (section "Other access points"): the Network → Access points page, its rpcd ACL and ucode plugin `luci.vantage.pair` (pairing), the collector service (router) and the report command (access point) | `+luci-app-vantage +rpcd-mod-ucode +ucode-mod-fs +ucode-mod-ubus +ucode-mod-uci +ucode-mod-uloop`; Dropbear at run time (server on the access points, `dbclient` on the router), not as a dependency |
 | `luci-app-vantage-traffic` (optional, experimental) | per-device traffic for hosts that share a port of the router, from its connection tracking (section "Per-device traffic"): its rpcd ACL and an executable rpcd plugin, `luci.vantage.traffic`, which rpcd runs as a process of its own | `+luci-app-vantage +rpcd +ucode +ucode-mod-fs +ucode-mod-rtnl +ucode-mod-uci`; `kmod-nf-conntrack` with accounting at run time (a router's default), not as a dependency |
+| `luci-app-vantage-tailscale` (optional) | a read-only provider tile for the local Tailscale service | `+luci-app-vantage +ucode +ucode-mod-socket +ucode-mod-ubus +ucode-mod-uloop` |
 
 The theme is useful alone; the app alone works under any theme but is
 designed for Vantage. With both installed and another theme selected, the
@@ -537,7 +538,14 @@ percent smaller than the text around it so it looks the same size.
   of its list once the bridge forgets it (about five minutes without
   traffic; on a network without a bridge, five minutes after this device
   last had it confirmed), which the details say; and while a bridge holds too many
-  entries to list, nobody is said to be offline. A wired
+  entries to list, nobody is said to be offline. The same applies to a
+  truncated bridge list, full neighbour lists and failed reads needed
+  to locate clients. The headline identifies incomplete client data.
+  Selecting a network branch matches its exact interface and AP.
+  Selecting an aggregate SSID matches its whole name. A hidden Clients
+  tile can open for this visit without changing the saved layout.
+  Without signal, link rates or delivery measurements a client has no
+  experience score. A wired
   host alone on its port gets the port's link speed and traffic as its
   own; hosts sharing a port (a switch or another access point behind it)
   show the port as shared, with no speed or traffic of their own (but for
@@ -815,7 +823,9 @@ percent smaller than the text around it so it looks the same size.
   made safe. The dashboard's ACL grants nothing for it. The view asks
   rpcd once a page whether the login holds LuCI's group
   `luci-proto-wireguard`, and only then calls, with the slow part of the
-  poll (every poll; every 30 s on a Low-power router). Any other login
+  poll (every poll or every 30 s on a Low-power router). The request runs
+  separately and the dashboard waits at most two seconds. WireGuard and
+  UPnP skip subsequent reads while their tiles are hidden. Any other login
   (one limited to the dashboard's read group), and a device without the
   package, makes no call and has no tile. Where the first answer says
   the call is not there (no such object, access denied) it is not asked
@@ -1196,7 +1206,8 @@ percent smaller than the text around it so it looks the same size.
   what each station said when it joined (capabilities, WPS name, MFP,
   WMM), is asked again when the last poll's station lists show an
   interface's stations, or its VLANs', changed, or after 30 s, so a new
-  station's capabilities show one poll after the station; the noise floor comes every poll from
+  station's capabilities show one poll after the station. A transient
+  failure is retried at the next slow poll. The noise floor comes every poll from
   `luci.vantage survey` (1.5-2.5 ms a radio), its entry for the radio's
   channel (0 for none), falling back to `iwinfo info`'s (both model
   builds, the poll's and a rebuild's, take their input from one
@@ -1336,7 +1347,9 @@ percent smaller than the text around it so it looks the same size.
   HT/VHT/HE/EHT mode wins over it, and an out-of-band `iwinfo` frequency
   falls back to hostapd's in-band frequency or the channel's frequency;
   a radio whose width is still unknown shows its channel alone (`Ch 60`)
-  instead of a made-up `20 MHz` (#250).
+  instead of a made-up `20 MHz` (#250). The spectrum display requires a
+  known width and, for bonded channels, a plausible centre channel.
+  Paired reports omit an inconsistent 6 GHz frequency.
   `wired` returns the hosts the Linux bridges have learned on their ports
   (MAC, port, bridge, VLAN, seconds since last heard), from one
   read-only netlink dump of the forwarding database (`ucode-mod-rtnl`,
@@ -2390,7 +2403,9 @@ measured on few devices so far.
   sends when it loads, whether the login holds the package's group, and
   calls only then, with the slow part of each poll, in a request of its
   own that no poll waits for: its answer is the next poll's (one call at
-  a time). With Client rates every 2 s (section 4, Client rates) the
+  a time). Once the dashboard has a model, both polling paths skip traffic
+  reads while no shared host can use them. A returning host needs two
+  fresh samples. With Client rates every 2 s (section 4, Client rates) the
   client lane asks too, at each of its steps, where the plugin's last
   answer says it reads faster than the poll asks, and an answer is
   taken in and painted when it comes (one left from before, by the lane

@@ -321,7 +321,7 @@ const TRAFFIC_ASK = "\t\tif (slow && this.canTraffic && !this.trafficCall && !(n
    or take private keys. */
 const WIREGUARD_CALL = 'luci.wireguard getWgInstances';
 const WIREGUARD_GROUP = 'luci-proto-wireguard';
-const WIREGUARD_DECLARE = "var callWireguard = rpc.declare({ object: 'luci.wireguard', method: 'getWgInstances', expect: { '': {} }, reject: true });";
+const WIREGUARD_DECLARE = "var callWireguard = rpc.declare({ object: 'luci.wireguard', method: 'getWgInstances', expect: { '': {} }, reject: true, nobatch: true });";
 /* And LuCI's own UPnP status (luci-app-upnp's rpcd plugin, #185): the
    port maps miniupnpd made for clients, as nft (or iptables) lists them,
    with their lease file's descriptions and ends and a host hint's name;
@@ -1057,7 +1057,8 @@ test('LuCI\'s WireGuard status: this one read, declared once without parameters,
 	assert.deepEqual(wireguardProblems(sources), []);
 	const view = sources.find(s => s.file.endsWith('view/vantage/overview.js')).text;
 	assert.ok(view.includes('\n' + WIREGUARD_DECLARE + '\n'), 'the declare, a line of its own');
-	assert.doesNotMatch(WIREGUARD_DECLARE, /\b(params|filter|nobatch)\b/);
+	assert.doesNotMatch(WIREGUARD_DECLARE, /\b(params|filter)\b/);
+	assert.match(WIREGUARD_DECLARE, /, nobatch: true \}\);$/);
 	/* one call, behind the answer about LuCI's group: any other login, and a router without the package, asks for nothing */
 	assert.equal([ ...view.matchAll(/\bcallWireguard\s*\(/g) ].length, 1, 'called in one place');
 	assert.ok(view.includes("\t\tif (!this.wgMay) this.wgMay = L.resolveDefault(callAccess('access-group', '" + WIREGUARD_GROUP + "', 'read'), false);\n" +
@@ -1091,6 +1092,7 @@ test('negative controls: any other call no group grants, another method or form 
 	}
 	/* its one form: this method, no parameters, in the dashboard, once */
 	for (const [ what, mutant, why ] of [
+		[ 'batched with the dashboard', swap(WIREGUARD_DECLARE.replace(', nobatch: true', '')), /overview\.js: var callWireguard = / ],
 		[ 'a parameter', swap(WIREGUARD_DECLARE.replace("method: 'getWgInstances',", "method: 'getWgInstances', params: [ 'privkey' ],")), /overview\.js: var callWireguard = .*params/ ],
 		[ 'another method under the name', swap(WIREGUARD_DECLARE.replace('getWgInstances', 'generateKeyPair')), /overview\.js: var callWireguard = .*generateKeyPair/ ],
 		[ 'a filter on the reply', swap(WIREGUARD_DECLARE.replace('reject: true', 'reject: true, filter: function(r) { return r; }')), /overview\.js: var callWireguard = .*filter/ ],

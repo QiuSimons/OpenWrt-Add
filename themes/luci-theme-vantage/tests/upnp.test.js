@@ -701,3 +701,13 @@ test('--upnp: eight maps in the form luci-app-upnp\'s plugin gives, for the repl
 	const src = fs.readFileSync(path.join(__dirname, '../dev/replay/upnp.js'), 'utf8');
 	assert.doesNotMatch(src.replace(/192\.0\.2\.|198\.51\.100\.|203\.0\.113\./g, ''), /\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/);
 });
+
+test('UPnP: hidden after discovery, read again on reveal', async () => upnpPolls(async c => {
+	await c.poll(0);
+	c.self.lay = { list: [ { id: 'upnp', hide: true } ] };
+	for (let i = 0; i < 12; i++) await c.poll(5000);
+	assert.equal(c.asked, 1);
+	c.self.lay.list[0].hide = false;
+	await c.poll(5000);
+	assert.equal(c.asked, 2);
+}));

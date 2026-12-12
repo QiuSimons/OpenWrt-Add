@@ -485,15 +485,19 @@ function thermal(fixtures) {
 /* wired: [ { mac, port, bridge, vlan, seen } ] from an rtnl-shaped dump
    of the bridge forwarding database (or nothing), as the plugin's wired():
    at most MAX_PER_PORT a port. The replay has no crowded bridge. */
-function wired(fdb) {
+function wired(fdb, reply = {}) {
 	const out = [], per = Object.create(null);
 	const netdev = v => typeof v === 'string' && /^[A-Za-z0-9_.-]{1,15}$/.test(v);
+	if (!Array.isArray(fdb)) reply.unavailable = true;
 	for (const n of Array.isArray(fdb) ? fdb : []) {
-		if (out.length >= MAX_HOSTS) break;
 		const mac = (n && typeof n === 'object' && !Array.isArray(n)) ? normMac(n.lladdr) : null;
 		if (!mac || isMulticast(mac) || !Number.isInteger(n.state) || (n.state & NUD_PERMANENT) ||
-		    (Number.isInteger(n.flags) && (n.flags & NTF_SELF)) || !netdev(n.master) || !netdev(n.dev) ||
-		    (per[n.dev] || 0) >= MAX_PER_PORT) continue;
+		    (Number.isInteger(n.flags) && (n.flags & NTF_SELF)) || !netdev(n.master) || !netdev(n.dev)) continue;
+		if (out.length >= MAX_HOSTS || (per[n.dev] || 0) >= MAX_PER_PORT) {
+			reply.truncated = true;
+			if (out.length >= MAX_HOSTS) break;
+			continue;
+		}
 		per[n.dev] = (per[n.dev] || 0) + 1;
 		const upd = n.cacheinfo && n.cacheinfo.updated;
 		out.push({
@@ -611,7 +615,11 @@ function call(store, method, args) {
 	if (method === 'thermal') return { result: [ 0, { zones: thermal(store.fixtures) } ] };
 	if (method === 'survey') return { result: [ 0, { results: survey(args.device, null, () => false) } ] };
 	if (method === 'stations') return { result: [ 0, { stations: stations(args.device, args.macs, null, () => false, () => false, () => null) } ] };
-	if (method === 'wired') return { result: [ 0, { hosts: wired(store.synthetic && store.synthetic.fdb ? store.synthetic.fdb() : null) } ] };
+	if (method === 'wired') {
+		const reply = {};
+		reply.hosts = wired(store.synthetic && store.synthetic.fdb ? store.synthetic.fdb() : [], reply);
+		return { result: [ 0, reply ] };
+	}
 	if (method === 'routes') {
 		const dump = typeof store.ifaceDump === 'function' ? store.ifaceDump() : ((store.data('network.interface', 'dump', {}) || {}).interface || null);
 		return { result: [ 0, { routes: routes(kernelLookup(dump)) } ] };

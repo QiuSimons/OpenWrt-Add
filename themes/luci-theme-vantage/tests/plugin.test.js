@@ -55,7 +55,7 @@ function fakeNet(dir, entries) {
 	fs.mkdirSync(path.join(net, 'ra0'));
 	QCA_NET.forEach(q => fs.mkdirSync(path.join(net, q, 'phy80211'), { recursive: true }));
 	WIFI_NET.forEach(w => fs.mkdirSync(path.join(net, w, 'phy80211'), { recursive: true }));
-	BRIDGES.forEach((b, i) => {
+	if (entries !== false) BRIDGES.forEach((b, i) => {
 		fs.mkdirSync(path.join(net, b));
 		fs.writeFileSync(path.join(net, b, 'brforward'), Buffer.alloc(16 * n[i]));
 	});
@@ -141,7 +141,9 @@ function runUcode(cases, source) {
    the fake /sys/class/net's plain devices */
 function wiredShim(c) {
 	const nbs = shim.neighbours(c.neigh ?? null, d => !BRIDGES.includes(d) && !WIFI_NET.includes(d));
-	return Object.assign({ hosts: shim.wired(c.fdb ?? null) }, nbs.length ? { neighbours: nbs } : {});
+	const reply = {};
+	reply.hosts = shim.wired(c.fdb ?? null, reply);
+	return Object.assign(reply, nbs.length ? { neighbours: nbs } : {});
 }
 
 /* the same cases through the stand-in, with a cursor that behaves like
@@ -962,7 +964,7 @@ test('stand-in: wired keeps the hosts the bridges learned, with port, VLAN and s
 		{ mac: '00:00:5e:00:53:04', port: 'phy2g-ap0', bridge: 'br-lan', vlan: null, seen: null },
 		{ mac: '00:00:5e:00:53:05', port: 'eth0', bridge: 'br-guest', vlan: null, seen: null }
 	]);
-	assert.deepEqual(none.reply, { hosts: [] });
+	assert.deepEqual(none.reply, { hosts: [], unavailable: true });
 	assert.equal(many.reply.hosts.length, 128, 'at most 128 on one port');
 	assert.equal(bad.status, 2);
 	const [ up ] = runShim([ BEHAVIOUR.find(c => c.fdb === FDB_UPLINK) ]);
@@ -982,7 +984,7 @@ test('stand-in: wired lists the neighbours that answered on a device without a b
 		{ mac: '00:00:5e:00:53:55', dev: 'eth0', seen: 1 }
 	], 'no bridge, Wi-Fi interface or VLAN on one; each MAC once a device, by its latest confirmation');
 	assert.equal(r.hosts.length, 5, 'beside the bridges\' hosts, which stay as they were');
-	assert.deepEqual(alone, { hosts: [], neighbours: r.neighbours });
+	assert.deepEqual(alone, { hosts: [], unavailable: true, neighbours: r.neighbours });
 	assert.deepEqual(none, { hosts: r.hosts }, 'none: no member at all');
 	assert.equal(perDev.neighbours.length, 128, 'at most 128 on one device');
 	assert.equal(perDev.neighbours[0].seen, 1, 'a later answer of a host already listed');
@@ -1776,4 +1778,25 @@ test('libuci: a name saved as it is stored is not written again: the file stays 
 	assert.deepEqual(b.run([ { call: 'set_alias', args: { mac: MAC, name: 'TV', icon: 'tv' } } ]), [ { ok: true, op: 'set', mac: MAC } ]);
 	assert.doesNotMatch(b.text(), /#/);
 	assert.match(b.text(), /option name 'TV'\n\toption icon 'tv'\n/);
+});
+
+test('wired: only omitted learned hosts flag a partial list, including a cached dump', { skip: NO_UCODE }, () => {
+	for (const [ limit, ports ] of [ [ 128, 1 ], [ 512, 5 ] ]) {
+		const hosts = Array.from({ length: limit }, (_, i) => fdb(mac6(i), 'lan' + (i % ports)));
+		const ignored = fdb(mac6(limit), 'lan0', { state: 0x80 });
+		const extra = fdb(mac6(limit), 'lan0');
+		const read = fdb => ({ method: 'wired', fdb });
+		const [ exact, more, cached ] = runUcode([ read(limit === 128 ? hosts.concat(ignored) : hosts), read(hosts.concat(extra)),
+			{ ...read('no dump'), brforward: brforward(hosts.concat(extra)) } ]).map(x => x.reply);
+		assert.equal(exact.hosts.length, limit);
+		assert.equal(exact.truncated, undefined);
+		assert.deepEqual(more, { hosts: exact.hosts, truncated: true });
+		assert.deepEqual(cached, more);
+		assert.deepEqual(wiredShim(read(hosts.concat(extra))), more);
+	}
+});
+
+test('wired: a router without bridges does not report unavailable when AF_BRIDGE fails', { skip: NO_UCODE }, () => {
+	assert.deepEqual(spawnUcodeReply({ method: 'wired', fdb: null }, false), { hosts: [] }, 'no bridges: empty, not unavailable');
+	assert.deepEqual(spawnUcodeReply({ method: 'wired', fdb: null }), { hosts: [], unavailable: true }, 'with bridges: failed dump is unavailable');
 });

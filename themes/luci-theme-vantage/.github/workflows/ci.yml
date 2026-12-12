@@ -444,6 +444,7 @@ jobs:
           fi
 
   repository:
+    # Both Pages jobs replace the whole site. Lock before fetching the feeds.
     name: Publish signed package repositories
     needs: release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -451,6 +452,9 @@ jobs:
     permissions:
       pages: write
       id-token: write
+    concurrency:
+      group: vantage-pages
+      queue: max
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url || steps.deploy_again.outputs.page_url }}
@@ -485,6 +489,9 @@ jobs:
         with:
           path: site
 
+      - name: Check both feeds against the latest release
+        run: bash dev/build/check-latest.sh
+
       # the run's artifact list can lag the upload by a moment, and the
       # deploy then finds no artifact: on any failure, try once more
       - name: Deploy to GitHub Pages
@@ -494,7 +501,9 @@ jobs:
 
       - name: Wait before deploying again
         if: steps.deploy.outcome == 'failure'
-        run: sleep 30
+        run: |
+          sleep 30
+          bash dev/build/check-latest.sh
 
       - name: Deploy to GitHub Pages (second try)
         id: deploy_again
@@ -514,6 +523,9 @@ jobs:
     permissions:
       pages: write
       id-token: write
+    concurrency:
+      group: vantage-pages
+      queue: max
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url || steps.deploy_again.outputs.page_url }}
@@ -572,6 +584,9 @@ jobs:
         with:
           path: site
 
+      - name: Check both feeds against the latest release
+        run: bash dev/build/check-latest.sh
+
       # the run's artifact list can lag the upload by a moment, and the
       # deploy then finds no artifact: on any failure, try once more
       - name: Deploy to GitHub Pages
@@ -581,7 +596,9 @@ jobs:
 
       - name: Wait before deploying again
         if: steps.deploy.outcome == 'failure'
-        run: sleep 30
+        run: |
+          sleep 30
+          bash dev/build/check-latest.sh
 
       - name: Deploy to GitHub Pages (second try)
         id: deploy_again

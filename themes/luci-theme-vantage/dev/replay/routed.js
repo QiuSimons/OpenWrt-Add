@@ -49,7 +49,7 @@ const HOSTS = [
 	[ '00:00:5e:00:53:d3', 'eth2', 'backup', '198.51.100.22' ]
 ];
 
-const BASE = { up: true, pending: false, available: true, autostart: true, dynamic: false, uptime: 86400, 'ipv6-address': [], 'dns-server': [], data: {} };
+const BASE = { up: true, pending: false, available: true, autostart: true, dynamic: false, uptime: 86400, 'ipv6-prefix': [], 'ipv6-address': [], 'dns-server': [], data: {} };
 
 function ifaces() {
 	return NETS.map(n => Object.assign({}, BASE, {

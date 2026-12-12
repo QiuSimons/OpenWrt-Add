@@ -353,6 +353,97 @@ async function runSuite(driver, baseUrl) {
 		} finally { await page.close(); }
 	});
 
+	await run('path selection is exact and can reveal a hidden Clients tile without saving it', async () => {
+		const page = await driver.newPage({ viewport: { width: 1440, height: 900 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=router');
+			await waitReady(page);
+			const result = await page.evaluate(() => {
+				const v = window.__vantageView;
+				const visible = () => document.querySelectorAll('.vt-clients tbody tr.vt-row').length;
+				const branch = Array.from(document.querySelectorAll('.vt-node-ssid')).find(n => n.querySelector('.vt-ssid-name')?.textContent === 'DocNet');
+				const before = visible();
+				v.setLayout(v.lay.list.map(e => [ 'clients', 'chart' ].includes(e.id) ? { ...e, hide: true } : e));
+				const hidden = !v.el.clients.offsetWidth;
+				let updates = 0;
+				const update = v.updateClientRow;
+				v.updateClientRow = function(...args) { updates++; return update.apply(this, args); };
+				const plot = v.el.chartRows.firstChild;
+				v.paintRates();
+				v.paintChart();
+				const skipped = updates === 0 && v.el.chartRows.firstChild === plot;
+				branch.click();
+				const exact = visible(), shown = !!v.el.clients.offsetWidth;
+				const stored = v.lay.list.find(e => e.id === 'clients').hide;
+				v.setEditing(true);
+				const restored = !v.el.clients.offsetWidth;
+				v.setLayout(v.lay.list.map(e => ({ ...e, hide: false })));
+				return { before, hidden, skipped, exact, shown, stored, restored, redrawn: updates > 0 && v.el.chartRows.firstChild !== plot };
+			});
+			assert.ok(result.before > 2);
+			assert.deepEqual({ ...result, before: 0 }, { before: 0, hidden: true, skipped: true, exact: 2, shown: true, stored: true, restored: true, redrawn: true });
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+
+	await run('health keeps native roles and a quickly reopened drawer is visible and focused', async () => {
+		const page = await driver.newPage({ viewport: { width: 1440, height: 900 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=router');
+			await waitReady(page);
+			const result = await page.evaluate(async () => {
+				const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+				const waitFor = async (fn, ms) => {
+					const end = Date.now() + ms;
+					while (Date.now() < end) {
+						if (fn()) return true;
+						await delay(25);
+					}
+					return fn();
+				};
+				const root = document.querySelector('.vt-app');
+				const radio = document.querySelector('button.vt-node-radio');
+				const drawer = document.querySelector('.vt-drawer'), back = document.querySelector('.vt-drawer-back'), close = document.querySelector('.vt-drawer-close');
+				const health = document.querySelector('.vt-health');
+				const roles = health.querySelectorAll('a[href]:not([role]), button:not([role])').length;
+				radio.focus();
+				radio.click();
+				await waitFor(() => root.classList.contains('vt-drawer-open'), 1000);
+				close.click();
+				await delay(80);
+				radio.click();
+				/* wait past the original 260 ms close timer, then let the 280 ms slide transition finish */
+				await delay(300);
+				await waitFor(() => !drawer.hidden && root.classList.contains('vt-drawer-open') && drawer.getBoundingClientRect().right <= innerWidth + 1 && document.activeElement === close, 1500);
+				const visible = !drawer.hidden;
+				const openClass = root.classList.contains('vt-drawer-open');
+				const onScreen = drawer.getBoundingClientRect().right <= innerWidth + 1;
+				const focused = document.activeElement === close;
+				close.click();
+				await waitFor(() => drawer.hidden && back.hidden && document.activeElement === radio, 1500);
+				return { roles, visible, openClass, onScreen, focused, closed: drawer.hidden && back.hidden && document.activeElement === radio };
+			});
+			assert.deepEqual(result, { roles: 6, visible: true, openClass: true, onScreen: true, focused: true, closed: true });
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+
+	await run('large text on phones preserves health values and radio labels', async () => {
+		const page = await driver.newPage({ viewport: { width: 390, height: 844 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=router&text=200');
+			await waitReady(page);
+			for (const width of [ 390, 320 ]) {
+				await page.setViewport(width, 844);
+				await waitLayout(page);
+				const clipped = await page.evaluate(() => Array.from(document.querySelectorAll('.vt-chip-value, .vt-chip-radios, .vt-chip'))
+					.filter(e => e.offsetWidth && e.scrollWidth > e.clientWidth + 1).map(e => e.textContent));
+				assert.deepEqual(clipped, [], 'at ' + width);
+			}
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+
 	await run('chart fold/unfold + responsive viewport sweep (320, 700, 700.5, 1024)', async () => {
 		const page = await driver.newPage({ viewport: { width: 1024, height: 768 } });
 		try {

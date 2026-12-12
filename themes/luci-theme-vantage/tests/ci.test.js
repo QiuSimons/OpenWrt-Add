@@ -404,7 +404,9 @@ function pagesDeploy(repo) {
 	assert.equal(wait.length, 1);
 	for (const s of [ wait[0], again ])
 		assert.match(s, /\n {8}if: steps\.deploy\.outcome == 'failure'\n/);
-	const pause = wait[0].match(/\n {8}run: sleep (\d+)\n/);
+	const pause = wait[0].match(/\n {10}sleep (\d+)\n {10}bash dev\/build\/check-latest\.sh\n/);
+	assert.match(repo, /\n {4}concurrency:\n {6}group: vantage-pages\n {6}queue: max\n/);
+	assert.match(list[i - 1], /\n {8}run: bash dev\/build\/check-latest\.sh\n/);
 	assert.ok(pause && +pause[1] >= 10 && +pause[1] <= 120, 'a bounded pause');
 	assert.match(again, /\n {8}id: deploy_again\n/);
 	assert.doesNotMatch(again, /continue-on-error/);
@@ -429,7 +431,7 @@ test('ci: the site job runs by hand on main only, with no secret, and publishes 
 
 	const list = steps(site);
 	assert.deepEqual(list.map(s => s.slice(14, s.indexOf('\n'))), [ 'Checkout (public key and site page)', 'Fetch the live package repositories',
-		'Assemble the site', 'Upload site', 'Deploy to GitHub Pages', 'Wait before deploying again', 'Deploy to GitHub Pages (second try)' ]);
+		'Assemble the site', 'Upload site', 'Check both feeds against the latest release', 'Deploy to GitHub Pages', 'Wait before deploying again', 'Deploy to GitHub Pages (second try)' ]);
 
 	/* the lines that make what it publishes the latest release's: each
 	   whole, not commented out, and in this order (a checksum list is
@@ -618,4 +620,28 @@ test('ci: every action is pinned to a full commit SHA with its version in a comm
 	assert.ok(lines.length > 0);
 	for (const l of lines)
 		assert.match(l, /^\s*(- )?uses: [\w.-]+\/[\w.\/-]+@[0-9a-f]{40} # v\d+(\.\d+)*$/, l);
+});
+
+test('Pages guard: an older build or snapshot cannot replace a newer release', () => {
+	const { spawnSync } = require('child_process');
+	const dir = require('./tmpdir')('vantage-publication-');
+	const script = path.join(__dirname, '../dev/build/check-latest.sh');
+	const files = [ [ 'SHA256SUMS', '25.12/SHA256SUMS' ], [ 'packages.adb', '25.12/packages.adb' ], [ 'SHA256SUMS-24.10', '24.10/SHA256SUMS' ] ];
+	fs.writeFileSync(path.join(dir, 'curl'), '#!/bin/bash\nset -eu\nurl=${!#}\n[[ "$url" == https://github.com/example/project/releases/latest/download/* ]] || exit 99\ncat "release/${url##*/}"\n', { mode: 0o755 });
+	for (const sub of [ 'release', 'site/25.12', 'site/24.10' ]) fs.mkdirSync(path.join(dir, sub), { recursive: true });
+	const run = () => spawnSync('bash', [ script ], { cwd: dir, env: { ...process.env, PATH: dir + ':' + process.env.PATH,
+		SDK_APK: '25.12.6', SDK_IPK: '24.10.8', GITHUB_REPOSITORY: 'example/project' } }).status;
+	for (const [ remote, local ] of files) {
+		fs.writeFileSync(path.join(dir, 'release', remote), remote);
+		fs.writeFileSync(path.join(dir, 'site', local), remote);
+	}
+	assert.equal(run(), 0);
+	for (const [ name ] of files) {
+		const f = path.join(dir, 'release', name);
+		fs.writeFileSync(f, 'later release');
+		assert.notEqual(run(), 0, name + ' advanced during a queued deployment');
+		fs.unlinkSync(f);
+		assert.notEqual(run(), 0, name + ' unavailable');
+		fs.writeFileSync(f, name);
+	}
 });

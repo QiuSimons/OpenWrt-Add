@@ -41,7 +41,7 @@ function iface() {
 	return {
 		interface: VPN.iface, up: true, pending: false, available: true, autostart: true, dynamic: false, uptime: UP_S,
 		proto: 'wireguard', device: VPN.dev, l3_device: VPN.dev, metric: 0, data: {},
-		'ipv4-address': [ { address: VPN.addr, mask: VPN.mask } ], 'ipv6-address': [], 'dns-server': [], route: [ ROUTE ]
+		'ipv4-address': [ { address: VPN.addr, mask: VPN.mask } ], 'ipv6-prefix': [], 'ipv6-address': [], 'dns-server': [], route: [ ROUTE ]
 	};
 }
 

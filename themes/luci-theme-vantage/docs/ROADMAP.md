@@ -49,13 +49,39 @@ search"). Other pages can answer the same way; none does yet.
 Since 1.2.0 another package can put a read-only tile on the dashboard
 ([#129](https://github.com/anothaDev/luci-theme-vantage/issues/129);
 for authors [`docs/TILES.md`](TILES.md), see also the spec, "Provider
-tiles"). Experimental: the contract may change in any release. Still
-open: a provider of the project's own, before the contract is called
-stable; what reading the session's ACL costs a router with many LuCI
-apps (once a page); more than three such tiles or longer ids, which
-need the theme's stored-layout form widened in its script and its
-template together; letting that one ACL read answer the dashboard's
-four group probes too.
+tiles"). Tailscale is the project's first provider. The contract is
+experimental and may change in any release. Measure the cost of the
+session ACL read on routers with many LuCI apps and see whether it can
+replace the dashboard's four group probes. Supporting more than three
+provider tiles or longer IDs would also require widening the stored
+layout format in both the theme script and template.
+
+## Possible features
+
+These are candidates for user testing. Each can start with the current
+login's data and permissions.
+
+- **Wi-Fi walk test.** Pin a client on a phone and mark rooms on a
+  timeline of AP-observed signal, band and changes of AP. Keep samples in
+  the tab. Show gaps when reports overlap, disappear or the tab sleeps.
+  The polling interval limits how closely a handoff can be timed.
+- **Before and after.** Hold a snapshot while the operator changes LuCI
+  in another tab. Compare uplink, speed, channel, width, reporting APs
+  and client moves. List missing readings separately with sample times.
+- **Branch controls.** Fold individual APs and radios while keeping
+  client counts, weak links and traffic visible. Let a keyboard user
+  reach affected clients in two actions without changing the saved layout.
+- **Reporting coverage.** Show how many paired APs reported beside local
+  health. Link to each last report, age and reason for a gap. Distinguish
+  local signal warnings from weak stations observed elsewhere.
+- **Sort on phones.** Offer order, direction and grouping by network
+  when cards replace table headings. Reuse each list's saved sort order.
+- **Search discovery.** Mention devices in the command palette prompt
+  when the current page can search them.
+- **Support summary.** Preview and copy selected software versions,
+  observed capabilities, sampling mode and aggregate counts. Keep it
+  local and exclude addresses, SSIDs, names, arbitrary errors and provider
+  text. Label data hidden by permissions as unavailable.
 
 ## Later
 
