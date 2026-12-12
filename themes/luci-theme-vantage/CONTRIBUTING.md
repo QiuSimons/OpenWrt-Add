@@ -47,23 +47,35 @@ to build packages, podman.
    ```
 
    Open `http://127.0.0.1:8106/` (any login works) and reload after each
-   edit.
+   edit. Add `--app-dir luci-app-vantage-aps` and synthetic flags (`--aps`,
+   `--traffic`, `--wg`, `--upnp`, `--tiles`) when working on add-ons or
+   optional tiles.
 3. **Demo mode** (`--demo`) replaces addresses, MACs, SSIDs and names with
    documentation values. Use it for every screenshot you share.
+4. **Browser E2E without a mirror.** `dev/e2e/run.js` serves the real theme
+   and dashboard through a self-contained synthetic LuCI harness
+   (`dev/e2e/harness.js`, documentation addresses only) and runs layout,
+   viewport and interaction checks in Playwright (or local Chromium) without
+   needing a recording or rootfs.
 
 The dashboard must also work under Bootstrap: run the replay without
 `--theme-dir` to check.
 
 ## Checks
 
-Run these before opening a pull request; all must pass:
+Run `./dev/verify.sh` (or the individual checks below) before opening a pull
+request; all must pass:
 
 ```sh
+./dev/verify.sh               # runs all checks below; add --e2e for browser checks
+
 node --test tests/
+dev/i18n/update.sh --check
 node security-tests/check_dom_sinks.js
 node security-tests/test_templates.js
 node security-tests/test_acl_policy.js
 node security-tests/check_private_addresses.js [--require-mirror --mirror ../vantage-mirror]
+node dev/e2e/run.js           # optional local browser E2E suite
 ```
 
 When you add, change or remove a user-visible string, also run

@@ -18,7 +18,7 @@ function loadView() {
 	const params = [], values = [];
 	for (const m of src.matchAll(/^'require ([\w.-]+)(?: as (\w+))?';$/gm)) {
 		params.push(m[2] || m[1]);
-		values.push(Object.prototype.hasOwnProperty.call(stubs, m[1]) ? stubs[m[1]] : load(m[1]));
+		values.push(Object.prototype.hasOwnProperty.call(stubs, m[1]) ? stubs[m[1]] : load(m[1], { dom: stubs.dom }));
 	}
 	return new Function(...params, src)(...values);
 }

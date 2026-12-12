@@ -775,7 +775,7 @@ test('Appearance: the templates and the login page read the same keys, in the sa
 	assert.equal(src.split("'vt-rates': 'rates'").length, 2, 'a failed save can be tried again');
 	assert.ok(src.indexOf("this.appearGroup('vt-units'") < src.indexOf('this.ratesGroup(),') && src.indexOf('this.ratesGroup(),') < src.indexOf("this.appearGroup('vt-power'"),
 		'Client rates sits between Speed units and Low-power router');
-	const app = fs.readFileSync(path.join(T, '../luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js'), 'utf8');
+	const app = require('./dom-stub').dashboardSources();
 	assert.ok(app.includes("root.getAttribute('data-vt-rates') === '2'"), 'the dashboard reads the attribute this sets, and the faster value');
 	assert.ok(src.includes("this.root.setAttribute('data-vt-rates', v);"));
 	assert.ok(src.includes("'vt-unfocused': this.unfocusedPref()"), 'the panel shows the pick in force');
@@ -1003,7 +1003,7 @@ test('Customize: the theme, the template and the dashboard keep the same chart s
 	assert.deepEqual(charts, series.CHART_STYLES);
 	assert.ok(header.includes(`look('chart', ${JSON.stringify(charts).replace(/"/g, "'").replace(/,/g, ', ').replace('[', '[ ').replace(']', ' ]')})`));
 	/* the network path's form (#157): the same forms in the theme, the template and the dashboard, full first (the default) */
-	const app = fs.readFileSync(path.join(__dirname, '..', 'luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js'), 'utf8');
+	const app = require('./dom-stub').dashboardSources();
 	const paths = new Function('return ' + /const VIEW_PATHS = (\[[^\]]*\]);/.exec(src)[1])();
 	assert.deepEqual(paths, new Function('return ' + /^var PATH_FORMS = (\[[^\]]*\]);/m.exec(app)[1])());
 	assert.deepEqual(paths, [ 'full', 'compact' ]);

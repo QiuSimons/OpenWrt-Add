@@ -136,8 +136,8 @@ test('mount: one frame loop, 20 a second on a quiet uplink, none in the backgrou
 	set('ResizeObserver', class { observe() {} disconnect() {} });
 	set('IntersectionObserver', class { constructor(cb) { io = cb; } observe() {} disconnect() {} });
 	set('MutationObserver', class { constructor(cb) { themeFlip = cb; } observe(el, o) { observing = o.attributeFilter.join(); } disconnect() { observing = false; } });
-	let drawn = null;
-	const ctx = { setTransform(a) { drawn = { scale: a }; }, clearRect(x, y, w, h) { painted++; drawn.w = w; drawn.h = h; }, save() {}, restore() {}, beginPath() {}, rect() {}, clip() {}, stroke() {}, fill() {}, fillStyle: '#000', strokeStyle: '#000' };
+	let drawn = null, clip = null;
+	const ctx = { setTransform(a) { drawn = { scale: a }; }, clearRect(x, y, w, h) { painted++; drawn.w = w; drawn.h = h; }, save() {}, restore() {}, beginPath() {}, rect(x, y, w, h) { clip = { x, y, w, h }; }, clip() {}, stroke() {}, fill() {}, fillStyle: '#000', strokeStyle: '#000' };
 	const canvas = { style: {}, setAttribute() {}, getContext: () => ctx, isConnected: true, parentNode: null };
 	set('document', { hidden: false, hasFocus: () => true, documentElement: {}, createElement: () => canvas, addEventListener: add(on.doc), removeEventListener: rem(on.doc) });
 	set('window', { devicePixelRatio: 1, addEventListener: add(on.win), removeEventListener: rem(on.win),
@@ -216,7 +216,15 @@ test('mount: one frame loop, 20 a second on a quiet uplink, none in the backgrou
 		const big = bd.mount(host, band, 'grid', { unit: () => 2 });
 		big.update({ down: 2e4, up: 1e4 }); run(200);
 		assert.deepEqual([ canvas.style.width, canvas.style.height, canvas.width, canvas.height, drawn ], [ '1200px', '700px', 1200, 700, { scale: 2, w: 600, h: 350 } ]);
+		assert.deepEqual(clip, { x: 0, y: 30, w: 600, h: 200 }, 'clipped to the band normally');
 		big.stop();
+		/* a held tile (.vt-held) keeps its height while .vt-path shrinks: fill down to the tile's bottom */
+		host.classList = { contains: c => c === 'vt-held' };
+		const held = bd.mount(host, band, 'grid', { unit: () => 2 });
+		held.update({ down: 2e4, up: 1e4 }); run(200);
+		assert.deepEqual(clip, { x: 0, y: 30, w: 600, h: 320 }, 'held tile fills to tile bottom instead of clipping above held space');
+		held.stop();
+		delete host.classList;
 	}
 	finally {
 		names.forEach(n => { if (saved[n]) Object.defineProperty(global, n, saved[n]); else delete global[n]; });
@@ -271,6 +279,22 @@ test('backdrop pick: read back, junk ignored, a change restyles and is remembere
 		self.setBackdrop('grid');
 		assert.ok(!('vantage.backdrop.v1' in store), 'the default is not stored');
 		assert.deepEqual(styled, [ 'stars', 'none', 'grid' ]);
+	});
+});
+
+test('backdrop pick: one made in another tab is followed, other keys are not', () => {
+	const view = loadView();
+	withStorage({}, (store) => {
+		const heard = {}, styled = [];
+		global.window.addEventListener = (type, fn) => { heard[type] = fn; };
+		const self = Object.create(view);
+		self.initState({});
+		self.backdrop = { style: s => styled.push(s) };
+		store['vantage.backdrop.v1'] = 'stars';
+		heard.storage({ key: 'vantage.cpu' });
+		assert.deepEqual(styled, []);
+		heard.storage({ key: 'vantage.backdrop.v1' });
+		assert.deepEqual(styled, [ 'stars' ]);
 	});
 });
 

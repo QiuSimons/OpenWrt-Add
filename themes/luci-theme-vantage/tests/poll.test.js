@@ -97,8 +97,26 @@ function withBrowser(fn) {
 	finally { global.window = saved.window; global.document = saved.document; Date.now = saved.now; }
 }
 
+test('a layout fits Top talkers\' rows to the height it gives the tile, whichever tiles changed (#230)', () => withBrowser(b => {
+	const self = dashboard(b), got = [], held = [];
+	self.fitTalkers = () => { got.push(self.tiles.talk.style.minHeight); };
+	self.tiles.talk.classList.toggle = (c, on) => { if (c === 'vt-held') held.push(on); };
+	/* beside a path twice as tall, over a tile of the whole width */
+	self.layouts.wide = [ { id: 'hero', c: 0, w: 3 }, { id: 'talk', c: 3, w: 1 }, { id: 'chart', c: 0, w: 4 } ];
+	self.layouts.wide.push(...layout.TILES.filter(id => ![ 'hero', 'talk', 'chart' ].includes(id)).map(id => ({ id, c: 0, w: 1, hide: true })));
+	self.tiles.hero.nat = 400;
+	self.paint();
+	b.frame();
+	self.tiles.hero.nat = 700;
+	self.scheduleLayout();
+	b.frame();
+	assert.deepEqual(got, [ '400.0px', '700.0px' ]);
+	assert.deepEqual(held, [ false, false ], 'stretched, which is no hold');
+}));
+
 test('a held tile height is released when the hold ends, though nothing else happens', () => withBrowser(b => {
-	const self = dashboard(b), sys = self.tiles.sys, talk = self.tiles.talk;
+	const self = dashboard(b), sys = self.tiles.sys, talk = self.tiles.talk, held = [];
+	sys.classList.toggle = (c, on) => { if (c === 'vt-held') held.push(on); };
 	sys.nat = 500;
 	self.paint();                      /* first poll: lays out once */
 	assert.equal(b.frames.length, 1);
@@ -130,6 +148,7 @@ test('a held tile height is released when the hold ends, though nothing else hap
 	assert.equal(sys.style.minHeight, '', 'released');
 	assert.equal(parseFloat(talk.style['--y']), parseFloat(yTall) - 200, 'the tile below moved up');
 	assert.equal(b.timers.length, 0, 'nothing left to wake up for');
+	assert.deepEqual(held, [ false, true, false ], 'marked while it is held (app.css: the path\'s nodes stay where they are)');
 }));
 
 test('a hold that ends while content grows back: the clock is cleared, no stale wake-up', () => withBrowser(b => {

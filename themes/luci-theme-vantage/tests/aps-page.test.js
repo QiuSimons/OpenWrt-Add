@@ -222,7 +222,9 @@ test('aps: no HTML sinks, no browser dialogs, no links, no save buttons; ES5 wit
 	/* both sheets: the dashboard's and the add-on's */
 	assert.match(src, /fetch\(L\.resource\('vantage\/app\.css'\)/);
 	assert.match(src, /fetch\(L\.resource\('vantage\/aps\.css'\)/);
-	assert.match(src, /poll\.add\(L\.bind\(this\.refresh, this\), 5\);/, 'status and report every 5 s');
+	/* the report every 5 s, the status with it once a minute (tick); refresh() reads both */
+	assert.match(src, /poll\.add\(L\.bind\(this\.tick, this\), 5\);/, 'the poll every 5 s');
+	assert.match(src, /^var STATUS_MS = 60 \* 1000;$/m);
 });
 
 test('aps: stylesheet scoped under .vt-app as .vt-pair-*, matching the classes the view uses', () => {
@@ -784,6 +786,87 @@ test('aps render: a hidden tab asks for nothing; shown again, it asks once', asy
 	assert.equal(calls, 2);
 	delete REPLIES['luci.vantage.pair status'];
 	delete REPLIES['vantage.collector report'];
+});
+
+/* the pairing state changes with this page's own actions, and seldom
+   otherwise (dropbear stopped, the LAN renumbered): each status call has
+   the router list its services and read its key files, so the 5 s poll
+   reads the live report alone, and the status once a minute */
+test('aps render: the poll reads the report every time and the pairing status once a minute; actions and a return to the tab read it at once', async () => {
+	const realNow = Date.now;
+	let now = 1000000;
+	Date.now = () => now;
+	try {
+		const self = mount(statusOf(paired), reportOf(paired));
+		const calls = { status: 0, report: 0 };
+		let fail = false;
+		REPLIES['luci.vantage.pair status'] = () => { calls.status++; return fail ? Promise.reject(new Error('timeout')) : Promise.resolve(statusOf(paired)); };
+		REPLIES['vantage.collector report'] = () => { calls.report++; return Promise.resolve(reportOf(paired)); };
+		const tick = async () => { now += 5000; await POLL.added[0].fn(); };
+		assert.deepEqual(POLL.added.map(p => p.s), [ 5 ], 'one poll, every 5 s');
+		/* the status load() read counts: the first minute asks for none */
+		for (let i = 0; i < 11; i++) await tick();
+		assert.deepEqual(calls, { status: 0, report: 11 });
+		await tick();
+		assert.deepEqual(calls, { status: 1, report: 12 }, 'a minute after the last one');
+		await tick();
+		assert.deepEqual(calls, { status: 1, report: 13 });
+		/* the page's own action and a return to the tab: at once */
+		await self.refresh();
+		assert.deepEqual(calls, { status: 2, report: 14 });
+		document.hidden = true;
+		await tick();
+		await tick();
+		assert.deepEqual(calls, { status: 2, report: 14 }, 'a hidden tab asks for nothing');
+		document.hidden = false;
+		document.listeners.visibilitychange.forEach(f => f());
+		await settle();
+		assert.deepEqual(calls, { status: 3, report: 15 });
+		/* a failed status read keeps what is shown, and is asked again at the next poll */
+		now += 60000;
+		fail = true;
+		await tick();
+		assert.deepEqual(calls, { status: 4, report: 16 });
+		assert.ok(rows(self.el.apRows).length === paired.length, 'the rows stay');
+		fail = false;
+		await tick();
+		assert.deepEqual(calls, { status: 5, report: 17 });
+		await tick();
+		assert.deepEqual(calls, { status: 5, report: 18 });
+	} finally {
+		Date.now = realNow;
+		delete REPLIES['luci.vantage.pair status'];
+		delete REPLIES['vantage.collector report'];
+	}
+});
+
+/* kept for a minute, an older status that lands after a newer one would
+   hide what an action just changed: it is dropped */
+test('aps render: a status asked before the one shown is not shown', async () => {
+	const realNow = Date.now;
+	let now = 1000000;
+	Date.now = () => now;
+	try {
+		const self = mount(statusOf(paired), reportOf(paired));
+		const held = [];
+		REPLIES['luci.vantage.pair status'] = () => new Promise(r => held.push(r));
+		REPLIES['vantage.collector report'] = () => Promise.resolve(reportOf(paired));
+		now += 60000;
+		const late = POLL.added[0].fn();
+		/* an action's refresh after the poll asked: its status comes first */
+		const fresh = self.refresh();
+		const fewer = paired.slice(1);
+		held[1](statusOf(fewer));
+		await fresh;
+		assert.deepEqual(rows(self.el.apRows).map(r => r.name), fewer.map(a => a.name));
+		held[0](statusOf(paired));
+		await late;
+		assert.deepEqual(rows(self.el.apRows).map(r => r.name), fewer.map(a => a.name), 'the older status is dropped');
+	} finally {
+		Date.now = realNow;
+		delete REPLIES['luci.vantage.pair status'];
+		delete REPLIES['vantage.collector report'];
+	}
 });
 
 test('aps render: no dbclient is said in the router tile, with access points paired or from the add form', async () => {

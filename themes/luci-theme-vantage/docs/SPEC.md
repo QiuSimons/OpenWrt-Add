@@ -515,7 +515,12 @@ percent smaller than the text around it so it looks the same size.
   heading and does nothing else: the row, its details, the path and
   every count outside the grouped list show no network for it, as
   before. Without one, under "Network not known". Nothing is asked of
-  the device for it. One more quick
+  the device for it. "vlan 3" in the filter box finds the wired hosts
+  of that VLAN (#232): the one the bridge's table gives a host, which
+  its row shows as a tag; a bridge without VLAN filtering keeps none.
+  Beside those it finds what has "vlan 3" in its name or its network's,
+  not every row with a "vlan" and a 3 in it.
+  One more quick
   filter, Offline, lists the devices the administrator has named (the
   aliases) that are in neither list now, and shows only while there is
   one: by name, at most as many as there may be names (512), each with
@@ -627,6 +632,12 @@ percent smaller than the text around it so it looks the same size.
   own, such as the radio of a wireless link): with its clients ranked
   as their own, what it moves is theirs. A device is one row, whichever
   list has it twice.
+  The tile is three rows tall, however many devices there are to rank;
+  where the layout stretched it, it lists further ones, ten in all at
+  most, as far as whole rows fit (#230). They add nothing to its height,
+  so they move no tile and it can shrink again. A poll's rebuild gives
+  the focus back to the row of the device that had it, wherever it
+  ranks now.
   Every row reads the same way round: a port counts like a radio, so
   what this device sent is the device's download. A wired host's row
   opens its details. The tile exists without Wi-Fi too, which gives a
@@ -676,8 +687,8 @@ percent smaller than the text around it so it looks the same size.
   under the earlier tiles in its columns. A tile that ends above the
   next tile grows down to meet it when that tile spans all of its
   columns, so a short column leaves no hole above a wide tile (#173);
-  its content stays at its top, and a tile with another already under
-  part of it does not grow. Growing there moves no other tile and
+  its content stays at its top (Top talkers lists more devices there),
+  and a tile with another already under part of it does not grow. Growing there moves no other tile and
   leaves the page as long as it was. A tile only partly under the next
   one, and a column's last tile at the page's end, grow only to close a
   gap of up to 48 px (the chart and the radio cards, any gap): a short
@@ -877,15 +888,20 @@ percent smaller than the text around it so it looks the same size.
   request of its own, and a poll waits for it 2 s at most, with the
   last answer meanwhile: a slow answer holds up neither the page's
   first paint nor a poll, no second call is made beside one that is
-  out, and a late answer is the next poll's. Where the
+  out, and a late answer is shown as it comes in (#205). Where the
   first answer says the call is not there it is not asked again on
   that page; an object that goes away later is asked for once a minute.
   A call that fails otherwise is asked again with the next slow poll;
   the last answer stands while it is under a minute old. The tile
-  exists from the first answer that can be read, or that is the
-  plugin's own error in place of the maps (#205: "can't tell" from the
-  start, not no tile), and then stays for the
-  session; its layout is the WireGuard tile's: the same stored layouts,
+  exists from the page's first question, so from its first paint: until
+  an answer is in it says "Reading the port maps…" (#205: it used to
+  come with the first answer, and a plugin that answered after the 2 s
+  left the page without it for seconds to minutes, again on every
+  reload). A first answer that cannot be read, a failed call, or the
+  plugin's own error in place of the maps says "Can't tell right now",
+  never "no maps". The tile then stays for the session, and goes again
+  only where the first answer says the call is not there. Its layout
+  is the WireGuard tile's: the same stored layouts,
   one that does not mention it gets it where the default has it (after
   the WireGuard tile, two columns wide on a wide screen), and one
   arranged without it keeps its stored entry.
@@ -993,6 +1009,25 @@ percent smaller than the text around it so it looks the same size.
   without samples (page hidden, failed polls) is hatched as "no data".
   The pick is saved with the layout and validated on read; the tile's
   size and place don't change with it.
+- **Path cards say what they are**: a Wi-Fi network's card (this
+  device's or a paired access point's) carries a muted Wi-Fi icon in its
+  top right corner, and the Wired node and an access point's wired hosts'
+  node a muted port icon, never in the accent colour, so what a card is
+  can be told without a label; the title stops short of it. The Wired
+  node is titled "Wired", its count and rate under it, as the compact
+  line names it too; the compact lines carry no corner icon. A radio, a
+  port, an access point's own card, this device and the Internet keep
+  what names them (their icon, title or label). A port the user named
+  goes by that name, and where its hosts share it the port itself leads
+  its data line (`lan1 · 2 devices`), so the device is not only in its
+  tooltip (the compact line keeps its count alone); with one host there
+  it keeps that host's link speed.
+  With access points paired, the gateway's state where it is its title
+  ("No default route") wraps on a narrow card, never cut.
+- **Path rates, both ways**: every card of the full path that has a
+  rate shows it ↓ and ↑ (a radio and the Wired node too, as a port and
+  an access point do), "idle" when nothing moves and a dash before the
+  first counters.
 - **Network path, compact** (#157): under "Customize", beside the chart
   style, "Network path" picks Full (the default: the path's cards as
   they are) or "Compact, one line each", saved as the chart style
@@ -1010,7 +1045,10 @@ percent smaller than the text around it so it looks the same size.
   Wired node: what its rows would have added up to, idle with none
   there). A red dot before the count marks a client of that network
   whose signal is weak, as the Signal check counts it (below −75 dBm,
-  not one set quiet), its name and signal in the dot's tooltip; an off
+  not one set quiet), its name and signal in the dot's tooltip (the
+  full path says it in words instead, "1 weak" beside a network's
+  count, this device's networks and an access point's alike, so colour
+  is not all there is); an off
   radio or an access point not reporting is dimmed and dashed, an idle
   network flat, as their cards are; the wires carry traffic as before. A
   line is the card's control, with its click and tooltip, named for a
@@ -1019,8 +1057,8 @@ percent smaller than the text around it so it looks the same size.
   tooltip says names it already (an access point that is not reporting:
   its name, then why). Left out: the client rows and "+n more", a dot
   per client, a radio's generation, a network's protocol, an access
-  point's address and uptime (in its tooltip, with its stations and
-  wired hosts counted apart). The lines are stacked at every width, a
+  point's address, port and uptime (in its tooltip, with its stations
+  and wired hosts counted apart). The lines are stacked at every width, a
   radio, the Wired node or an access point above what it leads to, and
   share their columns (subgrid), each as wide as its widest text; a line
   without a count (a radio, a network, an access point not reporting)
@@ -1154,7 +1192,11 @@ percent smaller than the text around it so it looks the same size.
   `iwinfo info` (15-22 ms an interface on the NWA50BE) is asked again
   after 30 s, or at the next poll when the interface's state moves (its
   radio up, down, pending or reconfigured; its channel, frequency, BSSID
-  or SSID in hostapd's status); the noise floor comes every poll from
+  or SSID in hostapd's status). hostapd's `get_clients`, which gives
+  what each station said when it joined (capabilities, WPS name, MFP,
+  WMM), is asked again when the last poll's station lists show an
+  interface's stations, or its VLANs', changed, or after 30 s, so a new
+  station's capabilities show one poll after the station; the noise floor comes every poll from
   `luci.vantage survey` (1.5-2.5 ms a radio), its entry for the radio's
   channel (0 for none), falling back to `iwinfo info`'s (both model
   builds, the poll's and a rebuild's, take their input from one
@@ -1288,7 +1330,13 @@ percent smaller than the text around it so it looks the same size.
   it reads the same fields from config `wireless` instead: enabled
   interfaces that name their `ifname`, no run state and no `txpower`;
   the view then takes the radio as up when iwinfo answers for one of its
-  interfaces, and trusts a configured EHT mode over iwinfo's.
+  interfaces, and trusts a configured EHT mode over iwinfo's. Where
+  `iwinfo info` reports `NOHT` (or no standard, as on 802.11be MLO links
+  where iwinfo lacks `NL80211_ATTR_MLO_LINKS`), a configured
+  HT/VHT/HE/EHT mode wins over it, and an out-of-band `iwinfo` frequency
+  falls back to hostapd's in-band frequency or the channel's frequency;
+  a radio whose width is still unknown shows its channel alone (`Ch 60`)
+  instead of a made-up `20 MHz` (#250).
   `wired` returns the hosts the Linux bridges have learned on their ports
   (MAC, port, bridge, VLAN, seconds since last heard), from one
   read-only netlink dump of the forwarding database (`ucode-mod-rtnl`,
@@ -1303,11 +1351,15 @@ percent smaller than the text around it so it looks the same size.
   dump on a MediaTek MT7981 router, #101), so it is taken again only
   when brforward, read every call (MAC, port, time since heard), shows
   a host arrive, leave or change port, or after 30 s; in between the
-  last dump's hosts with brforward's times. It dumps every call, as
-  before, when the bridges hold more than 512 entries between them (they
-  are then only counted, so a host making up addresses cannot make every
-  call parse thousands) or one MAC sits on two ports of a bridge (each
-  row's time since heard is the dump's own). brforward's byte order is
+  last dump's hosts with brforward's times. When the bridges hold more
+  than 512 entries between them they are only counted, so a host making
+  up addresses cannot make every call parse thousands; nothing then tells
+  whether the hosts moved, and the last dump's hosts, with its times,
+  stand for 30 s as well, so that addresses made up past 512 cannot make
+  every call of every open dashboard dump the table in rpcd either (below
+  512, a new address is a moved host and dumps, as any arrival does).
+  Under 512 entries it dumps every call when one MAC sits on two ports of
+  a bridge (each row's time since heard is the dump's own). brforward's byte order is
   the host's, learned from the first dump. The bridge forgets a host
   after about five minutes without traffic. A network without a bridge
   (`lan` set on `eth0` itself, #178) has no forwarding database: for
@@ -1537,7 +1589,10 @@ percent smaller than the text around it so it looks the same size.
   `RxOctets`/`TxOctets` b53, `IfInOctets`/`IfOutOctets` and
   `ifInOctets`/`ifOutOctets` the Realtek drivers), and ar8xxx's "No MIB
   data" is 0. Otherwise it runs `ethtool -S <port>` for each, none
-  after its first second (`time`), reads 32 KiB of each run at most,
+  after its first second (`time`), and none for a port whose `carrier`
+  reads 0 (`no-link`: no cable or no link, so the chip's counters for it
+  have not moved; one whose carrier cannot be read, a port set down, is
+  read as before), reads 32 KiB of each run at most,
   gives each port the time its `ethtool` started (`at`, ms on the
   device's monotonic clock), and keeps a run only when it exits 0 and starts with `NIC
   statistics:`; ucode reads a program's output only through `popen`,
@@ -1702,9 +1757,27 @@ the contract. For provider authors: [`docs/TILES.md`](TILES.md).
 ### Other access points (`luci-app-vantage-aps`)
 
 An optional package shows the network's other OpenWrt access points on a
-router's dashboard: in the network path a branch each with a node per
-SSID and band and one for its wired hosts, the hosts at each node, and
-their clients in the Clients list with a filter per access point. Both
+router's dashboard: in the network path a card each with a node per
+SSID and band and one for its wired hosts stacked under it, the hosts at
+each node, and their clients in the Clients list with a filter per
+access point. The full path puts the cards side by side in a row of
+their own under this device's own branches (as many as fit at 22rem
+or more each, where there are fewer up to 42rem; more go on to a next
+row), so that the few access points take the width and their many
+clients the height; the cards hang from a line from this device (on an
+access point, from the gateway, but for one heard on a port of this
+device's own, below), and a later row's wires come down the row's
+left edge. On a phone they are stacked under this device and set in,
+and the compact path keeps them as lines among the branches. An access
+point's card has its pairing name, then its address and counts (or why
+it is not reporting) in one line, wrapped on a narrow card, never cut,
+then the port it is reached through, where that is known (below), and
+its rate; no label above the name (its icon says what it is), its
+uptime in its tooltip. Its networks have their signal dots, a dot a
+station up to eight, as this device's own have. One
+device has one accent: a port the user named as an access point's keeps
+its icon but not the access point's colours where a paired access point
+is heard on it. Both
 the router and each access point run Vantage with the add-on; the
 dashboard package itself stays read-only.
 
@@ -1921,9 +1994,20 @@ dashboard package itself stays read-only.
   traffic in that port's counters: it is `mixed`, gets no rate from the
   port, and says so as a shared port does; the rate its access point
   counts for it stands. An
-  access point plugged into another paired one is
-  drawn under it: its branch further in (three steps at most), its wire
-  from that one, the port in its tooltip. For that this device must
+  access point that is not under another says in its card which port of
+  this device it is heard on, by the user's name for that port where
+  there is one ("via Office switch · lan1"; on the compact path in its
+  tooltip). It says the wire, not what the access point is plugged into:
+  a switch or another device may be between. None for one not
+  reporting, one heard on no wired port (linked over Wi-Fi), one heard
+  through a port a line to the internet leaves by, or, while the
+  gateway's MAC is unknown, one on the uplink's bridge. An
+  access point plugged into another paired one comes right after it,
+  its wire from that one, the port in its tooltip: in the row beside it
+  (between their facing edges), or first in the next row (down that
+  one's left side and along above the row, a second such wire into one
+  row on a line of its own); stacked (a phone, the compact path) under
+  it and further in, three steps at most. For that this device must
   hear both MACs on one port of its own, and the other must list this
   one's among its wired hosts: a claim alone moves no access point of
   another port. Of several that list it (a chain), the nearest has it,

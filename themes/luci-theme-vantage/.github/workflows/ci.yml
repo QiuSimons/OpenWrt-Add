@@ -73,23 +73,36 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Cache compiled ucode
+        id: ucode-cache
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/ucode
+          key: ucode-${{ runner.os }}-${{ env.UCODE_REV }}
+
       - name: Build ucode (for the rpcd plugin tests); install gettext
+        env:
+          UCODE_HIT: ${{ steps.ucode-cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq cmake libjson-c-dev gettext
-          git init -q "$RUNNER_TEMP/ucode-src"
-          git -C "$RUNNER_TEMP/ucode-src" fetch -q --depth 1 "$UCODE_REPO" "$UCODE_REV"
-          git -C "$RUNNER_TEMP/ucode-src" checkout -q FETCH_HEAD
-          test "$(git -C "$RUNNER_TEMP/ucode-src" rev-parse HEAD)" = "$UCODE_REV"
-          cmake -S "$RUNNER_TEMP/ucode-src" -B "$RUNNER_TEMP/ucode-build" \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/ucode" \
-            -DCMAKE_C_FLAGS=-Wno-error=discarded-qualifiers \
-            -DUBUS_SUPPORT=OFF -DUCI_SUPPORT=OFF -DULOOP_SUPPORT=OFF -DRTNL_SUPPORT=OFF \
-            -DNL80211_SUPPORT=OFF -DRESOLV_SUPPORT=OFF -DDIGEST_SUPPORT=OFF \
-            -DLOG_SUPPORT=OFF -DSOCKET_SUPPORT=ON -DZLIB_SUPPORT=OFF
-          cmake --build "$RUNNER_TEMP/ucode-build" -j"$(nproc)"
-          cmake --install "$RUNNER_TEMP/ucode-build"
+          if [ "$UCODE_HIT" = true ] && [ -x "$RUNNER_TEMP/ucode/bin/ucode" ]; then
+            sudo apt-get install -y -qq gettext libjson-c5
+          else
+            sudo apt-get install -y -qq cmake libjson-c-dev gettext
+            git init -q "$RUNNER_TEMP/ucode-src"
+            git -C "$RUNNER_TEMP/ucode-src" fetch -q --depth 1 "$UCODE_REPO" "$UCODE_REV"
+            git -C "$RUNNER_TEMP/ucode-src" checkout -q FETCH_HEAD
+            test "$(git -C "$RUNNER_TEMP/ucode-src" rev-parse HEAD)" = "$UCODE_REV"
+            cmake -S "$RUNNER_TEMP/ucode-src" -B "$RUNNER_TEMP/ucode-build" \
+              -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/ucode" \
+              -DCMAKE_C_FLAGS=-Wno-error=discarded-qualifiers \
+              -DUBUS_SUPPORT=OFF -DUCI_SUPPORT=OFF -DULOOP_SUPPORT=OFF -DRTNL_SUPPORT=OFF \
+              -DNL80211_SUPPORT=OFF -DRESOLV_SUPPORT=OFF -DDIGEST_SUPPORT=OFF \
+              -DLOG_SUPPORT=OFF -DSOCKET_SUPPORT=ON -DZLIB_SUPPORT=OFF
+            cmake --build "$RUNNER_TEMP/ucode-build" -j"$(nproc)"
+            cmake --install "$RUNNER_TEMP/ucode-build"
+          fi
           echo "UCODE=$RUNNER_TEMP/ucode/bin/ucode" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$RUNNER_TEMP/ucode/lib" >> "$GITHUB_ENV"
 
@@ -114,6 +127,49 @@ jobs:
 
       - name: Private address check
         run: node security-tests/check_private_addresses.js
+
+  e2e:
+    name: Browser E2E checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PLAYWRIGHT_VERSION: 1.52.0
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+
+      - name: Cache Playwright runtime and browsers
+        id: pw-cache
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            ${{ runner.temp }}/pw
+            ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
+
+      - name: Install Playwright (outside repository tree)
+        env:
+          PW_HIT: ${{ steps.pw-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          if [ "$PW_HIT" != true ] || [ ! -d "$RUNNER_TEMP/pw/node_modules/playwright" ]; then
+            mkdir -p "$RUNNER_TEMP/pw"
+            npm --prefix "$RUNNER_TEMP/pw" install --no-save "playwright@${PLAYWRIGHT_VERSION}"
+            "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install chromium firefox webkit
+          fi
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install-deps chromium firefox webkit
+
+      - name: Run cross-browser E2E geometry and interaction suite
+        env:
+          PLAYWRIGHT_DIR: ${{ runner.temp }}/pw
+        run: node dev/e2e/run.js --browsers chromium,firefox,webkit
 
   build:
     # named by OpenWrt line, not point release: the main branch's ruleset

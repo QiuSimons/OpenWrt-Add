@@ -101,3 +101,98 @@ test('elbow: down from near a\'s left edge and along into b\'s left edge', () =>
 	assert.equal(c.d, 'M24.0 60.0V320.0Q24.0 330.0 34.0 330.0H500.0');
 	assert.deepEqual(c.pts[c.pts.length - 1], [ 500, 330 ]);
 });
+
+/* The paired access points' row under the path: three columns of cards
+   398 wide at x 20, 450 and 880, a row at y 400 and one at 900 (and one
+   at 1400), under this device's node (its bottom edge's middle at 400,
+   160); the row's own left edge at 0 */
+const card = (col, row) => box([ 20, 450, 880 ][col], 400 + 500 * row, 398, 130);
+const root = box(300, 60, 200, 100);
+/* where each of n cards is plugged in: all into the root (-1), card i into card p */
+const under = (n, i, p) => Array.from({ length: n }, (_, k) => k === i ? p : -1);
+
+test('row: from this device down to a line above the row, along it and down into the card over its icon', () => {
+	const cards = [ card(0, 0), card(1, 0), card(2, 0) ];
+	const c = wires.row(root, cards, 0, under(3), 0);
+	assert.equal(c.d, 'M400.0 160.0L400.0 376.0Q400.0 384.0 392.0 384.0L56.0 384.0Q48.0 384.0 48.0 392.0L48.0 400.0');
+	assert.deepEqual([ c.pts[0], c.pts[c.pts.length - 1] ], [ [ 400, 160 ], [ 48, 400 ] ], 'the dots run the same way');
+	/* every card of the row from the same line, to its own side of the drop */
+	assert.match(wires.row(root, cards, 2, under(3), 0).d, /^M400\.0 160\.0L400\.0 376\.0Q400\.0 384\.0 408\.0 384\.0L900\.0 384\.0Q908\.0 384\.0 908\.0 392\.0L908\.0 400\.0$/);
+	/* a card right under the drop: straight down, no corner of no length */
+	assert.equal(wires.row(root, [ box(372, 400, 398, 130) ], 0, under(1), 0).d, 'M400.0 160.0L400.0 400.0');
+	/* a card not as tall as its neighbours is in their row all the same */
+	assert.equal(wires.row(root, [ card(0, 0), box(450, 400, 398, 60) ], 1, under(2), 0).d, 'M400.0 160.0L400.0 376.0Q400.0 384.0 408.0 384.0L470.0 384.0Q478.0 384.0 478.0 392.0L478.0 400.0');
+});
+
+test('row: into a later row along the first row\'s line to the row\'s left edge, down it and along the line above the card\'s own row', () => {
+	const cards = [ card(0, 0), card(1, 0), card(2, 0), card(0, 1), card(1, 1) ];
+	assert.equal(wires.row(root, cards, 3, under(5), 0).d,
+		'M400.0 160.0L400.0 376.0Q400.0 384.0 392.0 384.0L14.0 384.0Q6.0 384.0 6.0 392.0L6.0 876.0Q6.0 884.0 14.0 884.0L40.0 884.0Q48.0 884.0 48.0 892.0L48.0 900.0');
+	/* clear of every card on the way: left of the first column, and above its own row */
+	const c = wires.row(root, cards, 4, under(5), 0);
+	for (const [ x, y ] of c.pts)
+		for (const k of cards) assert.ok(!(x > k.l && x < k.r && y > k.t && y < k.b), `through a card at ${x}, ${y}`);
+	assert.deepEqual(c.pts[c.pts.length - 1], [ 478, 900 ]);
+	/* the row's own left edge is where the wire goes down, wherever the row starts */
+	assert.match(wires.row(root, cards.map(k => box(k.l + 100, k.t, 398, 130)), 3, under(5), 100).d, /L114\.0 384\.0Q106\.0 384\.0 106\.0 392\.0L106\.0 876\.0/);
+});
+
+test('row: one plugged into another: beside it between their edges; over a card between them; into the next row down its left side', () => {
+	const one = [ card(0, 0), card(1, 0), card(2, 0), card(0, 1) ];
+	/* right after it in its row */
+	assert.equal(wires.row(root, one, 1, under(4, 1, 0), 0).d, wires.curve(one[0], one[1]).d);
+	assert.equal(wires.row(root, one, 1, under(4, 1, 0), 0).d, 'M418.0 465.0C434.0 465.0 434.0 465.0 450.0 465.0');
+	/* its second one, the first between them: over that, under the row's own line */
+	assert.equal(wires.row(root, one, 2, under(4, 2, 0), 0).d, 'M390.0 400.0L390.0 396.0Q390.0 392.0 394.0 392.0L904.0 392.0Q908.0 392.0 908.0 396.0L908.0 400.0');
+	/* the row broke between them: from where its own networks' wires leave it, to the line above the next row */
+	assert.equal(wires.row(root, one, 3, under(4, 3, 2), 0).d, 'M898.0 530.0L898.0 884.0Q898.0 892.0 890.0 892.0L52.0 892.0Q48.0 892.0 48.0 896.0L48.0 900.0');
+	/* a row further still: down the row's left edge, further in than this device's wires */
+	const far = [ card(0, 0), card(1, 0), card(2, 0), card(0, 1), card(1, 1), card(2, 1), card(0, 2) ];
+	const c = wires.row(root, far, 6, under(7, 6, 0), 0);
+	assert.equal(c.d, 'M38.0 530.0L38.0 884.0Q38.0 892.0 30.0 892.0L22.0 892.0Q14.0 892.0 14.0 900.0L14.0 1384.0Q14.0 1392.0 22.0 1392.0L44.0 1392.0Q48.0 1392.0 48.0 1396.0L48.0 1400.0');
+	for (const [ x, y ] of c.pts)
+		for (const k of far) assert.ok(!(x > k.l && x < k.r && y > k.t && y < k.b), `through a card at ${x}, ${y}`);
+	/* every wire's points resample: the dots have a path */
+	for (const w of [ wires.row(root, one, 0, under(4), 0), wires.row(root, one, 3, under(4), 0), wires.row(root, one, 2, under(4, 2, 0), 0), wires.row(root, one, 3, under(4, 3, 2), 0), c ]) {
+		const rs = wires.resample(w.pts, 8);
+		assert.ok(rs.len > 0 && rs.pts.every(p => p.every(Number.isFinite)));
+	}
+});
+
+/* two columns: ap-hall | ap-den / ap-shed | ap-attic, ap-den and ap-attic
+   plugged into ap-hall, ap-shed into ap-den: two wires come into the
+   second row from the first, and on one line no one could tell which
+   card each comes from */
+test('row: a second wire into a row from the one it is plugged into has a line of its own, LANE2 further up', () => {
+	const two = [ card(0, 0), card(1, 0), card(0, 1), card(1, 1) ], parents = [ -1, 0, 1, 0 ];
+	const shed = wires.row(root, two, 2, parents, 0), attic = wires.row(root, two, 3, parents, 0);
+	/* down ap-den's left side, along OVER above the row, into ap-shed: the last corner half the short drop */
+	assert.equal(shed.d, 'M468.0 530.0L468.0 884.0Q468.0 892.0 460.0 892.0L52.0 892.0Q48.0 892.0 48.0 896.0L48.0 900.0');
+	assert.equal(attic.d, 'M38.0 530.0L38.0 868.0Q38.0 876.0 46.0 876.0L470.0 876.0Q478.0 876.0 478.0 884.0L478.0 900.0');
+	/* their stretches along the gap lie on two lines */
+	const along = w => w.pts.filter((q, k) => k && Math.abs(q[1] - w.pts[k - 1][1]) < .01 && Math.abs(q[0] - w.pts[k - 1][0]) > 20).map(q => q[1]);
+	assert.deepEqual([ ...new Set(along(shed)) ], [ 892 ]);
+	assert.deepEqual([ ...new Set(along(attic)) ], [ 876 ]);
+	/* the first one's line is as with one alone */
+	assert.equal(shed.d, wires.row(root, two, 2, [ -1, 0, 1, -1 ], 0).d);
+	/* nothing of either runs through a card */
+	for (const w of [ shed, attic ])
+		for (const [ x, y ] of w.pts)
+			for (const k of two) assert.ok(!(x > k.l && x < k.r && y > k.t && y < k.b), `through a card at ${x}, ${y}`);
+});
+
+test('row: a second root lane runs higher above each row and on its own left trunk', () => {
+	const gw = box(0, 80, 150, 60), cards = [ card(0, 0), card(1, 0), card(0, 1), card(1, 1) ];
+	const fromAp0 = wires.row(root, cards, 0, under(4), 0, 0), fromGw1 = wires.row(gw, cards, 1, under(4), 0, 1);
+	const fromAp2 = wires.row(root, cards, 2, under(4), 0, 0), fromGw3 = wires.row(gw, cards, 3, under(4), 0, 1);
+	const ys = w => [ ...new Set(w.pts.filter((q, k) => k && Math.abs(q[1] - w.pts[k - 1][1]) < .01 && Math.abs(q[0] - w.pts[k - 1][0]) > 20).map(q => q[1])) ];
+	assert.deepEqual(ys(fromAp0), [ 384 ]);
+	assert.deepEqual(ys(fromGw1), [ 376 ], 'second root sits 8 higher on row 0');
+	assert.deepEqual(ys(fromAp2), [ 384, 884 ]);
+	assert.deepEqual(ys(fromGw3), [ 376, 876 ], 'and 8 higher on later rows');
+	assert.match(fromAp2.d, /Q6\.0 384\.0 6\.0 392\.0L6\.0 876\.0/);
+	assert.match(fromGw3.d, /Q10\.0 376\.0 10\.0 384\.0L10\.0 868\.0/, 'its own trunk between root (6) and parent-AP (14)');
+	for (const w of [ fromAp0, fromGw1, fromAp2, fromGw3 ])
+		for (const [ x, y ] of w.pts)
+			for (const k of cards) assert.ok(!(x > k.l && x < k.r && y > k.t && y < k.b), `through a card at ${x}, ${y}`);
+});

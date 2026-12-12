@@ -9,8 +9,8 @@ include $(TOPDIR)/rules.mk
 include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=natflow
-PKG_VERSION:=2026.12.10~081d3da
-PKG_REAL_VERSION:=081d3da
+PKG_VERSION:=2026.12.12~eebd9c8
+PKG_REAL_VERSION:=eebd9c8
 PKG_RELEASE:=1
 
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_REAL_VERSION).tar.gz

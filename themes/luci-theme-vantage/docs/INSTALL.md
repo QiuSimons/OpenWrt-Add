@@ -1,8 +1,9 @@
 # Installing Vantage
 
-This guide covers installing the Vantage theme (`luci-theme-vantage`) and
-dashboard (`luci-app-vantage`) on a router running OpenWrt, building them
-into your own firmware, and undoing all of it again.
+This guide covers installing the Vantage theme (`luci-theme-vantage`),
+dashboard (`luci-app-vantage`), and optional add-ons (`luci-app-vantage-aps`,
+`luci-app-vantage-traffic`, `luci-app-vantage-tailscale`) on a router running
+OpenWrt, building them into your own firmware, and undoing all of it again.
 
 All examples use `192.0.2.1` for the router. That is a placeholder from the
 documentation address range; replace it with your router's LAN address.
@@ -46,9 +47,13 @@ page you see after login. Every step is explained below.
 - [Requirements](#requirements)
 - [Get the packages](#get-the-packages)
   - [From a GitHub release](#from-a-github-release)
+  - [Signed repository](#signed-repository)
   - [Build from source](#build-from-source)
 - [Install on the router](#install-on-the-router)
 - [What the install changes](#what-the-install-changes)
+  - [Other access points (optional)](#other-access-points-optional)
+  - [Per-device traffic (optional, experimental)](#per-device-traffic-optional-experimental)
+  - [Tailscale tile (optional)](#tailscale-tile-optional)
 - [Switch themes](#switch-themes)
 - [Languages](#languages)
 - [Upgrade, downgrade, uninstall](#upgrade-downgrade-uninstall)
@@ -151,7 +156,8 @@ fetching from a NAS on `lan2`, an access point on `lan3` and the devices
 behind it) never shows there, and the Ports tile and the Wired branch
 read near zero for it (#156). With `ethtool` installed the dashboard
 reads the chip's own counters instead, one `ethtool -S <port>` a port at
-each poll, and a paired access point's report carries its own. Without
+each poll (not for a port without a link: its counters cannot move), and
+a paired access point's report carries its own. Without
 it nothing changes and nothing is started for it. Install it, then
 reload the dashboard:
 
@@ -1333,8 +1339,8 @@ Then reload the page. To remove Vantage entirely, see
   run commands; for that link state LuCI's own method runs `swconfig dev
   <switch> show`, read-only. One program it starts itself, for a
   switch's own port counters: `/usr/sbin/ethtool -S <port>`, where
-  `ethtool` is installed, for each of the device's own DSA ports by its
-  kernel name, or on a device with a swconfig switch `/sbin/swconfig dev
+  `ethtool` is installed, for each of the device's own DSA ports that
+  has a link, by its kernel name, or on a device with a swconfig switch `/sbin/swconfig dev
   <switch> port <number> get mib` for its WAN port, in a process of
   rpcd's own (the plugin `luci.vantage.ports`, which takes nothing from
   the caller). Its only write permission, in a

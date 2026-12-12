@@ -28,7 +28,7 @@ function loadView(dom, rpc) {
 	const params = [], values = [];
 	for (const m of src.matchAll(/^'require ([\w.-]+)(?: as (\w+))?';$/gm)) {
 		params.push(m[2] || m[1]);
-		values.push(Object.prototype.hasOwnProperty.call(stubs, m[1]) ? stubs[m[1]] : load(m[1]));
+		values.push(Object.prototype.hasOwnProperty.call(stubs, m[1]) ? stubs[m[1]] : load(m[1], dom ? { dom } : null));
 	}
 	return new Function(...params, src)(...values);
 }
@@ -209,6 +209,21 @@ test('wired hosts: the path counts those downstream only; filters, search and so
 	assert.deepEqual(hosts.filter(h => self.matches(h)).map(h => h.mac.slice(-2)), [ '03' ]);
 	self.ui.filter = 'lan2';
 	assert.deepEqual(hosts.filter(h => self.matches(h)).map(h => h.mac.slice(-2)), [ '01' ]);
+	/* a VLAN as its tag says it (#232): that one's hosts, and "lan" finds no more than before */
+	const found = q => { self.ui.filter = q; return hosts.filter(h => self.matches(h)).map(h => h.mac.slice(-2)); };
+	const before = found('lan');
+	hosts[1].vlan = 3; hosts[2].vlan = 30;
+	assert.deepEqual([ 'vlan 3', 'VLAN3', 'vlan 30', 'vlan 4', 'vlan' ].map(found), [ [ '02' ], [ '02' ], [ '03' ], [], [] ]);
+	assert.deepEqual(found('lan'), before);
+	/* networks called after their VLANs: not every host on one of them with a 3 in it (its address, "lan3"); a name that says it is found, including UCI underscores and hyphens */
+	const called = hosts.map(h => h.network), named = hosts[0].name;
+	hosts[1].network = 'vlan3'; hosts[2].network = 'vlan30'; hosts[3].network = 'vlan10'; hosts[0].name = 'vlan 3 switch';
+	assert.deepEqual([ 'vlan 3', 'vlan3', 'vlan  3', 'vlan 30', 'vlan 10' ].map(found), [ [ '01', '02' ], [ '01', '02' ], [ '01', '02' ], [ '03' ], [ hosts[3].mac.slice(-2) ] ]);
+	hosts[1].network = 'vlan_3'; hosts[2].network = 'vlan_30'; hosts[0].name = 'switch-vlan-3';
+	assert.deepEqual([ 'vlan 3', 'vlan_3', 'vlan 30' ].map(found), [ [ '01', '02' ], [ '01', '02' ], [ '03' ] ], 'UCI vlan_3 and hyphenated names match without pulling in vlan_30');
+	hosts.forEach((h, i) => { h.network = called[i]; });
+	hosts[0].name = named;
+	hosts[1].vlan = hosts[2].vlan = null;
 	/* a named port (config port): its chip goes by the name, and the name finds its hosts */
 	self.portNames = load('vantage.names').portMap([ { '.type': 'port', device: 'lan1', name: 'Upstairs access point' } ]);
 	assert.deepEqual(self.filterDefs().map(d => d.slice(0, 2))[2], [ 'port:lan1', 'Upstairs access point' ]);
@@ -269,7 +284,7 @@ test('wired branch: each port node shows its traffic, all its hosts\' together',
 	assert.deepEqual([ shared.name.textContent, shared.count.textContent, shared.rate.textContent ], [ 'lan5', '2 devices', '↓ 12.3 Mbit/s  ↑ 3 kbit/s' ]);
 	assert.equal(shared.el.attrs.title, 'Show the devices on lan5\nPort total: ↓ 12.3 Mbit/s · ↑ 3 kbit/s');
 	assert.deepEqual([ alone.name.textContent, alone.rate.textContent, alone.el.attrs.title ], [ 'lan6 · h03', '—', 'Show the devices on lan6' ], 'no counters yet: a dash, no total');
-	assert.equal(b.sub.textContent, '↓ 12.3 Mbit/s');
+	assert.equal(b.sub.textContent, '↓ 12.3 Mbit/s  ↑ 3 kbit/s', 'both ways, as a port and an access point');
 });
 
 test('wired branch: hosts behind a paired access point count in its branch, not here; the access point itself goes by its pairing name', () => {
@@ -442,7 +457,9 @@ test('Low-power router: Wi-Fi state, temperatures, wired hosts, iwinfo and clien
 		power = 'normal';
 		t += 1e3;
 		const off = await self.fetch();
-		assert.deepEqual(slowCount(), [ 3, 3, 3, 3, 3 ], 'off: every poll');
+		/* get_clients on its own rule: the same stations, asked a second ago */
+		assert.deepEqual(slowCount(), [ 3, 3, 3, 3, 2 ], 'off: every poll, but get_clients (its stations did not change)');
+		assert.deepEqual(off.hapd, first.hapd, 'client capabilities: the last answer');
 		assert.equal(count['iwinfo info'], 2, 'iwinfo info on its own 30 s');
 		assert.deepEqual(off.survey.wl0, [ { mhz: 2437, noise: -110 } ], 'the survey every poll');
 		assert.equal(count['iwinfo survey'], undefined, 'never rpcd\'s iwinfo survey, which crashes rpcd on drivers other than nl80211\'s (#124)');
@@ -451,6 +468,77 @@ test('Low-power router: Wi-Fi state, temperatures, wired hosts, iwinfo and clien
 		global.L = saved.L; Date.now = saved.now;
 		if (saved.document === undefined) delete global.document; else global.document = saved.document;
 		for (const k of Object.keys(REPLIES)) if (/^(luci\.vantage (wireless|thermal|wired|survey)|iwinfo (info|survey)|hostapd\.|system info)/.test(k)) delete REPLIES[k];
+	}
+});
+
+/* hostapd's get_clients gives what a station said when it joined (its
+   capabilities, WPS name, MFP, WMM): asked again only when an interface's
+   stations change, by the last poll's lists, or after HAPD_MS */
+test('client capabilities: get_clients again only when an interface\'s stations change, or after 30 s', async () => {
+	const count = {}, stations = { wl0: [], 'wl0.10': [], wl1: [] };
+	let wl1Fails = false;
+	const reply = (key, v) => { REPLIES[key] = (...a) => { count[key] = (count[key] || 0) + 1; return typeof v === 'function' ? v(...a) : Promise.resolve(v); }; };
+	const sta = mac => ({ mac, signal: -50, rx: { bytes: 1, rate: 866700 }, tx: { bytes: 1, rate: 866700 } });
+	let ifaces = [ { ifname: 'wl0', section: 'wl0', config: { mode: 'ap' }, vlans: [ 'wl0.10' ] } ];
+	reply('luci.vantage wireless', () => Promise.resolve({ radio0: { up: true, config: { band: '5g' }, interfaces: ifaces },
+		radio1: { up: true, config: { band: '2g' }, interfaces: [ { ifname: 'wl1', section: 'wl1', config: { mode: 'ap' } } ] } }));
+	reply('iwinfo assoclist', dev => Promise.resolve((stations[dev] || []).map(sta)));
+	reply('hostapd.wl0 get_clients', { clients: {} });
+	reply('hostapd.wl1 get_clients', () => wl1Fails ? Promise.reject(new Error('timeout')) : Promise.resolve({ clients: {} }));
+	reply('hostapd.wl0 get_status', { bssid: '00:00:5e:00:53:aa' });
+	reply('hostapd.wl1 get_status', { bssid: '00:00:5e:00:53:ab' });
+	reply('system info', { uptime: 1 });
+	const self = Object.create(view);
+	const saved = { L: global.L, document: global.document, now: Date.now };
+	let t = 1e12;
+	Date.now = () => t;
+	global.document = { hidden: false, documentElement: { getAttribute: () => null } };
+	global.L = { resolveDefault: (p, d) => Promise.resolve(p).then(v => v == null ? d : v, () => d) };
+	const asked = () => [ count['hostapd.wl0 get_clients'] || 0, count['hostapd.wl1 get_clients'] || 0 ];
+	const poll = async () => { t += 5e3; return self.fetch(); };
+	try {
+		const first = await self.fetch();
+		assert.deepEqual(asked(), [ 1, 1 ], 'the first poll asks each interface');
+		const same = await poll();
+		assert.deepEqual(asked(), [ 1, 1 ], 'the same stations: not again');
+		assert.deepEqual(same.hapd, first.hapd, 'their last answers');
+		/* a station joins wl0's VLAN, whose capabilities come from wl0's answer (#164):
+		   the poll that lists it, then wl0 at the next */
+		stations['wl0.10'] = [ '00:00:5E:00:53:01' ];
+		await poll();
+		assert.deepEqual(asked(), [ 1, 1 ]);
+		await poll();
+		assert.deepEqual(asked(), [ 2, 1 ], 'wl0 again, for its VLAN\'s new station');
+		await poll();
+		assert.deepEqual(asked(), [ 2, 1 ], 'and kept again');
+		/* after 30 s: both again */
+		t += 20e3;
+		await poll();
+		assert.deepEqual(asked(), [ 3, 2 ]);
+		/* a failed answer is not kept: asked again at the next poll */
+		wl1Fails = true;
+		await poll();
+		await poll();
+		assert.deepEqual(asked(), [ 3, 2 ], 'not due yet');
+		stations.wl1 = [ '00:00:5E:00:53:02' ];
+		await poll();
+		await poll();
+		assert.deepEqual(asked(), [ 3, 3 ], 'wl1\'s stations moved: asked, and it failed');
+		wl1Fails = false;
+		const back = await poll();
+		assert.deepEqual(asked(), [ 3, 4 ], 'asked again at once');
+		assert.deepEqual(back.hapd.wl1, { clients: {} });
+		/* an interface that goes away is forgotten */
+		await poll();
+		assert.deepEqual(Object.keys(self.hapdAsk).sort(), [ 'wl0', 'wl1' ]);
+		ifaces = [];
+		await poll();
+		assert.deepEqual(Object.keys(self.hapdAsk), [ 'wl1' ]);
+	}
+	finally {
+		global.L = saved.L; Date.now = saved.now;
+		if (saved.document === undefined) delete global.document; else global.document = saved.document;
+		for (const k of Object.keys(REPLIES)) if (/^(luci\.vantage wireless|iwinfo assoclist|hostapd\.|system info)/.test(k)) delete REPLIES[k];
 	}
 });
 
@@ -630,6 +718,79 @@ test('a page opened on a device that does not answer keeps the saved history and
 		assert.deepEqual(self.m.clients.map(x => [ x.mac, x.isNew ]), [ [ STA, false ], [ '00:00:5e:00:53:02', true ] ]);
 	} finally {
 		global.L = saved.L; global.window = saved.window; Date.now = saved.now;
+		for (const k of Object.keys(calls)) delete REPLIES[k];
+	}
+});
+
+/* the history is read only by the next page load: it is written at the first answered poll, then at most every
+   STORE_SAVE_MS, and when the page is hidden or left; never over what was saved with nothing new */
+test('the saved history: written at the first answer, then every 30 s at most, and when the page is hidden or left', async () => {
+	const saved = { L: global.L, window: global.window, document: global.document, now: Date.now };
+	let t = 1.8e12, up = true, writes = 0;
+	Date.now = () => t;
+	const STA = '00:00:5e:00:53:01';
+	const box = { v: null };
+	global.L = { env: {}, require: () => new Promise(() => {}), resolveDefault: (p, d) => Promise.resolve(p).catch(() => d) };
+	global.window = { sessionStorage: { getItem: () => box.v, setItem(k, v) { writes++; box.v = v; } }, localStorage: { getItem: () => null, setItem() {} } };
+	let bytes = 1;
+	const answers = {
+		'luci.vantage wireless': () => Promise.resolve({ radio0: { up: true, config: { band: '5g' }, interfaces: [ { ifname: 'wl0', section: 'wl0', config: { mode: 'ap', ssid: 'S' } } ] } }),
+		'system info': () => Promise.resolve({ uptime: 20, localtime: t / 1000 }),
+		'iwinfo info': () => Promise.resolve({ channel: 36, bssid: '00:00:5E:00:53:A0' }),
+		'iwinfo assoclist': () => Promise.resolve([ { mac: '00:00:5E:00:53:01', signal: -50, rx: { bytes: bytes, rate: 866700 }, tx: { bytes: bytes, rate: 866700 } } ]),
+		'hostapd.wl0 get_clients': () => Promise.resolve({ clients: {} }),
+		'hostapd.wl0 get_status': () => Promise.resolve({ bssid: '00:00:5e:00:53:a0', ssid: 'S', channel: 36, freq: 5180 })
+	};
+	const calls = { '*': () => up ? Promise.resolve(null) : Promise.reject(new Error('XHR request failed')) };
+	for (const k of Object.keys(answers)) calls[k] = (...a) => up ? answers[k](...a) : Promise.reject(new Error('XHR request failed'));
+	Object.assign(REPLIES, calls);
+	try {
+		const self = Object.create(view);
+		self.initState({ board: {}, canWrite: false, canRdns: false, mdns: null });
+		const last = () => { const c = JSON.parse(box.v).clients[STA]; return c[c.length - 1][0]; };
+		/* ten answered polls, 5 s apart: the first writes, and the one 30 s after it */
+		for (let i = 0; i < 10; i++) {
+			if (i) t += 5000;
+			bytes += 125000;
+			self.ingest(await self.fetch());
+			if (i === 0) assert.equal(writes, 1, 'the first answer is written at once');
+		}
+		assert.equal(writes, 2, 'ten polls, two writes');
+		const shown = last();
+		assert.ok(self.st.clientHist[STA][self.st.clientHist[STA].length - 1][0] > shown, 'what came since is not saved yet');
+		/* hidden or left: what came since */
+		self.saveStore(true);
+		assert.equal(writes, 3);
+		assert.equal(last(), self.st.clientHist[STA][self.st.clientHist[STA].length - 1][0], 'the latest sample');
+		self.saveStore(true);
+		assert.equal(writes, 3, 'nothing new: nothing written');
+		/* a lost poll adds nothing to save */
+		up = false; t += 5000;
+		self.ingest(await self.fetch());
+		self.saveStore(true);
+		assert.equal(writes, 3, 'a lost poll writes nothing');
+		/* the page saves when it is hidden and when it is left, through the events themselves */
+		const on = { window: {}, document: {} };
+		global.window.addEventListener = (type, f) => { on.window[type] = f; };
+		global.document = { hidden: false, addEventListener(type, f) { on.document[type] = f; } };
+		self.watchStore();
+		up = true; t += 5000; bytes += 125000;
+		self.ingest(await self.fetch());
+		assert.equal(writes, 3, 'within 30 s of the last write: not yet');
+		on.document.visibilitychange();
+		assert.equal(writes, 3, 'shown: nothing');
+		global.document.hidden = true;
+		on.document.visibilitychange();
+		assert.equal(writes, 4, 'hidden: written');
+		global.document.hidden = false;
+		t += 5000; bytes += 125000;
+		self.ingest(await self.fetch());
+		on.window.pagehide();
+		assert.equal(writes, 5, 'left: written');
+		assert.equal(last(), self.st.clientHist[STA][self.st.clientHist[STA].length - 1][0]);
+	} finally {
+		global.L = saved.L; global.window = saved.window; Date.now = saved.now;
+		if (saved.document === undefined) delete global.document; else global.document = saved.document;
 		for (const k of Object.keys(calls)) delete REPLIES[k];
 	}
 });
@@ -1160,7 +1321,7 @@ test('clients: a pick (filter, quick filter, Wi-Fi or wired) shows the new heigh
 	self.pickClients();
 	assert.equal(self.held.clients, undefined);
 	/* the Wi-Fi/Wired switch and the quick filters go through pickClients */
-	const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
+	const src = dashboardSources();
 	assert.match(src, /ui\.kind = k\[0\]; ui\.chip = 'all'; self\.pickClients\(\);/);
 	assert.match(src, /ui\.chip = d\[0\]; self\.filterMenu\(false\); self\.pickClients\(\);/);
 	assert.match(src, /'input': function\(ev\) \{ self\.ui\.filter = ev\.target\.value; self\.pickClients\(\); \}/);
@@ -1196,21 +1357,23 @@ const texts = n => n == null || n === '' ? [] : typeof n === 'string' ? [ n ] : 
 const classes = n => n && typeof n === 'object' && n.children ? [ n.attrs && n.attrs['class'] ].concat(n.children.flatMap(classes)).filter(Boolean) : [];
 
 test('names made up from the MAC: the plain name beside the MAC, no source badge; one line keeps the octets', () => {
-	const self = Object.create(view);
+	const self = Object.create(dview);
 	const priv = { mac: '02:00:5e:00:53:11', macLabel: '02:00:5E:00:53:11', name: 'Private device 53:11', plainName: 'Private device',
 		nameSource: 'private', nameSourceLabel: 'Private', secondary: '02:00:5E:00:53:11', icon: 'phone' };
 	const named = Object.assign({}, priv, { name: 'phone', plainName: 'phone', nameSource: 'dhcp', nameSourceLabel: 'DHCP', secondary: '192.0.2.44' });
-	withDom(() => {
+	const fTexts = n => n.text != null ? (n.text ? [ n.text ] : []) : n.childNodes.flatMap(c => typeof c === 'string' ? (c ? [ c ] : []) : fTexts(c));
+	const fClasses = n => n.all().map(x => x.attrs.class).filter(Boolean);
+	withFakeDom(() => {
 		const row = self.whoCell(priv, []);
-		assert.deepEqual(texts(row), [ 'Private device', '02:00:5E:00:53:11' ]);
-		assert.ok(!classes(row).some(c => /vt-src/.test(c)), 'no PRIVATE badge');
+		assert.deepEqual(fTexts(row), [ 'Private device', '02:00:5E:00:53:11' ]);
+		assert.ok(!fClasses(row).some(c => /vt-src/.test(c)), 'no PRIVATE badge');
 		/* an address as the second line: the octets stay to tell it apart */
-		assert.deepEqual(texts(self.whoCell(Object.assign({}, priv, { secondary: '192.0.2.50' }), [])), [ 'Private device 53:11', '192.0.2.50' ]);
+		assert.deepEqual(fTexts(self.whoCell(Object.assign({}, priv, { secondary: '192.0.2.50' }), [])), [ 'Private device 53:11', '192.0.2.50' ]);
 		const who = self.drawerWho(priv);
-		assert.deepEqual(texts(who[1]), [ 'Private device', '02:00:5E:00:53:11' ]);
+		assert.deepEqual(fTexts(who[1]), [ 'Private device', '02:00:5E:00:53:11' ]);
 		/* a real name keeps its source */
-		assert.deepEqual(texts(self.whoCell(named, [])), [ 'phone', 'DHCP', '192.0.2.44' ]);
-		assert.deepEqual(texts(self.drawerWho(named)[1]), [ 'phone', 'DHCP', '192.0.2.44' ]);
+		assert.deepEqual(fTexts(self.whoCell(named, [])), [ 'phone', 'DHCP', '192.0.2.44' ]);
+		assert.deepEqual(fTexts(self.drawerWho(named)[1]), [ 'phone', 'DHCP', '192.0.2.44' ]);
 	});
 });
 
@@ -1426,11 +1589,24 @@ test('a named port (config port) shows its name in the path, its device in the t
 		self.updateHero();
 		const [ ap, sw ] = self.hero.radios.filter(b => b.id === ':wired')[0].ssids;
 		assert.deepEqual([ ap.name.textContent, sw.name.textContent ], [ 'Upstairs access point', 'Desk switch · 03' ], 'the name in place of the device');
+		assert.deepEqual([ ap.count.textContent, sw.count.textContent ], [ 'lan5 · 2 devices', '—' ],
+			'the port leads the data line of a named one its hosts share; one host keeps its link speed there (its port in the tooltip)');
 		assert.match(ap.el.getAttribute('title'), /^Show the devices on lan5/, 'the device stays in the tooltip');
 		assert.equal(ap.el.getAttribute('class'), 'vt-node vt-node-ssid vt-node-port-ap');
 		assert.equal(sw.el.getAttribute('class'), 'vt-node vt-node-ssid');
 		assert.equal(ap.el.children.filter(c => c.attrs && c.attrs.class === 'vt-node-ico').length, 1, 'an icon where one is named');
 		assert.equal(sw.el.children.filter(c => c.attrs && c.attrs.class === 'vt-node-ico').length, 0);
+		/* a paired access point heard on that port: its card is the one accent, the port keeps its icon only,
+		   from the poll that hears it there */
+		self.m.apHosts = { '00:00:5e:00:53:01': { name: 'ap-up', port: 'lan5' } };
+		self.updateHero();
+		const [ ap2, sw2 ] = self.hero.radios.filter(b => b.id === ':wired')[0].ssids;
+		assert.equal(ap2.el.getAttribute('class'), 'vt-node vt-node-ssid', 'no second accent for one device');
+		assert.equal(ap2.el.children.filter(c => c.attrs && c.attrs.class === 'vt-node-ico').length, 1, 'its icon stays');
+		assert.equal(sw2.el.getAttribute('class'), 'vt-node vt-node-ssid');
+		delete self.m.apHosts;
+		self.updateHero();
+		assert.equal(ap2.el.getAttribute('class'), 'vt-node vt-node-ssid vt-node-port-ap', 'and has it back without one');
 	});
 });
 
@@ -1541,7 +1717,7 @@ test('device drawer: every temperature sensor has a row, the hottest first; no s
 	/* a device without sensors, or before the first answer: nothing */
 	for (const st of [ { temps: [] }, {} ]) assert.ok(!deviceDrawer(t, st).includes('Temperature'));
 	/* a long name without a hyphen breaks inside its column (app.css) */
-	const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8'), css = fs.readFileSync(path.join(RES, 'vantage/app.css'), 'utf8');
+	const src = dashboardSources(), css = fs.readFileSync(path.join(RES, 'vantage/app.css'), 'utf8');
 	assert.match(src, /section\(_\('Temperature'\), [^\n]*\n[^\n]*\n[^\n]*\], 'vt-dsec-temps'\)/);
 	assert.match(css, /\.vt-app \.vt-dsec-temps dt \{ overflow-wrap: anywhere; \}/);
 });
@@ -1852,7 +2028,7 @@ test('a line with VLANs to take off: the poll\'s rate, each line\'s history and 
 			assert.ok(all.includes('| 24.0 kbit/s |') && all.includes('| 8 kbit/s |') && !all.includes('32.0 kbit/s'), 'the other line\'s details: ' + all.slice(0, 200));
 		});
 		/* and no place reads a line's device for its rate: all of them go through model.lineRate */
-		const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
+		const src = dashboardSources();
 		assert.doesNotMatch(src, /devRates\[[^\]]*statsDev\]/);
 		assert.equal([ ...src.matchAll(/model\.lineRate\(/g) ].length, 5, 'the poll, the other lines, the path, the details and the fast lane');
 	} finally {
@@ -2095,7 +2271,7 @@ test('Speed units: fmt reads the pick and a built page is painted again at once'
 	}
 	/* every rate axis rounds in the unit its labels show, and the short
 	   rates under a paired access point follow it */
-	const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
+	const src = dashboardSources();
 	const rehealth = src.slice(src.indexOf('\trehealth: function() {'), src.indexOf('\n\t},', src.indexOf('\trehealth: function() {')));
 	assert.ok(rehealth.includes('st.health = insight.health(') && rehealth.includes('this.paint();'), 'rehealth makes the cards\' texts again and paints');
 	assert.equal(src.split('scale: bitsLabel').length, src.split('scale: bitsLabel, ceil: rateCeil').length, 'no rate sparkline without it');
@@ -2285,7 +2461,7 @@ test('#110: the quiet row, once shown for a station, stays while its signal cros
 		return !c.gone && (quietOn || self.quietShown === c.mac) ? self.quietRow(c, quietOn) : '';
 	};
 	/* the same rule as drawerClient, read from the source */
-	const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
+	const src = dashboardSources();
 	assert.ok(src.includes("if (quietOn || (c.signal != null && c.signal < insight.WEAK_DBM)) this.quietShown = c.mac;"));
 	assert.ok(src.includes("var quietRow = !c.gone && (quietOn || this.quietShown === c.mac) ? this.quietRow(c, quietOn) : '';"));
 	const insight = load('vantage.insight');
@@ -2469,7 +2645,7 @@ test('client table: by name until a header is clicked, and the pick is kept for 
 		assert.deepEqual(load().ui.sorts, { wifi: { key: 'signal', dir: -1 }, wired: { key: 'link', dir: -1 } });
 		/* the header's click goes through setSort, the table is in the pick's order, and the
 		   backdrop and a pick made while the page is open follow Motion when not in focus (#131) */
-		const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
+		const src = dashboardSources();
 		assert.ok(src.includes("'click': function() { self.setSort(c[0]); }"));
 		assert.ok(src.includes("var so = ui.sorts[ui.kind];") && src.includes("var va = self.sortValue(a, so.key), vb = self.sortValue(b, so.key);"));
 		assert.ok(src.includes("{ external: true, unfocused: movesUnfocused, unit: unitPx }"));
@@ -2487,63 +2663,9 @@ test('client table: by name until a header is clicked, and the pick is kept for 
 
 /* ------------------------------------------- paired access points (#127) */
 
-/* a small DOM: elements as LuCI's E() and dom.content() build them, text
-   nodes as strings; enough for the path, the list cells and the drawers */
-class FNode {
-	constructor(tag) {
-		this.tag = tag; this.attrs = {}; this.childNodes = []; this.on = {}; this.text = null;
-		this.style = { setProperty(k, v) { this[k] = v; } };
-		const self = this;
-		this.classList = {
-			add(c) { const l = (self.attrs.class || '').split(' ').filter(Boolean); if (!l.includes(c)) l.push(c); self.attrs.class = l.join(' '); },
-			remove(c) { self.classList.toggle(c, false); },
-			toggle(c, on) { const l = (self.attrs.class || '').split(' ').filter(x => x && x !== c); if (on) l.push(c); self.attrs.class = l.join(' '); },
-			contains(c) { return (self.attrs.class || '').split(' ').includes(c); }
-		};
-	}
-	get children() { return this.childNodes.filter(n => n instanceof FNode); }
-	getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
-	setAttribute(k, v) { this.attrs[k] = String(v); }
-	appendChild(n) { this.childNodes.push(n); return n; }
-	insertBefore(n, ref) { const i = this.childNodes.indexOf(ref); this.childNodes.splice(i < 0 ? this.childNodes.length : i, 0, n); return n; }
-	removeChild(n) { this.childNodes.splice(this.childNodes.indexOf(n), 1); return n; }
-	addEventListener(t, f) { this.on[t] = f; }
-	get textContent() { return this.text != null ? this.text : this.childNodes.map(n => typeof n === 'string' ? n : n.textContent).join(''); }
-	set textContent(v) { this.text = String(v); this.childNodes = []; }
-	/* every element below, this one first */
-	all() { return [ this ].concat(...this.children.map(c => c.all())); }
-	find(cls) { return this.all().filter(n => (n.attrs.class || '').split(' ').includes(cls)); }
-	/* a list of tag, tag[attr] and [attr] */
-	querySelectorAll(sel) {
-		const any = sel.split(',').map(x => /^\s*(\w+)?(?:\[([\w-]+)\])?\s*$/.exec(x));
-		return this.all().slice(1).filter(n => any.some(m => m && (!m[1] || m[1] === n.tag) && (!m[2] || m[2] in n.attrs)));
-	}
-	contains(n) { return this.all().includes(n); }
-	focus() { global.document.activeElement = this; }
-	get disabled() { return this.off === true || 'disabled' in this.attrs; }
-	set disabled(v) { this.off = !!v; if (!v) delete this.attrs.disabled; }
-	html() {
-		const a = Object.keys(this.attrs).sort().map(k => ' ' + k + '=' + JSON.stringify(this.attrs[k])).join('');
-		return '<' + this.tag + a + '>' + (this.text != null ? JSON.stringify(this.text) : '') + this.childNodes.map(n => typeof n === 'string' ? JSON.stringify(n) : n.html()).join('') + '</' + this.tag + '>';
-	}
-}
-function append(n, ch) { [].concat(ch).forEach(c => { if (c instanceof FNode) n.appendChild(c); else if (c != null) n.childNodes.push(String(c)); }); }
-const fdom = { content(el, ch) { el.childNodes = []; el.text = null; append(el, ch); } };
+/* shared DOM stub from tests/dom-stub.js */
+const { FNode, PNode, append, fdom, withFakeDom, withPatchDom, dashboardSources } = require('./dom-stub');
 const dview = loadView(fdom);
-function withFakeDom(fn) {
-	const saved = { E: global.E, document: global.document, window: global.window };
-	global.E = (tag, attrs, children) => {
-		const n = new FNode(tag);
-		for (const [ k, v ] of Object.entries(attrs || {})) if (typeof v === 'function') n.on[k] = v; else if (v != null) n.setAttribute(k, v);
-		if (Array.isArray(children)) append(n, children);
-		else if (children != null) n.innerHTML = String(children);
-		return n;
-	};
-	global.document = { createElementNS: (ns, tag) => new FNode(tag) };
-	global.window = { matchMedia: () => ({ matches: true }) };
-	try { return fn(); }
-	finally { Object.assign(global, saved); }
-}
 
 test('Wireless networks: WPA2 that lets TKIP in has the lock and says why; the same network without it is a row of its own', () => withFakeDom(() => {
 	const model = load('vantage.model');
@@ -2612,6 +2734,46 @@ test('details drawer: Tab and Shift+Tab go round its controls, come back from th
 	self.closeDrawer();
 	assert.equal(global.document.activeElement, opener);
 	assert.deepEqual(tab(false, behind), [ false, behind ]);
+
+	/* Top talkers builds its rows anew at every poll: the device's row that had the focus has
+	   it again, wherever it ranks now; a device no longer ranked leaves it to no other */
+	{
+		const at = () => (global.document.activeElement || { getAttribute: () => null }).getAttribute('data-mac');
+		const A = '00:00:5e:00:53:a1', B = '00:00:5e:00:53:a2';
+		const talker = mac => ({ mac, name: mac, wired: false, total: 4000, share: 0.5, down: 3000, up: 1000 });
+		self.m = { clients: [], wiredHosts: [] };
+		self.el.talkers = new FNode('div');
+		self.tiles = { talk: self.el.talkers };
+		const paint = list => { self.st = { talkers: list.map(talker) }; self.paintTalkers(); };
+		paint([ A, B ]);
+		self.el.talkers.children[1].focus();
+		paint([ B, A ]);
+		assert.deepEqual([ at(), global.document.activeElement === self.el.talkers.children[0] ], [ B, true ], 'the same device, now first');
+		const had = global.document.activeElement;
+		paint([ A ]);
+		assert.equal(global.document.activeElement, had, 'gone from the list: not given to another row');
+		global.document.activeElement = opener;
+		paint([ A, B ]);
+		assert.equal(global.document.activeElement, opener, 'a focus elsewhere stays there');
+		/* a focused row that drops into a hidden overflow row must not call focus() on a hidden element */
+		const C = '00:00:5e:00:53:a3', D = '00:00:5e:00:53:a4';
+		self.tiles.talk.getBoundingClientRect = () => ({ bottom: 236 });
+		global.window.getComputedStyle = () => ({ paddingBottom: '16px', borderBottomWidth: '1px' });
+		const savedRect = FNode.prototype.getBoundingClientRect;
+		FNode.prototype.getBoundingClientRect = function() {
+			const i = (self.moreTalkers || []).indexOf(this);
+			return { bottom: this.hidden || i < 0 ? 0 : 220 + 62 * (i + 1), height: this.hidden || i < 0 ? 0 : 60 };
+		};
+		try {
+			paint([ A, B, C, D ]);
+			const rowA = self.el.talkers.children[0];
+			rowA.focus();
+			paint([ B, C, D, A ]);
+			const hiddenA = self.moreTalkers[0];
+			assert.equal(hiddenA.hidden, true);
+			assert.notEqual(global.document.activeElement, hiddenA, 'hidden overflow row is never focused');
+		} finally { FNode.prototype.getBoundingClientRect = savedRect; }
+	}
 
 	/* Top talkers builds its rows anew at every poll: the row that opened the drawer is
 	   gone by the time it closes, and the one that stands for the same client now gets the focus */
@@ -2898,12 +3060,122 @@ test('paired access points: one plugged into another is under it: its branch fur
 	assert.doesNotMatch(flat.heroKey(), /</);
 }));
 
+/* The full path: the access points side by side under it, each with what
+   it leads to under its card; the compact path keeps them as lines among
+   the branches. The wires are told which card is which and which one it
+   is plugged into, for the row's own geometry (wires.row) */
+test('paired access points: in the full path a row of their own under it, the label first; in the compact path among the branches', () => withFakeDom(() => {
+	const DEN_ID = 'fedcba9876543210', DEN_MAC = '02:00:5e:10:00:02';
+	const den = hall({ id: DEN_ID, name: 'ap-den', addr: '192.0.2.11' }, { mac: DEN_MAC, stations: [], wired: [] });
+	const model = () => apModel({ aps: [ den, hall({}, { wired: [ { mac: DEN_MAC, port: 'lan4', speed: 1000 } ] }) ] }, [ { mac: DEN_MAC, port: 'lan1', bridge: 'br-lan', seen: 1 } ]);
+	const self = hero(model()), h = self.hero, path = self.el.path;
+	assert.deepEqual(path.children.map(n => n.getAttribute('class') || n.tag), [ 'vt-node vt-node-gw', 'vt-link-label', 'vt-node vt-node-ap', 'vt-branches', 'vt-peers', 'svg', 'div' ], 'after the branches, before the wires');
+	assert.equal(h.peers, path.find('vt-peers')[0]);
+	assert.deepEqual(h.peers.children.map(n => n.getAttribute('class')), [ 'vt-branches-label', 'vt-branch vt-branch-peer', 'vt-branch vt-branch-peer vt-branch-d1' ]);
+	assert.equal(h.peers.children[0].textContent, 'Access points');
+	assert.equal(h.branches.find('vt-branch-peer').length + h.branches.find('vt-branches-label').length, 0, 'none of it among this device\'s own branches');
+	assert.ok(h.branches.find('vt-node-radio').length > 0, 'which stay where they were');
+	/* each access point's card, then what it leads to in a column of its own */
+	assert.deepEqual(h.peers.children[1].children.map(n => n.getAttribute('class')), [ 'vt-node vt-node-peer', 'vt-branch-ssids' ]);
+	assert.ok(h.watch.includes(h.peers), 'the row is measured again when a card moves to another row of it');
+	assert.deepEqual(self.wireList().filter(w => w.card != null).map(w => [ w.key, w.card, w.under ]), [ [ 'r::ap:' + AP_ID, 0, -1 ], [ 'r::ap:' + DEN_ID, 1, 0 ] ], 'by the cards\' order; -1: from this device');
+	assert.deepEqual(self.wireList().filter(w => w.card != null).map(w => w.card), h.radios.filter(b => b.ap).map((b, k) => k), 'listed in the cards\' order (drawWires relies on it)');
+	assert.ok(self.wireList().filter(w => w.card == null).every(w => w.under === undefined), 'no other wire is the row\'s');
+	/* the compact path: lines in the tree, no row */
+	const compact = Object.create(dview);
+	compact.m = model();
+	compact.st = { devRates: {}, radioRates: {}, ssidRates: {}, staRates: {}, uplinkRate: null };
+	compact.pathForm = 'compact';
+	compact.el = { path: new FNode('div'), wires: new FNode('svg'), flows: new FNode('div') };
+	compact.el.path.appendChild(compact.el.wires);
+	compact.el.path.appendChild(compact.el.flows);
+	compact.buildHeroNodes(compact.heroKey());
+	assert.equal(compact.hero.peers, null);
+	assert.equal(compact.el.path.find('vt-peers').length, 0);
+	assert.equal(compact.hero.branches.find('vt-branch-peer').length, 2);
+	assert.equal(compact.hero.branches.find('vt-branches-label').length, 1);
+	/* none paired: no row */
+	const none = hero(apModel(null));
+	assert.equal(none.hero.peers, null);
+	assert.equal(none.el.path.find('vt-peers').length, 0);
+}));
+
+test('paired access points: the row\'s cards hang from a line above it where it lies under this device and starts left of it; stacked under the device they are wired as the branches are', () => withFakeDom(() => {
+	const wires = load('vantage.wires');
+	const DEN_ID = 'fedcba9876543210', DEN_MAC = '02:00:5e:10:00:02';
+	const den = hall({ id: DEN_ID, name: 'ap-den', addr: '192.0.2.11' }, { mac: DEN_MAC, stations: [], wired: [] });
+	const LOFT_ID = '0011223344556677';
+	const loft = hall({ id: LOFT_ID, name: 'ap-loft', addr: '192.0.2.12', state: 'offline', report: null }, {});
+	const box = (l, t, w, hh) => ({ l, r: l + w, t, b: t + hh, cy: t + hh / 2 });
+	const draw = (m, at) => {
+		const self = hero(m), h = self.hero, path = self.el.path;
+		const place = (el, b) => { el.getBoundingClientRect = () => ({ left: b.l, right: b.r, top: b.t, bottom: b.b, width: b.r - b.l, height: b.b - b.t }); };
+		path.all().forEach(n => place(n, box(1200, 10, 80, 30)));
+		path.isConnected = true;
+		place(path, box(0, 0, 1300, 1000));
+		place(h.gw, at.gw); place(h.ap, at.ap); place(h.peers, at.row);
+		const cards = h.radios.filter(b => b.ap);
+		cards.forEach((b, k) => place(b.el, at.cards[k]));
+		self.wireMap = {};
+		self.drawWires();
+		return { self, d: id => self.wireMap['r::ap:' + id].d, cards: at.cards };
+	};
+	const m = () => apModel({ aps: [ den, hall({}, { wired: [ { mac: DEN_MAC, port: 'lan4', speed: 1000 } ] }), loft ] }, [ { mac: DEN_MAC, port: 'lan1', bridge: 'br-lan', seen: 1 } ]);
+	/* on a router: from this device. Two columns, so the third card is in a second row */
+	const router = m(), sib = m();
+	sib.uplink = Object.assign({}, sib.uplink, { isWan: false });
+	sib.accessPoints.forEach(a => { a.port = null; });
+	const gw = box(0, 80, 150, 60), ap = box(300, 60, 200, 100), row = box(0, 360, 1300, 640);
+	const two = [ box(20, 400, 398, 130), box(450, 400, 398, 130), box(20, 900, 398, 96) ];
+	const r = draw(router, { gw, ap, row, cards: two });
+	assert.equal(r.d(AP_ID), wires.row(ap, two, 0, [ -1, 0, -1 ], 0).d);
+	assert.match(r.d(AP_ID), /^M400\.0 160\.0L400\.0 376\.0Q/, 'from the middle of this device\'s bottom edge');
+	assert.equal(r.d(DEN_ID), wires.curve(two[0], two[1]).d, 'the one plugged into it: from its card, beside it');
+	assert.equal(r.d(LOFT_ID), wires.row(ap, two, 2, [ -1, 0, -1 ], 0).d);
+	assert.match(r.d(LOFT_ID), /L6\.0 876\.0Q6\.0 884\.0 14\.0 884\.0/, 'the second row: down the row\'s left edge');
+	/* on an access point the others are the gateway's: the same row, from the gateway's node */
+	const s = draw(sib, { gw, ap, row, cards: two });
+	assert.match(s.self.el.path.getAttribute('class'), /vt-path-sib/);
+	assert.equal(s.d(AP_ID), wires.row(gw, two, 0, [ -1, 0, -1 ], 0).d);
+	assert.match(s.d(AP_ID), /^M75\.0 140\.0L/);
+	assert.equal(s.d(DEN_ID), wires.curve(two[0], two[1]).d);
+	/* but one on a port of its own ("via lan1") is wired from there; so are a router's while its line to the internet is down;
+	   where both this device and the gateway feed cards in the row, their horizontal buses and trunks stay on separate lanes */
+	const own = m();
+	own.uplink = sib.uplink;
+	const o = draw(own, { gw, ap, row, cards: two });
+	assert.equal(own.accessPoints.filter(a => a.id === AP_ID)[0].port, 'lan1');
+	assert.equal(o.d(AP_ID), r.d(AP_ID));
+	assert.equal(o.d(LOFT_ID), wires.row(gw, two, 2, [ -1, 0, -1 ], 0, 1).d, 'not reporting: heard nowhere, on its own root lane');
+	assert.match(o.d(AP_ID), /L392\.0 384\.0|Q400\.0 384\.0/);
+	assert.match(o.d(LOFT_ID), /Q75\.0 376\.0 67\.0 376\.0L18\.0 376\.0Q10\.0 376\.0 10\.0 384\.0L10\.0 868\.0/, 'separate bus and trunk from this device\'s wire');
+	/* flipping isWan or a.port on a sibling device changes heroKey() and paintWireState() redraws wires whose origin changed */
+	const keyRouter = r.self.heroKey(), keyOwn = o.self.heroKey(), keySib = s.self.heroKey();
+	assert.notEqual(keyRouter, keyOwn, 'isWan flip keys a rebuild so vt-path-sib and the peers label update');
+	assert.notEqual(keyOwn, keySib, 'gaining/losing a local port on a non-WAN device keys a rebuild');
+	own.accessPoints.filter(a => a.id === AP_ID)[0].port = null;
+	o.self.paintWireState();
+	assert.equal(o.d(AP_ID), wires.row(gw, two, 0, [ -1, 0, -1 ], 0).d, 'paintWireState redraws when a wire\'s origin changes');
+	/* a phone: this device at the left edge, the cards under it and set in; wired as the branches, each from the node it hangs on */
+	const dev = box(0, 200, 220, 90), stacked = [ box(34, 700, 200, 120), box(62, 1200, 200, 120), box(34, 1500, 200, 90) ];
+	const p = draw(router, { gw: box(0, 60, 220, 60), ap: dev, row: box(0, 660, 374, 1000), cards: stacked });
+	assert.equal(p.d(AP_ID), wires.curve(dev, stacked[0]).d);
+	assert.equal(p.d(DEN_ID), wires.curve(stacked[0], stacked[1]).d);
+	assert.equal(p.d(LOFT_ID), wires.curve(dev, stacked[2]).d);
+	assert.match(p.d(AP_ID), /^M18\.0 290\.0V/, 'down this device\'s left side');
+}));
+
 test('paired access points: a branch each with the pairing name and the address as text, rows only under the mesh class; never the gateway or a relabel', () => withFakeDom(() => {
 	const self = hero(apModel({ aps: [ hall() ] }));
 	const path = self.el.path;
 	assert.equal(path.getAttribute('class'), 'vt-path vt-path-mesh', 'a router (WAN uplink): no sibling layout');
 	const peer = path.find('vt-node-peer')[0];
-	assert.deepEqual(peer.find('vt-node-body')[0].children.map(n => n.textContent), [ 'Access point', 'ap-hall', '192.0.2.10', 'up 1h 0m', '1 client · 2 wired', '↓ 73.0  ↑ 12.0 kbit/s' ]);
+	assert.deepEqual(peer.find('vt-node-body')[0].children.map(n => n.textContent), [ 'ap-hall', '192.0.2.10 · 1 client · 2 wired', 'via lan1', '↓ 73.0  ↑ 12.0 kbit/s' ]);
+	/* the port by the user's name for it, written at the next poll */
+	self.portNames = load('vantage.names').portMap([ { '.type': 'port', device: 'lan1', name: 'Office switch' } ]);
+	self.updateHero();
+	assert.equal(peer.find('vt-node-body')[0].children[2].textContent, 'via Office switch · lan1');
+	self.portNames = null;
 	assert.match(peer.getAttribute('title'), /Calls itself OpenWrt\nExample AP\n192\.0\.2\.10/, 'what it calls itself only as a detail');
 	assert.ok(!path.all().some(n => n.tag === 'a' && /ap-hall|192\.0\.2\.10/.test(n.html())), 'no link to the access point');
 	assert.deepEqual([ self.hero.gwKicker.textContent, self.hero.gwTitle.textContent, self.hero.gw.getAttribute('title') ], [ 'Internet', '203.0.113.2', 'Gateway 192.0.2.10' ],
@@ -2923,6 +3195,22 @@ test('paired access points: a branch each with the pairing name and the address 
 	assert.match(self.heroKey(), new RegExp('\\naps=' + AP_ID + '=s:phy1-ap0,w$'));
 }));
 
+test('the full path: a network with a weak client says it in words beside its count; an access point\'s networks have their signal dots too', () => withFakeDom(() => {
+	const self = hero(apModel({ aps: [ hall() ] }));
+	const [ home, hallNet ] = self.el.path.find('vt-node-ssid').filter(n => n.find('vt-ssid-name')[0] && /Home|Hall/.test(n.find('vt-ssid-name')[0].textContent));
+	const sub = n => n.find('vt-node-sub')[0];
+	/* the router's own: -50 and -80, one weak */
+	assert.equal(sub(home).textContent, '2 clients · 1 weak');
+	assert.deepEqual(sub(home).find('vt-dot').map(d => d.getAttribute('class')), [ 'vt-dot vt-lvl-ok', 'vt-dot vt-lvl-crit' ]);
+	/* ap-hall's: its one station at -88, a dot with its name and signal, and the word */
+	assert.equal(sub(hallNet).textContent, '1 client · 1 weak');
+	assert.deepEqual(sub(hallNet).find('vt-dot').map(d => [ d.getAttribute('class'), d.getAttribute('title') ]), [ [ 'vt-dot vt-lvl-crit', 'phone · −88 dBm' ] ]);
+	/* set quiet: not weak in words either, as the Signal check */
+	self.quiet = { '00:00:5e:00:53:21': true };
+	self.updateHero();
+	assert.equal(sub(hallNet).textContent, '1 client');
+}));
+
 test('paired access points: one not reporting is dimmed with its state, without SSIDs or rows', () => withFakeDom(() => {
 	for (const [ extra, text, more ] of [ [ { state: 'waiting', age: null, report: null }, 'Waiting for its first report' ],
 		/* offline: why, where the collector says; when it last reported in the tooltip */
@@ -2936,9 +3224,9 @@ test('paired access points: one not reporting is dimmed with its state, without 
 		const self = hero(apModel({ aps: [ hall(extra) ] }));
 		const peer = self.el.path.find('vt-node-peer')[0];
 		assert.match(peer.getAttribute('class'), /vt-node-off/);
-		assert.equal(peer.find('vt-node-body')[0].children[4].textContent, text);
+		assert.equal(peer.find('vt-node-body')[0].children[1].textContent, '192.0.2.10 · ' + text, 'its address stays');
 		assert.deepEqual(peer.getAttribute('title').split('\n').slice(0, more ? 2 : 1), more ? [ text, more ] : [ text ]);
-		assert.equal(peer.find('vt-node-body')[0].children[5].textContent, '', 'no rates');
+		assert.equal(peer.find('vt-node-body')[0].children[3].textContent, '', 'no rates');
 		const branch = self.el.path.find('vt-branch-peer')[0];
 		assert.equal(branch.find('vt-node-ssid').length + branch.find('vt-leaf-row').length, 0, extra.state);
 		assert.equal(self.m.clients.filter(c => c.ap).length, 0);
@@ -2948,6 +3236,7 @@ test('paired access points: one not reporting is dimmed with its state, without 
 test('paired access points: on an access point their wires come from the gateway, an elbow only where it passes below this device', () => withFakeDom(() => {
 	const m = apModel({ aps: [ hall() ] });
 	m.uplink = Object.assign({}, m.uplink, { isWan: false });
+	m.accessPoints.forEach(a => { a.port = null; });
 	const self = hero(m);
 	assert.match(self.el.path.getAttribute('class'), /vt-path-sib/);
 	const w = self.wireList().filter(x => x.elbow)[0];
@@ -2960,7 +3249,7 @@ test('paired access points: on an access point their wires come from the gateway
 	assert.equal(pick({ l: 600, r: 800, t: 50, b: 110, cy: 80 }), 'curve', 'beside the device: it would cross it');
 	assert.equal(pick({ l: 34, r: 300, t: 400, b: 460, cy: 430 }), 'curve', 'stacked (a phone)');
 	assert.match(wires.elbow(at.gw, { l: 600, t: 200, b: 260, cy: 230 }).d, /^M24\.0 100\.0V220\.0Q/);
-	const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
+	const src = dashboardSources();
 	assert.ok(src.includes('var elbow = !!w.elbow && rect(w.to).l > rect(w.from).r && rect(w.to).cy > rect(w.alt).b;'), 'the same rule as drawWires');
 }));
 
@@ -3022,7 +3311,7 @@ test('paired access points: a host moved from the wired list to an access point\
 	assert.deepEqual(m.clients.filter(c => self.matches(c)).map(c => c.name), [ 'phone', 'printer' ]);
 	/* its branch: 2 clients, the printer's row on its SSID by the router's name */
 	const peer = self.el.path.find('vt-node-peer')[0];
-	assert.equal(peer.find('vt-node-body')[0].children[4].textContent, '2 clients · 1 wired', 'as the chips: the printer is a client now');
+	assert.equal(peer.find('vt-node-body')[0].children[1].textContent, '192.0.2.10 · 2 clients · 1 wired', 'as the chips: the printer is a client now');
 	const ssid = self.el.path.find('vt-branch-peer')[0].find('vt-node-ssid')[0];
 	assert.deepEqual(ssid.find('vt-leaf-name').map(n => n.textContent), [ 'printer', 'phone' ]);
 	assert.equal(ssid.find('vt-node-sub')[0].textContent, '2 clients');
@@ -3044,8 +3333,8 @@ test('paired access points: a MAC an access point claims that stayed this device
 	const self = hero(m);
 	const branch = self.el.path.find('vt-branch-peer')[0], peer = branch.find('vt-node-peer')[0];
 	assert.deepEqual(branch.find('vt-leaf-row').map(r => r.children.map(c => c.textContent)), [ [ 'phone', '192.0.2.121', '-60', '↓64.0k', '↑8.00k' ] ]);
-	assert.equal(peer.find('vt-node-body')[0].children[4].textContent, '1 client');
-	assert.equal(peer.find('vt-node-body')[0].children[5].textContent, '↓ 64.0  ↑ 8 kbit/s', 'its traffic: its one station\'s');
+	assert.equal(peer.find('vt-node-body')[0].children[1].textContent, '192.0.2.10 · 1 client');
+	assert.equal(peer.find('vt-node-body')[0].children[3].textContent, '↓ 64.0  ↑ 8 kbit/s', 'its traffic: its one station\'s');
 	assert.equal(branch.find('vt-node-ssid').length, 1, 'no wired node: no host is behind it');
 	self.ui = { kind: 'wifi', chip: 'all', filter: '' };
 	assert.deepEqual(self.filterDefs().filter(d => /^ap:/.test(d[0])).map(d => d.slice(1, 3)), [ [ 'Via ap-hall', 1 ] ], 'the chip agrees');
@@ -3057,7 +3346,7 @@ test('paired access points: a MAC an access point claims that stayed this device
 	const both = hero(two);
 	const branches = both.el.path.find('vt-branch-peer');
 	assert.deepEqual(branches.map(b => b.find('vt-leaf-row').length), [ 0, 1 ]);
-	assert.deepEqual(branches.map(b => b.find('vt-node-peer')[0].find('vt-node-body')[0].children[4].textContent), [ '0 clients', '1 client' ]);
+	assert.deepEqual(branches.map(b => b.find('vt-node-peer')[0].find('vt-node-body')[0].children[1].textContent.split(' · ').pop()), [ '0 clients', '1 client' ]);
 	assert.deepEqual(branches.map(b => b.find('vt-node-ssid')[0].find('vt-node-sub')[0].textContent), [ '0 clients', '1 client' ]);
 	both.ui = { kind: 'wifi', chip: 'all', filter: '' };
 	assert.deepEqual(both.filterDefs().filter(d => /^ap:/.test(d[0])).map(d => d.slice(1, 3)), [ [ 'Via ap-den', 1 ] ]);
@@ -3282,7 +3571,7 @@ test('paired access points: a host behind one, alone on its port there, has the 
 	const details = tree(self.drawerWired(host).body).textContent;
 	assert.ok(details.includes('Traffic↓ ' + fmt.bits(50000) + ' · ↑ ' + fmt.bits(2000) + 'Counted by ap-hall on its port lan2the port in total: ↓ ' + fmt.bits(7e6)), details);
 	assert.ok(details.includes('Access pointap-hallits port lan2'), 'the note stays');
-	const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
+	const src = dashboardSources();
 	assert.match(src, /all\.forEach\(function\(c\) \{ var r = wired \? self\.listRate\(c\) : st\.staRates\[c\.mac\];/, 'the bars are scaled by what the list shows');
 
 	/* Top talkers ranks a wired host by ownRate: no port of its own here (portRate), one at ap-hall */
@@ -4065,33 +4354,7 @@ test('WireGuard: a peer\'s rates between two answers; the same answer again is n
 	assert.deepEqual(Object.keys(self.st.wgRates), [], 'the first answer after it is a first sample again');
 });
 
-/* the small DOM above with what patch() reads of a node (its type, tag and attribute names) and text as nodes:
-   the tile is painted as a poll paints it, into what the last poll left */
-class PNode extends FNode {
-	get nodeType() { return 1; }
-	get tagName() { return this.tag.toUpperCase(); }
-	getAttributeNames() { return Object.keys(this.attrs); }
-	get firstChild() { return this.childNodes[0] || null; }
-	replaceChild(n, o) { this.childNodes[this.childNodes.indexOf(o)] = n; return o; }
-	/* by one class, below this node */
-	querySelectorAll(sel) { return this.all().slice(1).filter(n => n.classList.contains(sel.replace(/^\./, ''))); }
-	focus() { PNode.focused = this; }
-}
-function withPatchDom(fn) {
-	const text = s => ({ nodeType: 3, data: String(s), textContent: String(s), html() { return JSON.stringify(this.data); } });
-	const saved = { E: global.E, document: global.document, L: global.L };
-	global.E = (tag, attrs, children) => {
-		const n = new PNode(tag);
-		for (const [ k, v ] of Object.entries(attrs || {})) if (typeof v === 'function') n.on[k] = v; else if (v != null) n.setAttribute(k, v);
-		if (!Array.isArray(children)) { if (children != null) n.innerHTML = String(children); return n; }
-		for (const c of children) if (c instanceof FNode) n.appendChild(c); else if (c != null) n.childNodes.push(text(c));
-		return n;
-	};
-	global.document = { createElementNS: (ns, tag) => new PNode(tag), createTextNode: text };
-	global.L = { url: (...p) => '/cgi-bin/luci/' + p.join('/') };
-	try { return fn(); }
-	finally { for (const k of Object.keys(saved)) if (saved[k] === undefined) delete global[k]; else global[k] = saved[k]; }
-}
+/* PNode and withPatchDom come from ./dom-stub (above) */
 
 const WG_T = 1700000000;
 /* a tile over what one poll's answer holds (reply), as of WG_T + after seconds */
@@ -4212,7 +4475,7 @@ test('WireGuard tile: built once like any tile, named for Customize, its link Lu
 	assert.equal(tile.find('vt-tile-title')[0].textContent, 'WireGuard');
 	assert.deepEqual(tile.find('vt-link').map(a => [ a.getAttribute('href'), a.textContent ]), [ [ '/cgi-bin/luci/admin/status/wireguard', 'Status' ] ]);
 	assert.equal(tile.children[1], self.el.wg);
-	const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
+	const src = dashboardSources();
 	assert.match(src, /ssids: this\.buildSsids\(\), wg: this\.buildWireguard\(\)\n/);
 	assert.match(src, /ssids: _\('Wireless networks', 'vantage'\), wg: _\('WireGuard'\)\n/);
 	/* painted with the other tiles, after the device's own */
@@ -4682,7 +4945,7 @@ test('a port\'s name (#196): the form a device\'s name has, with an access point
 		assert.deepEqual([ bare.find('vt-rename-input')[0].value, bare.find('vt-btn-ghost').length, bare.find('vt-icon-pick').filter(b => b.getAttribute('aria-pressed') === 'true').length ], [ '', 0, 0 ]);
 	} finally { Object.assign(global, { E: saved.E, document: saved.document, window: saved.window }); }
 	/* one way to save a port's name */
-	const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
+	const src = dashboardSources();
 	assert.equal([ ...src.matchAll(/callSetPort\(/g) ].length, 1);
 	assert.equal([ ...src.matchAll(/\.savePort\(/g) ].length, 2, 'the form saves, and the removal of a name whose port is not here');
 	assert.match(src, /\n\tdropPortName: function\(dev\) \{[\s\S]*?\n\t\tthis\.savePort\(dev, '', null\)\.then\(/, 'an empty name, nothing else');
@@ -4869,7 +5132,7 @@ test('a saved name is offered for removal only for a device the poll does not re
 	});
 	try { await done; } finally { delete REPLIES['luci.vantage set_port']; }
 	/* one check, in the three places */
-	const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
+	const src = dashboardSources();
 	for (const fn of [ 'portsGone: function() {', 'dropPortName: function(dev) {', 'drawerPort: function(id) {' ])
 		assert.match(src.slice(src.indexOf('\n\t' + fn)).split('\n\t},\n')[0], /\.portAway\(/, fn);
 });
@@ -4895,7 +5158,7 @@ test('a port\'s drawer: a deep link opens a port the device has or a wired host 
 	assert.deepEqual(self.opened, [ [ 'port', 'lan3' ] ]);
 	self.portNames = load('vantage.names').portMap([ { '.type': 'port', device: 'lan3', name: 'Upstairs access point' } ]);
 	assert.equal(self.portRef('lan3').textContent, 'Upstairs access point · lan3');
-	const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
+	const src = dashboardSources();
 	assert.match(src, /kv\(_\('Port'\), typeof c\.port === 'string' && c\.port \? this\.portRef\(c\.port\) : c\.port, true\),/);
 	assert.match(src, /else if \(d\.kind === 'port'\) content = this\.drawerPort\(d\.id\);/);
 }));
@@ -4914,7 +5177,7 @@ test('Ports tile: built once like any tile, named for Customize, laid out by the
 	assert.equal(ov.getAttribute('aria-label'), 'Ports');
 	assert.equal(ov.find('vt-ov-name')[0].textContent, 'Ports');
 	assert.deepEqual(ov.find('vt-ov-btn').map(b => b.getAttribute('aria-label')), [ 'Move Ports up', 'Move Ports down', 'Move Ports left', 'Move Ports right', 'Make Ports narrower', 'Make Ports wider', 'Hide Ports' ]);
-	const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
+	const src = dashboardSources();
 	assert.match(src, /clients: this\.buildClients\(\),\n\t\t\tports: this\.buildPorts\(\),\n/);
 	assert.match(src, /clients: _\('Clients'\),\n\t\t\tports: _\('Ports'\),\n/, 'through _(): the catalogues translate it');
 	/* every tile the layout knows is built and named: one more tile in layout.TILES needs both */
@@ -4968,8 +5231,8 @@ test('top talkers: wired hosts with a port to themselves rank with the stations,
 	/* the model in hand, before it is the view's (ingest, rerender) */
 	self.m = { uplinks: [], wiredHosts: [] };
 	const t = self.talkers(m);
-	assert.deepEqual(t.map(x => [ x.name, x.down, x.up, !!x.wired ]), [ [ 'theirs', 9e9, 9e9, false ], [ 'h6', 9000, 4000, true ], [ 'h1', 3000, 1000, true ] ],
-		'by live total: a paired access point\'s station and its host alone on a port there as it reports them, the host alone on lan2 by its port; three at most, which leaves the phone out');
+	assert.deepEqual(t.map(x => [ x.name, x.down, x.up, !!x.wired ]), [ [ 'theirs', 9e9, 9e9, false ], [ 'h6', 9000, 4000, true ], [ 'h1', 3000, 1000, true ], [ 'phone', 1500, 500, false ] ],
+		'by live total: a paired access point\'s station and its host alone on a port there as it reports them, the host alone on lan2 by its port');
 	/* without the access point's: this device's own, as before */
 	const own = Object.assign({}, m, { clients: [ m.clients[0] ], wiredHosts: m.wiredHosts.filter(c => !c.ap) });
 	assert.deepEqual(self.talkers(own).map(x => [ x.name, x.down, x.up, !!x.wired ]), [ [ 'h1', 3000, 1000, true ], [ 'phone', 1500, 500, false ] ]);
@@ -4983,12 +5246,13 @@ test('top talkers: wired hosts with a port to themselves rank with the stations,
 	assert.deepEqual(m.wiredHosts.filter(c => self.talkHost(c)).map(c => c.name), [ 'h1', 'h2', 'h3', 'h6', 'h7', 'h8' ]);
 	/* a backup line whose port is unknown leaves nobody out, as on the path */
 	m.uplinks[1].port = null;
-	assert.deepEqual(self.talkers(m).map(x => x.name), [ 'theirs', 'h5', 'h6' ]);
+	assert.deepEqual(self.talkers(m).map(x => x.name), [ 'theirs', 'h5', 'h6', 'h1', 'phone' ]);
 	assert.deepEqual(self.talkers(Object.assign({}, own, { uplinks: m.uplinks })).map(x => x.name), [ 'h5', 'h1', 'phone' ]);
 	assert.deepEqual(self.wiredPorts(), [ 'eth1', 'lan1', 'lan2', 'lan3' ]);
-	/* three at most */
+	/* three have their place, ten at most are ranked (#230) */
 	const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
 	assert.match(src, /var TALKERS = 3;/);
+	assert.match(src, /var TALKERS_MAX = 10;/);
 	assert.equal([ ...src.matchAll(/st\.talkers = this\.talkers\(m\);/g) ].length, 2, 'a poll and a rebuild rank alike');
 });
 
@@ -5053,8 +5317,10 @@ test('top talkers: a paired access point\'s client is a row like the others, and
 	self.el = { talkers: new FNode('div') };
 	const opened = [];
 	self.openDrawer = (kind, id) => opened.push([ kind, id ]);
+	/* which rows past the third the tile has room for: its own test, below */
+	self.fitTalkers = () => {};
 	self.paintTalkers();
-	const rows = self.el.talkers.children, via = r => (r.find('vt-talk-via')[0] || { textContent: null }).textContent;
+	const rows = self.el.talkers.children.slice(0, 3), via = r => (r.find('vt-talk-via')[0] || { textContent: null }).textContent;
 	assert.deepEqual(rows.map(r => [ r.getAttribute('class'), r.find('vt-talk-name')[0].textContent, via(r) ]),
 		[ [ 'vt-talk-row', 'h6', 'via ap-hall' ], [ 'vt-talk-row', 'tablet', 'via ap-hall' ], [ 'vt-talk-row', 'h1', null ] ], 'ap-hall\'s wired host and its station, then this device\'s own');
 	assert.equal(rows[1].find('vt-talk-sub')[0].getAttribute('title'), 'To device 8 kbit/s, from device 2 kbit/s', 'the same way round');
@@ -5085,6 +5351,77 @@ test('top talkers: the shares shown never add up to more than 100 %', () => with
 	assert.equal(shown.reduce((n, t) => n + parseInt(t, 10), 0), 100);
 	/* the bars are the shares themselves */
 	assert.deepEqual(rows.map(r => r.find('vt-talk-fill')[0].style.width), [ '33.50%', '33.50%', '33.00%' ]);
+}));
+
+test('top talkers: past the third, as many rows as the tile\'s height holds whole, ten at most (#230)', () => withFakeDom(() => {
+	const self = Object.create(dview), macs = Array.from({ length: 12 }, (_, i) => '00:00:5e:00:53:' + (0xa0 + i).toString(16));
+	self.m = talkModel({ wired: false, wiredHosts: [], clients: macs.map((mac, i) => ({ mac, name: 'sta' + (i + 1), icon: 'phone' })) });
+	self.st = { devRates: {}, staRates: Object.fromEntries(macs.map((mac, i) => [ mac, { rx: 0, tx: (20 - i) * 1e5 } ])) };
+	self.st.talkers = self.talkers(self.m);
+	assert.deepEqual(self.st.talkers.map(x => x.name), [ 'sta1', 'sta2', 'sta3', 'sta4', 'sta5', 'sta6', 'sta7', 'sta8', 'sta9', 'sta10' ]);
+	self.el = { talkers: new FNode('div') };
+	/* the tile's three rows end at 220, its padding at 236; the rows after them are 62 apart, the second of those 16 taller (its numbers took two lines) */
+	let bottom = 236;
+	self.tiles = { talk: { getBoundingClientRect: () => ({ bottom }) } };
+	global.window.getComputedStyle = () => ({ paddingBottom: '16px' });
+	FNode.prototype.getBoundingClientRect = function() {
+		const i = self.moreTalkers.indexOf(this);
+		return { bottom: this.hidden || i < 0 ? 0 : 220 + 62 * (i + 1) + (i > 0 ? 16 : 0) };
+	};
+	const names = () => self.el.talkers.find('vt-talk-row').filter(r => !r.hidden).map(r => r.find('vt-talk-name')[0].textContent);
+	const shown = h => { bottom = h; self.fitTalkers(); return names().length; };
+	try {
+		self.paintTalkers();
+		assert.deepEqual(names(), [ 'sta1', 'sta2', 'sta3' ], 'a tile no taller than its three rows');
+		const [ a, b, c, more ] = self.el.talkers.children;
+		assert.deepEqual([ a, b, c ].map(r => r.getAttribute('class')), [ 'vt-talk-row', 'vt-talk-row', 'vt-talk-row' ]);
+		assert.equal(more.getAttribute('class'), 'vt-talk-more', 'the others in a box of their own (no height: app.css)');
+		assert.deepEqual(more.children.map(r => r.find('vt-talk-rank')[0].textContent), [ '4', '5', '6', '7', '8', '9', '10' ]);
+		/* the layout made it taller, and less tall again */
+		assert.deepEqual([ 297, 298, 375, 376, 438, 2000, 376, 236 ].map(shown), [ 3, 4, 4, 5, 6, 10, 5, 3 ], 'a row only where all of it fits');
+		/* a poll keeps what fits */
+		bottom = 376;
+		self.paintTalkers();
+		assert.deepEqual(names(), [ 'sta1', 'sta2', 'sta3', 'sta4', 'sta5' ]);
+		/* a tile that is not shown has no place for any */
+		self.tiles.talk.getBoundingClientRect = () => ({ bottom: 0 });
+		FNode.prototype.getBoundingClientRect = () => ({ bottom: 0, height: 0 });
+		assert.equal(shown(0), 3);
+		/* folded on a phone: tile header is visible (bottom > 0) while talkers has display:none (height 0) */
+		self.tiles.talk.getBoundingClientRect = () => ({ bottom: 500 });
+		assert.equal(shown(500), 3, 'folded tile hides all overflow rows');
+		/* detached (render() before mount): empty computed paddingBottom does not leave overflow rows visible */
+		global.window.getComputedStyle = () => ({ paddingBottom: '' });
+		assert.equal(shown(500), 3, 'detached tile hides all overflow rows');
+		/* border-bottom-width reduces the inner bottom edge */
+		global.window.getComputedStyle = () => ({ paddingBottom: '16px', borderBottomWidth: '1px' });
+		self.tiles.talk.getBoundingClientRect = () => ({ bottom });
+		FNode.prototype.getBoundingClientRect = function() {
+			const i = self.moreTalkers.indexOf(this);
+			return { bottom: this.hidden || i < 0 ? 0 : 220 + 62 * (i + 1) + (i > 0 ? 16 : 0), height: this.hidden || i < 0 ? 0 : 60 };
+		};
+		assert.deepEqual([ 298, 299 ].map(shown), [ 3, 4 ], '1px bottom border counted in end');
+		/* connected tile with rAF defers fitTalkers out of paintTalkers (no mid-paint sync reflow) */
+		let reads = 0, rafs = [];
+		self.tiles.talk.isConnected = true;
+		self.tiles.talk.getBoundingClientRect = () => { reads++; return { bottom: 377 }; };
+		global.window.requestAnimationFrame = fn => { rafs.push(fn); return rafs.length; };
+		self.paintTalkers();
+		assert.equal(reads, 0, 'paintTalkers does not force a synchronous layout');
+		assert.equal(rafs.length, 1, 'deferred to a single frame');
+		rafs.shift()();
+		assert.equal(reads, 1);
+		assert.equal(names().length, 5);
+		self.tiles.talk.isConnected = undefined;
+		delete global.window.requestAnimationFrame;
+		/* three or fewer: nothing to fit, and nothing left of those that were */
+		self.st.talkers = self.st.talkers.slice(0, 2);
+		self.paintTalkers();
+		assert.deepEqual(self.el.talkers.children.map(r => r.getAttribute('class')), [ 'vt-talk-row', 'vt-talk-row', 'vt-talk-row vt-talk-slot' ]);
+		self.st.talkers = [];
+		self.paintTalkers();
+		assert.deepEqual([ self.moreTalkers, self.el.talkers.find('vt-talk-more') ], [ [], [] ]);
+	} finally { delete FNode.prototype.getBoundingClientRect; }
 }));
 
 test('top talkers: without Wi-Fi the empty tile says why, and never names Wi-Fi', () => withFakeDom(() => {
@@ -5305,14 +5642,25 @@ function clientsPage(m, ui) {
 	self.paint1 = function() { this.filterIds = null; this.rowSig = new Map(); this.paintClients(); return this; };
 	return self;
 }
+/* rows are patched into what the last paint left, so with what patch() reads of a node; a style
+   set goes into the style attribute, as in a browser, where patch() sees it */
 function withClientsDom(fn) {
-	return withFakeDom(() => {
+	return withFakeDom(() => withPatchDom(() => {
+		const make = global.E;
+		global.E = (...a) => {
+			const n = make(...a), set = {};
+			n.style = new Proxy(set, {
+				get: (o, k) => k === 'setProperty' ? (p, v) => { n.style[p] = v; } : o[k],
+				set: (o, k, v) => { o[k] = v; n.attrs.style = Object.keys(o).map(p => p + ': ' + o[p] + ';').join(' '); return true; }
+			});
+			return n;
+		};
 		const savedL = global.L;
 		global.L = { bind: (f, o) => f.bind(o), url: (...p) => '/cgi-bin/luci/' + p.join('/') };
 		global.window.setTimeout = () => 0;
 		try { return fn(); }
 		finally { global.L = savedL; }
-	});
+	}));
 }
 const menuOf = self => self.el.filterMenu.children.map(i => i.find('vt-fmenu-label')[0].textContent + ' ' + i.find('vt-fmenu-n')[0].textContent + (i.getAttribute('aria-checked') === 'true' ? '*' : ''));
 const rowsOf = self => self.el.tbody.children.map(tr => tr.children.map(td => td.textContent));
@@ -5392,6 +5740,21 @@ test('offline: a quick filter beside the others, only while a named device is in
 	self.paintClients();
 	assert.deepEqual(menuOf(self), [ 'All 2*', 'Office 1', 'lan2 1' ]);
 	assert.ok(self.el.filterMenu.children.every((n, i) => n === items[i]), 'in place: not rebuilt');
+}));
+
+/* a poll changes a row's rate, its time and when it was last heard: only those parts are built again,
+   not every cell of every row */
+test('clients: a poll that changes only a rate keeps the row\'s other cells; its Live cell has the new rate', () => withClientsDom(() => {
+	const self = clientsPage(offModel(OFF_LEFT));
+	self.paint1();
+	const tr = self.el.tbody.children[0], cells = tr.children.slice(), live = () => tr.find('vt-live-total')[0].textContent;
+	const bar = () => tr.find('vt-mini-fill')[0].style.width;
+	assert.deepEqual([ live(), bar() ], [ '—', '0.00%' ]);
+	self.st.staRates[tr.getAttribute('data-mac')] = { rx: 8000, tx: 16000 };
+	self.paint1();
+	assert.equal(self.el.tbody.children[0], tr, 'the row');
+	assert.deepEqual(tr.children.map((td, i) => td === cells[i]), [ true, true, true, true, true, true, true ], 'every cell kept');
+	assert.deepEqual([ live(), bar() ], [ '24.0 kbit/s', '100.00%' ], 'the new rate, and its bar as wide as the busiest');
 }));
 
 test('offline: counted nowhere else: not as a client, in no health check, in no talker', () => withFakeDom(() => {
@@ -5476,7 +5839,7 @@ test('offline: its details show what is known, in the drawer\'s style, and renam
 		/* a MAC with no name and in no list: as before */
 		assert.match(tree(self.drawerClient('00:00:5e:00:53:ee').body).textContent, /Not connected/);
 		/* one way to save a name */
-		const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
+		const src = dashboardSources();
 		assert.equal([ ...src.matchAll(/callSetAlias\(/g) ].length, 1);
 		assert.equal([ ...src.matchAll(/self\.saveAlias\(/g) ].length, 1, 'only the rename control saves');
 		assert.equal([ ...src.matchAll(/self\.startRename\(c\)/g) ].length, 3, 'a station\'s, a wired host\'s and an offline device\'s button');
@@ -5594,9 +5957,9 @@ test('what\'s new: the link is a constant, the changelog as tagged for this vers
 });
 
 test('what\'s new: above the head and outside the grid, which is all the layout measures', () => {
-	const src = NEWS_SRC;
+	const src = dashboardSources();
 	/* the first thing in the page's body, before the head, the health cards, Customize's bar and the grid */
-	assert.match(src, /E\('div', \{ 'class': 'vt-body' \}, \[\n\t\t\t\tthis\.buildNews\(\),\n\t\t\t\tthis\.buildHead\(\),\n\t\t\t\tthis\.el\.health = [^\n]+\n\t\t\t\tthis\.buildEditBar\(\),\n\t\t\t\tthis\.el\.grid = E\('div', \{ 'class': 'vt-grid vt-grid-wait' \}, this\.buildTiles\(\)\)\n/);
+	assert.match(src, /E\('div', \{ 'class': 'vt-body' \}, \[\n\t\t\t\tthis\.buildNews\(\),\n\t\t\t\tthis\.buildHead\(\),\n\t\t\t\tthis\.el\.health = [^\n]+\n\t\t\t\tthis\.buildEditBar\(\),\n\t\t\t\tthis\.el\.grid = E\('div', \{ 'class': 'vt-grid vt-grid-wait' \}, \[\]\.concat\(this\.buildTiles\(\)\)\)\n/);
 	assert.equal(src.split('this.buildNews()').length - 1, 1);
 	/* the layout, the drag and the resize watch read the grid and its tiles, never the line */
 	const part = (from, to) => { const a = src.indexOf(from), b = src.indexOf(to, a); assert.ok(a > 0 && b > a, from.trim()); return src.slice(a, b); };
@@ -5875,6 +6238,43 @@ test('the chart\'s time axis: a minute\'s label that runs into an end or into th
 	assert.deepEqual(shown(ticks), [ true ]);
 });
 
+const WINDOW = 5 * 60 * 1000;
+/* fitting the axis measures its labels, which makes the browser lay the page out: the span (always the
+   window) gives the same labels at every paint, so they are built and fitted once, and fitted again when
+   the layout changes (doLayout), where a narrower chart or larger text can make them collide */
+test('the chart\'s time axis: built and measured once for its span; fitted again, from all shown, when the layout changes', () => withFakeDom(() => {
+	let px = 1, measured = 0;
+	/* a label's box from its place (style.left) on an axis 100 * px wide; the ends at either edge */
+	FNode.prototype.getBoundingClientRect = function() {
+		measured++;
+		const cls = this.attrs.class || '', left = cls.includes('vt-mx-0') ? 0 : cls.includes('vt-mx-1') ? 100 * px - 20 : parseFloat(this.style.left) * px;
+		return { left, right: left + 20, width: 20 };
+	};
+	try {
+		const self = Object.create(dview);
+		self.el = { chartX: new FNode('div') };
+		const shown = () => self.el.chartX.children.map(n => n.style.visibility !== 'hidden');
+		self.paintAxis(WINDOW);
+		const labels = self.el.chartX.children.slice();
+		assert.deepEqual([ labels.length, measured ], [ 5, 0 ], 'the ends and three minutes built without a synchronous layout read');
+		self.fitAxis();
+		assert.equal(measured, 5, 'fitAxis measures all five labels');
+		assert.deepEqual(shown(), [ true, false, false, true, true ], 'a narrow axis: the minutes that touch are hidden');
+		self.paintAxis(WINDOW);
+		assert.ok(self.el.chartX.children.every((n, i) => n === labels[i]), 'the same span: the labels it has');
+		assert.equal(measured, 5, 'and nothing measured');
+		px = 10;
+		self.fitAxis();
+		assert.deepEqual([ shown(), measured ], [ [ true, true, true, true, true ], 10 ], 'wider: fitted again, every label shown');
+		const src = fs.readFileSync(path.join(RES, 'vantage/grid.js'), 'utf8');
+		const doLay = src.slice(src.indexOf('\tdoLayout: function'), src.indexOf('\tsetLayout: function'));
+		assert.match(doLay, /\n\t\tthis\.fitAxis\(\);\n/, 'doLayout fits it');
+		assert.ok(doLay.indexOf('this.fitAxis()') < doLay.indexOf('this.fitTalkers()'), 'fitAxis measures before fitTalkers writes');
+	} finally {
+		delete FNode.prototype.getBoundingClientRect;
+	}
+}));
+
 test('top talkers: a paired access point itself is not ranked, alone on its port with its clients\' traffic', () => {
 	const self = Object.create(view);
 	const m = talkModel();
@@ -5898,7 +6298,7 @@ test('top talkers: a paired access point itself is not ranked, alone on its port
 	assert.deepEqual(self.talkers(m).map(x => x.name), [ 'ap-hall radio', 'h6', 'phone' ]);
 	/* an access point that is not reporting has no MAC to tell it by: nothing else is left out for it */
 	m.accessPoints = [ { id: AP_ID, name: 'ap-hall', mac: null, macs: [] } ];
-	assert.deepEqual(self.talkers(m).map(x => x.name), [ 'ap-hall radio', 'h6', 'h1' ]);
+	assert.deepEqual(self.talkers(m).map(x => x.name), [ 'ap-hall radio', 'h6', 'h1', 'phone' ]);
 });
 
 test('search: a named device that is offline is found, said to be offline, and opens its details', () => {
@@ -5923,7 +6323,7 @@ test('layout: a tile that does not exist right now keeps its stored entry when t
 	assert.deepEqual(self.keepAbsent(now, stored), now);
 	for (const junk of [ null, undefined, 'x', {}, [ null, 7, { id: 'nope', c: 0, w: 1 }, { c: 0, w: 1 } ] ]) assert.deepEqual(self.keepAbsent(now, junk), now, JSON.stringify(junk));
 	/* and setLayout stores it so */
-	const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
+	const src = dashboardSources();
 	assert.match(src, /else this\.layouts\[k\] = layout\.compact\(this\.keepAbsent\(list, this\.layouts\[k\]\)\);/);
 });
 
@@ -6315,4 +6715,134 @@ test('clients: the network an access point\'s host is guessed to be on only plac
 	/* the address this device shows on the path counts the hosts of its own networks only: iot has more of them, as in 1.2.3 */
 	const h = hero(m);
 	assert.equal(h.hero.apAddr.textContent, '198.51.100.1');
+}));
+
+test('clients: live polls mutate keyed Wi-Fi, wired and group rows in place without replacing cells or inner elements', () => withClientsDom(() => {
+	const m = apModel({ aps: [ hall() ] });
+	const self = clientsPage(m);
+	const c0 = m.clients[0], c1 = m.clients[1];
+	self.st.staRates[c0.mac] = { rx: 10000, tx: 20000 };
+	self.st.staRates[c1.mac] = { rx: 5000, tx: 5000 };
+	self.paintClients();
+
+	const tr0 = self.rowMap.get(c0.mac);
+	const tds0 = tr0.children.slice();
+	const av0 = tr0.find('vt-av')[0], svg0 = av0.children[0], sigSvg0 = tr0.find('vt-sig')[0], sigBar0 = sigSvg0.children[0];
+	const liveTotal0 = tr0.find('vt-live-total')[0], liveBar0 = tr0.find('vt-mini-fill')[0], whoId0 = tr0.find('vt-who-id')[0];
+
+	/* poll changes live rates (and maxRate), signal level + bars, experience score, connected duration, and secondary IP */
+	self.st.staRates[c0.mac] = { rx: 80000, tx: 120000 };
+	c0.signal = -82;
+	c0.level = { level: 'warn', bars: 1, word: 'Weak' };
+	c0.exp = { score: 42, level: 'warn', grade: 'Fair', reason: 'Weak signal', short: 'Weak signal' };
+	c0.connected = 3700;
+	c0.secondary = '192.0.2.222';
+	self.paintClients();
+
+	assert.equal(self.rowMap.get(c0.mac), tr0, 'same <tr>');
+	assert.deepEqual(tr0.children, tds0, 'every <td> keeps identity');
+	assert.equal(tr0.find('vt-av')[0], av0, 'same avatar wrapper');
+	assert.equal(tr0.find('vt-av')[0].children[0], svg0, 'same avatar icon SVG when icon unchanged');
+	assert.equal(tr0.find('vt-sig')[0], sigSvg0, 'same signal SVG across bar count change');
+	assert.equal(tr0.find('vt-sig')[0].children[0], sigBar0, 'same signal bar <rect>');
+	assert.equal(sigSvg0.getAttribute('class'), 'vt-sig vt-lvl-warn');
+	assert.deepEqual(sigSvg0.children.map(r => r.getAttribute('class')), [ 'vt-sig-on', 'vt-sig-off', 'vt-sig-off', 'vt-sig-off' ]);
+	assert.equal(tr0.find('vt-live-total')[0], liveTotal0, 'same live total element');
+	assert.equal(tr0.find('vt-mini-fill')[0], liveBar0, 'same mini bar element');
+	assert.equal(liveBar0.style.width, '100.00%');
+	assert.equal(tr0.find('vt-who-id')[0], whoId0, 'same secondary address span');
+	assert.equal(whoId0.textContent, '192.0.2.222');
+	assert.equal(tr0.find('vt-td-time')[0].textContent, '1h 1m');
+
+	/* wired: shared -> dedicated flips live cell content in place and keeps every <td> and title removal clean */
+	self.ui.kind = 'wired';
+	self.paintClients();
+	const host = m.wiredHosts.filter(h => !h.ap && h.shared)[0];
+	const wtr = self.rowMap.get('wired:' + host.mac);
+	const wtds = wtr.children.slice();
+	assert.ok(wtr.find('vt-td-live')[0].find('vt-muted').length === 1, 'starts muted on shared port');
+	host.shared = false;
+	host.peers = 1;
+	self.st.devRates[host.port] = { rx: 4000, tx: 6000 };
+	self.paintClients();
+	assert.deepEqual(wtr.children, wtds, 'wired row keeps all <td> nodes across shared -> dedicated');
+	const wTotal = wtr.find('vt-live-total')[0];
+	assert.ok(wTotal && !('title' in wTotal.attrs), 'dedicated port has no title attribute');
+
+	/* group heading row mutates count in place without replacing <th> or inner spans */
+	const gm = homeModel();
+	const gself = clientsPage(gm, { kind: 'wired', sorts: { wifi: { key: 'name', dir: 1 }, wired: { key: 'net', dir: 1 } } });
+	gself.paintClients();
+	const gtr = gself.el.tbody.children[0];
+	const gth = gtr.children[0], gname = gtr.find('vt-group-name')[0], gn = gtr.find('vt-group-n')[0];
+	assert.equal(gn.textContent, '4 devices');
+	gm.wiredHosts = gm.wiredHosts.filter(h => h.name !== 'cam-c');
+	gself.paintClients();
+	assert.equal(gself.el.tbody.children[0], gtr, 'same group <tr>');
+	assert.equal(gtr.children[0], gth, 'same group <th>');
+	assert.equal(gtr.find('vt-group-name')[0], gname, 'same group name span');
+	assert.equal(gtr.find('vt-group-n')[0], gn, 'same group count span');
+	assert.equal(gn.textContent, '3 devices');
+}));
+
+test('chart time axis: built once per span, fitted on layout/unfold/font load, and widens back cleanly', () => withFakeDom(() => {
+	const at = (left, width) => ({ style: {}, getBoundingClientRect: () => ({ left, right: left + width, width }) });
+	/* narrowing hides colliding ticks; widening clears visibility back to shown */
+	let width = 100;
+	const first = { style: {}, getBoundingClientRect: () => ({ left: 0, right: 50, width: 50 }) };
+	const last = { style: {}, getBoundingClientRect: () => ({ left: width - 20, right: width, width: 20 }) };
+	const tick = { style: {}, getBoundingClientRect: () => ({ left: width / 2 - 15, right: width / 2 + 15, width: 30 }) };
+	dview.fitTicks(first, [ tick ], last);
+	assert.equal(tick.style.visibility, 'hidden', 'hidden when narrow');
+	width = 300;
+	dview.fitTicks(first, [ tick ], last);
+	assert.equal(tick.style.visibility, '', 'restored when widened');
+	/* detached/folded (zero-width ends): skipped without hiding ticks */
+	const zero = { style: {}, getBoundingClientRect: () => ({ left: 0, right: 0, width: 0 }) };
+	const t2 = at(0, 0);
+	dview.fitTicks(zero, [ t2 ], zero);
+	assert.notEqual(t2.style.visibility, 'hidden');
+
+	/* paintAxis builds the axis nodes once per span; subsequent calls keep exact DOM nodes */
+	const self = Object.assign(Object.create(dview), { el: { chartX: new FNode('div') }, folds: {}, foldEls: {}, foldBtns: {}, lay: null });
+	self.paintAxis(300000);
+	const nodes = self.el.chartX.children.slice();
+	assert.ok(nodes.length >= 3, 'start, ticks and end');
+	self.paintAxis(300000);
+	assert.deepEqual(self.el.chartX.children, nodes, 'same span leaves axis DOM untouched');
+
+	/* toggleFold('chart') fits on unfold only, never on fold, without repainting chart SVGs */
+	let fits = 0, paints = 0;
+	self.fitAxis = () => { fits++; };
+	self.paintChart = () => { paints++; };
+	self.folds = { chart: false };
+	self.toggleFold('chart');
+	assert.deepEqual([ self.folds.chart, fits, paints ], [ true, 0, 0 ], 'folding does not measure or repaint');
+	self.toggleFold('chart');
+	assert.deepEqual([ self.folds.chart, fits, paints ], [ false, 1, 0 ], 'unfolding measures existing axis without repainting');
+
+	/* paintChart delegates to paintAxis and defers hover refresh via rAF */
+	const savedRaf = global.window.requestAnimationFrame;
+	const rafs = [];
+	global.window.requestAnimationFrame = fn => { rafs.push(fn); return rafs.length; };
+	try {
+		const p = Object.assign(Object.create(dview), {
+			m: { uplink: null, uplinks: [], radios: [] },
+			st: { hist: { net: { uplink: [ [ Date.now() - 10000, 100, 50 ], [ Date.now(), 200, 80 ] ] } } },
+			ui: { hover: { x: 0.5 } },
+			el: { chartRows: new FNode('div'), chartX: new FNode('div'), chartSub: new FNode('span') },
+			chartStyle: 'mirrored'
+		});
+		let shown = 0, fitCalls = 0;
+		p.chartShow = () => { shown++; };
+		p.fitTicks = () => { fitCalls++; };
+		p.paintChart();
+		assert.equal(fitCalls, 0, 'paintChart never runs fitTicks synchronously');
+		assert.equal(shown, 0, 'paintChart defers hover refresh to rAF');
+		assert.equal(rafs.length, 1);
+		rafs[0]();
+		assert.equal(shown, 1, 'deferred rAF updates hover tooltip');
+	} finally {
+		global.window.requestAnimationFrame = savedRaf;
+	}
 }));

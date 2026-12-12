@@ -40,50 +40,8 @@ function loadView(dom) {
 }
 const VIEW_SRC = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
 
-/* a small DOM, as in view.test.js, with what patch() reads of a node */
-class FNode {
-	constructor(tag) {
-		this.tag = tag; this.attrs = {}; this.childNodes = []; this.on = {}; this.text = null;
-		this.style = { setProperty(k, v) { this[k] = v; } };
-		const self = this;
-		this.classList = {
-			add(c) { const l = (self.attrs.class || '').split(' ').filter(Boolean); if (!l.includes(c)) l.push(c); self.attrs.class = l.join(' '); },
-			toggle(c, on) { const l = (self.attrs.class || '').split(' ').filter(x => x && x !== c); if (on) l.push(c); self.attrs.class = l.join(' '); },
-			contains(c) { return (self.attrs.class || '').split(' ').includes(c); }
-		};
-	}
-	get nodeType() { return 1; }
-	get tagName() { return this.tag.toUpperCase(); }
-	getAttributeNames() { return Object.keys(this.attrs); }
-	get firstChild() { return this.childNodes[0] || null; }
-	get children() { return this.childNodes.filter(n => n instanceof FNode); }
-	getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
-	setAttribute(k, v) { this.attrs[k] = String(v); }
-	appendChild(n) { this.childNodes.push(n); return n; }
-	removeChild(n) { this.childNodes.splice(this.childNodes.indexOf(n), 1); return n; }
-	replaceChild(n, o) { this.childNodes[this.childNodes.indexOf(o)] = n; return o; }
-	get textContent() { return this.text != null ? this.text : this.childNodes.map(n => n instanceof FNode ? n.textContent : n.data).join(''); }
-	set textContent(v) { this.text = String(v); this.childNodes = []; }
-	all() { return [ this ].concat(...this.children.map(c => c.all())); }
-	find(cls) { return this.all().filter(n => (n.attrs.class || '').split(' ').includes(cls)); }
-	querySelectorAll(sel) { return this.all().slice(1).filter(n => n.classList.contains(sel.replace(/^\./, ''))); }
-	focus() { FNode.focused = this; }
-}
-function withDom(fn) {
-	const text = s => ({ nodeType: 3, data: String(s) });
-	const saved = { E: global.E, document: global.document, L: global.L, now: Date.now };
-	global.E = (tag, attrs, children) => {
-		const n = new FNode(tag);
-		for (const [ k, v ] of Object.entries(attrs || {})) if (typeof v === 'function') n.on[k] = v; else if (v != null) n.setAttribute(k, v);
-		if (!Array.isArray(children)) { if (children != null) n.innerHTML = String(children); return n; }
-		for (const c of children) if (c instanceof FNode) n.appendChild(c); else if (c != null) n.childNodes.push(text(c));
-		return n;
-	};
-	global.document = { createElementNS: (ns, tag) => new FNode(tag), createTextNode: text };
-	global.L = { url: (...p) => '/cgi-bin/luci/' + p.join('/'), resolveDefault: (p, d) => Promise.resolve(p).then(v => v == null ? d : v, () => d) };
-	try { return fn(); }
-	finally { for (const k of [ 'E', 'document', 'L' ]) if (saved[k] === undefined) delete global[k]; else global[k] = saved[k]; Date.now = saved.now; }
-}
+const { FNode, withPatchDom, dashboardSources } = require('./dom-stub');
+const withDom = fn => withPatchDom(fn, { restoreNow: true });
 
 const view = loadView();
 
@@ -240,20 +198,26 @@ test('UPnP: with the slow poll, without arguments, then not for 30 s; between, t
 }));
 
 /* the call in a request of its own (nobatch), and no poll waits for it more than 2 s: here the wait is cut short */
-test('UPnP: a slow call holds up no poll: the last answer meanwhile, no second call while it is out, its late answer the next poll\'s', () => upnpPolls(async c => {
+test('UPnP: a slow call holds up no poll: the last answer meanwhile, no second call while it is out, its late answer kept for the next poll', () => upnpPolls(async c => {
 	const saved = global.setTimeout;
 	global.setTimeout = (f, ms) => saved(f, ms === 2000 ? 5 : ms);
 	try {
 		const one = { rules: [ rule('TCP', 80, '192.0.2.5', 80) ] }, two = { rules: [] };
 		let late = null;
 		c.answer = () => new Promise(r => { late = r; });
-		/* the page's first poll: no answer in time, no tile yet; it does not wait on */
-		assert.equal(await c.poll(0), null);
+		/* the page's first poll: no answer in time, and it does not wait on; asked and not yet answered (at 0): the
+		   tile is there and reading (#205), also between a low-power router's slow polls */
+		assert.deepEqual(await c.poll(0), { reply: null, at: 0 });
+		assert.deepEqual(await c.poll(5e3), { reply: null, at: 0 }, 'still out');
+		c.low = true;
+		assert.deepEqual(await c.poll(5e3), { reply: null, at: 0 }, 'a quick poll: the same');
+		c.low = false;
+		c.t -= 10e3;
 		assert.equal(c.asked, 1);
 		late(one);
 		await new Promise(r => saved(r, 0));
 		const a = await c.poll(5e3);
-		assert.deepEqual(a, { reply: one, at: 1e12 }, 'the late answer is the next poll\'s');
+		assert.deepEqual(a, { reply: one, at: 1e12 }, 'the next poll has the late answer');
 		assert.equal(c.asked, 1, 'and asks nothing then');
 		/* thirty seconds on: out again; the last answer, and no second call beside it */
 		c.answer = () => new Promise(r => { late = r; });
@@ -274,6 +238,77 @@ test('UPnP: a slow call holds up no poll: the last answer meanwhile, no second c
 	assert.match(VIEW_SRC, /^var UPNP_WAIT_MS = 2 \* 1000;$/m);
 }));
 
+/* #205: in the page a late answer waited up to five seconds more, for the next poll */
+test('UPnP: a late answer is shown as it comes in, and a poll that was out meanwhile does not set it back to reading', () => upnpPolls(async c => {
+	const saved = global.setTimeout, turn = () => new Promise(r => saved(r, 0));
+	global.setTimeout = (f, ms) => saved(f, ms === 2000 ? 5 : ms);
+	try {
+		const one = { rules: [ rule('TCP', 80, '192.0.2.5', 80) ] };
+		let late = null, fail = null, painted = [];
+		const page = () => {
+			c.fresh();
+			painted = [];
+			c.answer = () => new Promise((r, no) => { late = r; fail = no; });
+			c.self.paintUpnp = function() { painted.push([ this.m.upnp, this.st.upnpReading, this.st.upnp && this.st.upnp.maps.length ]); };
+		};
+		const shown = () => Object.assign(c.self, { m: {}, st: {}, el: { root: {} } });
+		page();
+		assert.deepEqual(await c.poll(5e3), { reply: null, at: 0 });
+		shown();
+		/* the next poll is under way, its own calls not yet answered, when the answer comes */
+		let wired = null;
+		REPLIES['luci.vantage wired'] = () => new Promise(r => { wired = r; });
+		const out = c.poll(5e3);
+		await turn();
+		late(one);
+		await turn();
+		assert.deepEqual(painted, [ [ true, false, 1 ] ], 'on the page at once');
+		wired({ hosts: [] });
+		assert.deepEqual(await out, { reply: one, at: c.t });
+		REPLIES['luci.vantage wired'] = () => Promise.resolve({ hosts: [] });
+		/* one that says the call is not there: nothing to show, the next poll takes the tile away */
+		page();
+		await c.poll(5e3);
+		shown();
+		fail(new Error(GONE));
+		await turn();
+		assert.deepEqual(painted, []);
+		assert.equal(await c.poll(5e3), null);
+		/* no poll is in yet: no page to show it on; render() still picks up the late answer before ingest() */
+		page();
+		const first = await c.poll(5e3);
+		assert.deepEqual(first, { reply: null, at: 0 });
+		late(one);
+		await turn();
+		assert.deepEqual(painted, []);
+		const raw = { upnp: first };
+		/* render() refreshes a pending placeholder from upnpHas() before ingest() */
+		assert.match(VIEW_SRC, /if \(data\.raw && data\.raw\.upnp && !data\.raw\.upnp\.reply && !data\.raw\.upnp\.at && this\.upnpAsks === true\) data\.raw\.upnp = this\.upnpHas\(\);/);
+		if (raw.upnp && !raw.upnp.reply && !raw.upnp.at && c.self.upnpAsks === true) raw.upnp = c.self.upnpHas();
+		assert.deepEqual(raw.upnp, { reply: one, at: c.t }, 'late answer between fetch() and render() is not lost');
+		/* late GONE between fetch() and render(): cleared to null so no phantom tile opens */
+		page();
+		const goneFirst = await c.poll(5e3);
+		fail(new Error(GONE));
+		await turn();
+		assert.equal(c.self.upnpHas(), null);
+		/* in time: the poll's own */
+		page();
+		shown();
+		c.answer = () => Promise.resolve(one);
+		assert.deepEqual(await c.poll(5e3), { reply: one, at: c.t });
+		await turn();
+		assert.deepEqual(painted, []);
+	} finally { global.setTimeout = saved; }
+}));
+
+test('UPnP: a first call that fails and a second that says it is not there: no tile left behind', () => upnpPolls(async c => {
+	c.answer = () => Promise.reject(new Error('XHR request timed out'));
+	assert.deepEqual(await c.poll(5e3), { reply: null, at: c.t });
+	c.answer = () => Promise.reject(new Error(GONE));
+	for (let i = 0; i < 3; i++) assert.equal(await c.poll(5e3), null);
+}));
+
 test('UPnP: where the first answer says the call is not there, never again; any other failure is asked at the next poll', () => upnpPolls(async c => {
 	for (const text of [ GONE, 'RPC call to luci.upnp/get_status failed with error -32002: Access denied', 'RPC call to luci.upnp/get_status failed with ubus code 3: Method not found',
 		'RPC call to luci.upnp/get_status failed with ubus code 6: Permission denied' ]) {
@@ -285,6 +320,28 @@ test('UPnP: where the first answer says the call is not there, never again; any 
 		assert.equal(await c.poll(3600e3), null);
 		assert.equal(c.asked, asked + 1, text);
 	}
+	/* the same answer coming late: reading until it is in, then nothing, and the tile goes with it */
+	const saved = global.setTimeout;
+	global.setTimeout = (f, ms) => saved(f, ms === 2000 ? 5 : ms);
+	try {
+		c.fresh();
+		const asked = c.asked;
+		let late = null;
+		c.answer = () => new Promise((r, no) => { late = no; });
+		assert.deepEqual(await c.poll(5e3), { reply: null, at: 0 });
+		const m = {};
+		c.self.st = {};
+		c.self.noteUpnp(m, c.self.upnpHas());
+		assert.deepEqual([ m.upnp, c.self.st.upnpReading ], [ true, true ]);
+		late(new Error(GONE));
+		await new Promise(r => saved(r, 0));
+		assert.equal(await c.poll(5e3), null);
+		c.self.noteUpnp(m, null);
+		assert.deepEqual([ m.upnp, c.self.st.upnpReading ], [ false, false ], 'the call is not there: no tile');
+		c.answer = () => Promise.resolve({ rules: [] });
+		assert.equal(await c.poll(3600e3), null);
+		assert.equal(c.asked, asked + 1);
+	} finally { global.setTimeout = saved; }
 	/* a failure that says nothing of the call: the tile cannot tell (reply null), and the next poll asks again */
 	for (const fail of [ () => Promise.reject(new Error('XHR request timed out')), () => Promise.reject(new Error('RPC call to luci.upnp/get_status failed with ubus code 7: Request timeout')),
 		() => Promise.reject(null), () => Promise.resolve('x'), () => Promise.resolve([ 1 ]), () => Promise.resolve(null) ]) {
@@ -334,29 +391,42 @@ test('UPnP: a call that fails is not "no maps": the last answer for a minute, th
 /* what a poll's answer becomes: st.upnp, and whether the tile exists (m.upnp) */
 function noted(self, u) { const m = {}; self.noteUpnp(m, u); return m.upnp; }
 
-test('UPnP: the tile exists from the first answer that can be read, maps or none, and stays for the session', () => {
+test('UPnP: the tile exists from the page\'s first question, reading until an answer is in, and stays for the session', () => {
 	const self = Object.create(view);
 	self.st = {};
-	for (const u of [ null, { reply: null, at: 1 }, { reply: {}, at: 1 }, { reply: { rules: 'x' }, at: 1 }, { reply: { rules: [ 'x', {} ] }, at: 1 } ]) {
-		assert.equal(noted(self, u), false, JSON.stringify(u));
-		assert.equal(self.st.upnp, null);
+	/* a page that does not ask (no UPnP page in LuCI's menu for this login): no tile */
+	assert.equal(noted(self, null), false);
+	assert.deepEqual([ self.st.upnp, self.st.upnpReading ], [ null, false ]);
+	/* asked, not yet answered (#205: a slow first answer left the page without the tile, again on every reload) */
+	assert.equal(noted(self, { reply: null, at: 0 }), true);
+	assert.deepEqual([ self.st.upnp, self.st.upnpReading ], [ null, true ]);
+	/* a first answer that cannot be read, or a call that failed: the tile stays and cannot tell; it is not reading */
+	for (const u of [ { reply: null, at: 1 }, { reply: {}, at: 1 }, { reply: { rules: 'x' }, at: 1 }, { reply: { rules: [ 'x', {} ] }, at: 1 } ]) {
+		const one = Object.assign(Object.create(view), { st: {} });
+		assert.equal(noted(one, u), true, JSON.stringify(u));
+		assert.deepEqual([ one.st.upnp, one.st.upnpReading ], [ null, false ], JSON.stringify(u));
 	}
-	/* the plugin's own error as the first answer (#205: it never read the firewall for this router): the tile is there
-	   and cannot tell, where it used to stay away until a readable answer had come */
+	/* the plugin's own error as the first answer (#205: it never read the firewall for this router): not "no maps" */
 	const failing = Object.assign(Object.create(view), { st: {} });
 	assert.equal(noted(failing, { reply: { rules: [], error: 'Unable to read port mapping firewall rules' }, at: 1 }), true);
 	assert.equal(failing.st.upnp, null, 'not "no maps"');
 	assert.equal(noted(self, { reply: { rules: [] }, at: 5 }), true, 'the service on with no map, or off: no map either way');
-	assert.deepEqual(self.st.upnp, { maps: [], more: false, at: 5 });
+	assert.deepEqual([ self.st.upnp, self.st.upnpReading ], [ { maps: [], more: false, at: 5 }, false ]);
 	/* a failed call, an answer that cannot be read: the tile stays and has nothing to read (not "no maps") */
 	assert.equal(noted(self, { reply: null, at: 10 }), true);
 	assert.equal(self.st.upnp, null);
 	assert.equal(noted(self, { reply: { rules: {} }, at: 15 }), true);
 	assert.equal(self.st.upnp, null);
-	assert.equal(noted(self, null), true);
+	assert.equal(noted(self, null), true, 'a poll without it keeps the tile');
+	/* it goes only where the page stopped asking: the first answer said the call is not there */
+	self.upnpOff = true;
+	assert.equal(noted(self, null), false);
 	/* a rebuild of the model (names resolved) keeps it */
 	assert.match(VIEW_SRC, /this\.notePorts\(m\);\n\t\tm\.upnp = st\.upnpSeen === true;\n/);
 	assert.match(VIEW_SRC, /this\.notePorts\(m\);\n\t\tthis\.noteUpnp\(m, raw\.upnp\);\n/);
+	/* and a poll that does not ask has what the last one had: the last answer, or that none is in yet */
+	assert.match(VIEW_SRC, /var mapped = slow \? this\.askUpnp\(\) : Promise\.resolve\(this\.upnpHas\(\)\);/);
+	assert.doesNotMatch(VIEW_SRC, /upnpLast \|\| null/);
 });
 
 const T = 1700000000;
@@ -452,6 +522,16 @@ test('UPnP tile: no map, or nothing to read, said in words, never an all-clear f
 	/* no tile: nothing painted */
 	const off = tile(undefined);
 	assert.deepEqual([ off.m.upnp, off.el.upnp.childNodes.length, off.el.upnpSum.textContent ], [ false, 0, '' ]);
+	/* asked and not yet answered: the tile, and that it is reading; no count, no footnote, no "can't tell" */
+	const reading = tile(undefined);
+	reading.m.upnp = noted(reading, { reply: null, at: 0 });
+	reading.paintUpnp();
+	assert.deepEqual([ reading.m.upnp, reading.el.upnp.children.map(n => [ n.tag, n.getAttribute('class'), n.textContent ]), reading.el.upnpSum.textContent ],
+		[ true, [ [ 'p', 'vt-empty-inline', 'Reading the port maps…' ] ], '' ]);
+	/* its answer: the maps in its place */
+	tile(EIGHT(), 0, reading);
+	assert.equal(rows(reading).length, 6);
+	assert.doesNotMatch(reading.el.upnp.textContent, /Reading/);
 	/* the plugin's own error from the first answer on (#205): the tile, and that it cannot tell */
 	const failing = tile({ rules: [], error: 'Unable to read port mapping firewall rules' });
 	assert.deepEqual([ failing.m.upnp, failing.el.upnp.textContent, failing.el.upnpSum.textContent ], [ true, 'Can\'t tell right now: the port maps could not be read.', '' ]);
@@ -490,10 +570,11 @@ test('UPnP tile: built once like any tile, named for Customize, its link LuCI\'s
 	assert.equal(t.find('vt-tile-title')[0].textContent, 'UPnP');
 	assert.deepEqual(t.find('vt-link').map(a => [ a.getAttribute('href'), a.textContent ]), [ [ '/cgi-bin/luci/admin/services/upnp', 'Status' ] ]);
 	assert.deepEqual([ t.find('vt-tile-extra')[0].children[0], t.children[1] ], [ self.el.upnpSum, self.el.upnp ]);
-	assert.match(VIEW_SRC, /\n\t\t\tupnp: this\.buildUpnp\(\),\n/);
-	assert.match(VIEW_SRC, /\n\t\t\tupnp: _\('UPnP'\),\n/);
-	assert.match(VIEW_SRC, /this\.paintPorts\(\);\n\t\tthis\.paintUpnp\(\);\n/);
-	assert.match(VIEW_SRC, /this\.laidUpnp !== !!this\.m\.upnp/);
+	const allSrc = dashboardSources();
+	assert.match(allSrc, /\n\t\t\tupnp: this\.buildUpnp\(\),\n/);
+	assert.match(allSrc, /\n\t\t\tupnp: _\('UPnP'\),\n/);
+	assert.match(allSrc, /this\.paintPorts\(\);\n\t\tthis\.paintUpnp\(\);\n/);
+	assert.match(allSrc, /this\.laidUpnp !== !!this\.m\.upnp/);
 }));
 
 /* fetch to model to tile: the poll's own answer, through the page's state */
@@ -578,8 +659,9 @@ test('layout: arranging without the tile keeps its stored entry, hidden or not, 
 	const stored = [ e('hero', 0, 4), e('upnp', 0, 2, true), e('clients', 0, 3), e('sys', 3, 1) ];
 	assert.deepEqual(self.keepAbsent(now, stored).map(x => x.id + (x.hide ? ':h' : '')), [ 'hero', 'upnp:h', 'clients', 'sys' ]);
 	/* the view tells the layout, and stores under the same keys as before */
-	assert.match(VIEW_SRC, /upnp = !!this\.m\.upnp;\n\t\tvar list = this\.drag \? this\.drag\.list : this\.layoutFor\(tier, wired, wg, ports, extra, upnp\);/);
-	assert.match(VIEW_SRC, /var k = layout\.key\(tier, wired\);\n\t\treturn layout\.normalize\(this\.layouts\[k\] \|\| null, tier, wired, wg, ports, extra, upnp\);/);
+	const allSrc = dashboardSources();
+	assert.match(allSrc, /upnp = !!this\.m\.upnp;\n\t\tvar list = this\.drag \? this\.drag\.list : this\.layoutFor\(tier, wired, wg, ports, extra, upnp\);/);
+	assert.match(allSrc, /var k = layout\.key\(tier, wired\);\n\t\treturn layout\.normalize\(this\.layouts\[k\] \|\| null, tier, wired, wg, ports, extra, upnp\);/);
 });
 
 /* --------------------------------------------------------------- replay */

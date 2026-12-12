@@ -14,15 +14,17 @@ add-ons to it) plus offline tooling. No npm, no
 | Path | What |
 |---|---|
 | `luci-theme-vantage/` | Theme: ucode templates (`ucode/template/themes/vantage/*.ut`), CSS and icons (`htdocs/luci-static/vantage/`), shell script (`htdocs/luci-static/resources/menu-vantage.js`, `vantage-theme/host.js`), `root/etc/uci-defaults/30_luci-theme-vantage`, `postrm` in the `Makefile` |
-| `luci-app-vantage/` | Dashboard at `admin/dashboard`: views (`htdocs/.../view/vantage/overview.js`; `firewall.js`, the Network → Firewall → Overview tab), modules (`htdocs/.../vantage/*.js`), `app.css`, menu entry, rpcd ACL (`root/usr/share/rpcd/acl.d/`), rpcd ucode plugin `luci.vantage` (`root/usr/share/rpcd/ucode/luci.vantage`), executable rpcd plugin `luci.vantage.ports` (`root/usr/libexec/rpcd/luci.vantage.ports`: a DSA switch's own port counters, through `ethtool`), default `/etc/config/vantage`, `root/etc/uci-defaults/30_luci-app-vantage` (removes the packaged copy an upgrade leaves beside it) |
+| `luci-app-vantage/` | Dashboard at `admin/dashboard`: views (`htdocs/.../view/vantage/overview.js` coordinator/RPC/polling; `firewall.js`, the Network → Firewall → Overview tab), native LuCI `baseclass` modules (`htdocs/.../vantage/*.js`, including UI feature modules `kit.js`, `grid.js`, `hero.js`, `chart.js`, `clients.js`, `drawer.js` exposing plain `.methods` maps), `app.css`, menu entry, rpcd ACL (`root/usr/share/rpcd/acl.d/`), rpcd ucode plugin `luci.vantage` (`root/usr/share/rpcd/ucode/luci.vantage`), executable rpcd plugin `luci.vantage.ports` (`root/usr/libexec/rpcd/luci.vantage.ports`: a DSA switch's own port counters, through `ethtool`), default `/etc/config/vantage`, `root/etc/uci-defaults/30_luci-app-vantage` (removes the packaged copy an upgrade leaves beside it) |
 | `luci-app-vantage-aps/` | Optional add-on: the access points a router's dashboard shows, read over SSH. Pairing page (`htdocs/.../view/vantage/aps.js`, Network → Access points), rpcd ucode plugin `luci.vantage.pair` (`root/usr/share/rpcd/ucode/luci.vantage-pair`), shared checks (`root/usr/share/ucode/vantage/aps.uc`), the collector daemon and the report command (`root/usr/libexec/vantage/`), init script, its own ACL groups and catalogue |
 | `luci-app-vantage-traffic/` | Optional, experimental add-on: per-device traffic from the router's connection tracking. Executable rpcd plugin `luci.vantage.traffic` (`root/usr/libexec/rpcd/luci.vantage.traffic`, a ucode script rpcd runs as a process), its removal script (`postrm` in the `Makefile`), its own ACL group and catalogue; nothing in `htdocs/` (the dashboard draws it); `dev/traffic/bench.uc` measures a read on a device |
 | `luci-app-vantage-tailscale/` | Optional add-on: a provider tile (`docs/TILES.md`) with the router's tailnet. Its service (`root/usr/libexec/vantage/tailnet`, ucode under procd as root, `root/etc/init.d/vantage-tailnet`) publishes `vantage.tile.tailnet`; its module (`root/usr/share/ucode/vantage/tailnet.uc`) reads tailscaled's LocalAPI and makes the tile; the tile's ACL group (`vantage-tile-tailnet`), its removal script (`postrm` in the `Makefile`) and catalogue; no rule of ubusd's; nothing in `htdocs/` |
 | `dev/replay/` | Offline LuCI server that replays a recording; see its README |
+| `dev/e2e/` | Self-contained synthetic LuCI harness (`harness.js`) and real-browser E2E/geometry runner (`run.js`: Playwright in CI, built-in Chromium CDP locally) |
+| `dev/verify.sh` | Single-command runner for unit tests, `update.sh --check`, all four security checks and optional `--e2e` |
 | `dev/build/` | `sdk-build.sh`: reproducible build in the OpenWrt SDK image (podman) |
 | `dev/icons/build.js` | Generates the status icon set; edit the generator, not the SVGs |
-| `dev/i18n/` | `update.sh`: translation templates and catalogues (`po/`) with LuCI's i18n tools; `catalog.js`: LuCI's catalogue format (tests, replay `--lang`) |
-| `tests/`, `security-tests/` | `node:test` suite and the four security checks |
+| `dev/i18n/` | `update.sh`: translation templates and catalogues (`po/`, file-only `#:` locations) with LuCI's i18n tools; `catalog.js`: LuCI's catalogue format (tests, replay `--lang`) |
+| `tests/`, `security-tests/` | `node:test` suite (shared DOM stub `tests/dom-stub.js`, `tests/frame-discipline.test.js`, `tests/modules.test.js`) and the four security checks |
 | `prototypes/` | Design references. Do not edit or ship them |
 | `docs/` | `SPEC.md` (product), `luci-contract.md` (what LuCI needs from a theme), `INSTALL.md`, `TILES.md` (provider tiles, experimental) |
 
@@ -175,15 +177,18 @@ only changes an in-memory overlay. Pick a free port. The replay listens on
 
 ## Verify
 
-Run all of these before you call a change done:
+Run `./dev/verify.sh` (or every check below) before you call a change done:
 
 ```sh
+./dev/verify.sh               # runs unit tests, i18n check and all four security checks (--e2e adds browser checks)
+
 node --test tests/            # UCODE=/path/to/ucode also runs the real rpcd plugin
 dev/i18n/update.sh --check    # translation templates match the sources
 node security-tests/check_dom_sinks.js
 node security-tests/test_templates.js
 node security-tests/test_acl_policy.js
 node security-tests/check_private_addresses.js --require-mirror --mirror ../vantage-mirror
+node dev/e2e/run.js           # real-browser geometry & interaction checks
 ```
 
 Leave out `--require-mirror --mirror ...` only when there is no mirror

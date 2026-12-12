@@ -1539,6 +1539,23 @@ test('collector: nothing runs without a viewer; a viewer gets one fetch per acce
 	assert.ok(results[4].aps[0].age >= 58, 'age ' + results[4].aps[0].age);
 });
 
+/* OpenWrt's uloop holds a timer until it is cancelled, fired or not (the double does too): an
+   hour looked at, fetches that time out included, must not leave a timer per tick behind */
+test('collector: an hour looked at leaves no timers behind', { skip: NO_UCODE }, () => {
+	const TIMERS = { timers: true }, hour = [];
+	for (let s = 0; s < 3600; s += 30) hour.push(ASK, wait(30));
+	const fine = runCollector({ hosts: { '192.0.2.10': { out: apReport(1, 1000) } } }, [ ASK, wait(2), TIMERS, ...hour, TIMERS, wait(120), TIMERS ]);
+	const held = fine.results.filter(r => typeof r === 'number');
+	assert.ok(held[0] >= 1, 'the ticker, while looked at');
+	assert.ok(held[1] <= held[0], 'after an hour: ' + held[1] + ' timers, ' + held[0] + ' at the start');
+	assert.equal(held[2], 0, 'nobody looks: none');
+	/* every fetch hangs and is ended by its timeout */
+	const hung = runCollector({ hosts: { '192.0.2.10': { hang: '' } } }, [ ASK, wait(2), TIMERS, ...hour, TIMERS, wait(120), TIMERS ]);
+	const kept = hung.results.filter(r => typeof r === 'number');
+	assert.ok(kept[1] <= kept[0], 'after an hour of timeouts: ' + kept[1] + ' timers, ' + kept[0] + ' at the start');
+	assert.equal(kept[2], 0, 'nobody looks: none');
+});
+
 test('collector: the report is checked, carries the pairing MAC, and rates come from two reports', { skip: NO_UCODE }, () => {
 	const { results } = runCollector({ hosts: { '192.0.2.10': { out: apReport(1, 1000) } } },
 		[ ASK, wait(2), ASK, { write: [ 'hosts/192.0.2.10/out', apReport(1, 126000) ] }, wait(10), ASK ]);

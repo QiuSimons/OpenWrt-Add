@@ -10,37 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const { load, RES } = require('./luci-stub');
 
-/* elements as LuCI's E() and dom.content() build them, text nodes as strings */
-class FNode {
-	constructor(tag) {
-		this.tag = tag; this.attrs = {}; this.childNodes = []; this.on = {}; this.text = null;
-		this.style = { setProperty(k, v) { this[k] = v; } };
-		const self = this;
-		this.classList = {
-			add(c) { const l = (self.attrs.class || '').split(' ').filter(Boolean); if (!l.includes(c)) l.push(c); self.attrs.class = l.join(' '); },
-			remove(c) { self.classList.toggle(c, false); },
-			toggle(c, on) { const l = (self.attrs.class || '').split(' ').filter(x => x && x !== c); if (on) l.push(c); self.attrs.class = l.join(' '); },
-			contains(c) { return (self.attrs.class || '').split(' ').includes(c); }
-		};
-	}
-	get children() { return this.childNodes.filter(n => n instanceof FNode); }
-	getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
-	setAttribute(k, v) { this.attrs[k] = String(v); }
-	appendChild(n) { if (n instanceof FNode && n.parent) n.parent.removeChild(n); n.parent = this; this.childNodes.push(n); return n; }
-	insertBefore(n, ref) { if (n instanceof FNode && n.parent) n.parent.removeChild(n); n.parent = this; const i = this.childNodes.indexOf(ref); this.childNodes.splice(i < 0 ? this.childNodes.length : i, 0, n); return n; }
-	removeChild(n) { const i = this.childNodes.indexOf(n); if (i >= 0) this.childNodes.splice(i, 1); if (n instanceof FNode) n.parent = null; return n; }
-	addEventListener(t, f) { this.on[t] = f; }
-	get textContent() { return this.text != null ? this.text : this.childNodes.map(n => typeof n === 'string' ? n : n.textContent).join(''); }
-	set textContent(v) { this.text = String(v); this.childNodes = []; }
-	all() { return [ this ].concat(...this.children.map(c => c.all())); }
-	find(cls) { return this.all().filter(n => (n.attrs.class || '').split(' ').includes(cls)); }
-	html() {
-		const a = Object.keys(this.attrs).sort().map(k => ' ' + k + '=' + JSON.stringify(this.attrs[k])).join('');
-		return '<' + this.tag + a + '>' + (this.text != null ? JSON.stringify(this.text) : '') + this.childNodes.map(n => typeof n === 'string' ? JSON.stringify(n) : n.html()).join('') + '</' + this.tag + '>';
-	}
-}
-function append(n, ch) { [].concat(ch).forEach(c => { if (c instanceof FNode) n.appendChild(c); else if (c != null) n.childNodes.push(String(c)); }); }
-const fdom = { content(el, ch) { el.childNodes.forEach(c => { if (c instanceof FNode) c.parent = null; }); el.childNodes = []; el.text = null; append(el, ch); } };
+const { FNode, append, fdom, dashboardSources } = require('./dom-stub');
 
 const SRC = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
 function loadView() {
@@ -159,9 +129,15 @@ test('compact path: every node of the branches is one line of four cells, name, 
 	assert.deepEqual(cells, [ [ '↓ 2.1 Mbit/s', '↓2.10M' ], [ '↓ 2.1 Mbit/s', '↓2.10M' ], [ 'Disabled', 'Disabled' ], [ '↓ 12.3 Mbit/s', '↓12.3M' ],
 		[ '↓ 12.3 Mbit/s', '↓12.3M' ], [ 'idle', 'idle' ], [ '↓ 1.07 Mbit/s', '↓1.07M' ], [ '↓ 1.06 Mbit/s', '↓1.06M' ], [ 'idle', 'idle' ], [ '↓ 9 kbit/s', '↓9.00k' ] ],
 		'an access point\'s node: what its rows would have added up to; none there: idle');
-	/* the access point's node: one count of all it has, its address and uptime only in its tooltip */
+	/* the access point's node: one count of all it has, its address, port and uptime only in its tooltip */
 	const peer = p.find('vt-node-peer')[0];
-	assert.doesNotMatch(peer.textContent, /192\.0\.2\.10|up 1h/);
+	assert.doesNotMatch(peer.textContent, /192\.0\.2\.10|up 1h|via /);
+	assert.match(peer.getAttribute('title'), /\nvia lan1(\n|$)/, 'its port: in its tooltip too');
+	self.portNames = load('vantage.names').portMap([ { '.type': 'port', device: 'lan1', name: 'Office switch' } ]);
+	self.updateHero();
+	assert.match(peer.getAttribute('title'), /\nvia Office switch · lan1(\n|$)/);
+	self.portNames = null;
+	self.updateHero();
 	assert.match(peer.getAttribute('title'), /^Show the clients of ap-hall\n2 clients · 2 wired\n[\s\S]*192\.0\.2\.10/, 'the split of its count, its address: in its tooltip');
 	assert.doesNotMatch(hero(routerModel([ hall() ]), 'full', RATES).el.path.find('vt-node-peer')[0].getAttribute('title'), /2 wired/, 'the card has them in its body');
 	/* the same classes as the cards: idle, off */
@@ -208,7 +184,7 @@ test('compact path: a line\'s tooltip carries its full name first, unless it nam
 		'Wired',
 		'lan1 · ap-hall\nShow the devices on lan1\nPort total: ↓ 12.3 Mbit/s · ↑ 1 kbit/s',
 		'Show the devices on lan2\nPort total: ↓ 0 bit/s · ↑ 0 bit/s',
-		'Show the clients of ap-hall\n2 clients · 2 wired\nCalls itself OpenWrt\nExample AP\n192.0.2.10\nLast report 3 s ago',
+		'Show the clients of ap-hall\n2 clients · 2 wired\nCalls itself OpenWrt\nExample AP\n192.0.2.10\nvia lan1\nup 1h 0m\nLast report 3 s ago',
 		'5 GHz Hall\nphy1-ap0 · 02:00:5E:10:00:11 · channel 36 · 5180 MHz',
 		'2.4 GHz Hall-IoT\nphy0-ap0 · 02:00:5E:10:00:12 · channel 6 · 2437 MHz',
 		'Wired\nShow the wired devices of ap-hall'
@@ -228,7 +204,7 @@ test('compact path: a line\'s tooltip carries its full name first, unless it nam
 	assert.equal(off.el.path.find('vt-node-peer')[0].children[0].getAttribute('class'), 'vt-cl-name vt-cl-wide', 'its name and why take the count\'s cell');
 	/* the full path's tooltips are as they were */
 	const full = hero(m, 'full', RATES);
-	assert.deepEqual(full.hero.branches.find('vt-node-ssid').map(n => n.getAttribute('title').split('\n')[0]),
+	assert.deepEqual(full.el.path.find('vt-node-ssid').map(n => n.getAttribute('title').split('\n')[0]),
 		[ 'Show the clients of Home', 'Show the devices on lan1', 'Show the devices on lan2', 'phy1-ap0 · 02:00:5E:10:00:11 · channel 36 · 5180 MHz',
 			'phy0-ap0 · 02:00:5E:10:00:12 · channel 6 · 2437 MHz', 'Show the wired devices of ap-hall' ]);
 	assert.equal(full.hero.branches.find('vt-node-radio')[0].getAttribute('title'), null);
@@ -242,6 +218,7 @@ test('compact path: a weak signal shows as one red dot before the count, set-qui
 	assert.deepEqual(dot(home), [ [ 'vt-dot vt-lvl-crit', 'Unknown device 53:02 · −80 dBm' ] ], 'one dot for the −80 dBm station, none for −70 or −50');
 	assert.deepEqual(dot(hallNode), [ [ 'vt-dot vt-lvl-crit', 'phone · −88 dBm' ] ], 'an access point\'s station, as its row showed it red');
 	assert.equal(self.el.path.find('vt-dot').length, 2, 'the Wired nodes and ports have none');
+	assert.deepEqual([ home, hallNode ].map(n => n.find('vt-cl-num')[0].textContent), [ '3 clients', '2 clients' ], 'its count in numbers only: the dot and the label say weak');
 	/* #110: set not to warn about its signal */
 	self.quiet = { '00:00:5e:00:53:02': true };
 	self.updateHero();
@@ -250,6 +227,7 @@ test('compact path: a weak signal shows as one red dot before the count, set-qui
 	/* the full path keeps its dot per client */
 	const full = hero(m, 'full', RATES);
 	assert.equal(full.el.path.find('vt-node-ssid')[0].find('vt-dot').length, 3);
+	assert.equal(full.el.path.find('vt-node-ssid')[0].find('vt-node-sub')[0].textContent, '3 clients · 1 weak', 'and says it in words');
 }));
 
 test('compact path off (the default): the full path, as before; back from compact it is the same again', () => withPage({}, () => {
@@ -307,7 +285,7 @@ test('path form: picked under Customize beside the chart style; kept, marked for
 	assert.deepEqual([ pick.children[0].getAttribute('for'), pick.children[0].textContent ], [ 'vt-path-form', 'Network path' ]);
 	assert.deepEqual(select.children.map(o => [ o.getAttribute('value'), o.textContent ]), [ [ 'full', 'Full' ], [ 'compact', 'Compact, one line each' ] ]);
 	assert.equal(select.value, 'full');
-	assert.ok(SRC.includes("[ this.buildChartPick(), this.buildPathPick(), this.buildBackdropPick() ]"), 'beside the chart style');
+	assert.ok(dashboardSources().includes("[ this.buildChartPick(), this.buildPathPick(), this.buildBackdropPick() ]"), 'beside the chart style');
 	let painted = 0;
 	self.m = {};
 	self.hero = {};
@@ -366,16 +344,16 @@ test('compact path: its styles apply under .vt-path-compact only; a narrower tre
 	for (const r of mine) for (const s of r.sel.split(',')) assert.match(s, /\.vt-path\.vt-path-compact\b/, s);
 	const block = (at) => { const i = css.indexOf(at); assert.ok(i >= 0, at); return css.slice(i, css.indexOf('\n}', i)); };
 	/* below the wide layout the tree has the tile's width but 34 px: under 500 px of it the rate up goes, under 400 px the short form */
-	assert.match(block('@container vthero (max-width: 33.3125rem)'), /\.vt-cl-up \{ display: none; \}/);
-	const narrow = block('@container vthero (max-width: 27.0625rem)');
+	assert.match(block('@container vthero (width <= 33.3125rem)'), /\.vt-cl-up \{ display: none; \}/);
+	const narrow = block('@container vthero (width <= 27.0625rem)');
 	assert.match(narrow, /\.vt-cl-long \{ display: none; \}/);
 	assert.match(narrow, /\.vt-cl-short \{ display: inline; \}/);
 	/* and the names more room: set in 26 px, not 34 */
 	assert.match(narrow, /\.vt-branches \{ --vt-nest: 1\.625rem; \}/);
 	assert.match(narrow, /\.vt-branch-ssids \{ padding-left: 1\.625rem; \}/);
-	assert.match(block('@container vthero (max-width: 63.75rem) {\n\t.vt-app .vt-path.vt-path-compact {'), /grid-template-columns: minmax\(0, 1fr\)/);
+	assert.match(block('@container vthero (width <= 63.75rem) {\n\t.vt-app .vt-path.vt-path-compact {'), /grid-template-columns: minmax\(0, 1fr\)/);
 	/* the wide layout: the tree has the room access points' branches have */
-	assert.match(block('@container vthero (min-width: 63.8125rem) {\n\t.vt-app .vt-path.vt-path-compact {'), /grid-template-columns: minmax\(9\.375rem, \.7fr\) minmax\(5\.625rem, \.4fr\) minmax\(11\.5rem, \.85fr\) minmax\(0, 3\.4fr\)/);
+	assert.match(block('@container vthero (width > 63.75rem) {\n\t.vt-app .vt-path.vt-path-compact {'), /grid-template-columns: minmax\(9\.375rem, \.7fr\) minmax\(5\.625rem, \.4fr\) minmax\(11\.5rem, \.85fr\) minmax\(0, 3\.4fr\)/);
 	/* as wide as its longest name needs (a name 36em at most), no fixed cap; a line without a count lends its name that cell */
 	const tree = rules.find(r => r.sel === '.vt-app .vt-path.vt-path-compact .vt-branches' && /display: flex/.test(r.body)).body;
 	assert.match(tree, /width: fit-content;/);
@@ -394,3 +372,76 @@ test('compact path: its styles apply under .vt-path-compact only; a narrower tre
 	/* subgrid: every line shares the tree's columns */
 	assert.match(css, /@supports \(grid-template-columns: subgrid\) \{\s*\.vt-app \.vt-path\.vt-path-compact \.vt-branches \{ display: grid; grid-template-columns: minmax\(6em, 1fr\) repeat\(3, auto\);/);
 });
+
+test('the full path: a Wi-Fi or wired card says what it is by a muted icon in its corner, not a label; the compact line has none', () => withPage({}, () => {
+	const self = hero(routerModel([ hall() ]), 'full', RATES);
+	/* the icon's first stroke says which: the Wi-Fi arcs or the port */
+	const kind = n => n.children.filter(c => c.getAttribute('class') === 'vt-node-kind').map(k => { const d = k.find('vt-ico')[0].children[0].getAttribute('d'); return d.startsWith('M3.3 9.4') ? 'wifi' : d.startsWith('M5 5.5h14') ? 'port' : d; });
+	const name = n => n.find('vt-node-title')[0].textContent;
+	const cards = self.el.path.find('vt-node').filter(n => kind(n).length);
+	assert.deepEqual(cards.map(n => [ name(n), kind(n) ]), [
+		[ 'Home', [ 'wifi' ] ],
+		[ 'Wired', [ 'port' ] ],
+		[ '5 GHz Hall', [ 'wifi' ] ],
+		[ '2.4 GHz Hall-IoT', [ 'wifi' ] ],
+		[ 'Wired', [ 'port' ] ]
+	], 'this device\'s network and Wired node, the access point\'s networks and its wired hosts\' node');
+	assert.deepEqual(self.el.path.find('vt-node-kind').map(k => k.find('vt-ico')[0].getAttribute('class')), Array(5).fill('vt-ico vt-ico-sm'));
+	/* not a radio, a port, the access point's own card or the line's nodes: their icon or title says it */
+	for (const cls of [ 'vt-node-peer', 'vt-node-gw', 'vt-node-ap' ]) assert.deepEqual(self.el.path.find(cls).map(kind), self.el.path.find(cls).map(() => []), cls);
+	/* the Wired node: titled, its count and rate under it, no label above */
+	const wired = self.hero.radios.filter(b => b.wired)[0];
+	assert.deepEqual(wired.el.find('vt-node-body')[0].children.map(c => [ c.getAttribute('class'), c.textContent ]),
+		[ [ 'vt-node-title', 'Wired' ], [ 'vt-node-sub vt-tn', '3 devices' ], [ 'vt-node-sub vt-tn', '↓ 12.3 Mbit/s  ↑ 1 kbit/s' ] ]);
+	assert.equal(wired.el.find('vt-node-kicker').length, 0);
+	/* compact: no corner icons; the Wired line titled as the full card */
+	const compact = hero(routerModel([ hall() ]), 'compact', RATES);
+	assert.equal(compact.el.path.find('vt-node-kind').length, 0);
+	const line = compact.hero.radios.filter(b => b.wired)[0];
+	assert.deepEqual([ line.cname.find('vt-node-title')[0].textContent, line.cnum.textContent ], [ 'Wired', '3 devices' ]);
+}));
+
+test('the full path: a named port its hosts share leads its data line with the port; its compact line keeps the count alone', () => withPage({}, () => {
+	for (const [ form, want ] of [ [ 'full', 'lan2 · 2 devices' ], [ 'compact', '2 devices' ] ]) {
+		const self = Object.create(view);
+		self.portNames = load('vantage.names').portMap([ { '.type': 'port', device: 'lan2', name: 'Desk switch' } ]);
+		self.m = routerModel(null);
+		self.pathForm = form;
+		self.st = RATES;
+		self.el = { path: new FNode('div'), wires: new FNode('svg'), flows: new FNode('div') };
+		self.el.path.appendChild(self.el.wires);
+		self.el.path.appendChild(self.el.flows);
+		self.paintWireState = () => {};
+		self.paintHero();
+		const port = self.hero.radios.filter(b => b.wired)[0].ssids.filter(s => s.port === 'lan2')[0];
+		assert.deepEqual([ port.name.textContent, port.count.textContent ], [ 'Desk switch', want ], form);
+	}
+}));
+
+test('the full path: a radio and the Wired node show their rate both ways, ↓ and ↑, as a port and an access point do', () => withPage({}, () => {
+	const self = hero(routerModel([ hall() ]), 'full', RATES);
+	const [ radio, off ] = self.hero.radios.filter(b => b.badge);
+	assert.deepEqual([ radio.sub.textContent, off.sub.textContent ], [ '↓ 2.1 Mbit/s  ↑ 3 kbit/s', 'Disabled' ]);
+	assert.equal(self.hero.radios.filter(b => b.wired)[0].sub.textContent, '↓ 12.3 Mbit/s  ↑ 1 kbit/s');
+	/* no counters yet: a dash, as before */
+	const bare = hero(routerModel(null), 'full');
+	assert.deepEqual([ bare.hero.radios.filter(b => b.badge)[0].sub.textContent, bare.hero.radios.filter(b => b.wired)[0].sub.textContent ], [ '—', '—' ]);
+}));
+
+test('radio width: when width is unknown, the path card, Radios summary and search show the channel alone instead of 20 MHz (#250)', () => withPage({}, () => {
+	const m = routerModel(null);
+	m.radios[0].channel = 60;
+	m.radios[0].width = null;
+	const self = hero(m, 'full', RATES);
+	const radio = self.hero.radios.filter(b => b.badge)[0];
+	assert.equal(radio.title.textContent, 'Ch 60');
+	self.el.radioCount = new FNode('span');
+	self.el.radioSum = new FNode('div');
+	self.el.radioList = new FNode('div');
+	self.el.clients = { getClientRects: () => [ 1 ] };
+	self.st = Object.assign({ hist: { net: {} }, radioInsights: {} }, self.st);
+	self.paintRadios();
+	assert.equal(self.el.radioSum.find('vt-rsum-main')[0].textContent, 'Ch 60');
+	const hit = self.searchEntries('radio0').filter(h => h.kind === 'radio')[0];
+	assert.equal(hit.detail, 'Ch 60');
+}));

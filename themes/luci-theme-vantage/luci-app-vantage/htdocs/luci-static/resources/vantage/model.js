@@ -954,7 +954,9 @@ return baseclass.extend({
 	   refuses it, counting what it gave in clients, wired and rate (0 and
 	   null here); build() adds parent ({ id, name, port } of the access
 	   point it is plugged into, or null) and depth, and lists each under
-	   its parent. No reply (a failed call, nothing paired): [] */
+	   its parent; and port, the device of this one it is heard on where
+	   it is reporting and has no parent, or null (not heard on a wired
+	   port, or through a line to the internet). No reply (a failed call, nothing paired): [] */
 	collectorAps: function(reply) {
 		var self = this, out = [], ids = Object.create(null), total = 0;
 		function unicast(v) {
@@ -1435,17 +1437,26 @@ return baseclass.extend({
 			/* a radio read from the config (luci.vantage wireless without
 			   netifd: vendor drivers such as mtkwifi) has no run state, and
 			   its driver may report less than it runs: mtkwifi's iwinfo
-			   stops at HE with EHT configured. Elsewhere iwinfo wins. */
-			var fromCfg = r.source === 'config', cfgHt = wifi.htmode(cfg.htmode);
-			var htmode = fromCfg && cfgHt.std === 'EHT' ? cfg.htmode : (info0.htmode || cfg.htmode || null);
+			   stops at HE with EHT configured. On 802.11be MLO links iwinfo
+			   has no MLO_LINKS support and returns htmode 'NOHT' (and an
+			   out-of-band frequency), so a configured HT/VHT/HE/EHT mode
+			   wins over NOHT or absent runtime htmode (#250). Elsewhere
+			   iwinfo wins. */
+			var fromCfg = r.source === 'config', cfgHt = wifi.htmode(cfg.htmode), iwHt = wifi.htmode(info0.htmode);
+			var htmode = cfgHt.std && (!iwHt.std || (fromCfg && cfgHt.std === 'EHT')) ? cfg.htmode : (info0.htmode || cfg.htmode || null);
 			var ht = wifi.htmode(htmode);
 			var chan = num(info0.channel || rIw.channel || cfg.channel) || null;
 			var live = ifs.some(function(i) { return typeof i.ifname === 'string' && own(iw, i.ifname) && num(obj(iw[i.ifname]).channel) > 0; });
 			/* the noise floor every poll from the survey, on the channel
-			   hostapd says the radio is on (iwinfo info's may be 30 s old) */
+			   hostapd says the radio is on (iwinfo info's may be 30 s old);
+			   on MLO links iwinfo can report an out-of-band frequency (#250) */
 			var svIf = ifs.filter(function(i) { return i.ifname && raw.survey && own(raw.survey, i.ifname); })[0];
 			var stIf = ifs.filter(function(i) { return i.ifname && own(hstat, i.ifname) && num(obj(hstat[i.ifname]).freq) > 0; })[0];
-			var svNoise = svIf ? self.surveyNoise(raw.survey[svIf.ifname], num(stIf ? obj(hstat[stIf.ifname]).freq : 0) || num(info0.frequency || rIw.frequency)) : null;
+			var stFreq = stIf ? num(obj(hstat[stIf.ifname]).freq) : 0;
+			var iwFreq = num(info0.frequency || rIw.frequency) || 0;
+			var inBand = function(f) { return f > 0 && (!band || wifi.bandKey(null, f) === band); };
+			var freq = inBand(iwFreq) ? iwFreq : (inBand(stFreq) ? stFreq : (chan && band ? wifi.chanFreq(band, chan) : (iwFreq || stFreq || null)));
+			var svNoise = svIf ? self.surveyNoise(raw.survey[svIf.ifname], (inBand(stFreq) ? stFreq : 0) || freq || 0) : null;
 			var noiseRaw = svNoise != null ? svNoise : (finite(info0.noise) ? info0.noise : (finite(rIw.noise) ? rIw.noise : null));
 			var radio = {
 				id: rname,
@@ -1457,7 +1468,7 @@ return baseclass.extend({
 				channel: chan,
 				auto: cfg.channel === 'auto',
 				centre: num(info0.center_chan1) || null,
-				freq: num(info0.frequency || rIw.frequency) || null,
+				freq: freq,
 				width: ht.width,
 				std: ht.std,
 				gen: wifi.genName(ht.std, band),
@@ -2203,6 +2214,18 @@ return baseclass.extend({
 			for (var p = a.parent && apOf[a.parent.id], n = 0; p && n < aps.length; p = p.parent && apOf[p.parent.id], n++) if (p === a) return true;
 			return false;
 		}).forEach(function(a) { a.parent = null; });
+		/* where the path says it is reached. Under a parent that place is
+		   the parent's; through a line's port, or maybe the gateway's own
+		   wire, it is upstream of this device. Not linePorts: the network
+		   the uplink falls back to while every line is down is no line */
+		var outPorts = Object.create(null);
+		uplinks.forEach(function(u) {
+			if (u.defaultRoute !== false) [ u.port, u.dev, u.l3dev, u.statsDev ].forEach(function(n) { if (typeof n === 'string') outPorts[n] = true; });
+		});
+		aps.forEach(function(a) {
+			var p = portOf[a.id];
+			a.port = p && !a.parent && !outPorts[p] && !maybeGw[a.mac] ? p : null;
+		});
 		var tree = [];
 		(function under(id, depth) {
 			aps.forEach(function(a) {

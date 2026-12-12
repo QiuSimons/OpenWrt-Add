@@ -26,50 +26,8 @@ const REPLIES = {};
 const UI = { menu: { load: () => Promise.resolve(null) } };
 const POLL = { on: true, active() { return this.on; } };
 
-class FNode {
-	constructor(tag) {
-		this.tag = tag; this.attrs = {}; this.childNodes = []; this.on = {}; this.text = null; this.style = { setProperty(k, v) { this[k] = v; } };
-		const self = this;
-		this.classList = {
-			add(c) { const l = (self.attrs.class || '').split(' ').filter(Boolean); if (!l.includes(c)) l.push(c); self.attrs.class = l.join(' '); },
-			remove(c) { self.attrs.class = (self.attrs.class || '').split(' ').filter(x => x && x !== c).join(' '); },
-			toggle(c, on) { const l = (self.attrs.class || '').split(' ').filter(x => x && x !== c); if (on) l.push(c); self.attrs.class = l.join(' '); },
-			contains(c) { return (self.attrs.class || '').split(' ').includes(c); }
-		};
-	}
-	get nodeType() { return 1; }
-	get tagName() { return this.tag.toUpperCase(); }
-	get children() { return this.childNodes.filter(n => n instanceof FNode); }
-	get firstChild() { return this.childNodes[0] || null; }
-	get parentNode() { return this.parent || null; }
-	getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
-	getAttributeNames() { return Object.keys(this.attrs); }
-	setAttribute(k, v) { this.attrs[k] = String(v); }
-	appendChild(n) { this.childNodes.push(n); if (n instanceof FNode) n.parent = this; return n; }
-	removeChild(n) { this.childNodes.splice(this.childNodes.indexOf(n), 1); return n; }
-	replaceChild(n, o) { this.childNodes[this.childNodes.indexOf(o)] = n; if (n instanceof FNode) n.parent = this; return o; }
-	addEventListener(t, f) { this.on[t] = f; }
-	getBoundingClientRect() { return { height: 100, top: 0, bottom: 100 }; }
-	get textContent() { return this.text != null ? this.text : this.childNodes.map(n => n instanceof FNode ? n.textContent : n.data).join(''); }
-	all() { return [ this ].concat(...this.children.map(c => c.all())); }
-	find(cls) { return this.all().filter(n => (n.attrs.class || '').split(' ').includes(cls)); }
-}
-const text = s => ({ nodeType: 3, data: String(s) });
-
-function withDom(fn) {
-	const saved = { E: global.E, document: global.document, L: global.L };
-	global.E = (tag, attrs, children) => {
-		const n = new FNode(tag);
-		for (const [ k, v ] of Object.entries(attrs || {})) if (typeof v === 'function') n.on[k] = v; else if (v != null) n.setAttribute(k, v);
-		if (!Array.isArray(children)) { if (children != null) n.innerHTML = String(children); return n; }
-		for (const c of children) if (c instanceof FNode) n.appendChild(c); else if (c != null && c !== '') n.childNodes.push(text(c));
-		return n;
-	};
-	global.document = { createElementNS: (ns, tag) => new FNode(tag), createTextNode: text };
-	global.L = { url: (...p) => '/cgi-bin/luci/' + p.join('/'), resolveDefault: (p, d) => Promise.resolve(p).then(v => v == null ? d : v, () => d) };
-	try { return fn(); }
-	finally { for (const k of Object.keys(saved)) if (saved[k] === undefined) delete global[k]; else global[k] = saved[k]; }
-}
+const { FNode, withPatchDom, dashboardSources } = require('./dom-stub');
+const withDom = fn => withPatchDom(fn, { skipEmptyText: true });
 
 function loadView() {
 	const stubs = {
@@ -907,7 +865,7 @@ test('a provider\'s words are looked up in LuCI\'s catalogues (title, note, labe
 test('a page without providers builds, names and paints no tile beyond the dashboard\'s own', () => withDom(() => {
 	const self = page({});
 	assert.deepEqual([ self.m.extra, Object.keys(self.tiles), Object.keys(self.tileNames) ], [ [], [], [] ]);
-	assert.match(VIEW_SRC, /this\.tileList = layout\.TILES\.concat\(this\.buildProvided\(\)\);/);
+	assert.match(dashboardSources(), /this\.tileList = layout\.TILES\.concat\(this\.buildProvided\(\)\);/);
 }));
 
 /* ----------------------------------------------- the example provider */

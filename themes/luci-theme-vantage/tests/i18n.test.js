@@ -80,21 +80,19 @@ test('i18n: every catalogue compiles (msgfmt -c)', t => {
 	}
 });
 
-test('i18n: #: references are repository-relative paths inside the package', () => {
+test('i18n: #: references are file-only repository-relative paths inside the package', () => {
 	let refs = 0;
 	for (const [ rel, pkg ] of catalogFiles()) {
 		for (const e of C.parsePo(fs.readFileSync(path.join(ROOT, rel), 'utf8'), rel)) for (const ref of e.refs) {
 			refs++;
-			const m = /^(.+):(\d+)$/.exec(ref);
-			assert.ok(m, `${rel}: reference ${ref} is not <path>:<line>`);
-			const file = m[1];
+			assert.ok(!/:\d+$/.test(ref), `${rel}: reference ${ref} carries a line number (run dev/i18n/update.sh)`);
+			const file = ref;
 			assert.ok(!file.startsWith('/') && !/^[A-Za-z]:/.test(file) && !file.includes('\\'), `${rel}: absolute reference ${ref}`);
 			assert.ok(!file.split('/').includes('..') && !file.split('/').includes('.'), `${rel}: reference ${ref} leaves the tree`);
 			assert.ok(file.startsWith(`${pkg}/`), `${rel}: reference ${ref} is outside ${pkg}/`);
 			/* obsolete (#~) entries keep no references, so every one must exist */
 			const abs = path.join(ROOT, file);
 			assert.ok(fs.existsSync(abs), `${rel}: reference ${ref}: no such file (run dev/i18n/update.sh)`);
-			assert.ok(parseInt(m[2], 10) <= fs.readFileSync(abs, 'utf8').split('\n').length, `${rel}: reference ${ref}: no such line`);
 		}
 	}
 	assert.ok(refs > 0);

@@ -12,6 +12,7 @@
 //   { "write": [ file, text ] }   writes a file (the paired list, a fixture)
 //   { "block": file }        puts a directory where that file is, so that
 //                            writing it fails from then on
+//   { "timers": true }       how many timers the loop holds
 // process() runs its command to the end at once, with exactly the
 // environment it was given (env -i), and hands the exit code to the
 // callback at the next half second. A command whose `root@<addr>` has a
@@ -28,8 +29,12 @@ function init() {
 	global.LOOP = loop;
 }
 
+// as OpenWrt's ucode has it (25.12 and 24.10): a timer is held until it
+// is cancelled, fired or not, and set() arms it again
 function timer(ms, cb) {
-	let t = { at: loop.now + ms, cb, off: false, cancel: function() { this.off = true; } };
+	let t = { at: loop.now + ms, cb, armed: ms >= 0, gone: false,
+		set: function(ms) { this.at = loop.now + ms; this.armed = true; return true; },
+		cancel: function() { this.armed = false; this.gone = true; return true; } };
 
 	push(loop.timers, t);
 
@@ -73,12 +78,12 @@ function pump() {
 		p.cb(p.hung ? 0 : p.code);
 	}
 
-	for (let t in sort(filter(loop.timers, (t) => !t.off && t.at <= loop.now), (a, b) => a.at - b.at)) {
-		t.off = true;
+	for (let t in sort(filter(loop.timers, (t) => t.armed && t.at <= loop.now), (a, b) => a.at - b.at)) {
+		t.armed = false;
 		t.cb();
 	}
 
-	loop.timers = filter(loop.timers, (t) => !t.off);
+	loop.timers = filter(loop.timers, (t) => !t.gone);
 }
 
 function run() {
@@ -99,6 +104,8 @@ function run() {
 			writefile(step.write[0], step.write[1]);
 			push(out, null);
 		}
+		else if (step.timers)
+			push(out, length(loop.timers));
 		else if (step.block) {
 			unlink(step.block);
 			mkdir(step.block);

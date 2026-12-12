@@ -1,0 +1,529 @@
+#!/usr/bin/env node
+'use strict';
+/* Cross-browser E2E & visual-geometry test runner for Vantage.
+   Runs against dev/e2e/harness.js (real shipped theme + app files with
+   RFC documentation fixtures) or an already-running replay URL (--url).
+
+   Backends:
+   1. Playwright (chromium, firefox, webkit) when playwright / playwright-core
+      is available in NODE_PATH, $PLAYWRIGHT_DIR, or local resolution (CI).
+   2. Built-in zero-dependency Chromium CDP driver (Node built-in WebSocket +
+      local chromium binary) when Playwright is not installed locally. */
+const assert = require('node:assert/strict');
+const { spawn } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { createServer } = require('./harness');
+
+function loadPlaywright() {
+	const candidates = [ 'playwright', 'playwright-core' ];
+	if (process.env.PLAYWRIGHT_DIR) {
+		candidates.unshift(
+			path.join(process.env.PLAYWRIGHT_DIR, 'node_modules', 'playwright'),
+			path.join(process.env.PLAYWRIGHT_DIR, 'node_modules', 'playwright-core')
+		);
+	}
+	for (const id of candidates) {
+		try { return require(id); } catch (e) {}
+	}
+	return null;
+}
+
+function findChromium() {
+	for (const p of [ process.env.CHROMIUM_BIN, '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome' ]) {
+		if (p && fs.existsSync(p)) return p;
+	}
+	return null;
+}
+
+/* ------------------------------------------- Built-in Chromium CDP driver */
+
+async function launchCdpChromium(bin) {
+	const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'vantage-e2e-chrome-'));
+	const args = [
+		'--headless=new',
+		'--disable-gpu',
+		'--no-first-run',
+		'--no-default-browser-check',
+		'--disable-background-networking',
+		'--disable-extensions',
+		'--remote-debugging-port=0',
+		'--user-data-dir=' + profile,
+		'about:blank'
+	];
+	if (process.env.CI || process.env.E2E_NO_SANDBOX === '1') args.unshift('--no-sandbox');
+	const proc = spawn(bin, args, {
+		stdio: [ 'ignore', 'pipe', 'pipe' ],
+		env: Object.assign({}, process.env, { XDG_CONFIG_HOME: profile, XDG_CACHE_HOME: profile })
+	});
+	let stderr = '';
+	const wsUrl = await new Promise((resolve, reject) => {
+		const timer = setTimeout(() => reject(new Error('Chromium startup timeout:\n' + stderr)), 15000);
+		proc.on('exit', code => { clearTimeout(timer); reject(new Error('Chromium exited early (' + code + '):\n' + stderr)); });
+		proc.stderr.on('data', chunk => {
+			stderr += chunk.toString();
+			const m = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderr);
+			if (m) { clearTimeout(timer); resolve(m[1]); }
+		});
+	});
+
+	async function connect(url) {
+		const ws = new WebSocket(url);
+		await new Promise((resolve, reject) => {
+			ws.addEventListener('open', resolve, { once: true });
+			ws.addEventListener('error', reject, { once: true });
+		});
+		let seq = 1;
+		const pending = new Map();
+		const listeners = new Map();
+		ws.addEventListener('message', ev => {
+			const msg = JSON.parse(typeof ev.data === 'string' ? ev.data : ev.data.toString());
+			if (msg.id && pending.has(msg.id)) {
+				const { resolve, reject } = pending.get(msg.id);
+				pending.delete(msg.id);
+				if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+				else resolve(msg.result);
+			} else if (msg.method && listeners.has(msg.method)) {
+				for (const fn of listeners.get(msg.method)) fn(msg.params);
+			}
+		});
+		return {
+			send(method, params) {
+				const id = seq++;
+				return new Promise((resolve, reject) => {
+					pending.set(id, { resolve, reject });
+					ws.send(JSON.stringify({ id, method, params: params || {} }));
+				});
+			},
+			on(method, fn) {
+				if (!listeners.has(method)) listeners.set(method, []);
+				listeners.get(method).push(fn);
+			},
+			close() { try { ws.close(); } catch (e) {} }
+		};
+	}
+
+	const browserCdp = await connect(wsUrl);
+	return {
+		name: 'chromium-cdp',
+		async newPage(opts) {
+			opts = opts || {};
+			const vp = opts.viewport || { width: 1440, height: 900 };
+			const { targetId } = await browserCdp.send('Target.createTarget', { url: 'about:blank' });
+			const baseHttp = wsUrl.replace(/^ws:/, 'http:').replace(/\/devtools\/browser\/.*$/, '');
+			const targets = await (await fetch(baseHttp + '/json/list')).json();
+			const tgt = targets.find(t => t.id === targetId);
+			if (!tgt || !tgt.webSocketDebuggerUrl) throw new Error('Target WS URL not found');
+			const cdp = await connect(tgt.webSocketDebuggerUrl);
+			const consoleErrors = [], pageErrors = [];
+			await cdp.send('Page.enable');
+			await cdp.send('Runtime.enable');
+			await cdp.send('Log.enable');
+			cdp.on('Runtime.consoleAPICalled', p => {
+				if (p.type === 'error') consoleErrors.push((p.args || []).map(a => a.value || a.description || '').join(' '));
+			});
+			cdp.on('Runtime.exceptionThrown', p => {
+				const d = p.exceptionDetails || {};
+				pageErrors.push(d.text + (d.exception && d.exception.description ? ': ' + d.exception.description : ''));
+			});
+			cdp.on('Log.entryAdded', p => {
+				if (p.entry && p.entry.level === 'error') consoleErrors.push(p.entry.text);
+			});
+
+			const setViewport = async (w, h, mobile) => {
+				await cdp.send('Emulation.setDeviceMetricsOverride', {
+					width: Math.round(w), height: Math.round(h), deviceScaleFactor: w % 1 ? 2 : 1, mobile: !!mobile
+				});
+				if (mobile) {
+					await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+					await cdp.send('Emulation.setEmitTouchEventsForMouse', { enabled: true });
+				}
+			};
+			await setViewport(vp.width, vp.height, !!opts.hasTouch);
+
+			return {
+				consoleErrors,
+				pageErrors,
+				async goto(url) {
+					const loaded = new Promise(resolve => cdp.on('Page.loadEventFired', resolve));
+					await cdp.send('Page.navigate', { url });
+					await loaded;
+				},
+				async setViewport(w, h) {
+					await setViewport(w, h, !!opts.hasTouch);
+				},
+				async evaluate(fn, arg) {
+					const expr = arg === undefined
+						? `(${fn.toString()})()`
+						: `(${fn.toString()})(${JSON.stringify(arg)})`;
+					const r = await cdp.send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+					if (r.exceptionDetails) throw new Error(r.exceptionDetails.text + ': ' + (r.exceptionDetails.exception && r.exceptionDetails.exception.description || ''));
+					return r.result ? r.result.value : undefined;
+				},
+				async close() {
+					cdp.close();
+					try { await browserCdp.send('Target.closeTarget', { targetId }); } catch (e) {}
+				}
+			};
+		},
+		async close() {
+			browserCdp.close();
+			proc.kill('SIGTERM');
+			await new Promise(r => proc.once('exit', r));
+			fs.rmSync(profile, { recursive: true, force: true });
+		}
+	};
+}
+
+/* ------------------------------------------------ Playwright adapter */
+
+async function launchPlaywrightBrowser(pw, name) {
+	const browser = await pw[name].launch({ headless: true });
+	return {
+		name,
+		async newPage(opts) {
+			opts = opts || {};
+			const vp = opts.viewport || { width: 1440, height: 900 };
+			const ctx = await browser.newContext({
+				viewport: { width: Math.round(vp.width), height: Math.round(vp.height) },
+				deviceScaleFactor: vp.width % 1 ? 2 : 1,
+				hasTouch: !!opts.hasTouch,
+				isMobile: !!opts.hasTouch && name !== 'firefox'
+			});
+			const page = await ctx.newPage();
+			const consoleErrors = [], pageErrors = [];
+			page.on('console', m => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+			page.on('pageerror', e => pageErrors.push(e.message));
+			return {
+				consoleErrors,
+				pageErrors,
+				async goto(url) { await page.goto(url, { waitUntil: 'load' }); },
+				async setViewport(w, h) { await page.setViewportSize({ width: Math.round(w), height: Math.round(h) }); },
+				async evaluate(fn, arg) { return arg === undefined ? page.evaluate(fn) : page.evaluate(fn, arg); },
+				async close() { await ctx.close(); }
+			};
+		},
+		async close() { await browser.close(); }
+	};
+}
+
+/* ------------------------------------------- Shared browser geometry helpers */
+
+async function waitReady(page) {
+	await page.evaluate(async () => {
+		await window.__vantageReady;
+		if (document.fonts && document.fonts.ready) await document.fonts.ready;
+		await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+	});
+}
+
+async function waitLayout(page) {
+	await page.evaluate(async () => {
+		if (window.__vantageView && typeof window.__vantageView.doLayout === 'function') window.__vantageView.doLayout();
+		if (window.__vantageView && typeof window.__vantageView.drawWires === 'function') window.__vantageView.drawWires();
+		await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+	});
+}
+
+async function checkGeometry(page, label) {
+	const res = await page.evaluate(() => {
+		const overflow = document.documentElement.scrollWidth - window.innerWidth;
+		/* Chart time axis: no visible .vt-mx labels may overlap */
+		const mx = Array.from(document.querySelectorAll('.vt-mult-x .vt-mx'))
+			.map(n => ({ text: n.textContent, vis: getComputedStyle(n).visibility, disp: getComputedStyle(n).display, r: n.getBoundingClientRect() }))
+			.filter(x => x.vis !== 'hidden' && x.disp !== 'none' && x.r.width > 0)
+			.sort((a, b) => a.r.left - b.r.left);
+		const axisOverlaps = [];
+		for (let i = 1; i < mx.length; i++) {
+			if (mx[i].r.left < mx[i - 1].r.right - 0.5)
+				axisOverlaps.push(`${mx[i - 1].text} (${mx[i - 1].r.right.toFixed(1)}) overlaps ${mx[i].text} (${mx[i].r.left.toFixed(1)})`);
+		}
+		/* Top talkers: no visible row may overflow the tile inner bottom */
+		const talkTile = document.querySelector('.vt-talk');
+		const talkOverflows = [];
+		if (talkTile && talkTile.getBoundingClientRect().height > 0) {
+			const cs = getComputedStyle(talkTile);
+			const end = talkTile.getBoundingClientRect().bottom - (parseFloat(cs.paddingBottom) || 0) - (parseFloat(cs.borderBottomWidth) || 0);
+			for (const row of talkTile.querySelectorAll('.vt-talk-row:not(.vt-talk-slot)')) {
+				if (row.hidden) continue;
+				const b = row.getBoundingClientRect().bottom;
+				if (b > end + 1.5) talkOverflows.push(`${row.textContent.trim().slice(0, 24)} bottom=${b.toFixed(1)} > end=${end.toFixed(1)}`);
+			}
+		}
+		return { overflow, mxCount: mx.length, axisOverlaps, talkOverflows };
+	});
+	assert.ok(res.overflow <= 1, `${label}: horizontal overflow ${res.overflow}px`);
+	assert.ok(res.mxCount >= 2, `${label}: chart axis has at least start and end labels (got ${res.mxCount})`);
+	assert.deepEqual(res.axisOverlaps, [], `${label}: chart axis label overlaps`);
+	assert.deepEqual(res.talkOverflows, [], `${label}: Top talkers row overflow`);
+}
+
+/* ---------------------------------------------------------- E2E Test Suite */
+
+async function runSuite(driver, baseUrl) {
+	const results = [];
+	async function run(name, fn) {
+		const t0 = Date.now();
+		await fn();
+		results.push({ name, ms: Date.now() - t0 });
+		console.log(`  ✔ [${driver.name}] ${name} (${Date.now() - t0}ms)`);
+	}
+
+	await run('desktop 1440x900: zero errors, keyed Clients DOM & selection survive live polls, axis untouched, talkers focus kept', async () => {
+		const page = await driver.newPage({ viewport: { width: 1440, height: 900 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=router');
+			await waitReady(page);
+			await checkGeometry(page, 'desktop 1440x900');
+
+			/* Snapshot DOM references across 2 live polls (1st gives baseline rates, 2nd updates live rates) */
+			const check = await page.evaluate(async () => {
+				const tr = document.querySelector('#vt-clients tbody tr.vt-row');
+				const tds = Array.from(tr.children);
+				const liveTotal = tr.querySelector('.vt-live-total');
+				const sigSvg = tr.querySelector('.vt-sig');
+				const whoLabel = tr.querySelector('.vt-who-label');
+				const axisNodes = Array.from(document.querySelectorAll('.vt-mult-x .vt-mx'));
+
+				/* Select the device name text inside the row */
+				const range = document.createRange();
+				range.selectNodeContents(whoLabel);
+				const sel = window.getSelection();
+				sel.removeAllRanges();
+				sel.addRange(range);
+				const beforeSel = sel.toString();
+
+				await window.__vantageTriggerPoll();
+				await window.__vantageTriggerPoll();
+				await new Promise(r => requestAnimationFrame(r));
+
+				const afterSel = window.getSelection().toString();
+				const sameTds = tds.every((td, i) => tr.children[i] === td);
+				const sameLive = tr.querySelector('.vt-live-total') === liveTotal;
+				const sameSig = tr.querySelector('.vt-sig') === sigSvg;
+				const sameAxis = Array.from(document.querySelectorAll('.vt-mult-x .vt-mx')).every((n, i) => n === axisNodes[i]);
+				const liveText = liveTotal.textContent;
+
+				/* Focus a visible talker row and trigger a poll */
+				const firstTalk = document.querySelector('.vt-talk-row:not(.vt-talk-slot):not([hidden])');
+				let focusVisibleAfterPoll = true;
+				if (firstTalk) {
+					firstTalk.focus();
+					await window.__vantageTriggerPoll();
+					await new Promise(r => requestAnimationFrame(r));
+					const active = document.activeElement;
+					focusVisibleAfterPoll = !!(active && active.classList && active.classList.contains('vt-talk-row') && !active.hidden);
+				}
+
+				return { sameTds, sameLive, sameSig, sameAxis, beforeSel, afterSel, liveText, focusVisibleAfterPoll };
+			});
+
+			assert.equal(check.sameTds, true, 'every <td> keeps DOM identity across live polls');
+			assert.equal(check.sameLive, true, '.vt-live-total element keeps DOM identity');
+			assert.equal(check.sameSig, true, '.vt-sig SVG keeps DOM identity');
+			assert.equal(check.sameAxis, true, 'chart axis .vt-mx nodes stay untouched across polls');
+			assert.ok(check.beforeSel.length > 0 && check.afterSel === check.beforeSel, `selection survived poll (${check.beforeSel} -> ${check.afterSel})`);
+			assert.notEqual(check.liveText, '—', 'live throughput populated after polls');
+			assert.equal(check.focusVisibleAfterPoll, true, 'keyboard focus stays on visible Top talkers row across poll');
+			assert.deepEqual(page.consoleErrors, [], 'no console errors');
+			assert.deepEqual(page.pageErrors, [], 'no page errors');
+		} finally { await page.close(); }
+	});
+
+	await run('clients: Wired tab and "vlan 3" filter match VLAN 3 and vlan_3 without matching VLAN 30', async () => {
+		const page = await driver.newPage({ viewport: { width: 1280, height: 900 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=router');
+			await waitReady(page);
+			const names = await page.evaluate(async () => {
+				const wiredBtn = Array.from(document.querySelectorAll('.vt-kind')).find(b => /Wired/.test(b.textContent));
+				wiredBtn.click();
+				const input = document.querySelector('.vt-filter-input');
+				input.value = 'vlan 3';
+				input.dispatchEvent(new Event('input', { bubbles: true }));
+				await new Promise(r => requestAnimationFrame(r));
+				return Array.from(document.querySelectorAll('#vt-clients tbody tr.vt-row .vt-who-label')).map(n => n.textContent);
+			});
+			assert.ok(names.includes('doc-iot-hub'), 'matches VLAN 3 host: ' + JSON.stringify(names));
+			assert.ok(names.includes('vlan_3-bridge'), 'matches vlan_3 named host: ' + JSON.stringify(names));
+			assert.ok(!names.includes('doc-lab-node'), 'does not match VLAN 30 host: ' + JSON.stringify(names));
+			assert.deepEqual(page.consoleErrors, []);
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+
+	await run('chart fold/unfold + responsive viewport sweep (320, 700, 700.5, 1024)', async () => {
+		const page = await driver.newPage({ viewport: { width: 1024, height: 768 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=router');
+			await waitReady(page);
+			/* Fold and unfold Throughput chart */
+			await page.evaluate(async () => {
+				const btn = document.querySelector('.vt-chart .vt-fold-btn');
+				btn.click();
+				await new Promise(r => requestAnimationFrame(r));
+				btn.click();
+				await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+			});
+			await checkGeometry(page, 'after chart fold/unfold 1024x768');
+
+			for (const [ w, h ] of [ [ 700, 900 ], [ 700.5, 900 ], [ 320, 667 ], [ 1024, 768 ] ]) {
+				await page.setViewport(w, h);
+				await waitLayout(page);
+				await checkGeometry(page, `viewport ${w}x${h}`);
+			}
+			assert.deepEqual(page.consoleErrors, []);
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+
+	await run('1.5x text size (?text=150): zero overflow and zero chart axis overlap', async () => {
+		const page = await driver.newPage({ viewport: { width: 1024, height: 800 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=router&text=150');
+			await waitReady(page);
+			await checkGeometry(page, '1.5x text size');
+			assert.deepEqual(page.consoleErrors, []);
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+
+	await run('sibling AP .vt-peers: mixed-root AP wires use distinct non-overlapping horizontal bus lanes', async () => {
+		const page = await driver.newPage({ viewport: { width: 1440, height: 900 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=sibling');
+			await waitReady(page);
+			await checkGeometry(page, 'sibling AP desktop');
+			const wires = await page.evaluate(() => {
+				const peerCards = document.querySelectorAll('.vt-peers > .vt-branch > .vt-node').length;
+				const paths = Array.from(document.querySelectorAll('.vt-wires path.vt-wire')).map(p => p.getAttribute('d') || '');
+				/* Extract all horizontal segments Lx y after the first Q corner in each AP wire */
+				const apPaths = paths.filter(d => /Q/.test(d));
+				const busYs = apPaths.map(d => {
+					const m = /Q[\d.]+ [\d.]+ [\d.]+ ([\d.]+)L/.exec(d);
+					return m ? parseFloat(m[1]) : null;
+				}).filter(y => y != null);
+				return { peerCards, pathCount: paths.length, uniqueBusYs: Array.from(new Set(busYs)) };
+			});
+			assert.equal(wires.peerCards, 3, 'all 3 paired AP cards rendered in .vt-peers');
+			assert.ok(wires.uniqueBusYs.length >= 2, 'mixed-root AP wires occupy distinct horizontal bus lanes: ' + JSON.stringify(wires.uniqueBusYs));
+			assert.deepEqual(page.consoleErrors, []);
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+
+	await run('coarse-pointer touch device: interactive .vt-peers nodes meet 44px touch target floor', async () => {
+		const page = await driver.newPage({ viewport: { width: 900, height: 800 }, hasTouch: true });
+		try {
+			await page.goto(baseUrl + '/?scenario=sibling');
+			await waitReady(page);
+			const heights = await page.evaluate(() => {
+				const coarse = window.matchMedia('(pointer: coarse)').matches;
+				const nodes = Array.from(document.querySelectorAll('.vt-peers .vt-node')).map(n => n.getBoundingClientRect().height);
+				return { coarse, nodes };
+			});
+			assert.ok(heights.nodes.length >= 3, 'peer cards rendered');
+			if (heights.coarse) {
+				for (const h of heights.nodes) assert.ok(h >= 43.5, `coarse-pointer .vt-peers .vt-node height ${h}px < 44px`);
+			}
+			assert.deepEqual(page.consoleErrors, []);
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+
+	await run('UPnP late answer (?upnp_hold): Reading placeholder paints live maps on arrival', async () => {
+		const page = await driver.newPage({ viewport: { width: 1280, height: 900 } });
+		try {
+			const hold = 'late-' + driver.name;
+			await page.goto(baseUrl + '/?scenario=router&upnp_hold=' + hold);
+			await waitReady(page);
+			const before = await page.evaluate(() => {
+				const el = document.querySelector('.vt-upnp-tile');
+				return el ? el.textContent : '';
+			});
+			assert.match(before, /Reading the port maps…/, 'shows Reading placeholder before late UPnP reply (got: ' + JSON.stringify(before) + ')');
+			const after = await page.evaluate(async id => {
+				await fetch('/upnp-release?id=' + id, { method: 'POST' });
+				for (let i = 0; i < 40; i++) {
+					const t = (document.querySelector('.vt-upnp-tile') || {}).textContent || '';
+					if (t.includes('8443')) return t;
+					await new Promise(r => setTimeout(r, 100));
+				}
+				return (document.querySelector('.vt-upnp-tile') || {}).textContent || '';
+			}, hold);
+			assert.match(after, /8443/, 'late UPnP answer live-painted port 8443');
+			assert.match(after, /51413/, 'late UPnP answer live-painted port 51413');
+			assert.deepEqual(page.consoleErrors, []);
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+
+	await run('Bootstrap fallback (?theme=bootstrap): renders cleanly without Vantage theme CSS', async () => {
+		const page = await driver.newPage({ viewport: { width: 1280, height: 900 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=router&theme=bootstrap');
+			await waitReady(page);
+			const info = await page.evaluate(() => ({
+				hasApp: !!document.querySelector('.vt-app'),
+				rows: document.querySelectorAll('#vt-clients tbody tr.vt-row').length,
+				themeLinks: document.querySelectorAll('link[href*="vantage.css"]').length
+			}));
+			assert.equal(info.hasApp, true, '.vt-app mounted under Bootstrap');
+			assert.ok(info.rows >= 6, 'clients table rendered under Bootstrap');
+			assert.equal(info.themeLinks, 0, 'no Vantage theme stylesheet loaded');
+			/* themeInstalled() deliberately probes menu-vantage.js (expected 404 under Bootstrap) */
+			assert.deepEqual(page.consoleErrors.filter(e => !/404 \(Not Found\)/.test(e)), []);
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+
+	return results;
+}
+
+async function main() {
+	const urlArg = process.argv.indexOf('--url');
+	let baseUrl = urlArg >= 0 ? process.argv[urlArg + 1].replace(/\/$/, '') : null;
+	let server = null;
+	if (!baseUrl) {
+		server = createServer();
+		await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+		baseUrl = `http://127.0.0.1:${server.address().port}`;
+	}
+
+	const browserArg = process.argv.indexOf('--browsers');
+	const wanted = (browserArg >= 0 ? process.argv[browserArg + 1] : process.env.E2E_BROWSERS || '')
+		.split(',').map(s => s.trim()).filter(Boolean);
+
+	const pw = loadPlaywright();
+	try {
+		if (pw) {
+			const list = wanted.length ? wanted : [ 'chromium', 'firefox', 'webkit' ];
+			for (const name of list) {
+				console.log(`==> E2E (${name} via Playwright)`);
+				const driver = await launchPlaywrightBrowser(pw, name);
+				try { await runSuite(driver, baseUrl); }
+				finally { await driver.close(); }
+			}
+		} else {
+			const bin = findChromium();
+			if (!bin) {
+				console.error('Neither Playwright nor a local Chromium binary was found.');
+				console.error('Install Playwright (e.g. PLAYWRIGHT_DIR=/tmp/pw) or set CHROMIUM_BIN.');
+				process.exit(1);
+			}
+			console.log(`==> E2E (chromium via built-in CDP: ${bin})`);
+			const driver = await launchCdpChromium(bin);
+			try { await runSuite(driver, baseUrl); }
+			finally { await driver.close(); }
+		}
+		console.log('==> All E2E browser checks passed');
+	} finally {
+		if (server) await new Promise(resolve => server.close(resolve));
+	}
+}
+
+main().catch(err => {
+	console.error(err && err.stack || err);
+	process.exit(1);
+});

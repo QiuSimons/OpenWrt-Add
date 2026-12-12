@@ -154,8 +154,9 @@ make_templates() {
 		pot=$out/$pkg/po/templates/$cat.pot
 		mkdir -p "${pot%/*}"
 		# unwrapped, as the catalogues are: where a long line is broken
-		# differs between gettext versions
-		( cd "$repo" && LC_ALL=C perl "$luci/build/i18n-scan.pl" "$pkg" ) | msgcat --no-wrap - > "$pot.new"
+		# differs between gettext versions; file-only locations prevent
+		# line edits from churning every catalogue and colliding across PRs
+		( cd "$repo" && LC_ALL=C perl "$luci/build/i18n-scan.pl" "$pkg" ) | msgcat --no-wrap --add-location=file - > "$pot.new"
 		[ "$(head -n 1 "$pot.new")" = 'msgid ""' ] || die "i18n-scan.pl produced no template for $pkg"
 		mv -f -- "$pot.new" "$pot"
 	done
@@ -173,6 +174,11 @@ merge_catalogs() {
 			cat "$log" >&2; die "merging the $pkg catalogues failed"
 		fi
 		[ "$mode" = check ] || grep -o 'Updating [^ ]*\.po' "$log" | sed 's/^/update.sh: /' >&2 || true
+		for f in "$root/$pkg/po"/*/*.po; do
+			[ -f "$f" ] || continue
+			msgcat --no-wrap --add-location=file -o "$f.new" "$f"
+			mv -f -- "$f.new" "$f"
+		done
 	done
 }
 

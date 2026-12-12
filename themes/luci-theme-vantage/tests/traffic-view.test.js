@@ -44,48 +44,16 @@ function loadView(dom) {
 	return new Function(...params, src)(...values);
 }
 
-/* a small DOM, as in view.test.js */
-class FNode {
-	constructor(tag) {
-		this.tag = tag; this.attrs = {}; this.childNodes = []; this.on = {}; this.text = null;
-		this.style = { setProperty(k, v) { this[k] = v; } };
-		const self = this;
-		this.classList = {
-			add(c) { const l = (self.attrs.class || '').split(' ').filter(Boolean); if (!l.includes(c)) l.push(c); self.attrs.class = l.join(' '); },
-			remove(c) { self.classList.toggle(c, false); },
-			toggle(c, on) { const l = (self.attrs.class || '').split(' ').filter(x => x && x !== c); if (on) l.push(c); self.attrs.class = l.join(' '); },
-			contains(c) { return (self.attrs.class || '').split(' ').includes(c); }
-		};
-	}
-	get children() { return this.childNodes.filter(n => n instanceof FNode); }
-	getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
-	setAttribute(k, v) { this.attrs[k] = String(v); }
-	appendChild(n) { this.childNodes.push(n); return n; }
-	get textContent() { return this.text != null ? this.text : this.childNodes.map(n => typeof n === 'string' ? n : n.textContent).join(''); }
-	all() { return [ this ].concat(...this.children.map(c => c.all())); }
-	find(cls) { return this.all().filter(n => (n.attrs.class || '').split(' ').includes(cls)); }
-	html() {
-		const a = Object.keys(this.attrs).sort().map(k => ' ' + k + '=' + JSON.stringify(this.attrs[k])).join('');
-		return '<' + this.tag + a + '>' + (this.text != null ? JSON.stringify(this.text) : '') + this.childNodes.map(n => typeof n === 'string' ? JSON.stringify(n) : n.html()).join('') + '</' + this.tag + '>';
-	}
-}
-function append(n, ch) { [].concat(ch).forEach(c => { if (c instanceof FNode) n.appendChild(c); else if (c != null) n.childNodes.push(String(c)); }); }
-const dview = loadView({ content(el, ch) { el.childNodes = []; el.text = null; append(el, ch); } });
+const { FNode, append, fdom, withFakeDom: baseFakeDom } = require('./dom-stub');
+const dview = loadView(fdom);
 const view = loadView();
 function withFakeDom(fn) {
-	const saved = { E: global.E, document: global.document, window: global.window, L: global.L };
-	global.E = (tag, attrs, children) => {
-		const n = new FNode(tag);
-		for (const [ k, v ] of Object.entries(attrs || {})) if (typeof v === 'function') n.on[k] = v; else if (v != null) n.setAttribute(k, v);
-		if (Array.isArray(children)) append(n, children);
-		else if (children != null) n.innerHTML = String(children);
-		return n;
-	};
-	global.document = { createElementNS: (ns, tag) => new FNode(tag) };
-	global.window = { matchMedia: () => ({ matches: true }) };
-	global.L = { url: (...p) => '/cgi-bin/luci/' + p.join('/') };
-	try { return fn(); }
-	finally { Object.assign(global, saved); }
+	return baseFakeDom(() => {
+		const savedL = global.L;
+		global.L = { url: (...p) => '/cgi-bin/luci/' + p.join('/') };
+		try { return fn(); }
+		finally { if (savedL === undefined) delete global.L; else global.L = savedL; }
+	});
 }
 const tree = list => { const n = new FNode('x'); append(n, list); return n; };
 
