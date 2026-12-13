@@ -188,6 +188,7 @@ test('plugin: a port without a link is not read; it says so', { skip: NO_UCODE }
 test('plugin: each verified driver\'s pair of names; the first pair found counts', { skip: NO_UCODE }, () => {
 	const rows = {
 		qca: nic([ [ 'RxBroad', 1 ], [ 'RxGoodByte', 300 ], [ 'RxBadByte', 7 ], [ 'TxByte', 400 ], [ 'TXUnicast', 3 ] ]),
+		ppe: nic([ [ 'rx_good_bytes', 9430252194 ], [ 'rx_bad_bytes', 0 ], [ 'tx_bytes', 1710470069 ] ]),
 		mv: nic([ [ 'in_good_octets', 500 ], [ 'in_bad_octets', 9 ], [ 'out_octets', 600 ], [ 'out_octets_a', 1 ] ]),
 		b53: nic([ [ 'TxOctets', 800 ], [ 'TxDropPkts', 0 ], [ 'RxOctets', 700 ], [ 'RxGoodOctets', 650 ] ]),
 		gswip: nic([ [ 'Rx64BytePkts', 1 ], [ 'RxGoodBytes', 900 ], [ 'RxBadBytes', 1 ], [ 'TxGoodBytes', 1000 ] ]),
@@ -198,7 +199,7 @@ test('plugin: each verified driver\'s pair of names; the first pair found counts
 	const r = counters({ ports: Object.fromEntries(Object.keys(rows).map(k => [ k, null ])), out: rows });
 	assert.deepEqual(r.ports, {
 		b53: { rx_bytes: 700, tx_bytes: 800 }, both: { rx_bytes: 3, tx_bytes: 4 }, gswip: { rx_bytes: 900, tx_bytes: 1000 },
-		mv: { rx_bytes: 500, tx_bytes: 600 }, qca: { rx_bytes: 300, tx_bytes: 400 }, rtl: { rx_bytes: 1100, tx_bytes: 1200 }
+		mv: { rx_bytes: 500, tx_bytes: 600 }, ppe: { rx_bytes: 9430252194, tx_bytes: 1710470069 }, qca: { rx_bytes: 300, tx_bytes: 400 }, rtl: { rx_bytes: 1100, tx_bytes: 1200 }
 	});
 });
 
@@ -208,7 +209,9 @@ test('plugin: names it does not know, half a pair, a name twice or a number too 
 		other: nic([ [ 'ifInOctets', 5 ], [ 'ifOutOctets', 6 ], [ 'rx_octets', 7 ], [ 'tx_octets', 8 ] ]),
 		core: nic([]),
 		half: nic([ [ 'RxBytes', 5 ] ]),
+		halfppe: nic([ [ 'rx_good_bytes', 500 ] ]),
 		twice: nic([ [ 'RxBytes', 5 ], [ 'TxBytes', 6 ], [ 'RxBytes', 7 ] ]),
+		twiceppe: nic([ [ 'rx_good_bytes', 500 ], [ 'tx_bytes', 600 ], [ 'tx_bytes', 700 ] ]),
 		long: nic([ [ 'RxBytes', '18446744073709551615' ], [ 'TxBytes', 6 ] ]),
 		junk: 'NIC statistics:\n     RxBytes 5\n\tTxBytes: 6\nRxBytes: x\n',
 		spaced: nic([ [ 'RxBytes ', 5 ], [ 'TxBytes', 6 ] ])

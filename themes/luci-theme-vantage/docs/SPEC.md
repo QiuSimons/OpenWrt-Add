@@ -1294,17 +1294,24 @@ percent smaller than the text around it so it looks the same size.
   Appearance and off by default, lets it all go on, for a dashboard kept
   in view beside other work; the login page's particles follow it too. A
   hidden tab, reduced motion and Low-power router stop motion as before.
-  Saved like the other picks.
+  The flow dots also stand still while the network path is scrolled out
+  of view, and go on from where they stood when it is seen again: the
+  browser stops drawing a dot out of sight, but keeps ticking it on the
+  page's thread. Saved like the other picks.
   A poll updates only what changed and lays nothing out unless a tile
   changes size. Idle animations (the status circle's ring, the Live beat,
   the flow on busy wires)
   use transform and opacity only, so the compositor runs them; with
   reduced motion they stop and busy wires show a static dotted line. The
-  ring, the Live beat and the backdrop move on one clock of the
-  dashboard's, 20 frames a second (the backdrop's own rate, up to 30,
-  while it draws), and the theme's refresh dot on its own 15 a second
-  (the dashboard's frames while it runs): left to the compositor, a
-  five-second pulse would have the browser draw sixty frames a second.
+  ring, the Live beat and the flow dots are native animations with
+  stepped timing (CSS `steps()`, one step about every 50 ms, 20 a second):
+  left smooth, a five-second pulse would have the browser draw sixty
+  frames a second, and moved from a script, each step would cost the
+  page's thread a style recalculation. The ring and the beat fade in
+  those steps instead of easing out. The backdrop moves on the
+  dashboard's clock (its own rate, up to 30 a second, while it draws),
+  and the theme's refresh dot on its own 15 a second (the dashboard's
+  frames while it runs).
 - ACL: three groups for the app, and the theme's own, below. `luci-app-vantage` (read): `system info/board`,
   `network.interface dump`, `network.device status`, `iwinfo
   info/assoclist`, `hostapd.* get_status/get_clients`, `luci-rpc
@@ -1347,8 +1354,11 @@ percent smaller than the text around it so it looks the same size.
   HT/VHT/HE/EHT mode wins over it, and an out-of-band `iwinfo` frequency
   falls back to hostapd's in-band frequency or the channel's frequency;
   a radio whose width is still unknown shows its channel alone (`Ch 60`)
-  instead of a made-up `20 MHz` (#250). The spectrum display requires a
-  known width and, for bonded channels, a plausible centre channel.
+  instead of a made-up `20 MHz` (#250). The spectrum display uses the
+  driver's `center_chan1` when valid and otherwise resolves the standard
+  IEEE 802.11 bonded block from the band, primary channel and width
+  (omitting the spectrum bar altogether when the channel or width cannot
+  be placed).
   Paired reports omit an inconsistent 6 GHz frequency.
   `wired` returns the hosts the Linux bridges have learned on their ports
   (MAC, port, bridge, VLAN, seconds since last heard), from one
@@ -1612,11 +1622,13 @@ percent smaller than the text around it so it looks the same size.
   which hands the line to `/bin/sh`, so the name rule keeps the line to
   three plain words. A port's counters are the first pair of a fixed
   table of switch drivers' names found once each (`RxBytes`/`TxBytes`
-  of mt7530, `RxGoodByte`/`TxByte` of qca8k, `in_good_octets`/
+  of mt7530, `RxGoodByte`/`TxByte` of qca8k, `rx_good_bytes`/`tx_bytes`
+  of Qualcomm PPE / IPQ60xx, `in_good_octets`/
   `out_octets` of mv88e6xxx, `RxOctets`/`TxOctets` of b53 and bcm_sf2,
   `RxGoodBytes`/`TxGoodBytes` of lantiq_gswip, `IfInOctets`/`IfOutOctets`
-  of rtl8366rb), never the four of the CPU's path the DSA core puts
-  first (`rx_bytes`, ...); none of them is `unknown`, a run that failed
+  of rtl8366rb), after skipping the four software lines Linux's DSA core
+  puts first (`tx_packets`, `tx_bytes`, `rx_packets`, `rx_bytes`); none
+  of them is `unknown`, a run that failed
   `failed`. `test_acl_policy.js` pins the program, its path, its option,
   the name rule and the caps.
 

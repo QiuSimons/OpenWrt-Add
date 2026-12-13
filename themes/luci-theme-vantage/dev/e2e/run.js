@@ -550,6 +550,59 @@ async function runSuite(driver, baseUrl) {
 		} finally { await page.close(); }
 	});
 
+	await run('radios: wide MLO channels without center_chan1 paint spectrum blocks, and disabled/unknown radios omit empty bars and stay complete', async () => {
+		const page = await driver.newPage({ viewport: { width: 1440, height: 900 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=mlo');
+			await waitReady(page);
+			await checkGeometry(page, 'MLO desktop 1440x900');
+			const info = await page.evaluate(() => {
+				const cards = Array.from(document.querySelectorAll('.vt-radio')).map(card => {
+					const sp = card.querySelector('.vt-spectrum');
+					const blk = sp ? sp.querySelector('.vt-spectrum-blk') : null;
+					return {
+						id: card.getAttribute('data-radio'),
+						hasSpec: !!sp,
+						title: sp ? sp.getAttribute('title') : null,
+						blkWidth: blk ? blk.getBoundingClientRect().width : 0,
+						lo: sp && sp.querySelector('.vt-spectrum-lo') ? sp.querySelector('.vt-spectrum-lo').textContent : null,
+						hi: sp && sp.querySelector('.vt-spectrum-hi') ? sp.querySelector('.vt-spectrum-hi').textContent : null
+					};
+				});
+				const headline = (document.querySelector('.vt-headline') || {}).textContent || '';
+				return { cards, headline };
+			});
+			const byId = Object.fromEntries(info.cards.map(c => [ c.id, c ]));
+			assert.ok(byId.radio0 && byId.radio0.blkWidth > 5, '2.4 GHz radio paints spectrum block');
+			assert.ok(byId.radio1 && byId.radio1.blkWidth > 10, '5 GHz 160 MHz MLO radio paints spectrum block');
+			assert.match(byId.radio1.title || '', /5170–5330 MHz/);
+			assert.ok(byId.radio2 && byId.radio2.blkWidth > 10, '6 GHz 320 MHz MLO radio paints spectrum block');
+			assert.match(byId.radio2.title || '', /5945–6265 MHz/);
+			assert.equal(byId.radio3 && byId.radio3.hasSpec, false, 'disabled radio with unknown channel omits empty .vt-spectrum');
+			assert.doesNotMatch(info.headline, /Client list incomplete/, 'disabled radio assoclist error does not mark client list incomplete');
+			assert.deepEqual(page.consoleErrors, []);
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+
+	await run('wired-only router (?scenario=wired, empty [] wireless reply): shows wired layout without incomplete warning (#265)', async () => {
+		const page = await driver.newPage({ viewport: { width: 1280, height: 900 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=wired');
+			await waitReady(page);
+			const info = await page.evaluate(() => ({
+				headline: (document.querySelector('.vt-headline') || {}).textContent || '',
+				kinds: document.querySelectorAll('.vt-kind').length,
+				rows: document.querySelectorAll('#vt-clients tbody tr.vt-row').length
+			}));
+			assert.doesNotMatch(info.headline, /Client list incomplete/);
+			assert.equal(info.kinds, 0, 'wired-only device hides Wi-Fi/Wired tabs');
+			assert.ok(info.rows >= 5, 'wired hosts listed (' + info.rows + ')');
+			assert.deepEqual(page.consoleErrors, []);
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+
 	await run('Bootstrap fallback (?theme=bootstrap): renders cleanly without Vantage theme CSS', async () => {
 		const page = await driver.newPage({ viewport: { width: 1280, height: 900 } });
 		try {

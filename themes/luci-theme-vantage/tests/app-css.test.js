@@ -46,6 +46,23 @@ test('the orb and the Live beat always pulse, slower while all is fine; a paused
 	assert.ok(!rules.some(r => /vt-live-paused/.test(r.sel) && /animation\s*:/.test(r.body)), 'paused: no beat');
 });
 
+/* the pulses run natively, one step every 50 ms or so, as the dots do (hero.js): a smooth five-second ring
+   would have the browser draw sixty frames a second, and stepping it from a script costs the page's thread
+   a style recalculation at every step; CSS steps() applies per keyframe segment, so vt-beat* counts over
+   its active 0% -> 70% segment */
+test('the orb and the Live beat are quantised in CSS: 20 steps a second, no script moves them', () => {
+	const sels = [ '.vt-app .vt-live-err .vt-live-beat::after', '.vt-app .vt-live-ok .vt-live-beat::after', '.vt-app .vt-orb-warn::after, .vt-app .vt-orb-err::after', '.vt-app .vt-orb::after' ];
+	for (const sel of sels) {
+		const m = /animation\s*:\s*(vt-(?:ring|beat)\S*)\s+([\d.]+)s\s+steps\((\d+),\s*jump-end\)\s+infinite/.exec(rules.find(r => r.sel === sel).body);
+		assert.ok(m, sel + ' steps');
+		const kf = keyframes.find(k => k.name === m[1]);
+		assert.ok(kf, m[1] + ' keyframes');
+		const stop = /\b(\d+(?:\.\d+)?)%\s*,/.exec(kf.body);
+		const span = stop ? parseFloat(stop[1]) / 100 : 1;
+		assert.equal(+m[3], Math.round(parseFloat(m[2]) * span * 20), sel + ': one step every 50 ms');
+	}
+});
+
 test('a band and a name source keep their case inside upper-case labels ("2.4 GHz", "mDNS")', () => {
 	for (const sel of [ '.vt-app .vt-band', '.vt-app .vt-src' ])
 		assert.match(rules.find(r => r.sel === sel).body, /text-transform:\s*none/, sel);

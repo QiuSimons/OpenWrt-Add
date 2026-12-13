@@ -169,6 +169,37 @@ test('wifi.spectrum: channel block inside its band', () => {
 	const t = wifi.spectrum('2g', 6, 6, 20);
 	assert.equal(t.centre, 2437);
 	assert.equal(wifi.spectrum('xx', 1, 1, 20), null);
+	assert.equal(wifi.spectrum('5g', 36, null, null), null);
+
+	/* missing or primary-echoed center_chan1 resolves IEEE 802.11 bonded blocks (#259) */
+	const bounds = (band, ch, c1, w, mode) => {
+		const r = wifi.spectrum(band, ch, c1, w, mode);
+		return r ? [ r.centre, r.lo, r.hi ] : null;
+	};
+	assert.deepEqual(bounds('5g', 36, null, 40), [ 5190, 5170, 5210 ]);
+	assert.deepEqual(bounds('5g', 36, null, 80), [ 5210, 5170, 5250 ]);
+	assert.deepEqual(bounds('5g', 60, null, 160), [ 5250, 5170, 5330 ]);
+	assert.deepEqual(bounds('5g', 64, null, 160), [ 5250, 5170, 5330 ]);
+	assert.deepEqual(bounds('5g', 64, 64, 160), [ 5250, 5170, 5330 ], 'bogus center_chan1=primary falls back to bonded block');
+	assert.deepEqual(bounds('5g', 100, null, 160), [ 5570, 5490, 5650 ]);
+	assert.deepEqual(bounds('5g', 149, null, 160), [ 5815, 5735, 5895 ]);
+	assert.equal(bounds('5g', 140, null, 160), null, 'channels 132..144 cannot form a 160 MHz block');
+
+	assert.deepEqual(bounds('6g', 37, null, 160), [ 6185, 6105, 6265 ]);
+	assert.deepEqual(bounds('6g', 37, null, 320, 'EHT320'), [ 6105, 5945, 6265 ], '6 GHz 320 MHz defaults to 320-1');
+	assert.deepEqual(bounds('6g', 37, null, 320, 'EHT320-2'), [ 6265, 6105, 6425 ], 'explicit EHT320-2 uses 320-2 grid');
+	assert.deepEqual(bounds('6g', 37, 63, 320, 'EHT320'), [ 6265, 6105, 6425 ], 'driver center_chan1 overrides default grid');
+	assert.deepEqual(bounds('6g', 69, null, 320), [ 6425, 6265, 6585 ]);
+	assert.deepEqual(bounds('6g', 197, null, 320), [ 6905, 6745, 7065 ], 'channels 193..221 sit in 320-2 block 191');
+	assert.equal(bounds('6g', 2, null, 40), null, 'channel 2 is 20 MHz only');
+	assert.equal(bounds('6g', 233, null, 40), null, 'channel 233 is 20 MHz only');
+
+	assert.deepEqual(bounds('2g', 6, null, 40, 'HT40+'), [ 2447, 2427, 2467 ]);
+	assert.deepEqual(bounds('2g', 6, null, 40, 'HT40-'), [ 2427, 2407, 2447 ]);
+	assert.deepEqual(bounds('2g', 1, null, 40, 'HE40'), [ 2422, 2402, 2442 ]);
+	assert.deepEqual(bounds('2g', 11, null, 40, 'HE40'), [ 2452, 2432, 2472 ]);
+	assert.equal(bounds('2g', 10, null, 40, 'HT40+'), null);
+	assert.equal(bounds('2g', 14, null, 40), null);
 });
 
 test('series: push trims by window and length, keeps order', () => {

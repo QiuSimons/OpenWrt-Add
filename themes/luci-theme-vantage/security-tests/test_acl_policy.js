@@ -1479,10 +1479,12 @@ const PORTS_PINS = [
 		'return pair(seen, COUNTERS);',
 		'let got = pair(seen, MIB_COUNTERS);'
 	] ],
-	/* the counters' names (the two tables), and no member reached by a literal name */
+	/* the counters' names (the tables and the DSA core prefix), and no member reached by a literal name */
 	[ '\\[\\s*[\'\\"]', [
+		'const DSA_CORE = [ \'tx_packets\', \'tx_bytes\', \'rx_packets\', \'rx_bytes\' ];',
 		'[ \'RxBytes\', \'TxBytes\' ],             // mt7530: MT7530, MT7531, MT7988 (until Linux 6.16)',
 		'[ \'RxGoodByte\', \'TxByte\' ],           // qca8k: QCA8337, QCA8327',
+		'[ \'rx_good_bytes\', \'tx_bytes\' ],      // qca_ppe / ipq60xx: Qualcomm PPE (#266)',
 		'[ \'in_good_octets\', \'out_octets\' ],   // mv88e6xxx: Marvell',
 		'[ \'RxOctets\', \'TxOctets\' ],           // b53, bcm_sf2: Broadcom',
 		'[ \'RxGoodBytes\', \'TxGoodBytes\' ],     // lantiq_gswip',
@@ -1503,14 +1505,14 @@ const PORTS_PINS = [
 const PORTS_TOP = [
 	'#!/usr/bin/ucode -S', '\'use strict\';', 'import { access, lsdir, lstat, mkdir, open, popen, readfile } from \'fs\';',
 	'const NET', 'const ETHTOOL', 'const SWCONFIG', 'const BOARD', 'const BOARD_MAX', 'const SW_REFUSED', 'const DIR', 'const MAX_PORTS', 'const BUDGET_MS', 'const MAX_OUT', 'const MAX_UEVENT',
-	'const RE_PORT', 'const RE_LINE', 'const RE_MIB', 'const RE_MIB_ERR', 'const COUNTERS', 'const MIB_COUNTERS',
+	'const RE_PORT', 'const RE_LINE', 'const RE_MIB', 'const RE_MIB_ERR', 'const DSA_CORE', 'const COUNTERS', 'const MIB_COUNTERS',
 	'function now_ms()', 'function dsa_ports()', 'function pair(seen, table)', 'function parse(text)', 'function parse_mib(text)', 'function read_port(name)',
 	'function switch_ports()', 'function read_switch_port(sw, num)', 'function dir_ok()', 'function counters()',
 	'if (ARGV[0] == \'list\')', 'else if (ARGV[0] == \'call\' && ARGV[1] == \'counters\')'
 ];
 const PORTS_NAMES = [
-	'BOARD', 'BOARD_MAX', 'BUDGET_MS', 'COUNTERS', 'DIR', 'ETHTOOL', 'MAX_OUT', 'MAX_PORTS', 'MAX_UEVENT', 'MIB_COUNTERS', 'NET', 'RE_LINE', 'RE_MIB', 'RE_MIB_ERR', 'RE_PORT', 'SWCONFIG', 'SW_REFUSED',
-	'at', 'bad', 'board', 'c', 'counters', 'd', 'dir_ok', 'dsa', 'dsa_ports', 'found', 'got', 'i', 'l', 'lines', 'lock', 'm', 'more', 'n', 'name', 'now_ms', 'num', 'p', 'pair', 'parse',
+	'BOARD', 'BOARD_MAX', 'BUDGET_MS', 'COUNTERS', 'DIR', 'DSA_CORE', 'ETHTOOL', 'MAX_OUT', 'MAX_PORTS', 'MAX_UEVENT', 'MIB_COUNTERS', 'NET', 'RE_LINE', 'RE_MIB', 'RE_MIB_ERR', 'RE_PORT', 'SWCONFIG', 'SW_REFUSED',
+	'at', 'bad', 'board', 'c', 'core', 'counters', 'd', 'dir_ok', 'dsa', 'dsa_ports', 'first', 'found', 'got', 'i', 'l', 'lines', 'lock', 'm', 'more', 'n', 'name', 'now_ms', 'num', 'p', 'pair', 'parse',
 	'parse_mib', 'ports', 'rc', 'read_port', 'read_switch_port', 'seen', 'st', 'sw', 'switch_ports', 'switches', 'swl', 'swp', 'sws', 't', 't0', 'table', 'text', 'whole'
 ];
 /* the top-level statements of `code` (comment lines out), a constant or a function by its head */

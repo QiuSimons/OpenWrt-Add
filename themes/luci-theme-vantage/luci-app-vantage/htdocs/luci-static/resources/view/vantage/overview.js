@@ -78,22 +78,20 @@ var HINTS_HOT = 3;
 var RDNS_MS = 10 * 60 * 1000;
 /* what Tab stops at (holdTab) */
 var TAB_STOPS = 'a[href], button, input, select, textarea, summary, [tabindex]';
-/* One clock for everything that moves (the status circle's ring, the Live
-   beat, the flow dots, the backdrop): a compositor animation makes the
-   browser draw a frame on every display refresh, sixty a second, however
-   slow the motion; here the pulses (CSS animations) and the dots are paused
-   through the Web Animations API and stepped MOTION_MS apart, 20 frames a
-   second, or at the backdrop's own rate (up to 30) while it draws. Under
-   the Vantage theme the ticks go out as vantage:tick, so the theme's
-   refresh dot moves on the same frames (menu-vantage.js) */
+/* What moves: the status circle's ring and the Live beat (app.css) and the
+   flow dots (hero.js) are native animations quantised to 20 steps a second
+   (steps() timing): smooth, a compositor animation makes the browser draw a
+   frame on every display refresh, sixty a second, however slow the motion,
+   and stepping it from a script costs the page's thread a style
+   recalculation at every step. The clock here moves the backdrop's canvas
+   at its own rate (up to 30 frames a second), MOTION_MS apart otherwise,
+   and the flow dots when STEP_DOTS is on. Under the Vantage theme its
+   ticks go out as vantage:tick, so the theme's refresh dot moves on the
+   same frames (menu-vantage.js) */
 var MOTION_MS = 50;
-/* the flow dots too (false: they stay compositor animations, as before) */
+/* the flow dots on the clock too, paused and stepped by script (false: native, quantised) */
 var STEP_DOTS = false;
 var MOTION_EVENT = 'vantage:tick';
-/* the pulses' animation names (app.css vt-ring, vt-ring-soft, vt-beat,
-   vt-beat-soft); spelled without a class-like token for the theme's
-   class scan (tests/theme-css.test.js) */
-var PULSE_NAME = new RegExp('^vt' + '-(?:ring|beat)');
 var WINDOW_MS = 5 * 60 * 1000;        /* throughput history shown */
 var HIST_MAX = 90;
 var HIST_FAST = 160;                  /* five minutes at FAST_S, and some */
@@ -182,7 +180,7 @@ var TILE_SLOW_MS = 500;
    answer stands that long after a call that failed */
 var TILE_RETRY_MS = 60 * 1000;
 var STORE_KEY = 'vantage.hist.v1';
-var VERSION = '1.3.5';                /* this package's, as its Makefile has it (tests/version.test.js) */
+var VERSION = '1.3.7';                /* this package's, as its Makefile has it (tests/version.test.js) */
 var SVGNS = 'http://www.w3.org/2000/svg';
 var HOSTAPD_OBJ = /^[A-Za-z0-9_.-]{1,64}$/;
 
@@ -283,7 +281,9 @@ var callAccess = rpc.declare({ object: 'session', method: 'access', params: [ 's
    login may ask (tileIds), and for nothing else */
 var callAcls = rpc.declare({ object: 'session', method: 'access', expect: { '': {} } });
 
+/* ubus / libubox serializes an empty table ({}) as [] over JSON-RPC (#265). */
 function record(v) { return v && typeof v === 'object' && !Array.isArray(v); }
+function table(v) { return record(v) ? v : (Array.isArray(v) && !v.length ? {} : null); }
 
 var hostapdCalls = {};
 function hostapd(ifname, method) {
@@ -291,7 +291,10 @@ function hostapd(ifname, method) {
 	if (!HOSTAPD_OBJ.test(obj)) return Promise.resolve(null);
 	if (!hostapdCalls[key]) hostapdCalls[key] = rpc.declare({ object: obj, method: method, reject: true });
 	return hostapdCalls[key]().then(function(v) {
-		return record(v) && (method !== 'get_clients' || record(v.clients)) ? v : null;
+		if (!record(v)) return null;
+		if (method !== 'get_clients') return v;
+		var cl = table(v.clients);
+		return cl ? Object.assign({}, v, { clients: cl }) : null;
 	}, function(e) {
 		/* A driver without this method need not be asked every five seconds. */
 		return method === 'get_clients' && WG_ABSENT.test(String(e && e.message)) ? { clients: {} } : null;
@@ -386,19 +389,6 @@ function loadCss() {
 		if (window.vantageText) window.vantageText.adopt(sheet);
 	}).catch(function() {});
 	return cssPromise;
-}
-
-/* an animation's iteration length in ms, 0 when unknown */
-function pulseDuration(a) {
-	var tm = a.effect && typeof a.effect.getTiming === 'function' ? a.effect.getTiming() : null;
-	return tm && typeof tm.duration === 'number' && tm.duration > 0 ? tm.duration : 0;
-}
-
-/* is a the CSS animation an animation event (ev) is for: the same
-   element, pseudo-element and name */
-function pulseOf(a, ev) {
-	var e = a && a.effect;
-	return !!e && e.target === ev.target && (e.pseudoElement || '') === (ev.pseudoElement || '') && a.animationName === ev.animationName;
 }
 
 /* a paused animation dt ms on. The time is kept here (x.at), never read
@@ -626,7 +616,7 @@ var STORE_SAVE_MS = 30 * 1000;
    dotted numbers, this one and the kept one alike: anything else kept
    counts as nothing kept, and with a VERSION of another form there is
    no line. */
-var NEWS_URL = 'https://github.com/anothaDev/luci-theme-vantage/blob/v1.3.5/CHANGELOG.md';
+var NEWS_URL = 'https://github.com/anothaDev/luci-theme-vantage/blob/v1.3.7/CHANGELOG.md';
 var SEEN_KEY = 'vantage.seen.v1';
 var VERSION_FORM = /^\d{1,4}(\.\d{1,4}){1,3}$/;
 
@@ -1232,21 +1222,29 @@ return view.extend(Object.assign({
 			   reply without the uptime every answer carries */
 			var info = (r[0] && typeof r[0] === 'object' && !Array.isArray(r[0])) ? r[0] : {};
 			var lost = !(typeof info.uptime === 'number' && isFinite(info.uptime));
-			var wifiDevs = record(r[4]) && Object.keys(r[4]).every(function(k) { return record(r[4][k]); }) ? r[4] : null;
+			var wifiRaw = table(r[4]);
+			var wifiDevs = wifiRaw && Object.keys(wifiRaw).every(function(k) { return record(wifiRaw[k]); }) ? wifiRaw : null;
 			var wiredReply = record(r[7]) ? r[7] : {};
 			var wiredRead = Array.isArray(wiredReply.hosts) && !wiredReply.unavailable;
-			var ifnames = [], radioFirst = Object.create(null), surveyFor = Object.create(null), fromConfig = Object.create(null);
+			var devsRec = record(r[3]) ? r[3] : null;
+			var ifnames = [], radioFirst = Object.create(null), surveyFor = Object.create(null), fromConfig = Object.create(null), assocWant = Object.create(null);
 			Object.keys(wifiDevs || {}).forEach(function(rn) {
-				var ifs = (wifiDevs[rn] && Array.isArray(wifiDevs[rn].interfaces)) ? wifiDevs[rn].interfaces : [], first = true;
+				var rd = wifiDevs[rn] || {}, rc = record(rd.config) ? rd.config : {};
+				var ifs = Array.isArray(rd.interfaces) ? rd.interfaces : [], first = true;
 				/* a radio read from the config has no run state: each of
 				   its interfaces' iwinfo says whether it is up (model.js) */
-				var cfg = wifiDevs[rn] && wifiDevs[rn].source === 'config';
+				var cfg = rd.source === 'config';
+				var rOff = rd.disabled === true || rc.disabled === true || rc.disabled === '1';
 				ifs.forEach(function(i) {
 					if (i && typeof i.ifname === 'string' && HOSTAPD_OBJ.test(i.ifname) && ifnames.indexOf(i.ifname) < 0) {
+						var ic = record(i.config) ? i.config : {};
+						var iOff = ic.disabled === true || ic.disabled === '1' || ic.mode === 'monitor';
+						var d = devsRec && record(devsRec[i.ifname]) ? devsRec[i.ifname] : null;
 						ifnames.push(i.ifname);
 						if (first || cfg) radioFirst[i.ifname] = true;
 						if (first) surveyFor[i.ifname] = true;
 						if (cfg) fromConfig[i.ifname] = true;
+						if (!rOff && !iOff && (cfg || rd.up === true) && (!d || d.up !== false)) assocWant[i.ifname] = true;
 						first = false;
 					}
 				});
@@ -1261,8 +1259,9 @@ return view.extend(Object.assign({
 			var per = [];
 			/* a failed call keeps the last reply, is asked again next poll
 			   and spends none of the extra tries after a new device */
-			if (hintsDue && record(r[5])) {
-				self.hintsCache = r[5];
+			var hintsReply = hintsDue ? table(r[5]) : null;
+			if (hintsReply) {
+				self.hintsCache = hintsReply;
 				self.hintsAt = started;
 				if (self.hintsHot > 0) self.hintsHot--;
 			}
@@ -1321,8 +1320,12 @@ return view.extend(Object.assign({
 				var e = hc[ifn], age = e ? started - e.at : -1;
 				return !e || e.key !== staLast[ifn] || !(age >= 0 && age < HAPD_MS);
 			}
+			var vlanOf = Object.create(null);
 			Object.keys(vlans).forEach(function(of) {
-				vlans[of].forEach(function(ifn) { per.push(L.resolveDefault(callAssoc(ifn), null).then(function(v) { return [ 'assoc', ifn, v ]; })); });
+				vlans[of].forEach(function(ifn) {
+					vlanOf[ifn] = of;
+					per.push(L.resolveDefault(callAssoc(ifn), null).then(function(v) { return [ 'assoc', ifn, v ]; }));
+				});
 			});
 			ifnames.forEach(function(ifn) {
 				/* a radio read from the config may be Qualcomm's, whose
@@ -1337,12 +1340,12 @@ return view.extend(Object.assign({
 					per.push(L.resolveDefault(callSurvey(ifn), null).then(function(v) { return [ 'survey', ifn, v ]; }));
 			});
 			return Promise.all(per).then(function(parts) {
-				var assoc = Object.create(null), hapdStatus = Object.create(null), wifiMissing = !wifiDevs;
+				var assoc = Object.create(null), assocFailed = [], hapdStatus = Object.create(null), wifiMissing = !wifiDevs;
 				var hapd = slow ? Object.create(null) : kept.hapd, iwinfo = slow ? Object.create(null) : kept.iwinfo;
 				var survey = slow ? Object.create(null) : (kept.survey || Object.create(null));
 				parts.forEach(function(p) {
 					if (p[0] === 'assoc') {
-						if (!Array.isArray(p[2])) wifiMissing = true;
+						if (!Array.isArray(p[2])) assocFailed.push(p[1]);
 						assoc[p[1]] = Array.isArray(p[2]) ? p[2] : [];
 					}
 					else if (p[0] === 'hapd') hapd[p[1]] = p[2];
@@ -1385,12 +1388,27 @@ return view.extend(Object.assign({
 				Object.keys(hc).forEach(function(ifn) { if (ifnames.indexOf(ifn) < 0) delete hc[ifn]; });
 				self.staKeys = staKeys;
 				if (slow) Object.keys(iwc).forEach(function(ifn) { if (!(ifn in iwinfo)) iwinfo[ifn] = iwc[ifn].reply; });
+				assocFailed.forEach(function(ifn) {
+					var parent = vlanOf[ifn];
+					if (parent) {
+						/* a dynamic VLAN interface removed by hostapd when its
+						   last station left is no longer in network.device status */
+						if (assocWant[parent] && (!devsRec || (record(devsRec[ifn]) && devsRec[ifn].up !== false))) wifiMissing = true;
+						return;
+					}
+					if (!assocWant[ifn]) return;
+					/* a config-only radio has no netifd up flag: an interface
+					   missing from network.device status (or down there) with no
+					   active iwinfo channel is not running, not a failed read */
+					if (fromConfig[ifn] && devsRec && !(record(devsRec[ifn]) && devsRec[ifn].up !== false) && !(iwinfo[ifn] && +iwinfo[ifn].channel > 0)) return;
+					wifiMissing = true;
+				});
 				self.hapdLast = hapdStatus;
 				/* kept only when all three answered: a failure is asked again
 				   at the next poll, not shown for LOW_SLOW_MS */
 				if (slow && wifiDevs && Array.isArray(r[6]) && wiredRead) {
 					self.slowAt = started;
-					self.slowCache = { wifi: r[4], thermal: r[6], wired: r[7], hapd: hapd, iwinfo: iwinfo, survey: survey };
+					self.slowCache = { wifi: wifiDevs, thermal: r[6], wired: r[7], hapd: hapd, iwinfo: iwinfo, survey: survey };
 				}
 				/* a station or wired host seen for the first time: its name
 				   may be in the next host hints */
@@ -2286,23 +2304,12 @@ return view.extend(Object.assign({
 		]);
 		this.el.root = root;
 		root.classList.toggle('vt-low', lowPower());
-		this.clock = { anims: [], raf: 0, timer: 0, last: 0 };
-		root.addEventListener('animationstart', function(ev) { if (PULSE_NAME.test(ev.animationName || '')) self.adoptPulses(ev.target); });
-		/* a pulse CSS took away (.vt-still) or ended (reduced motion
-		   switched on: it turns finite, and a paused one stays "paused"):
-		   dropped here, the animation the event is for, and any other
-		   cancelled one; at the next step (stepMotion) when that comes
-		   first */
-		var dropPulses = function(ev) {
-			if (!PULSE_NAME.test(ev.animationName || '') || !self.clock) return;
-			self.clock.anims = self.clock.anims.filter(function(x) { return !pulseOf(x.a, ev) && x.a.playState !== 'idle'; });
-		};
-		root.addEventListener('animationcancel', dropPulses);
-		root.addEventListener('animationend', dropPulses);
+		this.clock = { raf: 0, timer: 0, last: 0 };
 		/* wires follow the nodes' geometry: redrawn when the path or a
 		   node changes size (observer callbacks run after layout, so the
 		   reads there force nothing), never on a poll that moves nothing */
 		if (window.ResizeObserver) this.wireRo = new ResizeObserver(function() { self.drawWires(); });
+		this.watchPath();
 
 		this.paint();
 
@@ -2506,38 +2513,18 @@ return view.extend(Object.assign({
 		this.motionOn = on;
 		if (this.el && this.el.root) this.el.root.classList.toggle('vt-still', !on);
 		if (this.backdrop) this.backdrop.pause(!on);
-		if (!STEP_DOTS) {
-			var map = this.wireMap || {};
-			Object.keys(map).forEach(function(k) { map[k].anims.forEach(function(a) { if (on) a.play(); else a.pause(); }); });
-		}
-		/* the dots and the pulses stand where they are: the clock stops */
+		this.syncDots();
+		/* the clock stops (or starts) with what it moves: the backdrop, stepped dots */
 		this.kickMotion();
 	},
 
 	/* ----------------------------------------------------- motion clock */
 
-	/* a CSS pulse that just started (the status circle's ring, the Live
-	   beat; animationstart bubbles from the element the pseudo-element
-	   belongs to): paused, and stepped by the clock from now on. One
-	   that CSS takes away (.vt-still, reduced motion) goes idle and is
-	   dropped at the next step */
-	adoptPulses: function(el) {
-		var c = this.clock;
-		if (!c || !el || typeof el.getAnimations !== 'function') return;
-		el.getAnimations({ subtree: true }).forEach(function(a) {
-			if (!a.effect || !PULSE_NAME.test(a.animationName || '') || a.playState !== 'running') return;
-			if (c.anims.some(function(x) { return x.a === a; })) return;
-			a.pause();
-			c.anims.push({ a: a, dur: pulseDuration(a), at: 0 });
-		});
-		this.kickMotion();
-	},
-
 	/* is there anything for the clock to move? */
 	motionBusy: function() {
 		var c = this.clock, map = this.wireMap || {};
 		if (!c || !this.motionOn) return false;
-		if (c.anims.length || (this.backdrop && this.backdrop.wants())) return true;
+		if (this.backdrop && this.backdrop.wants()) return true;
 		return STEP_DOTS && Object.keys(map).some(function(k) { return map[k].steps.length > 0; });
 	},
 
@@ -2567,15 +2554,10 @@ return view.extend(Object.assign({
 		}, Math.max(0, period - 12));
 	},
 
-	/* dt ms on: the pulses, the dots at their wires' speeds, the
+	/* dt ms on: the dots at their wires' speeds (STEP_DOTS), the
 	   backdrop's frame; then the theme's clock (vantage:tick) */
 	stepMotion: function(dt, t) {
-		var c = this.clock, map = this.wireMap || {};
-		/* one CSS cancelled since the last step is dropped, not stepped: a
-		   time written to a cancelled animation brings it back, paused,
-		   with nothing left to stop it (its animationcancel comes after) */
-		c.anims = c.anims.filter(function(x) { return x.a.playState !== 'idle'; });
-		c.anims.forEach(function(x) { stepAnim(x, dt); });
+		var map = this.wireMap || {};
 		if (STEP_DOTS) Object.keys(map).forEach(function(k) {
 			var g = map[k], rate = wires.rate(g.speed);
 			g.steps.forEach(function(x) { stepAnim(x, dt * rate); });
@@ -2907,8 +2889,9 @@ return view.extend(Object.assign({
 		}
 		patch(this.el.radioList, m.radios.map(function(r) {
 			var rr = st.radioRates[r.id], ins = st.radioInsights[r.id] || { notes: [] };
-			var sp = r.spectrum, spec = E('div', { 'class': 'vt-spectrum', 'title': sp ? _('%d–%d MHz of the %d–%d MHz band').format(sp.lo, sp.hi, sp.bandLo, sp.bandHi) : '' });
+			var sp = r.spectrum, spec = '';
 			if (sp) {
+				spec = E('div', { 'class': 'vt-spectrum', 'title': _('%d–%d MHz of the %d–%d MHz band').format(sp.lo, sp.hi, sp.bandLo, sp.bandHi) });
 				var blk = E('span', { 'class': 'vt-spectrum-blk' });
 				blk.style.left = (sp.from * 100).toFixed(2) + '%';
 				blk.style.width = Math.max(1.2, (sp.to - sp.from) * 100).toFixed(2) + '%';

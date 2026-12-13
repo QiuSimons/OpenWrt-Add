@@ -657,8 +657,14 @@ return baseclass.extend({
 		   that share the port go back to their own (ownConduits). */
 		var under = pick.proto === 'pppoe' && typeof pick.device === 'string' && pick.device !== l3 && devs[pick.device] ? pick.device : null;
 		var counted = under ? devs[under] : d, statsDev = under || dev;
-		if (!under && d && d.devtype === 'dsa' && d['hw-tc-offload'] && d.conduit && devs[d.conduit])
-			statsDev = d.conduit;
+		/* DSA with hardware flow offload usually counts offloaded traffic on
+		   its conduit, not the port itself; keep the port when the conduit is
+		   blind in a direction the port is actively counting (e.g. IPQ60xx, #266). */
+		if (!under && d && d.devtype === 'dsa' && d['hw-tc-offload'] && d.conduit && devs[d.conduit]) {
+			var cs = devs[d.conduit].statistics, ws = d.statistics;
+			var blind = !!(cs && ws && ((num(cs.rx_bytes) === 0 && num(ws.rx_bytes) > 0) || (num(cs.tx_bytes) === 0 && num(ws.tx_bytes) > 0)));
+			if (!blind) statsDev = d.conduit;
+		}
 
 		var route = defRoute(pick), hop = route && route.nexthop;
 		return {
@@ -1469,7 +1475,7 @@ return baseclass.extend({
 				pending: r.pending === true,
 				channel: chan,
 				auto: cfg.channel === 'auto',
-				centre: num(info0.center_chan1) || null,
+				centre: num(info0.center_chan1 || rIw.center_chan1) || null,
 				freq: freq,
 				width: ht.width,
 				std: ht.std,
@@ -1487,7 +1493,7 @@ return baseclass.extend({
 				clients: 0,
 				legacy: 0
 			};
-			radio.spectrum = wifi.spectrum(band, chan, radio.centre, radio.width);
+			radio.spectrum = wifi.spectrum(band, chan, radio.centre, radio.width, radio.htmode);
 
 			ifs.forEach(function(i) {
 				var ic = obj(i.config), ifname = typeof i.ifname === 'string' ? i.ifname : null;

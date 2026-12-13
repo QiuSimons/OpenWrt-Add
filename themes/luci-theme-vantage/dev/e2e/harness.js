@@ -39,6 +39,8 @@ function makeFixtures(state, opts) {
 	if (!state.baseS) state.baseS = Math.floor(Date.now() / 1000);
 	const nowS = state.baseS + tick * 5;
 	const sibling = opts.scenario === 'sibling';
+	const mlo = opts.scenario === 'mlo';
+	const wiredOnly = opts.scenario === 'wired';
 	const rx = (base, step) => base + tick * step;
 
 	const board = {
@@ -128,7 +130,24 @@ function makeFixtures(state, opts) {
 		devs['br-lan']['bridge-members'] = [ 'eth1', 'lan1', 'lan2', 'phy0-ap0', 'phy1-ap0', 'phy2-ap0' ];
 	}
 
-	const wifi = {
+	const wifi = wiredOnly ? [] : mlo ? {
+		radio0: {
+			up: true, config: { band: '2g', channel: '7', htmode: 'EHT20', country: 'US' },
+			interfaces: [ { section: 'wifinet0', ifname: 'phy0-ap0', config: { mode: 'ap', ssid: 'DocMLO', encryption: 'sae', network: [ 'lan' ] } } ]
+		},
+		radio1: {
+			up: true, config: { band: '5g', channel: '64', htmode: 'EHT160', country: 'US' },
+			interfaces: [ { section: 'wifinet1', ifname: 'phy1-ap0', config: { mode: 'ap', ssid: 'DocMLO', encryption: 'sae', network: [ 'lan' ] } } ]
+		},
+		radio2: {
+			up: true, config: { band: '6g', channel: '37', htmode: 'EHT320', country: 'US' },
+			interfaces: [ { section: 'wifinet2', ifname: 'phy2-ap0', config: { mode: 'ap', ssid: 'DocMLO', encryption: 'sae', network: [ 'lan' ] } } ]
+		},
+		radio3: {
+			up: false, disabled: true, config: { band: '5g', channel: 'auto', disabled: '1', country: 'US' },
+			interfaces: [ { section: 'wifinet3', ifname: 'phy3-ap0', config: { mode: 'ap', ssid: 'DocOff', encryption: 'sae', network: [ 'lan' ] } } ]
+		}
+	} : {
 		radio0: {
 			up: true, config: { band: '2g', channel: '6', htmode: 'HE20', country: 'US' },
 			interfaces: [ { section: 'wifinet0', ifname: 'phy0-ap0', config: { mode: 'ap', ssid: 'DocNet', encryption: 'sae-mixed', network: [ 'lan' ] } } ]
@@ -143,7 +162,11 @@ function makeFixtures(state, opts) {
 		}
 	};
 
-	const iwinfo = {
+	const iwinfo = mlo ? {
+		'phy0-ap0': { ssid: 'DocMLO', bssid: '02:00:5E:20:00:01', channel: 7, frequency: 2442, htmode: 'NOHT', txpower: 20, noise: -92 },
+		'phy1-ap0': { ssid: 'DocMLO', bssid: '02:00:5E:20:00:02', channel: 64, frequency: 6250, htmode: 'NOHT', txpower: 23, noise: -94 },
+		'phy2-ap0': { ssid: 'DocMLO', bssid: '02:00:5E:20:00:03', channel: 37, frequency: 6135, htmode: 'NOHT', txpower: 20, noise: -95 }
+	} : {
 		'phy0-ap0': { ssid: 'DocNet', bssid: '02:00:5E:20:00:01', channel: 6, frequency: 2437, htmode: 'HE20', txpower: 18, signal: -58, noise: -92, quality: 58, quality_max: 70, encryption: { enabled: true, wpa: [ 2, 3 ], authentication: [ 'psk', 'sae' ], ciphers: [ 'ccmp' ] } },
 		'phy1-ap0': { ssid: 'DocNet-5G', bssid: '02:00:5E:20:00:02', channel: 36, frequency: 5180, htmode: 'HE80', txpower: 21, signal: -52, noise: -94, quality: 64, quality_max: 70, encryption: { enabled: true, wpa: [ 2, 3 ], authentication: [ 'psk', 'sae' ], ciphers: [ 'ccmp' ] } },
 		'phy2-ap0': { ssid: 'DocNet-6G', bssid: '02:00:5E:20:00:03', channel: 37, frequency: 6135, htmode: 'HE160', txpower: 20, signal: -48, noise: -95, quality: 68, quality_max: 70, encryption: { enabled: true, wpa: [ 3 ], authentication: [ 'sae' ], ciphers: [ 'ccmp' ] } }
@@ -171,6 +194,8 @@ function makeFixtures(state, opts) {
 			sta('00:00:5E:00:53:08', -54, 1441000, 1921000, 160, 25000000, 72000000, 185000, 495000, 2200)
 		]
 	};
+
+	if (mlo) assoc['phy3-ap0'] = null;
 
 	const fdbHosts = [
 		/* lan1: shared port holding ap-hall + two hosts (VLAN 3 and VLAN 30) */
@@ -206,7 +231,7 @@ function makeFixtures(state, opts) {
 		'02:00:5E:00:00:FE': { name: 'doc-gateway', ipaddrs: [ '192.0.2.1' ] }
 	};
 
-	const aps = [
+	const aps = wiredOnly ? [] : [
 		{
 			id: '0123456789abcdef', name: 'doc-ap-hall', addr: '192.0.2.10', state: 'ok', at: nowS - 2,
 			report: {
@@ -294,7 +319,10 @@ function handleUbus(calls, state, opts) {
 		else if (obj === 'luci.upnp' && method === 'get_status') res = fx.upnp;
 		else if (obj === 'luci-rpc' && method === 'getHostHints') res = fx.hints;
 		else if (obj === 'iwinfo' && method === 'info') res = fx.iwinfo[args.device] || {};
-		else if (obj === 'iwinfo' && method === 'assoclist') res = { results: fx.assoc[args.device] || [] };
+		else if (obj === 'iwinfo' && method === 'assoclist') {
+			if (fx.assoc[args.device] === null) return { jsonrpc: '2.0', id, result: [ 4 ] };
+			res = { results: fx.assoc[args.device] || [] };
+		}
 		else if (obj === 'uci' && method === 'get') res = { values: {} };
 		else if (obj === 'umdns' && method === 'hosts') res = {};
 		else if (obj && obj.startsWith('hostapd.')) res = {};

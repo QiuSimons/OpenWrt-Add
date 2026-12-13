@@ -159,6 +159,29 @@ test('resolveUplink: router prefers wan, DSA offload uses conduit', () => {
 	assert.equal(u.iface, 'wan');
 	assert.equal(u.isWan, true);
 	assert.equal(u.statsDev, 'eth1');
+
+	/* Qualcomm IPQ60xx (#266): conduit eth0 reports rx_bytes=0 while DSA wan counts both directions */
+	const wanIfs = [ ...IFACES, { interface: 'wan', up: true, l3_device: 'wan', device: 'wan',
+		route: [ { target: '0.0.0.0', mask: 0, nexthop: '198.51.100.1' } ] } ];
+	const ipq = model.resolveUplink(wanIfs, {
+		wan: { devtype: 'dsa', 'hw-tc-offload': true, conduit: 'eth0', statistics: { rx_bytes: 9461236898, tx_bytes: 1837831445 } },
+		eth0: { statistics: { rx_bytes: 0, tx_bytes: 1460972661 } }
+	});
+	assert.equal(ipq.statsDev, 'wan', 'blind RX conduit keeps DSA wan counters');
+
+	/* symmetric blind TX conduit also keeps DSA wan counters */
+	const blindTx = model.resolveUplink(wanIfs, {
+		wan: { devtype: 'dsa', 'hw-tc-offload': true, conduit: 'eth0', statistics: { rx_bytes: 50000, tx_bytes: 12000 } },
+		eth0: { statistics: { rx_bytes: 50000, tx_bytes: 0 } }
+	});
+	assert.equal(blindTx.statsDev, 'wan', 'blind TX conduit keeps DSA wan counters');
+
+	/* active conduit counting both directions (e.g. MediaTek MT798x) still substitutes conduit */
+	const mtk = model.resolveUplink(wanIfs, {
+		wan: { devtype: 'dsa', 'hw-tc-offload': true, conduit: 'eth1', statistics: { rx_bytes: 2000, tx_bytes: 1000 } },
+		eth1: { statistics: { rx_bytes: 9000000, tx_bytes: 2000000 } }
+	});
+	assert.equal(mtk.statsDev, 'eth1');
 });
 
 test('resolveUplink: AP default route wins over unmanaged WAN interfaces', () => {
@@ -875,18 +898,34 @@ test('build: 802.11be MLO link where iwinfo reports NOHT and an out-of-band freq
 	const r1 = model.build(mlo).radios[0];
 	assert.deepEqual([ r1.band, r1.htmode, r1.std, r1.gen, r1.width, r1.freq, r1.noise ],
 		[ '5g', 'EHT160', 'EHT', 'Wi-Fi 7', 160, 5300, -93 ], 'configured EHT160 wins over NOHT; frequency falls back to channel 60 on 5 GHz');
-	assert.equal(r1.spectrum, null, 'the primary channel alone does not locate the block');
+	assert.deepEqual([ r1.spectrum.centre, r1.spectrum.lo, r1.spectrum.hi ], [ 5250, 5170, 5330 ], '5 GHz bonded 160 MHz block resolves from primary channel when center_chan1 is absent (#259)');
 	const iw = mlo.iwinfo['phy5g-ap0'];
 	iw.center_chan1 = 50;
 	const sp = model.build(mlo).radios[0].spectrum;
 	assert.deepEqual([ sp.centre, sp.lo, sp.hi ], [ 5250, 5170, 5330 ]);
 	iw.center_chan1 = 60;
-	assert.equal(model.build(mlo).radios[0].spectrum, null);
+	const fb = model.build(mlo).radios[0].spectrum;
+	assert.deepEqual([ fb.centre, fb.lo, fb.hi ], [ 5250, 5170, 5330 ], 'primary echoed as center_chan1 falls back to the real bonded block');
 	delete iw.center_chan1;
 	iw.channel = 0;
 	mlo.wifi.radio1.config.channel = 'auto';
 	assert.equal(model.build(mlo).radios[0].freq, null, 'never fall back to the rejected frequency');
+	assert.equal(model.build(mlo).radios[0].spectrum, null, 'unknown channel produces no spectrum');
 	iw.channel = 60;
+
+	/* 6 GHz 320 MHz MLO link without center_chan1 resolves 320-1 block and respects explicit 320-2 center_chan1 (#259) */
+	const mlo6 = {
+		wifi: {
+			radio2: { up: true, config: { band: '6g', channel: '37', htmode: 'EHT320' },
+				interfaces: [ { section: 's2', ifname: 'phy6g-ap0', config: { ssid: 'MLO', mode: 'ap' } } ] }
+		},
+		iwinfo: { 'phy6g-ap0': { channel: 37, frequency: 6135, htmode: 'NOHT' } }
+	};
+	const r6 = model.build(mlo6).radios[0];
+	assert.deepEqual([ r6.spectrum.centre, r6.spectrum.lo, r6.spectrum.hi ], [ 6105, 5945, 6265 ]);
+	mlo6.iwinfo['phy6g-ap0'].center_chan1 = 63;
+	const r6b = model.build(mlo6).radios[0];
+	assert.deepEqual([ r6b.spectrum.centre, r6b.spectrum.lo, r6b.spectrum.hi ], [ 6265, 6105, 6425 ]);
 
 	/* hostapd get_status provides the real in-band frequency when available */
 	mlo.hapdStatus = { 'phy5g-ap0': { freq: 5300, channel: 60 } };
