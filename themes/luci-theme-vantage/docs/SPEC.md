@@ -453,7 +453,7 @@ layout, twice as large.
 What holds text gives way to it: a text box's line height is 1.25rem or
 1.25 em, whichever is more; two container rules are in em and move with
 the text of their own box (a path leaf drops its address column below
-27em, a chart band its "no data" label below 5.72em of its own text,
+32em, a chart band its "no data" label below 5.72em of its own text,
 60 px at the default); the Throughput chart's minute labels are
 measured once laid out, and one that runs into an end label or into
 the minute before it is hidden; a Channel Analysis label wider than the

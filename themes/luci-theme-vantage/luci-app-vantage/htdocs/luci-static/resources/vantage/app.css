@@ -972,8 +972,12 @@ html[data-darkmode="true"] .vt-app {
    the container its rows ask how wide it is */
 .vt-app .vt-path-mesh .vt-branch-ssids .vt-node { width: 100%; max-width: 21.25rem; container: vtleaf / inline-size; }
 /* a narrow node (a phone, medium widths): the address goes and the other
-   columns take what their text needs, so the name keeps its room */
-@container vtleaf (width <= 27em) {
+   columns take what their text needs, so the name keeps its room. The
+   four fixed columns and their gaps take about 23em of a node, its padding
+   2em, and a name wants 14 characters (8em) beside them: the address goes
+   below 32em (at 27em a laptop's 1280 px node, 30em, had 7 of 11 names
+   cut to "doc-s...") */
+@container vtleaf (width <= 32em) {
 	.vt-app .vt-path-mesh .vt-leaf-rows { grid-template-columns: minmax(0, 1fr) auto auto auto; }
 	.vt-app .vt-path-mesh .vt-leaf-ip { display: none; }
 }

@@ -286,6 +286,31 @@ async function runSuite(driver, baseUrl) {
 		} finally { await page.close(); }
 	});
 
+	/* the SSID cards of the path at a laptop's 1280 px are 30em wide: with the address column they left a client
+	   name about 11 characters ("doc-speaker" came out "doc-s..."). Roomier cards keep the address. */
+	await run('network path: at 1280 px a client name is not cut by the address column, at 1600 px the address stays', async () => {
+		const count = async width => {
+			const page = await driver.newPage({ viewport: { width, height: 900 } });
+			try {
+				await page.goto(baseUrl + '/?scenario=router');
+				await waitReady(page);
+				const r = await page.evaluate(async () => {
+					await window.__vantageTriggerPoll();
+					await window.__vantageTriggerPoll();
+					await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+					const names = Array.from(document.querySelectorAll('.vt-path-mesh .vt-branch-ssids .vt-leaf-name'));
+					const ip = document.querySelector('.vt-path-mesh .vt-branch-ssids .vt-leaf-ip');
+					return { names: names.length, cut: names.filter(e => e.scrollWidth > e.clientWidth + 1).length, ip: !!ip && getComputedStyle(ip).display !== 'none' };
+				});
+				assert.deepEqual(page.pageErrors, []);
+				return r;
+			} finally { await page.close(); }
+		};
+		const laptop = await count(1280), wide = await count(1600);
+		assert.ok(laptop.names >= 8, 'client rows are drawn');
+		assert.deepEqual([ laptop.cut, wide.cut, wide.ip ], [ 0, 0, true ], JSON.stringify({ laptop, wide }));
+	});
+
 	await run('desktop 1440x900: zero errors, keyed Clients DOM & selection survive live polls, axis untouched, talkers focus kept', async () => {
 		const page = await driver.newPage({ viewport: { width: 1440, height: 900 } });
 		try {
