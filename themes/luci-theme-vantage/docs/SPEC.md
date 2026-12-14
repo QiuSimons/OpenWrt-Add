@@ -505,7 +505,12 @@ percent smaller than the text around it so it looks the same size.
   filter box and the quick filters leave the headings of the networks
   that still have a row. A wired host's network is the one its bridge
   (or bridge VLAN) or its adapter carries, else the bridge's name with
-  the VLAN; a station's is its SSID's. A paired access point's clients
+  the VLAN; on a bridge that does not filter by VLAN (its VLANs are
+  802.1q devices on it, `br-lan.10`) the bridge's table gives no host a
+  VLAN, so it is the network of the bridge or of one of those devices
+  that holds the host's address (host hints), where exactly one does
+  (#283), and its addresses are then those of that network; a station's
+  is its SSID's. A paired access point's clients
   and a station on a VLAN's interface (#164), whose network neither the
   report nor `luci.vantage wireless` names, go under a network by the
   first of their IPv4 addresses (host hints) that a network that is up
@@ -1308,7 +1313,10 @@ percent smaller than the text around it so it looks the same size.
   left smooth, a five-second pulse would have the browser draw sixty
   frames a second, and moved from a script, each step would cost the
   page's thread a style recalculation. The ring and the beat fade in
-  those steps instead of easing out. The backdrop moves on the
+  those steps instead of easing out. Every flow dot, on every wire,
+  steps on the same instants (multiples of 50 ms on the page's clock):
+  each at its own phase, a hundred dots would still have the browser
+  draw a frame at nearly every refresh. The backdrop moves on the
   dashboard's clock (its own rate, up to 30 a second, while it draws),
   and the theme's refresh dot on its own 15 a second (the dashboard's
   frames while it runs).

@@ -75,8 +75,29 @@ fn build_ebpf(release: bool) -> Result<(), Box<dyn std::error::Error>> {
         args.push("--release");
     }
 
+    // BTF line information is shipped in the ELF; keep local user paths out.
+    let mut path_flags = env::var("CARGO_TARGET_BPFEL_UNKNOWN_NONE_RUSTFLAGS").unwrap_or_default();
+    path_flags.push_str(&format!(
+        " --remap-path-prefix={}=/workspace",
+        root.display()
+    ));
+    for (key, fallback, replacement) in [
+        ("CARGO_HOME", ".cargo", "/cargo"),
+        ("RUSTUP_HOME", ".rustup", "/rustup"),
+    ] {
+        let path = env::var_os(key)
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(fallback)));
+        if let Some(path) = path {
+            path_flags.push_str(&format!(
+                " --remap-path-prefix={}={replacement}",
+                path.display()
+            ));
+        }
+    }
     let status = Command::new("cargo")
         .args(&args)
+        .env("CARGO_TARGET_BPFEL_UNKNOWN_NONE_RUSTFLAGS", path_flags)
         .current_dir(&ebpf_dir)
         .status()?;
 

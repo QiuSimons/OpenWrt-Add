@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run as root with the release daemon as the only argument.
+# Run as root: sh SCRIPT DAEMON [routed|offload].
 set -eu
 if [ "${1:-}" != --isolated ]; then
     exec unshare -nm --propagation private sh "$0" --isolated "$@"

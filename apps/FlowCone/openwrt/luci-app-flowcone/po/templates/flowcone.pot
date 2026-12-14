@@ -46,19 +46,19 @@ msgstr ""
 msgid "IPv6 Full-Cone"
 msgstr ""
 
-msgid "Translate ULA addresses; also translate GUA when WAN masquerading is enabled."
+msgid "Translate ULA; include GUA when WAN-wide UDP masquerading is detected."
 msgstr ""
 
 msgid "WAN Interface"
 msgstr ""
 
-msgid "WAN interface device to attach TCX programs to. Leave empty for automatic WAN detection."
+msgid "WAN device. Leave empty for automatic detection."
 msgstr ""
 
 msgid "Advanced Settings"
 msgstr ""
 
-msgid "Show advanced port range, timeout, and firewall integration options. Advanced options will only be used as long as this box is checked."
+msgid "Enable advanced port, timeout, and firewall options."
 msgstr ""
 
 msgid "Min Port"
@@ -91,7 +91,7 @@ msgstr ""
 msgid "Bypass Fwmark"
 msgstr ""
 
-msgid "Optional fwmark for custom policy routing."
+msgid "Skip packets matching this fwmark (VAL or VAL/MASK)."
 msgstr ""
 
 msgid "Invalid fwmark syntax (expected VAL or VAL/MASK)."

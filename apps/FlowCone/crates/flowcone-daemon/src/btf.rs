@@ -9,8 +9,7 @@ const DETACHED_BTF_CANDIDATES: &[&str] = &[
     "/lib/modules/vmlinux",
 ];
 
-/// Eagerly parses a user-supplied `--btf` file, returning an explicit error on
-/// failure.
+/// Parse the optional --btf file; reject invalid input.
 pub(crate) fn load_custom_btf(custom_path: Option<&str>) -> Result<Option<Btf>, String> {
     let Some(p) = custom_path else {
         return Ok(None);
@@ -21,8 +20,7 @@ pub(crate) fn load_custom_btf(custom_path: Option<&str>) -> Result<Option<Btf>, 
     Ok(Some(b))
 }
 
-/// Lazily locates and parses kernel BTF only if the loaded eBPF object actually
-/// contains CO-RE relocations or typed ksyms.
+/// Find kernel BTF. The loader calls this for CO-RE relocations or typed ksyms.
 pub(crate) fn load_kernel_btf_with(
     parse: &(dyn Fn(&[u8]) -> Result<Btf, aya::BtfError> + '_),
 ) -> Result<Btf, aya::EbpfError> {

@@ -31,10 +31,8 @@ jobs:
         with:
           fetch-depth: 0
 
-      # dtolnay/rust-toolchain accepts exactly one toolchain name in `toolchain`,
-      # so stable and nightly must be installed by separate steps. The action
-      # makes the last installed toolchain the default, hence the explicit
-      # `rustup default stable` afterwards (xtask invokes `cargo +nightly` itself).
+      # Install separately: the action accepts one toolchain and makes it default.
+      # Restore stable for xtask; xtask selects nightly for BPF.
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:

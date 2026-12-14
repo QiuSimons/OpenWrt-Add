@@ -1,11 +1,5 @@
-# To get started with Dependabot version updates, you'll need to specify which
-# package ecosystems to update and where the package manifests are located.
-# Please see the documentation for all configuration options:
-# https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
-
 version: 2
 updates:
-  # Keep GitHub Actions versions up to date
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
@@ -15,7 +9,6 @@ updates:
       include: "scope"
     open-pull-requests-limit: 10
 
-  # Keep Rust workspace dependencies updated (flowcone-common and flowcone-daemon)
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
@@ -24,13 +17,14 @@ updates:
       prefix: "chore"
       include: "scope"
     versioning-strategy: increase
+    allow:
+      - dependency-type: all
     open-pull-requests-limit: 10
     groups:
       rust-dependencies:
         patterns:
           - "*"
 
-  # Keep standalone eBPF crate dependencies updated (aya-ebpf, etc.)
   - package-ecosystem: "cargo"
     directory: "/crates/flowcone-ebpf"
     schedule:
@@ -39,6 +33,8 @@ updates:
       prefix: "chore"
       include: "scope"
     versioning-strategy: increase
+    allow:
+      - dependency-type: all
     open-pull-requests-limit: 10
     groups:
       ebpf-dependencies:

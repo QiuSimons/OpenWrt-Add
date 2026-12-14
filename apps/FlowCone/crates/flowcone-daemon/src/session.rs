@@ -288,8 +288,7 @@ impl LocalUdpScanner {
             .then_some(ports)
     }
 
-    /// Parses local UDP service ports from `NETLINK_INET_DIAG` with procfs
-    /// fallback into `out`.
+    /// Collect local UDP ports via INET_DIAG, falling back to procfs.
     pub fn scan_local_udp_ports_into(
         &mut self,
         family: u8,
@@ -682,7 +681,9 @@ pub struct SessionManager {
     heap6: BinaryHeap<Expiry6>,
     gc_work: GcWorkQueue,
     batch_requests: Vec<GcRequest>,
+    selected_requests: Vec<GcRequest>,
     recovery_cursor: Option<usize>,
+    fragment_expiry: Option<u32>,
     flush_cursors: [u32; 6],
     pub flush_yielded: bool,
     lost_notifications: bool,
@@ -750,10 +751,10 @@ fn schedule_family<K: Ord>(
 fn select_expired<K: Copy + Ord>(
     heap: &mut BinaryHeap<Reverse<(u32, K, u16)>>,
     lost: &mut bool,
-    selected: &mut Vec<(K, u16)>,
+    selected: &mut Vec<GcRequest>,
     now: u32,
     budget: usize,
-    mut deadline_for: impl FnMut(&K, u16) -> Option<u32>,
+    mut deadline_for: impl FnMut(&K, u16) -> Option<(GcRequest, u32)>,
 ) {
     selected.clear();
     for _ in 0..GC_EXPIRY_MAX_PER_TICK {
@@ -768,13 +769,13 @@ fn select_expired<K: Copy + Ord>(
         }
         heap.pop();
         match deadline_for(&key, port) {
-            Some(d) if d >= now => schedule_family(heap, lost, d, key, port),
-            Some(_) => selected.push((key, port)),
+            Some((_, d)) if d >= now => schedule_family(heap, lost, d, key, port),
+            Some((request, _)) => selected.push(request),
             None => {}
         }
     }
-    selected.sort_unstable();
-    selected.dedup();
+    selected.sort_unstable_by_key(|request| (request.family, request.token));
+    selected.dedup_by_key(|request| (request.family, request.token));
 }
 #[cfg(test)]
 fn gc_batch_budget(fragment_candidates: usize) -> (usize, usize) {
@@ -880,7 +881,9 @@ impl SessionManager {
             heap6: BinaryHeap::new(),
             gc_work: GcWorkQueue::default(),
             batch_requests: Vec::new(),
+            selected_requests: Vec::new(),
             recovery_cursor: None,
+            fragment_expiry: None,
             flush_cursors: [0; 6],
             flush_yielded: false,
             lost_notifications: false,
@@ -1169,7 +1172,6 @@ impl SessionManager {
         } else if family > 6 {
             seen.saturating_add(FRAG_TIMEOUT_SEC)
         } else {
-            // A free slot has no deadline; the check above excludes it.
             match deadline(header, seen, state, timeout, now) {
                 Some(d) => d,
                 None => return Ok(None),
@@ -1220,10 +1222,17 @@ impl SessionManager {
             }
             cursor += 1;
             if let Some((family, index)) = which
+                && !(family == 4 && arena_phase(self.port_arena4.load_header(index)) == ARENA_FREE
+                    || family == 6
+                        && arena_phase(self.port_arena6.load_header(index)) == ARENA_FREE)
                 && let Some((r, d)) = self.snapshot(family, index, now, timeout)
             {
                 if d < now {
                     self.enqueue(r);
+                } else if family > 6 {
+                    // A pressure scan must revisit live fragments at expiry,
+                    // rather than requiring the next packet to trigger GC.
+                    self.fragment_expiry = Some(self.fragment_expiry.map_or(d, |old| old.min(d)));
                 } else if family == 4 {
                     let key = EndpointKey4 {
                         ip: u32::from_ne_bytes(r.ip[..4].try_into().unwrap()),
@@ -1335,9 +1344,12 @@ impl SessionManager {
     }
     fn prepare_gc(&mut self, now: u32, timeout: u32) {
         if self.recovery_cursor.is_none()
-            && (self.gc_flags.get(&0, 0).unwrap_or(1) != 0 || self.lost_notifications)
+            && (self.gc_flags.get(&0, 0).unwrap_or(1) != 0
+                || self.lost_notifications
+                || self.fragment_expiry.is_some_and(|d| d < now))
         {
             self.recovery_cursor = Some(0);
+            self.fragment_expiry = None;
             self.lost_notifications = false;
             let _ = self.gc_flags.set(0, &0, 0);
         }
@@ -1348,7 +1360,7 @@ impl SessionManager {
             return;
         }
         let budget = (GC_EXPIRY_MAX_PER_TICK - self.gc_work.stage_a.len()) / 2;
-        let mut selected = Vec::new();
+        let mut selected = std::mem::take(&mut self.selected_requests);
         let mut heap = std::mem::take(&mut self.heap4);
         let mut lost = std::mem::take(&mut self.lost_notifications);
         select_expired(
@@ -1360,21 +1372,15 @@ impl SessionManager {
             |key, port| {
                 let (r, d) = self.snapshot(4, u32::from(port), now, timeout)?;
                 let matches = r.ip[..4] == key.ip.to_ne_bytes() && r.port == key.port;
-                matches.then_some(d)
+                matches.then_some((r, d))
             },
         );
         self.heap4 = heap;
         self.lost_notifications |= lost;
-        for (key, port) in selected {
-            if let Some((r, _)) = self.snapshot(4, u32::from(port), now, timeout)
-                && r.ip[..4] == key.ip.to_ne_bytes()
-                && r.port == key.port
-            {
-                self.enqueue(r);
-            }
+        for request in selected.drain(..) {
+            self.enqueue(request);
         }
         let budget = GC_EXPIRY_MAX_PER_TICK - self.gc_work.stage_a.len();
-        let mut selected = Vec::new();
         let mut heap = std::mem::take(&mut self.heap6);
         let mut lost = std::mem::take(&mut self.lost_notifications);
         select_expired(
@@ -1386,19 +1392,15 @@ impl SessionManager {
             |key, port| {
                 let (r, d) = self.snapshot(6, u32::from(port), now, timeout)?;
                 let matches = r.ip == key.ip && r.port == key.port;
-                matches.then_some(d)
+                matches.then_some((r, d))
             },
         );
         self.heap6 = heap;
         self.lost_notifications |= lost;
-        for (key, port) in selected {
-            if let Some((r, _)) = self.snapshot(6, u32::from(port), now, timeout)
-                && r.ip == key.ip
-                && r.port == key.port
-            {
-                self.enqueue(r);
-            }
+        for request in selected.drain(..) {
+            self.enqueue(request);
         }
+        self.selected_requests = selected;
     }
     fn reschedule_hint(&mut self, request: &GcRequest, now: u32, timeout: u32) {
         let Some((fresh, deadline)) = self.snapshot(
@@ -1435,6 +1437,11 @@ impl SessionManager {
                 key,
                 fresh.external_port,
             );
+        } else if request.family > 6 {
+            self.fragment_expiry = Some(
+                self.fragment_expiry
+                    .map_or(deadline, |old| old.min(deadline)),
+            );
         }
     }
 
@@ -1457,7 +1464,11 @@ impl SessionManager {
                 self.batch_requests = requests;
                 continue;
             };
-            for (request, result) in requests.drain(..).zip(results) {
+            let result_count = requests.len();
+            for (request, result) in requests
+                .drain(..)
+                .zip(results.iter().take(result_count).copied())
+            {
                 match result {
                     GC_REMOVED => {
                         self.gc_work.complete(&request);
@@ -1540,7 +1551,11 @@ impl SessionManager {
                 self.batch_requests = requests;
                 continue;
             };
-            for (request, result) in requests.drain(..).zip(results) {
+            let result_count = requests.len();
+            for (request, result) in requests
+                .drain(..)
+                .zip(results.iter().take(result_count).copied())
+            {
                 match result {
                     GC_RETIRED => self.gc_work.quarantine.push(request),
                     flowcone_common::GC_KEEP => {
@@ -1565,6 +1580,7 @@ impl SessionManager {
         [
             self.heap4.peek().map(|Reverse((d, ..))| *d),
             self.heap6.peek().map(|Reverse((d, ..))| *d),
+            self.fragment_expiry,
         ]
         .into_iter()
         .flatten()
@@ -1578,6 +1594,7 @@ impl SessionManager {
             && self.gc_work.quarantine.is_empty()
             && self.gc_work.ready.is_empty()
             && self.recovery_cursor.is_none()
+            && self.fragment_expiry.is_none()
             && !self.lost_notifications
     }
     fn wait_for_config_readers(&mut self) -> bool {
@@ -1692,8 +1709,6 @@ impl SessionManager {
         }
     }
     fn flush_family(&mut self, family: u32) -> bool {
-        // The family is disabled and its readers drained. Preserve generations
-        // so queued requests cannot release a later incarnation.
         let cursor_index = match family {
             4 => 0,
             6 => 1,
@@ -1703,60 +1718,116 @@ impl SessionManager {
             26 => 5,
             _ => return false,
         };
-        let mut pending = Vec::new();
+        let mut requests = std::mem::take(&mut self.batch_requests);
+        let mut pending = std::mem::take(&mut self.selected_requests);
         let start = std::time::Instant::now();
         let now = rustix::time::clock_gettime(rustix::time::ClockId::MonotonicCoarse).tv_sec as u32;
-        for index in self.flush_cursors[cursor_index]..self.family_len(family) {
-            if index % 32 == 0 && start.elapsed() >= std::time::Duration::from_millis(10) {
-                if !self.flush_release(&mut pending) {
+        let mut index = self.flush_cursors[cursor_index];
+        let end = self.family_len(family);
+        while index < end {
+            if index.is_multiple_of(32) && start.elapsed() >= std::time::Duration::from_millis(10) {
+                if !self.flush_retire(&mut requests, &mut pending)
+                    || !self.flush_release(&mut pending)
+                {
+                    self.batch_requests = requests;
+                    self.selected_requests = pending;
                     return false;
                 }
                 self.flush_cursors[cursor_index] = index;
                 self.flush_yielded = true;
+                self.batch_requests = requests;
+                self.selected_requests = pending;
                 return false;
             }
-            // BPF admission is disabled and earlier readers have drained.
-            if (family == 4 && arena_phase(self.port_arena4.load_header(index)) == ARENA_FREE)
-                || (family == 6 && arena_phase(self.port_arena6.load_header(index)) == ARENA_FREE)
-            {
-                continue;
-            }
-            let entry =
-                match self.read_snapshot(family, index, now, self.published_config.timeout_sec) {
-                    Ok(value) => value,
-                    Err(e) => {
-                        self.gc_work.retain_quarantine(&mut pending);
-                        eprintln!("flowcone: flush family {family} slot {index}: {e}");
+            let free = (family == 4
+                && arena_phase(self.port_arena4.load_header(index)) == ARENA_FREE)
+                || (family == 6 && arena_phase(self.port_arena6.load_header(index)) == ARENA_FREE);
+            if !free {
+                let entry =
+                    match self.read_snapshot(family, index, now, self.published_config.timeout_sec)
+                    {
+                        Ok(value) => value,
+                        Err(e) => {
+                            for request in requests.drain(..) {
+                                self.gc_work.retain_stage_a(request);
+                            }
+                            self.gc_work.retain_quarantine(&mut pending);
+                            eprintln!("flowcone: flush family {family} slot {index}: {e}");
+                            self.batch_requests = requests;
+                            self.selected_requests = pending;
+                            return false;
+                        }
+                    };
+                if let Some((mut request, _, seen)) = entry {
+                    request.now = seen.wrapping_add(
+                        self.published_config
+                            .timeout_sec
+                            .max(FRAG_TIMEOUT_SEC)
+                            .max(5)
+                            + 1,
+                    );
+                    requests.push(request);
+                    if requests.len() == flowcone_common::GC_BATCH_CAPACITY
+                        && !self.flush_retire(&mut requests, &mut pending)
+                    {
+                        self.batch_requests = requests;
+                        self.selected_requests = pending;
                         return false;
                     }
-                };
-            if let Some((mut r, _, seen)) = entry {
-                r.now = seen.wrapping_add(
-                    self.published_config
-                        .timeout_sec
-                        .max(FRAG_TIMEOUT_SEC)
-                        .max(5)
-                        + 1,
-                );
-                match self.gc.run(&r) {
-                    Ok(GC_RETIRED) => pending.push(r),
-                    Ok(flowcone_common::GC_KEEP) => {}
-                    _ => {
-                        self.gc_work.retain_stage_a(r);
-                        self.gc_work.retain_quarantine(&mut pending);
+                    if pending.len() >= GC_EXPIRY_MAX_PER_TICK && !self.flush_release(&mut pending)
+                    {
+                        self.batch_requests = requests;
+                        self.selected_requests = pending;
                         return false;
                     }
                 }
-                if pending.len() == GC_EXPIRY_MAX_PER_TICK && !self.flush_release(&mut pending) {
-                    return false;
-                }
             }
+            index += 1;
         }
-        if !self.flush_release(&mut pending) {
+        if !self.flush_retire(&mut requests, &mut pending) || !self.flush_release(&mut pending) {
+            self.batch_requests = requests;
+            self.selected_requests = pending;
             return false;
         }
-        self.flush_cursors[cursor_index] = self.family_len(family);
+        self.flush_cursors[cursor_index] = end;
+        self.batch_requests = requests;
+        self.selected_requests = pending;
         true
+    }
+    fn flush_retire(
+        &mut self,
+        requests: &mut Vec<GcRequest>,
+        pending: &mut Vec<GcRequest>,
+    ) -> bool {
+        if requests.is_empty() {
+            return true;
+        }
+        let results = match self.gc.run_batch(requests) {
+            Ok(results) => results,
+            Err(_) => {
+                for request in requests.drain(..) {
+                    self.gc_work.retain_stage_a(request);
+                }
+                self.gc_work.retain_quarantine(pending);
+                return false;
+            }
+        };
+        let count = requests.len();
+        let mut complete = true;
+        for (request, result) in requests.drain(..).zip(results.iter().take(count).copied()) {
+            match result {
+                flowcone_common::GC_RETIRED => pending.push(request),
+                flowcone_common::GC_KEEP => {}
+                _ => {
+                    self.gc_work.retain_stage_a(request);
+                    complete = false;
+                }
+            }
+        }
+        if !complete {
+            self.gc_work.retain_quarantine(pending);
+        }
+        complete
     }
     fn flush_release(&mut self, pending: &mut Vec<GcRequest>) -> bool {
         if pending.is_empty() {
@@ -1766,15 +1837,32 @@ impl SessionManager {
             self.gc_work.retain_quarantine(pending);
             return false;
         }
-        while let Some(mut r) = pending.pop() {
-            r.operation = GC_OP_RELEASE;
-            match self.gc.run(&r) {
-                Ok(GC_REMOVED) | Ok(flowcone_common::GC_KEEP) => {}
-                _ => {
-                    self.gc_work
-                        .retain_ready(std::iter::once(r).chain(pending.drain(..)));
+        for request in pending.iter_mut() {
+            request.operation = flowcone_common::GC_OP_RELEASE;
+        }
+        while !pending.is_empty() {
+            let count = pending.len().min(flowcone_common::GC_BATCH_CAPACITY);
+            let start = pending.len() - count;
+            let results = match self.gc.run_batch(&pending[start..]) {
+                Ok(results) => results,
+                Err(_) => {
+                    self.gc_work.retain_ready(pending.drain(..));
                     return false;
                 }
+            };
+            let mut complete = true;
+            for (request, result) in pending
+                .drain(start..)
+                .zip(results.iter().take(count).copied())
+            {
+                if result != GC_REMOVED && result != flowcone_common::GC_KEEP {
+                    self.gc_work.retain_ready(std::iter::once(request));
+                    complete = false;
+                }
+            }
+            if !complete {
+                self.gc_work.retain_ready(pending.drain(..));
+                return false;
             }
         }
         true
@@ -1791,13 +1879,28 @@ impl SessionManager {
 mod gc_preparation_tests {
     use super::*;
 
+    fn hint(key: u32, port: u16, deadline: u32) -> (GcRequest, u32) {
+        (
+            GcRequest {
+                family: 4,
+                token: flowcone_common::arena_token(port, u64::from(key), ARENA_ACTIVE),
+                ..Default::default()
+            },
+            deadline,
+        )
+    }
+
     #[test]
     fn refreshed_or_vanished_hints_do_not_select_a_gated_batch() {
         let mut heap = BinaryHeap::from(vec![Reverse((1, 1u32, 11)), Reverse((1, 2, 12))]);
         let mut selected = Vec::new();
         let mut lost = false;
         select_expired(&mut heap, &mut lost, &mut selected, 10, 1024, |key, _| {
-            if *key == 1 { Some(20) } else { None }
+            if *key == 1 {
+                Some(hint(*key, 11, 20))
+            } else {
+                None
+            }
         });
         assert!(
             selected.is_empty(),
@@ -1816,10 +1919,18 @@ mod gc_preparation_tests {
             Reverse((10, 3, 13)),
         ]);
         let mut selected = Vec::new();
-        select_expired(&mut heap, &mut false, &mut selected, 10, 1024, |_, _| {
-            Some(1)
-        });
-        assert_eq!(selected, vec![(1, 11), (2, 12)]);
+        select_expired(
+            &mut heap,
+            &mut false,
+            &mut selected,
+            10,
+            1024,
+            |key, port| Some(hint(*key, port, 1)),
+        );
+        assert_eq!(
+            selected.iter().map(|r| r.token).collect::<Vec<_>>(),
+            vec![hint(1, 11, 1).0.token, hint(2, 12, 1).0.token]
+        );
         assert_eq!(heap.peek(), Some(&Reverse((10, 3, 13))));
     }
 
@@ -1838,7 +1949,7 @@ mod gc_preparation_tests {
                 &mut selected4,
                 10,
                 budget,
-                |_, _| Some(1),
+                |key, port| Some(hint(*key, port, 1)),
             );
             select_expired(
                 &mut heap6,
@@ -1846,7 +1957,7 @@ mod gc_preparation_tests {
                 &mut selected6,
                 10,
                 budget,
-                |_, _| Some(1),
+                |key, port| Some(hint(*key, port, 1)),
             );
             let operations = selected4.len() + selected6.len() + batch;
             if operations == 0 {

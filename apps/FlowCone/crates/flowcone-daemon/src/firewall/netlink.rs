@@ -323,8 +323,7 @@ impl NetlinkBatch {
     }
 }
 
-/// Reusable in-process Netfilter Netlink client avoiding per-tick socket and
-/// buffer allocations.
+/// Reuse the Netfilter socket and buffers across liveness updates.
 pub(crate) struct NetlinkLivenessClient {
     sock: Option<OwnedFd>,
     batch: NetlinkBatch,

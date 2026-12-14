@@ -151,7 +151,7 @@ return view.extend({
 		o.rmempty = false;
 
 		o = s.option(form.Flag, 'enable_v6', _('IPv6 Full-Cone'),
-			_('Translate ULA addresses; also translate GUA when WAN masquerading is enabled.'));
+			_('Translate ULA; include GUA when WAN-wide UDP masquerading is detected.'));
 		o.default = o.disabled;
 		o.rmempty = false;
 
@@ -171,14 +171,14 @@ return view.extend({
 		}
 
 		o = s.option(widgets.DeviceSelect, 'interface', _('WAN Interface'),
-			_('WAN interface device to attach TCX programs to. Leave empty for automatic WAN detection.'));
+			_('WAN device. Leave empty for automatic detection.'));
 		o.multiple = false;
 		o.noaliases = true;
 		o.nobridges = false;
 		o.nocreate = false;
 
 		o = s.option(form.Flag, 'advanced', _('Advanced Settings'),
-			_('Show advanced port range, timeout, and firewall integration options. Advanced options will only be used as long as this box is checked.'));
+			_('Enable advanced port, timeout, and firewall options.'));
 		o.default = o.disabled;
 		o.rmempty = false;
 
@@ -252,7 +252,7 @@ return view.extend({
 		o.depends('advanced', '1');
 
 		o = s.option(form.Value, 'bypass_mark', _('Bypass Fwmark'),
-			_('Optional fwmark for custom policy routing.'));
+			_('Skip packets matching this fwmark (VAL or VAL/MASK).'));
 		o.placeholder = '0x100/0xff00';
 		o.validate = function (section_id, value) {
 			if (value == null || value.trim() === '') return true;

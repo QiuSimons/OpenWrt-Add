@@ -618,8 +618,7 @@ pub struct NftBaseChain {
     pub prio: String,
 }
 
-/// Parse nftables chains from `nft list chains` to find all base chains with
-/// hooks and types.
+/// Parse base chains, hooks and types from `nft list chains`.
 pub(crate) fn parse_nft_base_chains(output: &str) -> Vec<NftBaseChain> {
     let mut chains = Vec::new();
     let mut current_family = String::new();
@@ -698,8 +697,7 @@ pub struct RuleToDelete {
     pub handle: u64,
 }
 
-/// Find all flowcone injected rules across any tables and chains from `nft -a
-/// list ruleset`.
+/// Find FlowCone rule handles in `nft -a list ruleset`.
 pub(crate) fn find_all_flowcone_rules(ruleset_output: &str) -> Vec<RuleToDelete> {
     let mut rules = Vec::new();
     let mut current_family = String::new();
@@ -779,8 +777,7 @@ pub(crate) fn nft_output(args: &[&str]) -> Option<String> {
     }
 }
 
-/// Queries ruleset with handles (-a) and terse set suppression (-t) for rule
-/// enumeration.
+/// List rule handles without expanding set elements.
 pub(crate) fn nft_ruleset_text() -> Option<String> {
     nft_output(&["-a", "-t", "list", "ruleset"])
 }

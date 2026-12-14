@@ -1351,6 +1351,57 @@ test('flow dots: native animations, a step every 50 ms of wall time at any speed
 	}
 });
 
+/* the steps of every dot, on every wire, land on the same instants (multiples of 50 ms of the page's clock): one
+   frame for all of them. Each dot's own phase would ask for a frame at nearly every refresh. */
+test('flow dots: every dot of every wire steps on the same 50 ms grid, also after a speed change and a pause', () => {
+	const savedE = global.E, savedDoc = global.document;
+	/* 30 ms past a grid instant: the nearest one would be ahead of the clock */
+	global.document = { timeline: { currentTime: 123480 } };
+	const made = [];
+	global.E = () => {
+		const a = { playbackRate: 1, currentTime: 0, startTime: null, playState: 'running', effect: { updateTiming() {} },
+			cancel() {}, pause() { this.playState = 'paused'; }, play() { this.playState = 'running'; this.startTime = 777.3; } };
+		return { animate: () => { made.push(a); return a; } };
+	};
+	const wire = len => ({ d: 'M' + len, dotsFor: null, len, samples: [ [ 0, 0, 0 ], [ len / 2, 0, 0 ], [ len, 0, 0 ] ], dots: [], anims: [], steps: [],
+		fw: { appendChild() {}, animate() {}, getAttribute() { return null; }, setAttribute() {} } });
+	/* on the grid, and not ahead of the clock: the browser derives a dot's time as (clock - startTime) * rate, which
+	   must not be below where the dot was put (a negative time draws nothing) */
+	const onGrid = a => {
+		const r = a.startTime % 50, now = global.document.timeline.currentTime;
+		return (r < 1e-6 || 50 - r < 1e-6) && (now - a.startTime) * a.playbackRate >= a.currentTime - 1e-6;
+	};
+	try {
+		const self = Object.create(view);
+		self.motionOn = true;
+		self.pathSeen = true;
+		self.kickMotion = () => {};
+		const g1 = wire(320), g2 = wire(700);
+		self.syncFlow(g1, true, 1);
+		self.syncFlow(g2, true, 3);
+		assert.ok(g1.anims.length > 1 && g2.anims.length > 1);
+		for (const a of g1.anims.concat(g2.anims)) assert.ok(onGrid(a), 'on the grid: ' + a.startTime);
+		self.syncFlow(g1, true, 2);
+		for (const a of g1.anims) assert.ok(onGrid(a), 'still, at the new speed: ' + a.startTime);
+		/* a dot that is paused is left alone; playing it puts it back on the grid */
+		self.wireMap = { a: g1, b: g2 };
+		self.motionOn = false;
+		self.syncDots();
+		assert.ok(g1.anims.every(a => a.playState === 'paused'));
+		self.motionOn = true;
+		self.syncDots();
+		for (const a of g1.anims.concat(g2.anims)) assert.ok(onGrid(a), 'playing again: ' + a.startTime);
+		/* a wire without a finite length does not write NaN to playbackRate or easing */
+		const badAnim = { playbackRate: 1, playState: 'running', play() {}, pause() {}, effect: { updateTiming() { throw new Error('must not update NaN steps'); } } };
+		self.wireMap = { bad: { anims: [ badAnim ], steps: [], speed: 1 } };
+		self.syncDots();
+		assert.equal(badAnim.playbackRate, 1);
+	} finally {
+		if (savedE === undefined) delete global.E; else global.E = savedE;
+		if (savedDoc === undefined) delete global.document; else global.document = savedDoc;
+	}
+});
+
 test('motion clock: nothing to move, no frames asked; the backdrop alone keeps it running', () => {
 	const frames = [], timers = [];
 	const saved = global.window;

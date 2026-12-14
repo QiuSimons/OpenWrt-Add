@@ -1896,7 +1896,11 @@ fn embedded_bpf_gc_batch_regressions() {
         expected[0] = GC_RETIRED;
         expected[1] = GC_RETRY;
         expected[GC_BATCH_CAPACITY - 1] = GC_RETIRED;
-        assert_eq!(results, expected, "one RETRY cannot stop later batch items");
+        assert_eq!(
+            &results[..requests.len()],
+            expected,
+            "one RETRY cannot stop later batch items"
+        );
         assert!(test.occupied(PUBLIC_PORT));
         assert!(test.occupied(PUBLIC_PORT + 3));
         assert_eq!(
@@ -1939,7 +1943,7 @@ fn embedded_bpf_gc_batch_regressions() {
             .collect();
         test.collector.take_reclaimed_families();
         assert_eq!(
-            test.collector.run_batch(&releases).unwrap(),
+            &test.collector.run_batch(&releases).unwrap()[..releases.len()],
             [GC_REMOVED, GC_REMOVED]
         );
         assert_eq!(
@@ -1954,10 +1958,13 @@ fn embedded_bpf_gc_batch_regressions() {
         let mut next =
             seed_collector_slot(&mut test, PUBLIC_PORT, INTERNAL_PORT, 2, old, ARENA_ACTIVE);
         next.now = now;
-        assert_eq!(test.collector.run_batch(&[next]).unwrap(), [GC_RETIRED]);
+        assert_eq!(
+            &test.collector.run_batch(&[next]).unwrap()[..1],
+            [GC_RETIRED]
+        );
         let retired_new = test.snapshot(PUBLIC_PORT);
         assert_eq!(
-            test.collector.run_batch(&releases).unwrap(),
+            &test.collector.run_batch(&releases).unwrap()[..releases.len()],
             [GC_KEEP, GC_KEEP]
         );
         assert_eq!(test.snapshot(PUBLIC_PORT), retired_new);
@@ -1967,7 +1974,10 @@ fn embedded_bpf_gc_batch_regressions() {
         );
         test.quiescence.wait().unwrap();
         next.operation = GC_OP_RELEASE;
-        assert_eq!(test.collector.run_batch(&[next]).unwrap(), [GC_REMOVED]);
+        assert_eq!(
+            &test.collector.run_batch(&[next]).unwrap()[..1],
+            [GC_REMOVED]
+        );
 
         let marker = GcRequest {
             family: 0,
@@ -2142,10 +2152,114 @@ fn near_full_allocator_regressions() {
 }
 
 #[test]
+#[ignore = "requires root and disposable netns"]
+fn concurrent_allocator_stress() {
+    use std::{sync::Barrier, time::Instant};
+    for family in [Family::V4, Family::V6] {
+        for workers in [2usize, 8] {
+            let mut test = GameGc::new(family);
+            test.packet(false, GAME_PORT);
+            allocator_range(&mut test, 45000, 45127);
+            for port in 45001..=45127 {
+                allocator_free_fixture(&mut test, port);
+            }
+            for round in 0..16u16 {
+                let program: &SchedClassifier = test
+                    .plane
+                    .bpf
+                    .program("flowcone_tcx_egress_a")
+                    .unwrap()
+                    .try_into()
+                    .unwrap();
+                let handles: Vec<_> = (0..workers)
+                    .map(|_| {
+                        SchedClassifier::from_program_info(
+                            program.info().unwrap(),
+                            "concurrent_alloc".into(),
+                        )
+                        .unwrap()
+                    })
+                    .collect();
+                let barrier = Barrier::new(workers);
+                let start = Instant::now();
+                let results = std::thread::scope(|scope| {
+                    let jobs: Vec<_> = handles
+                        .into_iter()
+                        .enumerate()
+                        .map(|(worker, program)| {
+                            let barrier = &barrier;
+                            scope.spawn(move || {
+                                let source = 20000 + round * 8 + worker as u16;
+                                let input = udp_packet(
+                                    family,
+                                    family.internal_ip(),
+                                    family.remote_ip(),
+                                    source,
+                                    GAME_PORT,
+                                );
+                                let mut output = vec![0; input.len() + 64];
+                                barrier.wait();
+                                let result = program
+                                    .test_run(TestRunOptions {
+                                        data_in: Some(&input),
+                                        data_out: Some(&mut output),
+                                        ..Default::default()
+                                    })
+                                    .unwrap();
+                                assert_eq!(result.return_value as i32, -1);
+                                let offset = if family.number() == 4 { 34 } else { 54 };
+                                (
+                                    source,
+                                    u16::from_be_bytes(
+                                        output[offset..offset + 2].try_into().unwrap(),
+                                    ),
+                                    result.duration.as_nanos(),
+                                )
+                            })
+                        })
+                        .collect();
+                    jobs.into_iter()
+                        .map(|j| j.join().unwrap())
+                        .collect::<Vec<_>>()
+                });
+                let mut ports = std::collections::BTreeSet::new();
+                for &(source, port, _) in &results {
+                    assert!((45001..=45127).contains(&port));
+                    assert!(ports.insert(port), "duplicate concurrent port");
+                    assert_eq!(arena_token_index(test.token(source).unwrap()), port);
+                    assert_eq!(test.snapshot(port).port, source.to_be());
+                }
+                eprintln!(
+                    "CONCURRENT_ALLOC family={} workers={workers} round={round} successes={} wall_ns={} kernel_sum_ns={}",
+                    family.number(),
+                    results.len(),
+                    start.elapsed().as_nanos(),
+                    results.iter().map(|r| r.2).sum::<u128>()
+                );
+                for (_, port, _) in results {
+                    let now = crate::get_monotonic_coarse_sec();
+                    test.age(port, now.wrapping_sub(TIMEOUT + 1));
+                    assert_eq!(test.collect(port, now), GC_REMOVED);
+                }
+                allocator_range(&mut test, 45000, 45127);
+            }
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires root, disposable netns and FLOWCONE_ALLOC_BENCH_BPF"]
 fn allocation_kernel_cost_benchmark() {
     let path = std::env::var("FLOWCONE_ALLOC_BENCH_BPF").expect("set allocator benchmark ELF");
     let bytes = std::fs::read(&path).unwrap();
+    let sample_count = std::env::var("FLOWCONE_ALLOC_BENCH_SAMPLES")
+        .map(|value| value.parse::<u16>().expect("positive sample count"))
+        .unwrap_or(32);
+    assert!((8..=1024).contains(&sample_count));
+    let free_count = std::env::var("FLOWCONE_ALLOC_BENCH_FREE_PORTS")
+        .map(|value| value.parse::<u32>().expect("free port count"))
+        .unwrap_or(1);
+    assert!((1..=64512).contains(&free_count));
     for family in [Family::V4, Family::V6] {
         let mode = crate::selected_arena_read_mode();
         let plane = crate::load_data_plane_with_read_mode("lo", mode, |mode| {
@@ -2171,7 +2285,14 @@ fn allocation_kernel_cost_benchmark() {
             }
         }
         let free: u16 = 65_533;
-        allocator_free_fixture(&mut test, free);
+        for index in 0..free_count {
+            let port = if free_count == 1 {
+                free
+            } else {
+                (1024 + index * 64512 / free_count) as u16
+            };
+            allocator_free_fixture(&mut test, port);
+        }
         let program: &SchedClassifier = test
             .plane
             .bpf
@@ -2182,8 +2303,9 @@ fn allocation_kernel_cost_benchmark() {
         let info = program.info().unwrap();
         let program = SchedClassifier::from_program_info(info, "allocator_cost".into()).unwrap();
         let mut samples = Vec::new();
-        for sample in 0..32u16 {
-            let internal = 44_000 + sample;
+        for sample in 0..sample_count {
+            // Keep expanded samples disjoint from the warmup mapping (45001).
+            let internal = 20_000 + sample;
             let input = udp_packet(
                 family,
                 family.internal_ip(),
@@ -2202,16 +2324,20 @@ fn allocation_kernel_cost_benchmark() {
                 .unwrap();
             assert_eq!(result.return_value as i32, -1);
             let udp = if family.number() == 4 { 34 } else { 54 };
-            assert_eq!(&output[udp..udp + 2], &free.to_be_bytes());
-            assert_eq!(arena_token_index(test.token(internal).unwrap()), free);
+            let allocated = u16::from_be_bytes(output[udp..udp + 2].try_into().unwrap());
+            assert!(allocated >= 1024);
+            assert_eq!(arena_token_index(test.token(internal).unwrap()), allocated);
+            if free_count == 1 {
+                assert_eq!(allocated, free);
+            }
             samples.push(result.duration.as_nanos());
             let now = crate::get_monotonic_coarse_sec();
-            test.age(free, now.wrapping_sub(TIMEOUT + 1));
-            assert_eq!(test.collect(free, now), GC_REMOVED);
+            test.age(allocated, now.wrapping_sub(TIMEOUT + 1));
+            assert_eq!(test.collect(allocated, now), GC_REMOVED);
         }
         samples.sort_unstable();
         eprintln!(
-            "ALLOC_BENCH elf={path} family={} mode={} scenario=sparse-one-bit n={} median_ns={} p90_ns={}",
+            "ALLOC_BENCH elf={path} family={} mode={} free_ports={free_count} n={} median_ns={} p90_ns={}",
             family.number(),
             crate::arena_read_mode_name(test.plane.arena_read_mode()),
             samples.len(),
@@ -2251,7 +2377,7 @@ fn gc_batch_control_cost_benchmark() {
                 for batched in [iteration % 2 != 0, iteration % 2 == 0] {
                     let start = Instant::now();
                     let results = if batched {
-                        test.collector.run_batch(requests).unwrap()
+                        test.collector.run_batch(requests).unwrap()[..requests.len()].to_vec()
                     } else {
                         requests
                             .iter()
@@ -2277,6 +2403,72 @@ fn gc_batch_control_cost_benchmark() {
                 batch[16],
                 single[16] / count as u128,
                 batch[16] / count as u128
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires root, disposable netns and rebuilt embedded BPF"]
+fn gc_lifecycle_cost_benchmark() {
+    use std::time::Instant;
+    for family in [Family::V4, Family::V6] {
+        let mut test = GameGc::new(family);
+        test.packet(false, GAME_PORT);
+        test.config_range(PUBLIC_PORT + GC_BATCH_CAPACITY as u16 - 1);
+        test.remove_token_fixture(INTERNAL_PORT);
+        test.quiescence.wait().unwrap();
+        for count in [1, GC_BATCH_CAPACITY] {
+            let mut samples = Vec::new();
+            for generation in 2..10 {
+                let now = crate::get_monotonic_coarse_sec();
+                let mut requests: Vec<_> = (0..count)
+                    .map(|index| {
+                        let mut r = seed_collector_slot(
+                            &mut test,
+                            PUBLIC_PORT + index as u16,
+                            46_000 + index as u16,
+                            generation,
+                            now.wrapping_sub(TIMEOUT + 1),
+                            ARENA_ACTIVE,
+                        );
+                        r.now = now;
+                        r
+                    })
+                    .collect();
+                let start = Instant::now();
+                let retired = test.collector.run_batch(&requests).unwrap();
+                let retire_ns = start.elapsed().as_nanos();
+                assert!(retired[..count].iter().all(|&r| r == GC_RETIRED));
+                for r in &mut requests {
+                    r.operation = GC_OP_RELEASE;
+                    r.token = arena_token_with_phase(r.token, ARENA_RETIRED);
+                }
+                let start = Instant::now();
+                test.quiescence.wait().unwrap();
+                let grace_ns = start.elapsed().as_nanos();
+                let start = Instant::now();
+                let released = test.collector.run_batch(&requests).unwrap();
+                let release_ns = start.elapsed().as_nanos();
+                assert!(released[..count].iter().all(|&r| r == GC_REMOVED));
+                for r in &requests {
+                    assert!(!test.occupied(r.external_port));
+                    assert!(test.token(u16::from_be(r.port)).is_none());
+                }
+                samples.push((
+                    retire_ns + grace_ns + release_ns,
+                    retire_ns,
+                    grace_ns,
+                    release_ns,
+                ));
+            }
+            samples.sort_unstable();
+            let (total, retire, grace, release) = samples[samples.len() / 2];
+            eprintln!(
+                "GC_LIFECYCLE_BENCH family={} count={count} n={} total_ns={total} retire_ns={retire} grace_ns={grace} release_ns={release} per_reclaimed_ns={}",
+                family.number(),
+                samples.len(),
+                total / count as u128
             );
         }
     }

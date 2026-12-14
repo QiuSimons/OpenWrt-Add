@@ -424,9 +424,8 @@ pub const INTERNAL_V4_PREFIXES: &[&str] = &[
     "192.168.0.0/16",
 ];
 
-/// Checks if an IPv4 source address belongs to private or CGNAT ranges (RFC
-/// 1918, RFC 6598). Expects `raw_ip` loaded from wire octets in native memory
-/// order [b0, b1, b2, b3].
+/// Test RFC 1918 and RFC 6598 source ranges. `raw_ip` is a native-order load
+/// of the four wire bytes.
 #[inline(always)]
 pub fn is_private_ipv4(raw_ip: u32) -> bool {
     is_private_ipv4_octets(raw_ip.to_ne_bytes())
@@ -440,7 +439,7 @@ pub fn is_private_ipv4_octets(b: [u8; 4]) -> bool {
         || (b[0] == 100 && (64..=127).contains(&b[1]))
 }
 
-/// Check if IPv6 address belongs to Unique Local Address (ULA fc00::/7)
+/// Test the IPv6 ULA prefix (fc00::/7).
 #[inline(always)]
 pub fn is_ula_ipv6(addr: &[u8; 16]) -> bool {
     (addr[0] & 0xfe) == 0xfc

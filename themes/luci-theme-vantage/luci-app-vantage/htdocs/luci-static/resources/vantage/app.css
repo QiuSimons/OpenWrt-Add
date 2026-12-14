@@ -1513,7 +1513,8 @@ html[data-darkmode="true"] .vt-app {
 .vt-app .vt-ctable tr:last-child td { border-bottom: 0; }
 .vt-app .vt-row { cursor: pointer; transition: background .15s; }
 .vt-app .vt-row:hover td { background: var(--vt-hover); }
-.vt-app .vt-row:focus-visible { outline: none; }
+/* a ring as well as the tint: the tint is the selected row's too (.vt-row-sel), and is faint */
+.vt-app .vt-row:focus-visible { outline: .125rem solid var(--vt-focus); outline-offset: -.125rem; }
 .vt-app .vt-row:focus-visible td { background: var(--vt-accent-soft); }
 .vt-app .vt-row-sel td { background: var(--vt-accent-soft); }
 .vt-app .vt-row-sel td:first-child { box-shadow: inset .1875rem 0 0 var(--vt-accent-line); }
@@ -1791,7 +1792,8 @@ html[data-darkmode="true"] .vt-app {
 .vt-app .vt-dgrid { display: grid; grid-template-columns: 1fr 1fr; gap: .625rem; }
 .vt-app .vt-dcard { display: flex; flex-direction: column; gap: 1px; padding: .75rem; border-radius: var(--vt-r); background: var(--vt-surface-2); border: 1px solid var(--vt-line); min-width: 0; }
 .vt-app .vt-dcard-label { font-size: var(--vt-fs-micro); font-weight: var(--vt-fw-semibold); text-transform: uppercase; letter-spacing: .08em; color: var(--vt-text-3); }
-.vt-app .vt-dcard-value { font-size: var(--vt-fs-xl); font-weight: var(--vt-fw-bold); letter-spacing: -.01em; white-space: nowrap; }
+/* a value too wide for its half of the grid (a rate at a large Text size on a narrow phone) breaks, not spills */
+.vt-app .vt-dcard-value { font-size: var(--vt-fs-xl); font-weight: var(--vt-fw-bold); letter-spacing: -.01em; overflow-wrap: anywhere; }
 .vt-app .vt-dcard-sub { font-size: var(--vt-fs-micro); line-height: 1.35; color: var(--vt-text-3); min-height: 1rem; }
 .vt-app .vt-dcard .vt-sk { margin-top: auto; padding-top: 1.125rem; }
 .vt-app .vt-dcard .vt-sk-max { top: 1rem; }

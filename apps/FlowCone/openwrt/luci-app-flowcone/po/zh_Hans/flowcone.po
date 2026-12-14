@@ -46,20 +46,20 @@ msgstr "IPv4 全锥型 NAT"
 msgid "IPv6 Full-Cone"
 msgstr "IPv6 全锥型 NAT"
 
-msgid "Translate ULA addresses; also translate GUA when WAN masquerading is enabled."
-msgstr "对 ULA 地址执行 NAT66；启用 WAN masquerade 时也转换 GUA 地址。"
+msgid "Translate ULA; include GUA when WAN-wide UDP masquerading is detected."
+msgstr "转换 ULA；检测到覆盖整个 WAN 的 UDP masquerade 规则时也转换 GUA。"
 
 msgid "WAN Interface"
 msgstr "WAN 接口"
 
-msgid "WAN interface device to attach TCX programs to. Leave empty for automatic WAN detection."
-msgstr "附加 TCX 程序的 WAN 外部网络设备。留空则自动探测主 WAN 接口。"
+msgid "WAN device. Leave empty for automatic detection."
+msgstr "WAN 网络设备。留空时自动探测。"
 
 msgid "Advanced Settings"
 msgstr "高级设置"
 
-msgid "Show advanced port range, timeout, and firewall integration options. Advanced options will only be used as long as this box is checked."
-msgstr "展开端口范围、超时时间及防火墙集成等高级选项。仅当勾选此项时高级选项才会生效。"
+msgid "Enable advanced port, timeout, and firewall options."
+msgstr "启用端口范围、超时和防火墙高级选项。"
 
 msgid "Min Port"
 msgstr "起始端口"
@@ -91,8 +91,8 @@ msgstr "自动插入伪装豁免与入站放行规则。"
 msgid "Bypass Fwmark"
 msgstr "豁免 fwmark"
 
-msgid "Optional fwmark for custom policy routing."
-msgstr "可选的策略路由自定义豁免 fwmark 标记。"
+msgid "Skip packets matching this fwmark (VAL or VAL/MASK)."
+msgstr "跳过匹配此 fwmark 的报文（VAL 或 VAL/MASK）。"
 
 msgid "Invalid fwmark syntax (expected VAL or VAL/MASK)."
 msgstr "fwmark 格式无效（应为 VAL 或 VAL/MASK）。"

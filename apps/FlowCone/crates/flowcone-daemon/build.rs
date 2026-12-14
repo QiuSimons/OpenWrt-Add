@@ -12,7 +12,6 @@ fn main() {
     println!("cargo:rerun-if-changed={}", embedded.display());
     println!("cargo:rerun-if-env-changed=FLOWCONE_EBPF_PATH");
 
-    // 1. External override via FLOWCONE_EBPF_PATH
     if let Ok(value) = env::var("FLOWCONE_EBPF_PATH")
         && !value.is_empty()
     {
@@ -28,7 +27,6 @@ fn main() {
         return;
     }
 
-    // 2. Prebuilt embedded binary (default for OpenWrt and release builds)
     if embedded.is_file() {
         fs::copy(&embedded, &dest).expect("copy embedded eBPF binary");
         return;

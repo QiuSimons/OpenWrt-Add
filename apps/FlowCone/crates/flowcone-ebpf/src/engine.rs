@@ -522,7 +522,7 @@ fn refresh_inbound_lease<V: BindingOps>(
     let mut before = unsafe { atomic_load_u64(ptr) };
     let mut attempts = 0;
     loop {
-        if lease_phase(before) != LEASE_ACTIVE {
+        if lease_phase(before) != LEASE_ACTIVE || lease_state(before) & LEASE_PUBLISH_DONE == 0 {
             return None;
         }
         let short = lease_state(before) & LEASE_LONG_LIVED == 0;
@@ -539,7 +539,8 @@ fn refresh_inbound_lease<V: BindingOps>(
         if previous == before {
             return Some(next);
         }
-        if lease_phase(previous) != LEASE_ACTIVE {
+        if lease_phase(previous) != LEASE_ACTIVE || lease_state(previous) & LEASE_PUBLISH_DONE == 0
+        {
             return None;
         }
         if !promote || lease_state(previous) & LEASE_LONG_LIVED != 0 {
@@ -773,10 +774,8 @@ fn canonical_binding<A: PortArenaOps, const HELP: bool>(
     {
         return None;
     }
-    let lease = unsafe { atomic_load_u64(<A::Value as BindingOps>::lease_ptr(value)) };
-    if lease_phase(lease) != LEASE_ACTIVE || lease_state(lease) & LEASE_PUBLISH_DONE == 0 {
-        return None;
-    }
+    // Callers validate and refresh the lease from one snapshot. The acquired
+    // header and reader grace period protect the immutable payload until then.
     Some(value)
 }
 
@@ -795,14 +794,10 @@ fn canonical_inbound<A: PortArenaOps>(
         return None;
     }
     let value = A::binding(ptr);
-    let lease = unsafe { atomic_load_u64(<A::Value as BindingOps>::lease_ptr(value)) };
-    if lease_phase(lease) != LEASE_ACTIVE
-        || lease_state(lease) & LEASE_PUBLISH_DONE == 0
-        || !flowcone_common::binding_matches_reserved(
-            arena_reserved(header),
-            <A::Value as BindingOps>::reserved_meta_val(value),
-        )
-    {
+    if !flowcone_common::binding_matches_reserved(
+        arena_reserved(header),
+        <A::Value as BindingOps>::reserved_meta_val(value),
+    ) {
         return None;
     }
     Some(value)
@@ -984,8 +979,12 @@ macro_rules! impl_alloc_port {
             let Some(slot_ptr) = $arena_map.get_ptr_mut(port as u32) else {
                 return 0;
             };
-            let res_state =
-                arena_reserved(unsafe { acquire_arena_header(PortArenaOps::header(slot_ptr)) });
+            let header = unsafe { acquire_arena_header(PortArenaOps::header(slot_ptr)) };
+            if arena_phase(header) != ARENA_FREE || arena_generation(header) == ARENA_GENERATION_MAX
+            {
+                return 0;
+            }
+            let res_state = arena_reserved(header);
             if flowcone_common::reserved_state_is_reserved(res_state)
                 || $sk_busy_fn(ctx, wan_ip, u16::to_be(port))
             {
@@ -1009,8 +1008,12 @@ macro_rules! impl_alloc_port {
             let Some(slot_ptr) = $arena_map.get_ptr_mut(port as u32) else {
                 return 0;
             };
-            let res_state =
-                arena_reserved(unsafe { acquire_arena_header(PortArenaOps::header(slot_ptr)) });
+            let header = unsafe { acquire_arena_header(PortArenaOps::header(slot_ptr)) };
+            if arena_phase(header) != ARENA_FREE || arena_generation(header) == ARENA_GENERATION_MAX
+            {
+                return 0;
+            }
+            let res_state = arena_reserved(header);
             if flowcone_common::reserved_state_is_reserved(res_state)
                 || $sk_busy_fn(ctx, wan_ip, u16::to_be(port))
             {
@@ -1045,8 +1048,12 @@ macro_rules! impl_alloc_port {
                 scan.allocated = PORT_SCAN_ABORTED;
                 return 1;
             };
-            let res_state =
-                arena_reserved(unsafe { acquire_arena_header(PortArenaOps::header(slot_ptr)) });
+            let header = unsafe { acquire_arena_header(PortArenaOps::header(slot_ptr)) };
+            if arena_phase(header) != ARENA_FREE || arena_generation(header) == ARENA_GENERATION_MAX
+            {
+                return exhausted;
+            }
+            let res_state = arena_reserved(header);
             if flowcone_common::reserved_state_is_reserved(res_state)
                 || $sk_busy_fn(scan.ctx, scan.wan_ip, u16::to_be(port))
             {
@@ -1064,9 +1071,19 @@ macro_rules! impl_alloc_port {
         }
 
         fn $scan_name(index: u32, raw: *mut core::ffi::c_void) -> i64 {
-            // Derive the word from the callback index to limit verifier state growth.
             let scan = unsafe { &mut *raw.cast::<PortScan<'_, $wan_arg_ty, $val_ty>>() };
-            let off = (scan.off + (index >> 1) * scan.stride) % scan.span;
+            let off = if $epoch_index == ALLOC_RETRY_EPOCH_V4_INDEX {
+                // Walk adjacent words to avoid division in sparse IPv4 pools.
+                // Both offsets are below span, so one subtraction suffices.
+                let off = scan.off + (index >> 1);
+                if off >= scan.span {
+                    off - scan.span
+                } else {
+                    off
+                }
+            } else {
+                (scan.off + (index >> 1) * scan.stride) % scan.span
+            };
             let slot = scan.start_slot + off;
             let even = if index & 1 == 0 {
                 scan.want_even
@@ -1355,14 +1372,14 @@ macro_rules! arena_mapping {
             cfg: &GlobalConfig,
             src_ip: $ip,
             src_port: u16,
-            now: u32,
+            now: impl FnOnce() -> u32,
             is_short_lived: bool,
         ) -> Option<u16> {
             let key: $key = $make_key(&src_ip, src_port);
             // Do not retain the recyclable HASH value pointer.
             let token = unsafe { atomic_load_u64($ob.get_ptr(&key)?) };
             let value = canonical_binding::<_, false>(&$arena, cfg, token, Some(&key))?;
-            refresh_inbound_lease(value, now, cfg.timeout_sec, !is_short_lived)?;
+            refresh_inbound_lease(value, now(), cfg.timeout_sec, !is_short_lived)?;
             Some(arena_token_index(token).to_be())
         }
 
@@ -1417,8 +1434,12 @@ macro_rules! arena_mapping {
                 }
                 let flags = if short { BINDING_FLAG_SHORT_LIVED } else { 0 };
                 let allocated = {
-                    let candidate =
-                        <$value as BindingOps>::new(request.src_ip, source_port, flags, now_sec());
+                    let candidate = <$value as BindingOps>::new(
+                        request.src_ip,
+                        source_port,
+                        flags,
+                        request.now,
+                    );
                     let min_max = cfg.$min as u32 | ((cfg.$max as u32) << 16);
                     $allocate(
                         request.ctx,

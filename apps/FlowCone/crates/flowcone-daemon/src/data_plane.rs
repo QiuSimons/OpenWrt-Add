@@ -493,7 +493,7 @@ fn load_target_slots(
     Ok(map)
 }
 
-/// Manages loaded eBPF programs, target maps, and TCX A/B dispatchers.
+/// Loaded programs, target maps and A/B dispatchers.
 pub(crate) struct DataPlane {
     bpf: aya::Ebpf,
     arena_read_mode: u32,

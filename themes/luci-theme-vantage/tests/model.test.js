@@ -1123,6 +1123,73 @@ test('build: a wired host on a bridge VLAN gets that VLAN\'s network and address
 	assert.deepEqual([ m.wiredHosts[0].network, m.wiredHosts[0].ips ], [ 'lan', [ '192.0.2.41' ] ]);
 });
 
+/* #283: the VLANs of a bridge that does not filter by VLAN are 802.1q devices on it (br-lan.10, br-lan.20): its
+   forwarding table gives no host a VLAN, so every host was on the bridge's own network, and the addresses its
+   host hints gave it on the others were dropped as not that network's */
+function bridgeVlans(extra) {
+	const net = (name, dev, addr) => ({ interface: name, up: true, proto: 'static', l3_device: dev, device: dev, 'ipv4-address': [ { address: addr, mask: 24 } ], route: [] });
+	return Object.assign({
+		ifaces: [ net('lan', 'br-lan', '192.0.2.1'), net('iot', 'br-lan.10', '198.51.100.1'), net('guest', 'br-lan.20', '203.0.113.1'),
+			{ interface: 'wan', up: true, proto: 'dhcp', l3_device: 'wan', device: 'wan', 'ipv4-address': [ { address: '192.0.2.200', mask: 28 } ], route: [ { target: '0.0.0.0', mask: 0, nexthop: '192.0.2.193' } ] } ],
+		devs: { 'sfp-lan': { speed: '10000F', carrier: true }, wan: { speed: '1000F', carrier: true }, 'br-lan': { devtype: 'bridge' }, 'br-lan.10': { devtype: 'vlan', parent: 'br-lan' }, 'br-lan.20': { devtype: 'vlan', parent: 'br-lan' } },
+		hints: {
+			'00:00:5E:00:53:01': { name: 'desk', ipaddrs: [ '192.0.2.10' ] },
+			'00:00:5E:00:53:02': { name: 'cam', ipaddrs: [ '198.51.100.20' ] },
+			'00:00:5E:00:53:03': { name: 'phone', ipaddrs: [ '203.0.113.30' ] },
+			'00:00:5E:00:53:04': { name: 'quiet' },
+			'00:00:5E:00:53:05': { name: 'both', ipaddrs: [ '198.51.100.50', '203.0.113.50' ] },
+			'00:00:5E:00:53:06': { name: 'elsewhere', ipaddrs: [ '192.0.2.77', '198.51.100.77' ] }
+		},
+		fdb: [ '01', '02', '03', '04', '05', '06' ].map(n => ({ mac: '00:00:5e:00:53:' + n, port: 'sfp-lan', bridge: 'br-lan', vlan: null, seen: 2 }))
+	}, extra);
+}
+
+test('build: on a bridge without VLAN filtering a wired host is on the network that holds its address, with its address (#283)', () => {
+	const by = m => Object.fromEntries(m.wiredHosts.map(h => [ h.name, h ]));
+	const h = by(model.build(bridgeVlans()));
+	assert.deepEqual([ h.desk.network, h.desk.ips ], [ 'lan', [ '192.0.2.10' ] ]);
+	assert.deepEqual([ h.cam.network, h.cam.ips ], [ 'iot', [ '198.51.100.20' ] ], 'a VLAN device\'s network, and its address kept');
+	assert.deepEqual([ h.phone.network, h.phone.ips ], [ 'guest', [ '203.0.113.30' ] ]);
+	assert.deepEqual([ h.cam.vlan, h.phone.vlan ], [ null, null ], 'no VLAN id is made up: the bridge\'s table gave none');
+	/* and what it cannot place keeps the bridge's network: no address, or addresses on two networks */
+	assert.deepEqual([ h.quiet.network, h.quiet.ips ], [ 'lan', [] ]);
+	assert.equal(h.both.network, 'lan', 'two networks hold its addresses: not guessed');
+	assert.deepEqual([ h.elsewhere.network, h.elsewhere.ips ], [ 'lan', [ '192.0.2.77' ] ], 'an address of the bridge\'s own network and one of a VLAN: the bridge\'s, as before');
+});
+
+test('build: the VLAN device may have a name of its own, and subnets may overlap (#283)', () => {
+	const net = (name, dev, addr, mask) => ({ interface: name, up: true, proto: 'static', l3_device: dev, device: dev, 'ipv4-address': [ { address: addr, mask } ], route: [] });
+	const base = bridgeVlans();
+	const host = (n, ips) => ({ mac: '00:00:5E:00:53:' + n, ips });
+	const run = (ifaces, devs, hosts) => model.build({
+		ifaces: ifaces.concat(base.ifaces[3]), devs: Object.assign({}, base.devs, devs),
+		hints: Object.fromEntries(hosts.map(x => [ x.mac, { name: 'h' + x.mac.slice(-2), ipaddrs: x.ips } ])),
+		fdb: hosts.map(x => ({ mac: x.mac.toLowerCase(), port: 'sfp-lan', bridge: 'br-lan', vlan: null, seen: 2 }))
+	}).wiredHosts.map(x => [ x.name, x.network, x.ips ]);
+	/* an 802.1q device named iot (netifd `config device`, parent br-lan), no br-lan. in its name */
+	assert.deepEqual(run([ net('lan', 'br-lan', '192.0.2.1', 24), net('iot', 'iot', '198.51.100.1', 24) ], { iot: { devtype: 'vlan', parent: 'br-lan' } }, [ host('02', [ '198.51.100.20' ]) ]),
+		[ [ 'h02', 'iot', [ '198.51.100.20' ] ] ]);
+	/* a device of that name that is not on this bridge is not one of its networks */
+	assert.deepEqual(run([ net('lan', 'br-lan', '192.0.2.1', 24), net('iot', 'iot', '198.51.100.1', 24) ], { iot: { devtype: 'vlan', parent: 'other' } }, [ host('02', [ '198.51.100.20' ]) ]),
+		[ [ 'h02', 'lan', [] ] ]);
+	/* the longer prefix wins where one subnet lies inside another; an address outside the narrower one is the wider's */
+	const nested = [ net('lan', 'br-lan', '192.0.2.1', 24), net('iot', 'br-lan.10', '192.0.2.129', 25) ];
+	assert.deepEqual(run(nested, {}, [ host('02', [ '192.0.2.130' ]), host('03', [ '192.0.2.20' ]) ]),
+		[ [ 'h02', 'iot', [ '192.0.2.130' ] ], [ 'h03', 'lan', [ '192.0.2.20' ] ] ]);
+	/* a mask under /8 holds nothing (hintAddrs' own floor): not a network to place a host in */
+	assert.deepEqual(run([ net('lan', 'br-lan', '192.0.2.1', 24), net('wide', 'br-lan.10', '198.51.100.1', 7) ], {}, [ host('02', [ '198.51.100.20' ]) ]),
+		[ [ 'h02', 'lan', [] ] ]);
+});
+
+test('build: a VLAN id the bridge\'s table gives a host still decides its network (#283)', () => {
+	/* the filtering bridge: the id wins over the address (a stale address on another network proves nothing) */
+	const m = model.build(bridgeVlans({ fdb: [ { mac: '00:00:5e:00:53:02', port: 'sfp-lan', bridge: 'br-lan', vlan: 20, seen: 2 } ] }));
+	assert.deepEqual([ m.wiredHosts[0].network, m.wiredHosts[0].vlan, m.wiredHosts[0].ips ], [ 'guest', 20, [] ]);
+	/* a bridge with no VLAN device keeps its one network for everyone, as before */
+	const plain = model.build({ ifaces: [ bridgeVlans().ifaces[0], bridgeVlans().ifaces[3] ], devs: bridgeVlans().devs, hints: bridgeVlans().hints, fdb: bridgeVlans().fdb });
+	assert.deepEqual(plain.wiredHosts.map(x => x.network), [ 'lan', 'lan', 'lan', 'lan', 'lan', 'lan' ]);
+});
+
 /* #178: a router whose networks sit on the adapters themselves (lan on
    eth0, lan1 on eth2, PPPoE on eth1): no bridge, so no forwarding
    database; luci.vantage wired gives the kernel's neighbours instead */

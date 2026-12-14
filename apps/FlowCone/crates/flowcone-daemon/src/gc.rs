@@ -1,20 +1,77 @@
 //! Control-thread BPF collector invoked through BPF_PROG_TEST_RUN.
 
 use aya::Ebpf;
-use aya::maps::{Array, MapData};
+use aya::maps::{Array, IterableMap, MapData};
 use aya::programs::{SocketFilter, TestRun, TestRunOptions};
 use flowcone_common::{
     GC_BATCH_CAPACITY, GC_KEEP, GC_OP_BATCH, GC_PORT_REMOVED, GC_REMOVED, GC_RETIRED, GC_RETRY,
     GcBatchPage, GcRequest,
 };
+use rustix::fd::AsFd;
+use rustix::mm::{MapFlags, ProtFlags};
 use std::cell::Cell;
+use std::sync::atomic::{Ordering, fence};
 
 const PROGRAM_NAME: &str = "flowcone_gc";
+
+struct BatchMap {
+    _array: Array<MapData, GcBatchPage>,
+    ptr: *mut GcBatchPage,
+    bytes: usize,
+}
+
+impl BatchMap {
+    fn new(array: Array<MapData, GcBatchPage>) -> Result<Self, String> {
+        if array.len() != 1 {
+            return Err(format!(
+                "collector batch map has {} entries, expected one",
+                array.len()
+            ));
+        }
+        let page = rustix::param::page_size();
+        let bytes = core::mem::size_of::<GcBatchPage>().div_ceil(page) * page;
+        let ptr = unsafe {
+            rustix::mm::mmap(
+                core::ptr::null_mut(),
+                bytes,
+                ProtFlags::READ | ProtFlags::WRITE,
+                MapFlags::SHARED,
+                array.map().fd().as_fd(),
+                0,
+            )
+        }
+        .map_err(|e| format!("mmap collector batch: {e}"))?
+        .cast::<GcBatchPage>();
+        Ok(Self {
+            _array: array,
+            ptr,
+            bytes,
+        })
+    }
+
+    fn write(&mut self, requests: &[GcRequest]) {
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                requests.as_ptr(),
+                core::ptr::addr_of_mut!((*self.ptr).requests).cast::<GcRequest>(),
+                requests.len(),
+            );
+            core::ptr::addr_of_mut!((*self.ptr).count).write_volatile(requests.len() as u32);
+        }
+        fence(Ordering::Release);
+    }
+}
+
+impl Drop for BatchMap {
+    fn drop(&mut self) {
+        let _ = unsafe { rustix::mm::munmap(self.ptr.cast(), self.bytes) };
+    }
+}
 
 /// Collector program and allocator wakeup state.
 pub struct GcRunner {
     program: SocketFilter,
-    batch: Array<MapData, GcBatchPage>,
+    batch: BatchMap,
     allocator_epoch: Array<MapData, u64>,
     batch_failed: Cell<bool>,
     reclaimed_families: Cell<u8>,
@@ -43,11 +100,12 @@ impl GcRunner {
             .ok_or("map ALLOC_RETRY_EPOCH not found")?
             .try_into()
             .map_err(|e| format!("open allocator retry epoch: {e}"))?;
-        let batch = bpf
-            .take_map("GC_BATCH")
-            .ok_or("map GC_BATCH not found")?
-            .try_into()
-            .map_err(|e| format!("open collector batch: {e}"))?;
+        let batch = BatchMap::new(
+            bpf.take_map("GC_BATCH")
+                .ok_or("map GC_BATCH not found")?
+                .try_into()
+                .map_err(|e| format!("open collector batch: {e}"))?,
+        )?;
         Ok(Self {
             program,
             batch,
@@ -85,8 +143,12 @@ impl GcRunner {
         self.record_result(request, result)
     }
 
-    /// Run a bounded chunk. Failed transport leaves every request retryable.
-    pub fn run_batch(&mut self, requests: &[GcRequest]) -> Result<Vec<u32>, String> {
+    /// Run a bounded chunk. Only the first requests.len() results are populated.
+    /// Failed transport leaves every request retryable.
+    pub fn run_batch(
+        &mut self,
+        requests: &[GcRequest],
+    ) -> Result<[u32; GC_BATCH_CAPACITY], String> {
         let result = self.execute_batch(requests);
         if result.is_err() {
             self.batch_failed.set(true);
@@ -94,21 +156,21 @@ impl GcRunner {
         result
     }
 
-    fn execute_batch(&mut self, requests: &[GcRequest]) -> Result<Vec<u32>, String> {
+    fn execute_batch(
+        &mut self,
+        requests: &[GcRequest],
+    ) -> Result<[u32; GC_BATCH_CAPACITY], String> {
         if requests.is_empty() || requests.len() > GC_BATCH_CAPACITY {
             return Err(format!("invalid collector batch size {}", requests.len()));
         }
-        if requests.len() < 8 {
-            return requests.iter().map(|request| self.run(request)).collect();
+        let mut results = [GC_RETRY; GC_BATCH_CAPACITY];
+        if requests.len() == 1 {
+            for (request, result) in requests.iter().zip(&mut results) {
+                *result = self.run(request)?;
+            }
+            return Ok(results);
         }
-        let mut page = GcBatchPage {
-            count: requests.len() as u32,
-            ..Default::default()
-        };
-        page.requests[..requests.len()].copy_from_slice(requests);
-        self.batch
-            .set(0, &page, 0)
-            .map_err(|e| format!("write collector batch: {e}"))?;
+        self.batch.write(requests);
         let marker = GcRequest {
             family: 0,
             operation: GC_OP_BATCH,
@@ -117,16 +179,22 @@ impl GcRunner {
         if self.execute(&marker)? != GC_KEEP {
             return Err("collector batch did not complete".into());
         }
-        let page = self
-            .batch
-            .get(&0, 0)
-            .map_err(|e| format!("read collector batch: {e}"))?;
-        validate_batch_results(&page, requests.len())?;
-        requests
-            .iter()
-            .zip(page.results)
-            .map(|(request, result)| self.record_result(request, result))
-            .collect()
+        fence(Ordering::Acquire);
+        let count =
+            unsafe { core::ptr::addr_of!((*self.batch.ptr).count).read_volatile() } as usize;
+        if count != requests.len() {
+            return Err("collector batch count changed".into());
+        }
+        for (index, result) in results.iter_mut().take(count).enumerate() {
+            let raw =
+                unsafe { core::ptr::addr_of!((*self.batch.ptr).results[index]).read_volatile() };
+            normalize_result(0, raw)?;
+            *result = raw;
+        }
+        for (request, result) in requests.iter().zip(&mut results) {
+            *result = self.record_result(request, *result)?;
+        }
+        Ok(results)
     }
 
     fn execute(&self, request: &GcRequest) -> Result<u32, String> {
@@ -184,6 +252,7 @@ fn normalize_result(family: u32, result: u32) -> Result<(u32, u8), String> {
     }
 }
 
+#[cfg(test)]
 fn validate_batch_results(page: &GcBatchPage, count: usize) -> Result<(), String> {
     if page.count as usize != count || count == 0 || count > GC_BATCH_CAPACITY {
         return Err("collector batch count changed".into());

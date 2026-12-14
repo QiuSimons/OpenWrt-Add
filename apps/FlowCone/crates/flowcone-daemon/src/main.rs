@@ -1550,6 +1550,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aya::maps::IterableMap;
 
     #[test]
     fn test_resolve_effective_v6() {
@@ -1574,5 +1575,92 @@ mod tests {
         assert!(EBPF_BYTES.len() > 64);
         assert_eq!(&EBPF_BYTES[0..4], b"\x7fELF");
         assert_eq!((EBPF_BYTES.as_ptr() as usize) % 4, 0);
+    }
+
+    #[test]
+    #[ignore = "requires root, a disposable netns, and mmapable BPF arrays"]
+    fn gc_flush_uses_shared_batch_and_releases_exact_slots()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut bpf = load_ebpf_object_with_read_mode(
+            None,
+            true,
+            true,
+            VerifierLogLevel::STATS,
+            flowcone_common::ARENA_READ_CAS,
+            2047,
+        )?;
+        let gc = gc::GcRunner::new(&mut bpf)?;
+        macro_rules! take {
+            ($name:literal, $ty:ty) => {
+                <$ty>::try_from(bpf.take_map($name).ok_or($name)?)?
+            };
+        }
+        let mut maps = SessionMaps {
+            config_map: take!("CONFIG", Array<MapData, GlobalConfig>),
+            active_map: take!("ACTIVE_CONFIG", Array<MapData, u32>),
+            ob_map4: take!("OUTBOUND_BINDINGS_V4", HashMap<MapData, EndpointKey4, u64>),
+            port_arena4: take!("PORT_ARENA_V4", Array<MapData, PortArena4>),
+            frag_in4: take!("FRAG_IN_V4", HashMap<MapData, FragKey4, u64>),
+            frag_arena_in4: take!("FRAG_ARENA_IN_V4", Array<MapData, FragArena4>),
+            frag_bitmap_in4: take!("FRAG_BITMAP_IN_V4", Array<MapData, u64>),
+            frag_out4: take!("FRAG_OUT_V4", HashMap<MapData, FragKey4, u64>),
+            frag_arena_out4: take!("FRAG_ARENA_OUT_V4", Array<MapData, FragArena4>),
+            frag_bitmap_out4: take!("FRAG_BITMAP_OUT_V4", Array<MapData, u64>),
+            ob_map6: take!("OUTBOUND_BINDINGS_V6", HashMap<MapData, EndpointKey6, u64>),
+            port_arena6: take!("PORT_ARENA_V6", Array<MapData, PortArena6>),
+            frag_in6: take!("FRAG_IN_V6", HashMap<MapData, FragKey6, u64>),
+            frag_arena_in6: take!("FRAG_ARENA_IN_V6", Array<MapData, FragArena6>),
+            frag_bitmap_in6: take!("FRAG_BITMAP_IN_V6", Array<MapData, u64>),
+            frag_out6: take!("FRAG_OUT_V6", HashMap<MapData, FragKey6, u64>),
+            frag_arena_out6: take!("FRAG_ARENA_OUT_V6", Array<MapData, FragArena6>),
+            frag_bitmap_out6: take!("FRAG_BITMAP_OUT_V6", Array<MapData, u64>),
+            events4: take!("SESSION_EVENTS_V4", RingBuf<MapData>),
+            events6: take!("SESSION_EVENTS_V6", RingBuf<MapData>),
+            gc_flags: take!("GC_FLAGS", Array<MapData, u32>),
+            bitmap_even4: take!("BITMAP_EVEN_V4", Array<MapData, u64>),
+            bitmap_odd4: take!("BITMAP_ODD_V4", Array<MapData, u64>),
+            bitmap_even6: take!("BITMAP_EVEN_V6", Array<MapData, u64>),
+            bitmap_odd6: take!("BITMAP_ODD_V6", Array<MapData, u64>),
+            port_flags: take!("PORT_FLAGS", Array<MapData, u32>),
+        };
+        let cfg = GlobalConfig {
+            timeout_sec: 60,
+            ..Default::default()
+        };
+        maps.config_map.set(0, &cfg, 0)?;
+        maps.active_map.set(0, &0, 0)?;
+        for index in 100..174u32 {
+            maps.port_arena4.set(
+                index,
+                &PortArena4 {
+                    header: flowcone_common::arena_header(1, flowcone_common::ARENA_ACTIVE, 0),
+                    binding: flowcone_common::BindingValue4 {
+                        ip: u32::from_ne_bytes([10, 0, 0, 2]),
+                        port: (index as u16).to_be(),
+                        meta: 0,
+                        last_seen: 1,
+                        lease_state: flowcone_common::LEASE_LONG_LIVED
+                            | flowcone_common::LEASE_PUBLISH_DONE,
+                    },
+                    wan_ip: 0,
+                    config_identity: 0,
+                },
+                0,
+            )?;
+        }
+        let fd = maps.port_arena4.map().fd().as_fd().try_clone_to_owned()?;
+        let verify =
+            Array::<_, PortArena4>::try_from(aya::maps::Map::Array(MapData::from_fd(fd)?))?;
+        let mut manager =
+            SessionManager::new(maps, true, true, quiescence::BpfQuiescence::new()?, gc)?;
+        assert!(manager.apply_config(cfg, true, false, false, false));
+        for index in 100..174 {
+            let slot = verify.get(&index, 0)?;
+            assert_eq!(
+                flowcone_common::arena_phase(slot.header),
+                flowcone_common::ARENA_FREE
+            );
+        }
+        Ok(())
     }
 }

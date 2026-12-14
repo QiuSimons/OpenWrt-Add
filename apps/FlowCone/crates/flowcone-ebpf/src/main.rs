@@ -220,7 +220,8 @@ pub static PORT_ARENA_V6: Array<PortArena6> =
 pub static SESSION_EVENTS_V4: RingBuf = RingBuf::with_byte_size(SESSION_EVENT_RINGBUF_BYTES, 0);
 
 #[map]
-pub static GC_BATCH: Array<flowcone_common::GcBatchPage> = Array::with_max_entries(1, 0);
+pub static GC_BATCH: Array<flowcone_common::GcBatchPage> =
+    Array::with_max_entries(1, BPF_F_MMAPABLE);
 
 #[map]
 pub static SESSION_EVENTS_V6: RingBuf = RingBuf::with_byte_size(SESSION_EVENT_RINGBUF_BYTES, 0);
@@ -492,8 +493,7 @@ fn ingress_v4(ctx: &TcContext, cfg: &GlobalConfig, ip_rel: usize) -> i32 {
         }
         return TC_ACT_UNSPEC;
     }
-    // Check fragmentation before tot_len < ihl + 8 so 1..=7-byte trailing
-    // fragments still tail-call.
+    // Tail fragments can be shorter than a UDP header; classify them first.
     if (frag_off & 0x3fff) != 0 {
         unsafe {
             FRAG_TARGET.tail_call(ctx, TARGET_INGRESS);
@@ -856,8 +856,7 @@ fn egress_v4(ctx: &TcContext, cfg: &GlobalConfig, ip_rel: usize) -> i32 {
     if src_ip == cfg.wan_ip4 || !flowcone_common::is_private_ipv4(src_ip) {
         return TC_ACT_UNSPEC;
     }
-    // Check fragmentation before tot_len < ihl + 8 so 1..=7-byte trailing
-    // fragments never leak LAN IP.
+    // Tail fragments can be shorter than a UDP header; classify them first.
     if (frag_off & 0x3fff) != 0 {
         unsafe {
             FRAG_TARGET.tail_call(ctx, TARGET_EGRESS);
@@ -885,7 +884,7 @@ fn egress_v4(ctx: &TcContext, cfg: &GlobalConfig, ip_rel: usize) -> i32 {
     }
 
     let short_lived = is_short_lived_port(u16::from_be(udph.dst_port));
-    if let Some(mapped_port) = lookup_outbound_v4(cfg, src_ip, src_port, now_sec(), short_lived) {
+    if let Some(mapped_port) = lookup_outbound_v4(cfg, src_ip, src_port, now_sec, short_lived) {
         return rewrite_egress_v4(ctx, cfg, data, data_end, ip_rel, udp_rel, mapped_port);
     }
     tail_call_egress_alloc(ctx, ip_rel, udp_rel, TARGET_ALLOC_V4)
@@ -948,7 +947,7 @@ fn egress_v6(ctx: &TcContext, cfg: &GlobalConfig, ip_rel: usize) -> i32 {
     }
 
     let short_lived = is_short_lived_port(u16::from_be(udph.dst_port));
-    if let Some(mapped_port) = lookup_outbound_v6(cfg, src_addr, src_port, now_sec(), short_lived) {
+    if let Some(mapped_port) = lookup_outbound_v6(cfg, src_addr, src_port, now_sec, short_lived) {
         return rewrite_egress_v6(ctx, cfg, data, data_end, ip_rel, udp_rel, mapped_port);
     }
     tail_call_egress_alloc(ctx, ip_rel, udp_rel, TARGET_ALLOC_V6)
@@ -1409,7 +1408,7 @@ fn frag_v6_egress_first(
         return FRAG_FIRST_UNSPEC;
     }
     let short_lived = is_short_lived_port(u16::from_be(udph.dst_port));
-    if let Some(mapped) = lookup_outbound_v6(cfg, src_ip, src_port, now, short_lived) {
+    if let Some(mapped) = lookup_outbound_v6(cfg, src_ip, src_port, || now, short_lived) {
         return ((udp_rel as u64) << 32) | ((mapped as u64) << 16) | FRAG_FIRST_HIT;
     }
     ((udp_rel as u64) << 32) | FRAG_FIRST_ALLOC
@@ -1856,7 +1855,7 @@ pub fn flowcone_frag_v4_egress(ctx: TcContext) -> i32 {
         };
     }
     let short_lived = is_short_lived_port(u16::from_be(udph.dst_port));
-    if let Some(mapped) = lookup_outbound_v4(cfg, src_ip, src_port, now, short_lived) {
+    if let Some(mapped) = lookup_outbound_v4(cfg, src_ip, src_port, || now, short_lived) {
         return rewrite_frag_v4_egress_first(
             &ctx,
             cfg,
@@ -1958,7 +1957,7 @@ unsafe extern "C" fn quoted_udp_step(_: u32, raw: *mut core::ffi::c_void) -> i64
 #[inline(never)]
 fn lookup_icmp6_outbound(cfg: &GlobalConfig, key: &EndpointKey6, now: u32) -> Option<u16> {
     // ICMP feedback preserves the existing timeout class.
-    lookup_outbound_v6(cfg, key.ip, key.port, now, true)
+    lookup_outbound_v6(cfg, key.ip, key.port, || now, true)
 }
 
 #[inline(always)]
@@ -2257,7 +2256,7 @@ pub fn flowcone_icmp_egress_target(ctx: TcContext) -> i32 {
         port: old_emb_dport,
         _pad: 0,
     };
-    let Some(mapped_port) = lookup_outbound_v4(cfg, ep_key.ip, ep_key.port, now_sec(), true) else {
+    let Some(mapped_port) = lookup_outbound_v4(cfg, ep_key.ip, ep_key.port, now_sec, true) else {
         return TC_ACT_UNSPEC;
     };
 
