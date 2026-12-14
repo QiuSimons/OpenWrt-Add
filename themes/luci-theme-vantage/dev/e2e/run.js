@@ -585,7 +585,7 @@ async function runSuite(driver, baseUrl) {
 		} finally { await page.close(); }
 	});
 
-	await run('wired-only router (?scenario=wired, empty [] wireless reply): shows wired layout without incomplete warning (#265)', async () => {
+	await run('wired-only router (?scenario=wired, payload-free [0] wireless reply): shows wired layout, lan + wg0 on path, and no incomplete warning (#265, #271)', async () => {
 		const page = await driver.newPage({ viewport: { width: 1280, height: 900 } });
 		try {
 			await page.goto(baseUrl + '/?scenario=wired');
@@ -593,11 +593,14 @@ async function runSuite(driver, baseUrl) {
 			const info = await page.evaluate(() => ({
 				headline: (document.querySelector('.vt-headline') || {}).textContent || '',
 				kinds: document.querySelectorAll('.vt-kind').length,
-				rows: document.querySelectorAll('#vt-clients tbody tr.vt-row').length
+				rows: document.querySelectorAll('#vt-clients tbody tr.vt-row').length,
+				nets: Array.from(document.querySelectorAll('.vt-node-net .vt-node-title')).map(n => n.textContent.trim())
 			}));
 			assert.doesNotMatch(info.headline, /Client list incomplete/);
 			assert.equal(info.kinds, 0, 'wired-only device hides Wi-Fi/Wired tabs');
 			assert.ok(info.rows >= 5, 'wired hosts listed (' + info.rows + ')');
+			assert.ok(info.nets.includes('lan'), 'wired-only path shows lan network: ' + JSON.stringify(info.nets));
+			assert.ok(info.nets.includes('wg0'), 'wired-only path shows wg0 interface: ' + JSON.stringify(info.nets));
 			assert.deepEqual(page.consoleErrors, []);
 			assert.deepEqual(page.pageErrors, []);
 		} finally { await page.close(); }

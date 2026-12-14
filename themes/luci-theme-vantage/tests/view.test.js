@@ -7309,3 +7309,146 @@ test('presence: empty ubus tables serialized as [] normalize to {} on wired-only
 		for (const k of Object.keys(answers)) delete REPLIES[k];
 	}
 });
+
+test('presence: payload-free ubus [0] replies (resolved to 0 or undefined) normalize to {} for wireless and hints while rejecting errors (#271)', async () => {
+	const saved = { L: global.L, document: global.document, now: Date.now };
+	let now = 1.8e12, hintsCalls = 0;
+	Date.now = () => now;
+	global.document = { hidden: false, documentElement: { getAttribute: () => null } };
+	/* Match real LuCI L.resolveDefault: only rejections turn into the fallback. */
+	global.L = { resolveDefault: (p, d) => Promise.resolve(p).catch(() => d) };
+	const model = load('vantage.model');
+	let wifiAns = () => Promise.resolve(0);
+	let hintsAns = () => { hintsCalls++; return Promise.resolve(0); };
+	const answers = {
+		'system info': () => Promise.resolve({ uptime: 120 }),
+		'network.interface dump': () => Promise.resolve([
+			{ interface: 'wan', up: true, proto: 'dhcp', l3_device: 'eth1', device: 'eth1', 'ipv4-address': [ { address: '203.0.113.10', mask: 24 } ], route: [ { target: '0.0.0.0', mask: 0, nexthop: '203.0.113.1', metric: 0 } ] },
+			{ interface: 'lan', up: true, l3_device: 'br-lan', device: 'br-lan', 'ipv4-address': [ { address: '192.0.2.1', mask: 24 } ], route: [] },
+			{ interface: 'wg0', up: true, proto: 'wireguard', l3_device: 'wg0', device: 'wg0', 'ipv4-address': [ { address: '198.51.100.40', mask: 24 } ], route: [ { target: '198.51.100.0', mask: 24, nexthop: '0.0.0.0', metric: 0 } ] }
+		]),
+		'network.device status': () => Promise.resolve({
+			eth1: { devtype: 'ethernet', up: true, carrier: true },
+			'br-lan': { devtype: 'bridge', 'bridge-members': [ 'eth0' ] },
+			eth0: { devtype: 'ethernet', carrier: true },
+			wg0: { devtype: 'wireguard', up: true, carrier: true }
+		}),
+		'luci.vantage wireless': () => wifiAns(),
+		'luci.vantage thermal': () => Promise.resolve([]),
+		'luci.vantage wired': () => Promise.resolve({ hosts: [ { mac: '00:00:5e:00:53:33', port: 'eth0', bridge: 'br-lan', seen: 2 } ] }),
+		'luci-rpc getHostHints': () => hintsAns(),
+		'iwinfo assoclist': () => Promise.resolve([]),
+		'hostapd.phy0-ap0 get_clients': () => Promise.resolve({ freq: 5180, clients: 0 }),
+		'hostapd.phy0-ap0 get_status': () => Promise.resolve({ bssid: '00:00:5e:00:53:aa' })
+	};
+	Object.assign(REPLIES, answers);
+	try {
+		for (const okEmpty of [ 0, undefined ]) {
+			hintsCalls = 0;
+			wifiAns = () => Promise.resolve(okEmpty);
+			hintsAns = () => { hintsCalls++; return Promise.resolve(okEmpty); };
+			const self = Object.create(view);
+			self.st = {};
+			const raw = await self.fetch();
+			const m = model.build(raw);
+			self.markWired(m, raw);
+			self.m = m;
+			assert.deepEqual([ raw.wifi, raw.wifiMissing, raw.clientsPartial, m.wired ], [ {}, false, false, true ],
+				'wired-only reply ' + String(okEmpty) + ' stays complete and selects wired layout');
+			assert.deepEqual(self.pathNets().map(n => n.name), [ 'lan', 'wg0' ], 'wired-only path lists lan and wg0');
+			assert.deepEqual(self.hintsCache, {});
+			assert.equal(hintsCalls, 1);
+			now += 5000;
+			await self.fetch();
+			assert.equal(hintsCalls, 1, 'empty hints reply ' + String(okEmpty) + ' is cached');
+		}
+
+		/* malformed payloads and rejections must still fail wireless reads */
+		for (const bad of [ null, 1, 'oops', [ 7 ], { radio0: 'bad' } ]) {
+			wifiAns = () => Promise.resolve(bad);
+			const self = Object.create(view);
+			self.st = {};
+			const raw = await self.fetch();
+			assert.deepEqual([ raw.wifi, raw.wifiMissing, raw.clientsPartial ], [ null, true, true ],
+				'malformed wireless reply ' + JSON.stringify(bad) + ' fails');
+		}
+		wifiAns = () => Promise.reject(new Error('ubus code 7'));
+		const selfErr = Object.create(view);
+		selfErr.st = {};
+		const rawErr = await selfErr.fetch();
+		assert.deepEqual([ rawErr.wifi, rawErr.wifiMissing, rawErr.clientsPartial ], [ null, true, true ], 'rejected wireless call fails');
+
+		/* nested hostapd.clients field: numeric 0 is still rejected (only top-level RPC [0] is 0) */
+		wifiAns = () => Promise.resolve({ radio0: { up: true, config: { band: '5g' }, interfaces: [ { ifname: 'phy0-ap0', config: { mode: 'ap', ssid: 'Idle' } } ] } });
+		const selfHapd = Object.create(view);
+		selfHapd.st = {};
+		const rHapd = await selfHapd.fetch();
+		assert.equal(rHapd.hapd['phy0-ap0'], null, 'hostapd get_clients with clients: 0 is rejected');
+	} finally {
+		global.L = saved.L; Date.now = saved.now;
+		if (saved.document === undefined) delete global.document; else global.document = saved.document;
+		for (const k of Object.keys(answers)) delete REPLIES[k];
+	}
+});
+
+test('presence: real LuCI rpc.js frame { result: [0] } normalizes to {} for wireless and hints, while nonzero frames still fail (#271)', { skip: NO_RPC }, async () => {
+	const saved = { L: global.L, document: global.document, now: Date.now };
+	let now = 1.8e12;
+	Date.now = () => now;
+	global.document = { hidden: false, documentElement: { getAttribute: () => null } };
+	global.L = {
+		env: {}, url: (...p) => '/' + p.join('/'),
+		isObject: v => v != null && typeof v === 'object' && !Array.isArray(v),
+		bind: (fn, self, ...args) => fn.bind(self, ...args),
+		raise: (type, fmt, ...args) => { throw new Error(fmt.format(...args)); },
+		resolveDefault: (p, d) => Promise.resolve(p).catch(() => d)
+	};
+	try {
+		const model = load('vantage.model');
+		let hintsCalls = 0;
+		const baseFrames = {
+			'system info': () => ({ result: [ 0, { uptime: 42 } ] }),
+			'network.interface dump': () => ({ result: [ 0, { interface: [
+				{ interface: 'wan', up: true, proto: 'dhcp', l3_device: 'eth1', device: 'eth1', 'ipv4-address': [ { address: '203.0.113.10', mask: 24 } ], route: [ { target: '0.0.0.0', mask: 0, nexthop: '203.0.113.1', metric: 0 } ] },
+				{ interface: 'lan', up: true, l3_device: 'br-lan', device: 'br-lan', 'ipv4-address': [ { address: '192.0.2.1', mask: 24 } ], route: [] },
+				{ interface: 'wg0', up: true, proto: 'wireguard', l3_device: 'wg0', device: 'wg0', 'ipv4-address': [ { address: '198.51.100.40', mask: 24 } ], route: [ { target: '198.51.100.0', mask: 24, nexthop: '0.0.0.0', metric: 0 } ] }
+			] } ] }),
+			'network.device status': () => ({ result: [ 0, {
+				eth1: { devtype: 'ethernet', up: true, carrier: true },
+				'br-lan': { devtype: 'bridge', 'bridge-members': [ 'eth0' ] },
+				eth0: { devtype: 'ethernet', carrier: true },
+				wg0: { devtype: 'wireguard', up: true, carrier: true }
+			} ] }),
+			'luci.vantage wireless': () => ({ result: [ 0 ] }),
+			'luci.vantage thermal': () => ({ result: [ 0, { zones: [] } ] }),
+			'luci.vantage wired': () => ({ result: [ 0, { hosts: [ { mac: '00:00:5e:00:53:33', port: 'eth0', bridge: 'br-lan', seen: 2 } ] } ] }),
+			'luci-rpc getHostHints': () => { hintsCalls++; return { result: [ 0 ] }; }
+		};
+		const self = Object.create(loadView(null, luciRpc(baseFrames)));
+		self.st = {};
+		const raw = await self.fetch();
+		const m = model.build(raw);
+		self.markWired(m, raw);
+		self.m = m;
+		assert.deepEqual([ raw.wifi, raw.wifiMissing, raw.clientsPartial, m.wired ], [ {}, false, false, true ],
+			'real rpc.js { result: [0] } switches cleanly to wired-only layout');
+		assert.deepEqual(self.pathNets().map(n => n.name), [ 'lan', 'wg0' ]);
+		assert.deepEqual(self.hintsCache, {});
+		assert.equal(hintsCalls, 1);
+		now += 5000;
+		await self.fetch();
+		assert.equal(hintsCalls, 1, 'real rpc.js { result: [0] } hints cached');
+
+		/* Non-zero ubus error frames and malformed payloads still fail through real rpc.js */
+		for (const badFrame of [ [ 4 ], [ 6 ], [ 7 ], [ 0, 1 ], [ 0, [ 7 ] ], [ 0, null ], [ 0, 'bad' ] ]) {
+			const badSelf = Object.create(loadView(null, luciRpc({ ...baseFrames, 'luci.vantage wireless': () => ({ result: badFrame }) })));
+			badSelf.st = {};
+			const r = await badSelf.fetch();
+			assert.deepEqual([ r.wifi, r.wifiMissing, r.clientsPartial ], [ null, true, true ],
+				'real rpc.js frame ' + JSON.stringify(badFrame) + ' fails');
+		}
+	} finally {
+		global.L = saved.L; Date.now = saved.now;
+		if (saved.document === undefined) delete global.document; else global.document = saved.document;
+	}
+});

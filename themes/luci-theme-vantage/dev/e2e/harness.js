@@ -125,6 +125,16 @@ function makeFixtures(state, opts) {
 		'phy1-ap0': { devtype: 'wlan', up: true, carrier: true, statistics: { rx_bytes: rx(210000000, 620000), tx_bytes: rx(380000000, 1450000) } },
 		'phy2-ap0': { devtype: 'wlan', up: true, carrier: true, statistics: { rx_bytes: rx(60000000, 320000), tx_bytes: rx(110000000, 740000) } }
 	};
+	if (wiredOnly) {
+		ifaces.push({
+			'interface': 'wg0', up: true, proto: 'wireguard', l3_device: 'wg0', device: 'wg0', uptime: 86400 + tick * 5,
+			'ipv4-address': [ { address: '198.51.100.40', mask: 24 } ],
+			'ipv6-address': [],
+			route: [ { target: '198.51.100.0', mask: 24, nexthop: '0.0.0.0', metric: 0 } ],
+			'dns-server': []
+		});
+		devs.wg0 = { devtype: 'wireguard', up: true, carrier: true, statistics: { rx_bytes: rx(2500000, 12000), tx_bytes: rx(1800000, 9000) } };
+	}
 	if (sibling) {
 		devs.lan1 = ethDev('02:00:5E:00:00:11', '2500F', 80000000, 140000000, 480000, 820000);
 		devs['br-lan']['bridge-members'] = [ 'eth1', 'lan1', 'lan2', 'phy0-ap0', 'phy1-ap0', 'phy2-ap0' ];
@@ -208,6 +218,16 @@ function makeFixtures(state, opts) {
 		{ mac: '00:00:5e:00:53:35', port: 'lan4', bridge: 'br-lan', seen: 2 },
 		{ mac: '00:00:5e:00:53:36', port: 'lan5', bridge: 'br-lan', seen: 5 }
 	];
+	if (wiredOnly) {
+		ifaces.push({
+			'interface': 'wg0', up: true, proto: 'wireguard', l3_device: 'wg0', device: 'wg0', uptime: 86400 + tick * 5,
+			'ipv4-address': [ { address: '198.51.100.40', mask: 24 } ],
+			'ipv6-address': [],
+			route: [ { target: '198.51.100.0', mask: 24, nexthop: '0.0.0.0', metric: 0 } ],
+			'dns-server': []
+		});
+		devs.wg0 = { devtype: 'wireguard', up: true, carrier: true, statistics: { rx_bytes: rx(2500000, 12000), tx_bytes: rx(1800000, 9000) } };
+	}
 	if (sibling) {
 		fdbHosts.push({ mac: '02:00:5e:00:00:fe', port: 'eth1', bridge: 'br-lan', seen: 1 });
 	}
@@ -255,6 +275,16 @@ function makeFixtures(state, opts) {
 			}
 		}
 	];
+	if (wiredOnly) {
+		ifaces.push({
+			'interface': 'wg0', up: true, proto: 'wireguard', l3_device: 'wg0', device: 'wg0', uptime: 86400 + tick * 5,
+			'ipv4-address': [ { address: '198.51.100.40', mask: 24 } ],
+			'ipv6-address': [],
+			route: [ { target: '198.51.100.0', mask: 24, nexthop: '0.0.0.0', metric: 0 } ],
+			'dns-server': []
+		});
+		devs.wg0 = { devtype: 'wireguard', up: true, carrier: true, statistics: { rx_bytes: rx(2500000, 12000), tx_bytes: rx(1800000, 9000) } };
+	}
 	if (sibling) {
 		/* Third AP with no local port -> wired from gateway on its own root lane */
 		aps.push({
@@ -307,7 +337,11 @@ function handleUbus(calls, state, opts) {
 		else if (obj === 'file' && method === 'read') res = { data: fx.stat };
 		else if (obj === 'network.interface' && method === 'dump') res = { 'interface': fx.ifaces };
 		else if (obj === 'network.device' && method === 'status') res = args.name ? (fx.devs[args.name] || {}) : fx.devs;
-		else if (obj === 'luci.vantage' && method === 'wireless') res = fx.wifi;
+		else if (obj === 'luci.vantage' && method === 'wireless') {
+			/* Real uhttpd-mod-ubus omits the payload for an empty top-level table (#271). */
+			if (opts.scenario === 'wired') return { jsonrpc: '2.0', id, result: [ 0 ] };
+			res = fx.wifi;
+		}
 		else if (obj === 'luci.vantage' && method === 'thermal') res = { zones: [ { name: 'cpu-thermal', temp: 48500 } ] };
 		else if (obj === 'luci.vantage' && method === 'wired') res = { hosts: fx.fdbHosts, crowded: false, switches: {}, neighbours: [] };
 		else if (obj === 'luci.vantage' && method === 'routes') res = { routes: { ipv4: { dev: opts.scenario === 'sibling' ? 'br-lan' : 'eth1' } } };
@@ -438,21 +472,22 @@ ${themeHead}
 				}).then(function(r) { return r.json(); }).then(function(body) {
 					if (body && body.error) throw new Error('RPC error ' + body.error.code);
 					var res = body && body.result;
-					if (!Array.isArray(res) || res[0] !== 0) {
-						if (opts.reject) throw new Error('ubus code ' + (Array.isArray(res) ? res[0] : -1));
-						if (opts.expect) {
-							var keys = Object.keys(opts.expect);
-							return keys.length === 1 && keys[0] === '' ? opts.expect[''] : opts.expect[keys[0]];
-						}
+					if (!Array.isArray(res)) {
+						if (opts.reject) throw new Error('invalid ubus result');
 						return null;
 					}
-					var data = res[1];
-					if (opts.filter) return opts.filter(data);
+					if (opts.reject && res[0] !== 0) throw new Error('ubus code ' + res[0]);
+					/* Mirror LuCI's real rpc.js: [0] with no payload resolves to 0. */
+					var data = res.length > 1 ? res[1] : res[0];
 					if (opts.expect) {
 						var ek = Object.keys(opts.expect);
-						if (ek.length === 1 && ek[0] === '') return data != null ? data : opts.expect[''];
-						if (ek.length === 1) return data && data[ek[0]] != null ? data[ek[0]] : opts.expect[ek[0]];
+						if (ek.length === 1) {
+							var k = ek[0], want = opts.expect[k];
+							if (data != null && k !== '') data = data[k];
+							if (data == null || Object.prototype.toString.call(data) !== Object.prototype.toString.call(want)) data = want;
+						}
 					}
+					if (opts.filter) return opts.filter(data);
 					return data;
 				});
 			};
@@ -494,7 +529,7 @@ ${themeHead}
 		resource: function(p) { return '/luci-static/resources/' + p; },
 		url: function() { return '/cgi-bin/luci/' + Array.prototype.slice.call(arguments).join('/'); },
 		bind: function(fn, ctx) { return fn.bind(ctx); },
-		resolveDefault: function(p, def) { return Promise.resolve(p).then(function(v) { return v == null ? def : v; }, function() { return def; }); },
+		resolveDefault: function(p, def) { return Promise.resolve(p).catch(function() { return def; }); },
 		require: function(name) {
 			if (builtins[name]) return Promise.resolve(builtins[name]);
 			if (cache[name]) return cache[name];
