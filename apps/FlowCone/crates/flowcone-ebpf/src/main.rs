@@ -183,25 +183,29 @@ pub fn alloc_wan_frag_id() -> u32 {
 #[map]
 pub static FRAG_IN_V4: HashMap<FragKey4, u64> = HashMap::with_max_entries(FRAG_MAP_ENTRIES, 0);
 #[map]
-pub static FRAG_ARENA_IN_V4: Array<FragArena4> = Array::with_max_entries(FRAG_MAP_ENTRIES, 0);
+pub static FRAG_ARENA_IN_V4: Array<FragArena4> =
+    Array::with_max_entries(FRAG_MAP_ENTRIES, BPF_F_MMAPABLE);
 #[map]
 pub static FRAG_BITMAP_IN_V4: Array<u64> = Array::with_max_entries(FRAG_MAP_ENTRIES / 64, 0);
 #[map]
 pub static FRAG_IN_V6: HashMap<FragKey6, u64> = HashMap::with_max_entries(FRAG_MAP_ENTRIES, 0);
 #[map]
-pub static FRAG_ARENA_IN_V6: Array<FragArena6> = Array::with_max_entries(FRAG_MAP_ENTRIES, 0);
+pub static FRAG_ARENA_IN_V6: Array<FragArena6> =
+    Array::with_max_entries(FRAG_MAP_ENTRIES, BPF_F_MMAPABLE);
 #[map]
 pub static FRAG_BITMAP_IN_V6: Array<u64> = Array::with_max_entries(FRAG_MAP_ENTRIES / 64, 0);
 #[map]
 pub static FRAG_OUT_V4: HashMap<FragKey4, u64> = HashMap::with_max_entries(FRAG_MAP_ENTRIES, 0);
 #[map]
-pub static FRAG_ARENA_OUT_V4: Array<FragArena4> = Array::with_max_entries(FRAG_MAP_ENTRIES, 0);
+pub static FRAG_ARENA_OUT_V4: Array<FragArena4> =
+    Array::with_max_entries(FRAG_MAP_ENTRIES, BPF_F_MMAPABLE);
 #[map]
 pub static FRAG_BITMAP_OUT_V4: Array<u64> = Array::with_max_entries(FRAG_MAP_ENTRIES / 64, 0);
 #[map]
 pub static FRAG_OUT_V6: HashMap<FragKey6, u64> = HashMap::with_max_entries(FRAG_MAP_ENTRIES, 0);
 #[map]
-pub static FRAG_ARENA_OUT_V6: Array<FragArena6> = Array::with_max_entries(FRAG_MAP_ENTRIES, 0);
+pub static FRAG_ARENA_OUT_V6: Array<FragArena6> =
+    Array::with_max_entries(FRAG_MAP_ENTRIES, BPF_F_MMAPABLE);
 #[map]
 pub static FRAG_BITMAP_OUT_V6: Array<u64> = Array::with_max_entries(FRAG_MAP_ENTRIES / 64, 0);
 #[map]

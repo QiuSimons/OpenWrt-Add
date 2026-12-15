@@ -61,6 +61,12 @@ impl AtomicBitmap {
     }
 
     #[inline(always)]
+    pub fn load(&self, slot: u32, order: Ordering) -> u64 {
+        assert!((slot as usize) < self.len);
+        unsafe { (&*self.mmap_ptr.add(slot as usize)).load(order) }
+    }
+
+    #[inline(always)]
     pub fn fetch_and(&self, slot: u32, mask: u64, order: Ordering) -> u64 {
         assert!(
             (slot as usize) < self.len,
@@ -659,10 +665,10 @@ pub struct SessionManager {
     _ob_map6: HashMap<MapData, EndpointKey6, u64>,
     port_arena4: ArenaArray<PortArena4>,
     port_arena6: ArenaArray<PortArena6>,
-    frag_arena_in4: Array<MapData, FragArena4>,
-    frag_arena_out4: Array<MapData, FragArena4>,
-    frag_arena_in6: Array<MapData, FragArena6>,
-    frag_arena_out6: Array<MapData, FragArena6>,
+    frag_arena_in4: ArenaArray<FragArena4>,
+    frag_arena_out4: ArenaArray<FragArena4>,
+    frag_arena_in6: ArenaArray<FragArena6>,
+    frag_arena_out6: ArenaArray<FragArena6>,
     _frag_indices: FragmentIndices,
     _frag_bitmaps: [Array<MapData, u64>; 4],
     events4: RingBuf<MapData>,
@@ -854,10 +860,10 @@ impl SessionManager {
             _ob_map6: m.ob_map6,
             port_arena4: ArenaArray::new(m.port_arena4)?,
             port_arena6: ArenaArray::new(m.port_arena6)?,
-            frag_arena_in4: m.frag_arena_in4,
-            frag_arena_out4: m.frag_arena_out4,
-            frag_arena_in6: m.frag_arena_in6,
-            frag_arena_out6: m.frag_arena_out6,
+            frag_arena_in4: ArenaArray::new(m.frag_arena_in4)?,
+            frag_arena_out4: ArenaArray::new(m.frag_arena_out4)?,
+            frag_arena_in6: ArenaArray::new(m.frag_arena_in6)?,
+            frag_arena_out6: ArenaArray::new(m.frag_arena_out6)?,
             _frag_indices: (m.frag_in4, m.frag_out4, m.frag_in6, m.frag_out6),
             _frag_bitmaps: [
                 m.frag_bitmap_in4,
@@ -922,7 +928,14 @@ impl SessionManager {
         let (parity, slot, mask) = flowcone_common::port_to_bitmap_coords(port);
         let map = if parity { even } else { odd };
         if Self::occupied(arena, port) {
-            map.fetch_or(slot, mask, Ordering::SeqCst);
+            if map.load(slot, Ordering::SeqCst) & mask == 0 {
+                map.fetch_or(slot, mask, Ordering::SeqCst);
+            }
+            return false;
+        }
+        // A concurrent claimant publishes its own bit. Only clearing a set bit
+        // needs the fresh owner check below; an already-free bit needs no RMW.
+        if map.load(slot, Ordering::SeqCst) & mask == 0 {
             return false;
         }
         let previous = map.fetch_and(slot, !mask, Ordering::SeqCst);
@@ -1101,6 +1114,11 @@ impl SessionManager {
             self.rebuild_family6();
         }
     }
+    #[cfg(test)]
+    pub(crate) fn reconcile_for_test(&mut self) {
+        self.rebuild_family4();
+        self.rebuild_family6();
+    }
     fn snapshot(
         &mut self,
         family: u32,
@@ -1148,17 +1166,17 @@ impl SessionManager {
             }
             14 | 24 => {
                 let a = if family == 14 {
-                    self.frag_arena_in4.get(&index, 0)
+                    self.frag_arena_in4.get(index)
                 } else {
-                    self.frag_arena_out4.get(&index, 0)
+                    self.frag_arena_out4.get(index)
                 }?;
                 (a.header, a.lease as u32, (a.lease >> 32) as u32, [0; 16], 0)
             }
             16 | 26 => {
                 let a = if family == 16 {
-                    self.frag_arena_in6.get(&index, 0)
+                    self.frag_arena_in6.get(index)
                 } else {
-                    self.frag_arena_out6.get(&index, 0)
+                    self.frag_arena_out6.get(index)
                 }?;
                 (a.header, a.lease as u32, (a.lease >> 32) as u32, [0; 16], 0)
             }
@@ -1222,9 +1240,7 @@ impl SessionManager {
             }
             cursor += 1;
             if let Some((family, index)) = which
-                && !(family == 4 && arena_phase(self.port_arena4.load_header(index)) == ARENA_FREE
-                    || family == 6
-                        && arena_phase(self.port_arena6.load_header(index)) == ARENA_FREE)
+                && !self.slot_is_free(family, index)
                 && let Some((r, d)) = self.snapshot(family, index, now, timeout)
             {
                 if d < now {
@@ -1263,6 +1279,23 @@ impl SessionManager {
             }
         }
         self.recovery_cursor = (cursor < total).then_some(cursor);
+    }
+    #[cfg(test)]
+    pub(crate) fn recovery_scan_for_test(
+        &mut self,
+        now: u32,
+        timeout: u32,
+    ) -> (usize, Option<u32>) {
+        self.recovery_cursor = Some(0);
+        self.fragment_expiry = None;
+        self.gc_work = GcWorkQueue::default();
+        let mut selected = 0;
+        while self.recovery_cursor.is_some() {
+            self.scan_recovery(now, timeout);
+            selected += self.gc_work.stage_a.len();
+            self.gc_work = GcWorkQueue::default();
+        }
+        (selected, self.fragment_expiry)
     }
     pub fn event_fds(&self) -> (BorrowedFd<'_>, BorrowedFd<'_>) {
         (self.events4.as_fd(), self.events6.as_fd())
@@ -1697,6 +1730,20 @@ impl SessionManager {
         self.flush_cursors = [0; 6];
         true
     }
+    fn slot_is_free(&self, family: u32, index: u32) -> bool {
+        let header = match family {
+            4 => self.port_arena4.load_header(index),
+            6 => self.port_arena6.load_header(index),
+            14 => self.frag_arena_in4.load_header(index),
+            24 => self.frag_arena_out4.load_header(index),
+            16 => self.frag_arena_in6.load_header(index),
+            26 => self.frag_arena_out6.load_header(index),
+            _ => return false,
+        };
+        // Only skip FREE headers; live payloads still use syscall snapshots and
+        // the collector revalidates identity before retirement or release.
+        arena_phase(header) == ARENA_FREE
+    }
     fn family_len(&self, family: u32) -> u32 {
         match family {
             4 => self.port_arena4.len(),
@@ -1739,10 +1786,7 @@ impl SessionManager {
                 self.selected_requests = pending;
                 return false;
             }
-            let free = (family == 4
-                && arena_phase(self.port_arena4.load_header(index)) == ARENA_FREE)
-                || (family == 6 && arena_phase(self.port_arena6.load_header(index)) == ARENA_FREE);
-            if !free {
+            if !self.slot_is_free(family, index) {
                 let entry =
                     match self.read_snapshot(family, index, now, self.published_config.timeout_sec)
                     {
@@ -2178,6 +2222,63 @@ mod port_parser_tests {
                 ports.contains(&conn_port),
                 "netlink should contain connected port {conn_port}, got {ports:?}"
             );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an isolated netns with loopback up"]
+    fn udp_scanner_cost_benchmark() {
+        use std::net::UdpSocket;
+        use std::time::Instant;
+        for family in [2, 10] {
+            for count in [0, 64, 1024, 4096] {
+                let sockets: Vec<_> = (0..count)
+                    .map(|_| {
+                        UdpSocket::bind(if family == 2 {
+                            "127.0.0.1:0"
+                        } else {
+                            "[::1]:0"
+                        })
+                        .unwrap()
+                    })
+                    .collect();
+                let mut expected: Vec<_> = sockets
+                    .iter()
+                    .map(|s| s.local_addr().unwrap().port())
+                    .collect();
+                expected.sort_unstable();
+                let path = if family == 2 {
+                    "/proc/net/udp"
+                } else {
+                    "/proc/net/udp6"
+                };
+                for fallback in [false, true] {
+                    let mut scanner = LocalUdpScanner::new();
+                    scanner.disabled_v4 = fallback;
+                    scanner.disabled_v6 = fallback;
+                    let mut out = Vec::new();
+                    let mut samples = Vec::new();
+                    for _ in 0..17 {
+                        let start = Instant::now();
+                        assert!(scanner.scan_local_udp_ports_into(family, path, &mut out));
+                        samples.push(start.elapsed().as_nanos());
+                        assert_eq!(out, expected);
+                    }
+                    samples.remove(0);
+                    samples.sort_unstable();
+                    eprintln!(
+                        "UDP_SCAN family={family} sockets={count} fallback={fallback} median_ns={} p90_ns={}",
+                        samples[8], samples[14]
+                    );
+                }
+                drop(sockets);
+                let mut out = Vec::new();
+                assert!(LocalUdpScanner::new().scan_local_udp_ports_into(family, path, &mut out));
+                assert!(
+                    out.is_empty(),
+                    "closed sockets must leave the reservation scan"
+                );
+            }
         }
     }
 }

@@ -23,6 +23,7 @@ add-ons to it) plus offline tooling. No npm, no
 | `dev/verify.sh` | Single-command runner for unit tests, `update.sh --check`, all four security checks and optional `--e2e` |
 | `dev/build/` | `sdk-build.sh`: reproducible build in the OpenWrt SDK image (podman) |
 | `dev/icons/build.js` | Generates the status icon set; edit the generator, not the SVGs |
+| `dev/icons/app-icons.js` | Draws the home screen icons (manifest PNGs, `apple-touch-icon.png`) from `logo.svg`; regenerate, don't edit the PNGs |
 | `dev/i18n/` | `update.sh`: translation templates and catalogues (`po/`, file-only `#:` locations) with LuCI's i18n tools; `catalog.js`: LuCI's catalogue format (tests, replay `--lang`) |
 | `tests/`, `security-tests/` | `node:test` suite (shared DOM stub `tests/dom-stub.js`, `tests/frame-discipline.test.js`, `tests/modules.test.js`) and the four security checks |
 | `prototypes/` | Design references. Do not edit or ship them |

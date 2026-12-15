@@ -374,6 +374,86 @@ mod tests {
     }
 
     #[test]
+    fn bitmap_unchanged_bit_skip_preserves_concurrent_publication() {
+        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+        struct State {
+            alloc: u8,
+            repair: u8,
+            release: u8,
+            owner: u8,
+            bit: bool,
+        }
+        fn walk(s: State, seen: &mut HashSet<State>) -> usize {
+            if !seen.insert(s) {
+                return 0;
+            }
+            if s.alloc == 2 && s.repair == 6 && s.release == 3 {
+                assert!(s.owner == 2 && s.bit);
+                return 1;
+            }
+            let mut schedules = 0;
+            if s.alloc < 2 && (s.alloc != 0 || s.owner == 0) {
+                let mut n = s;
+                if s.alloc == 0 {
+                    n.owner = 2;
+                } else {
+                    n.bit = true;
+                }
+                n.alloc += 1;
+                schedules += walk(n, seen);
+            }
+            if s.release < 3 {
+                let mut n = s;
+                match s.release {
+                    0 => n.owner = 0,
+                    1 => n.bit = false,
+                    2 => n.bit |= s.owner != 0,
+                    _ => unreachable!(),
+                }
+                n.release += 1;
+                schedules += walk(n, seen);
+            }
+            if s.repair < 6 {
+                let mut n = s;
+                match s.repair {
+                    0 => n.repair = if s.owner != 0 { 1 } else { 3 },
+                    1 => n.repair = if s.bit { 6 } else { 2 },
+                    2 => {
+                        n.bit = true;
+                        n.repair = 6;
+                    }
+                    3 => n.repair = if s.bit { 4 } else { 6 },
+                    4 => {
+                        n.bit = false;
+                        n.repair = 5;
+                    }
+                    5 => {
+                        n.bit |= s.owner != 0;
+                        n.repair = 6;
+                    }
+                    _ => unreachable!(),
+                }
+                schedules += walk(n, seen);
+            }
+            schedules
+        }
+        for bit in [false, true] {
+            assert!(
+                walk(
+                    State {
+                        alloc: 0,
+                        repair: 0,
+                        release: 0,
+                        owner: 1,
+                        bit
+                    },
+                    &mut HashSet::new()
+                ) > 0
+            );
+        }
+    }
+
+    #[test]
     fn counterexample_stage_b_without_generation_frees_successor() {
         let mut slot = Slot {
             phase: Phase::Retired,

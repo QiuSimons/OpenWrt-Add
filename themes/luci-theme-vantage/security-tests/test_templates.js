@@ -307,6 +307,43 @@ test('header: the contract hooks and script order are in place', () => {
 	}
 });
 
+/* Open from the home screen: every page links the same static manifest and
+   icon and carries the same constant meta, logged in or not; nothing of it
+   comes from the device or the request (the menu script puts the hostname
+   into the home screen's name on logged-in pages, as it does the title) */
+test('home screen: one constant manifest, icon and app meta on every page, nothing about the device', () => {
+	const HOME = [
+		[ 'meta', 'name', 'theme-color', 'content', '#0d0e10' ],
+		[ 'meta', 'name', 'mobile-web-app-capable', 'content', 'yes' ],
+		[ 'meta', 'name', 'apple-mobile-web-app-capable', 'content', 'yes' ],
+		[ 'meta', 'name', 'apple-mobile-web-app-status-bar-style', 'content', 'default' ],
+		[ 'meta', 'name', 'apple-mobile-web-app-title', 'content', 'OpenWrt' ],
+		[ 'link', 'rel', 'manifest', 'href', '/luci-static/vantage/manifest.json' ],
+		[ 'link', 'rel', 'apple-touch-icon', 'href', '/luci-static/vantage/apple-touch-icon.png' ]
+	];
+	const home = html => {
+		const tags = tokenize(html).tags;
+		return HOME.map(([ tag, key, name, attr ]) => {
+			const found = tags.filter(t => t.name === tag && !t.close && t.attrs.some(a => a[0] === key && a[1] === name));
+			return [ tag, key, name, attr, found.length === 1 ? found[0].attrs.find(a => a[0] === attr)?.[1] : found.length ];
+		});
+	};
+	const pages = {
+		'logged in': renderPage({ authed: true, path: EVIL_PATH, hostile: true }).html,
+		'logged in, blank': renderPage({ authed: true, path: ADMIN, blank: true }).html,
+		'not logged in': renderPage({ authed: false, path: EVIL_PATH, hostile: true }).html,
+		'login': renderLogin({ path: EVIL_PATH, hostile: true, fuser: HOSTILE }).html,
+		'login, no hostname': renderLogin({ path: ADMIN, noHostname: true }).html
+	};
+	for (const [ what, html ] of Object.entries(pages)) {
+		assert.deepEqual(home(html), HOME, what);
+		/* in the head, before anything a view adds */
+		assert.ok(html.indexOf('rel="manifest"') < html.indexOf('</head>'), what);
+	}
+	/* the login page still names its device once, in its heading */
+	assert.equal(renderLogin({ path: ADMIN }).html.split(SECRET.hostname).length - 1, 1);
+});
+
 test('login: fuser is never echoed, hostile inputs change no markup, the hostname and nothing else about the device', () => {
 	const good = renderLogin({ path: ADMIN, fuser: 'root' });
 	const evil = renderLogin({ path: EVIL_PATH, hostile: true, fuser: HOSTILE + 'FUSER-MARK' });

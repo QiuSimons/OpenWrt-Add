@@ -798,6 +798,8 @@ mod arena_model_tests;
 mod bitmap_model_tests;
 #[cfg(test)]
 mod lease_model_tests;
+#[cfg(test)]
+mod parser_property_tests;
 
 #[cfg(test)]
 mod tests {

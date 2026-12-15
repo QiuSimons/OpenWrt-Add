@@ -194,6 +194,41 @@ the features the CSS uses; older browsers are not tested). No external
 fonts, scripts or CDNs are loaded, so the UI works without internet access;
 the fixed-width font comes from the router with the theme.
 
+#### Open from the home screen
+
+The theme lets you open the router like an app, from a phone's home
+screen or as an app window on a desktop, without the browser's address
+bar. Open LuCI at the address you will use from then on, and:
+
+- **iPhone and iPad**: Share, then Add to Home Screen. From iOS 26 any
+  page added this way opens as a web app (Safari's "Open as Web App",
+  on by default). Added from a logged-in page, the icon is offered under
+  the router's hostname; from the login page, as "OpenWrt". You can
+  rename it there.
+- **Android (Chrome)**: the menu's Add to home screen, or Install app
+  where Chrome offers it.
+- **Desktop (Chrome, Edge)**: the install icon in the address bar, or the
+  menu's Cast, save and share, then Install page as app.
+
+Browsers install a web app only from a secure origin: the router opened
+over **HTTPS** with a certificate the browser accepts. Over plain
+`http://`, Chrome adds at most a shortcut that opens an ordinary browser
+tab (we have not checked how each browser treats a self-signed
+certificate that was accepted by hand). Safari on iOS 26 adds the page
+either way. Install it from the address you log in at: the login page
+moves an `http://` visit to HTTPS where the browser already accepts the
+certificate ([The login page moves from http:// to
+https://](#the-login-page-moves-from-http-to-https)), and an app
+installed from the other address would leave its own window for that
+move.
+
+Every router of yours is its own app, by its address; the manifest is
+the same file on each and names none of them. Nothing is kept offline
+(there is no service worker): without the router the app shows the
+browser's own error page, as a tab would. The app window has no browser
+back button, so the theme's top bar has one; to load a page again, open
+it from the rail.
+
 ## Get the packages
 
 Download `SHA256SUMS` and either or both of

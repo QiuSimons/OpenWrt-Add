@@ -153,6 +153,9 @@ async function launchCdpChromium(bin) {
 				async setViewport(w, h) {
 					await setViewport(w, h, !!opts.hasTouch);
 				},
+				async forcedColors(on) {
+					await cdp.send('Emulation.setEmulatedMedia', { features: [ { name: 'forced-colors', value: on ? 'active' : 'none' } ] });
+				},
 				async evaluate(fn, arg) {
 					const expr = arg === undefined
 						? `(${fn.toString()})()`
@@ -200,6 +203,7 @@ async function launchPlaywrightBrowser(pw, name) {
 				pageErrors,
 				async goto(url) { await page.goto(url, { waitUntil: 'load' }); },
 				async setViewport(w, h) { await page.setViewportSize({ width: Math.round(w), height: Math.round(h) }); },
+				async forcedColors(on) { await page.emulateMedia({ forcedColors: on ? 'active' : 'none' }); },
 				async evaluate(fn, arg) { return arg === undefined ? page.evaluate(fn) : page.evaluate(fn, arg); },
 				async close() { await ctx.close(); }
 			};
@@ -282,6 +286,34 @@ async function runSuite(driver, baseUrl) {
 				return { focused: document.activeElement === tr, visible: tr.matches(':focus-visible'), style: cs.outlineStyle, width: parseFloat(cs.outlineWidth) };
 			});
 			assert.deepEqual(ring, { focused: true, visible: true, style: 'solid', width: 2 });
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+
+	/* forced colours drop box-shadow and keep one border colour: a field whose focus is a border and a ring
+	   needs an outline (Chromium emulates it; the other engines' emulation is not relied on) */
+	if (/^chromium/.test(driver.name)) await run('forced colours: a focused filter, form field and LuCI dropdown keep an outline', async () => {
+		const page = await driver.newPage({ viewport: { width: 1440, height: 900 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=router');
+			await waitReady(page);
+			await page.forcedColors(true);
+			const outline = await page.evaluate(() => {
+				const probe = el => { el.focus(); const cs = getComputedStyle(el); return { focused: document.activeElement === el, style: cs.outlineStyle, width: parseFloat(cs.outlineWidth) }; };
+				const filter = document.querySelector('.vt-filter'), input = document.querySelector('.vt-filter-input');
+				const field = document.body.appendChild(Object.assign(document.createElement('input'), { type: 'text' }));
+				const drop = document.body.appendChild(Object.assign(document.createElement('div'), { className: 'cbi-dropdown', tabIndex: 0 }));
+				const r = { matches: matchMedia('(forced-colors: active)').matches };
+				input.focus();
+				const f = getComputedStyle(filter);
+				r.filter = { focused: document.activeElement === input, style: f.outlineStyle, width: parseFloat(f.outlineWidth) };
+				r.field = probe(field);
+				r.dropdown = probe(drop);
+				field.remove(); drop.remove();
+				return r;
+			});
+			const ring = { focused: true, style: 'solid', width: 2 };
+			assert.deepEqual(outline, { matches: true, filter: ring, field: ring, dropdown: ring });
 			assert.deepEqual(page.pageErrors, []);
 		} finally { await page.close(); }
 	});
@@ -491,6 +523,28 @@ async function runSuite(driver, baseUrl) {
 		} finally { await page.close(); }
 	});
 
+	/* with paired access points the path's gateway, link and device columns gave up room to the branches: at a
+	   laptop's 1280 px the address broke in two lines and the link's and the device's labels were cut */
+	await run('network path: at 1280 px the gateway address stays on one line and the link and device labels are not cut', async () => {
+		const page = await driver.newPage({ viewport: { width: 1280, height: 900 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=router');
+			await waitReady(page);
+			const r = await page.evaluate(async () => {
+				await window.__vantageTriggerPoll();
+				await window.__vantageTriggerPoll();
+				await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+				const mesh = document.querySelector('.vt-path-mesh');
+				const gw = mesh && mesh.querySelector('.vt-node-gw .vt-node-title');
+				const cut = sel => Array.from(mesh.querySelectorAll(sel)).filter(e => e.scrollWidth > e.clientWidth + 1).map(e => e.textContent.trim());
+				return { mesh: !!mesh, lines: gw ? Math.round(gw.getBoundingClientRect().height / parseFloat(getComputedStyle(gw).lineHeight)) : 0,
+					link: cut('.vt-link-meta'), kicker: cut('.vt-node-kicker') };
+			});
+			assert.deepEqual(r, { mesh: true, lines: 1, link: [], kicker: [] });
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+
 	await run('large text on phones preserves health values and radio labels', async () => {
 		const page = await driver.newPage({ viewport: { width: 390, height: 844 } });
 		try {
@@ -664,6 +718,68 @@ async function runSuite(driver, baseUrl) {
 			assert.ok(info.rows >= 5, 'wired hosts listed (' + info.rows + ')');
 			assert.ok(info.nets.includes('lan'), 'wired-only path shows lan network: ' + JSON.stringify(info.nets));
 			assert.ok(info.nets.includes('wg0'), 'wired-only path shows wg0 interface: ' + JSON.stringify(info.nets));
+			assert.deepEqual(page.consoleErrors, []);
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+
+	await run('Multi-WAN: secondary rates follow their wire and the switch port supplies link speed', async () => {
+		const page = await driver.newPage({ viewport: { width: 1440, height: 900 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=multiwan');
+			await waitReady(page);
+			assert.ok(await page.evaluate(() => !!window.__vantageView.swState.switch0),
+				'the initial load requests the switch before the first live poll');
+			await page.evaluate(async () => {
+				for (let i = 0; i < 3; i++) await window.__vantageTriggerPoll();
+			});
+			await waitLayout(page);
+			const desktop = await page.evaluate(() => {
+				const main = document.querySelector('.vt-path > .vt-link-label');
+				const card = document.querySelector('.vt-lines > .vt-node-line');
+				const label = document.querySelector('.vt-lines > .vt-link-label');
+				const box = card.getBoundingClientRect(), middle = (box.top + box.bottom) / 2;
+				const dn = label.querySelector('.vt-link-down'), up = label.querySelector('.vt-link-up');
+				return {
+					aligned: Math.abs(main.getBoundingClientRect().left - label.getBoundingClientRect().left) < 1,
+					straddles: dn.getBoundingClientRect().bottom <= middle && up.getBoundingClientRect().top >= middle,
+					label: label.querySelector('.vt-link-meta').textContent,
+					download: dn.querySelector('b').textContent,
+					upload: up.querySelector('b').textContent
+				};
+			});
+			assert.ok(desktop.aligned && desktop.straddles, 'the label shares the main column and straddles the secondary wire');
+			assert.equal(desktop.label, 'LAN 2 · 1G FD', 'the otherwise unused switch is read and its port supplies the speed');
+			assert.match(desktop.download, /^\d/);
+			assert.match(desktop.upload, /^\d/);
+
+			await page.setViewport(380, 800);
+			await waitLayout(page);
+			const stacked = await page.evaluate(() => {
+				const card = document.querySelector('.vt-lines > .vt-node-line').getBoundingClientRect();
+				const label = document.querySelector('.vt-lines > .vt-link-label').getBoundingClientRect();
+				const path = document.querySelector('.vt-path').getBoundingClientRect();
+				return label.top >= card.bottom && label.right <= path.right + 1;
+			});
+			assert.ok(stacked, 'on a phone the label stays below its card and inside the path');
+
+			await page.evaluate(() => window.__vantageView.setPathForm('compact'));
+			for (const width of [ 960, 380 ]) {
+				await page.setViewport(width, 800);
+				await waitLayout(page);
+				const compact = await page.evaluate(() => {
+					const path = document.querySelector('.vt-path-compact');
+					const card = path.querySelector('.vt-lines > .vt-node-line').getBoundingClientRect();
+					const label = path.querySelector('.vt-lines > .vt-link-label').getBoundingClientRect();
+					const primary = path.querySelector(':scope > .vt-link-label .vt-link-down').getBoundingClientRect();
+					const secondary = path.querySelector('.vt-lines .vt-link-down').getBoundingClientRect();
+					return {
+						stacked: label.top >= card.bottom && label.right <= path.getBoundingClientRect().right + 1,
+						aligned: Math.abs(primary.left - secondary.left) < 1
+					};
+				});
+				assert.ok(compact.stacked && compact.aligned, 'compact at ' + width + ' px stacks both rates on the same left edge');
+			}
 			assert.deepEqual(page.consoleErrors, []);
 			assert.deepEqual(page.pageErrors, []);
 		} finally { await page.close(); }

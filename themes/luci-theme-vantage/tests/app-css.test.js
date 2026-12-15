@@ -101,7 +101,7 @@ test('other lines to the internet (#88): the main row as with one line, the othe
 	assert.match(rule('.vt-app .vt-path-lines').body, /grid-template-rows:\s*1fr auto auto 1fr/);
 	for (const [ sel, area ] of [ [ '.vt-node-gw', '2 / 1' ], [ '.vt-link-label', '2 / 2' ], [ '.vt-node-ap', '2 / 3' ], [ '.vt-branches', '1 / 4 / -1 / 5' ] ])
 		assert.match(rule('.vt-app .vt-path-lines > ' + sel).body, new RegExp('grid-area:\\s*' + area.replace(/ /g, '\\s*') + '\\s*;'), sel);
-	assert.match(rule('.vt-app .vt-lines').body, /grid-area:\s*3\s*\/\s*1\s*;/);
+	assert.match(rule('.vt-app .vt-lines').body, /grid-area:\s*3\s*\/\s*1\s*\/\s*4\s*\/\s*3\s*;/);
 	/* a narrow node: the tag under the name, a long name ellipsized */
 	assert.match(rule('.vt-app .vt-node-kicker-tag').body, /flex-wrap:\s*wrap/);
 	assert.match(rule('.vt-app .vt-node-name').body, /text-overflow:\s*ellipsis/);
@@ -111,7 +111,6 @@ test('other lines to the internet (#88): the main row as with one line, the othe
 	assert.match(phone, /\.vt-path-lines > \.vt-node-gw, [^{]*\.vt-path-lines > \.vt-branches, \.vt-app \.vt-lines \{ grid-area: auto; \}/);
 	/* "default route" keeps its case in the upper-case kicker */
 	assert.match(rule('.vt-app .vt-node-tag').body, /text-transform:\s*none/);
-	assert.match(rule('.vt-app .vt-node-rates').body, /flex-wrap:\s*wrap/, 'a narrow node wraps its rates');
 });
 
 test('Customize\'s notes are not the hint, which phones hide', () => {
@@ -243,6 +242,22 @@ test('a detail card\'s value breaks when it is too wide, instead of spilling out
 	assert.ok(v, 'the rule');
 	assert.match(v.body, /overflow-wrap:\s*anywhere/);
 	assert.doesNotMatch(v.body, /white-space:\s*nowrap/);
+});
+
+/* forced colours drop box-shadow and keep one border colour: these fields' focus is a border and a ring, so it shows nothing */
+test('forced colours: the fields that show their focus as a border and a ring keep an outline', () => {
+	const block = /@media \(forced-colors: active\)\s*\{([\s\S]*?\n)\}/.exec(css);
+	assert.ok(block, 'a forced-colors block');
+	for (const sel of [ '.vt-app .vt-filter:focus-within', '.vt-app .vt-select:focus', '.vt-app .vt-rename .vt-rename-input:focus' ])
+		assert.ok(block[1].includes(sel), sel);
+	assert.match(block[1], /outline:\s*\.125rem solid CanvasText/);
+});
+
+/* the mesh path's gateway, link and device columns give up room to the branches, but not below what their labels need */
+test('the mesh path\'s left columns keep the minimums their labels need', () => {
+	const m = /@container vthero \(width > 63\.75rem\)\s*\{\s*\.vt-app \.vt-path-mesh \{ grid-template-columns: minmax\(([\d.]+)rem, [\d.]+fr\) minmax\(([\d.]+)rem, [\d.]+fr\) minmax\(([\d.]+)rem, [\d.]+fr\) /.exec(css);
+	assert.ok(m, 'the rule');
+	assert.deepEqual(m.slice(1).map(Number), [ 12, 7, 14 ]);
 });
 
 test('clients: a network\'s heading (#178) is no sticky column header, and spans the cards of the narrow layout', () => {

@@ -52,4 +52,7 @@ jobs:
           shellcheck -s sh -e SC2034,SC3043 openwrt/flowcone/files/flowcone.init openwrt/nat6/files/nat6.init openwrt/nat6/files/nat6-flowcone.init
           shellcheck -s sh openwrt/nat6/files/nat6.hotplug
           node --check openwrt/luci-app-flowcone/htdocs/luci-static/resources/view/flowcone.js
+          python3 scripts/test-openwrt.py
+          python3 scripts/test-packages.py
+          node scripts/test-luci.cjs
           msgfmt --check-format -o /dev/null openwrt/luci-app-flowcone/po/zh_Hans/flowcone.po

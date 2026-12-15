@@ -1774,6 +1774,109 @@ fn udp_socket_checksum_roundtrip() {
 }
 
 #[test]
+#[ignore = "requires root and disposable netns"]
+fn encapsulation_and_packet_bounds() {
+    for family in [Family::V4, Family::V6] {
+        let mut test = GameGc::new(family);
+        test.packet(false, GAME_PORT);
+        for inbound in [false, true] {
+            for index in [0, 1] {
+                let mut cfg: GlobalConfig = array_get(&test.plane.bpf, "CONFIG", index);
+                cfg.l2_len = 14;
+                array_set(&mut test.plane.bpf, "CONFIG", index, cfg);
+            }
+            let packet = test.packet_input(inbound, GAME_PORT);
+            let (_, expected) = test.run_input(inbound, &packet);
+            let proto = &packet[12..14];
+            for kind in ["ethernet", "vlan", "qinq", "pppoe", "raw"] {
+                let mut frame = packet[..12].to_vec();
+                let raw = kind == "raw";
+                match kind {
+                    "ethernet" => frame.extend_from_slice(proto),
+                    "vlan" => {
+                        frame.extend_from_slice(&[0x81, 0, 0, 7]);
+                        frame.extend_from_slice(proto);
+                    }
+                    "qinq" => {
+                        frame.extend_from_slice(&[0x88, 0xa8, 0, 9, 0x81, 0, 0, 7]);
+                        frame.extend_from_slice(proto);
+                    }
+                    "pppoe" => {
+                        frame.extend_from_slice(&[0x88, 0x64, 0x11, 0, 0, 1]);
+                        frame.extend_from_slice(&((packet.len() - 12) as u16).to_be_bytes());
+                        frame.extend_from_slice(if family.number() == 4 {
+                            &[0, 0x21]
+                        } else {
+                            &[0, 0x57]
+                        });
+                    }
+                    "raw" => frame.clear(),
+                    _ => unreachable!(),
+                }
+                let ip = frame.len();
+                frame.extend_from_slice(&packet[14..]);
+                for index in [0, 1] {
+                    let mut cfg: GlobalConfig = array_get(&test.plane.bpf, "CONFIG", index);
+                    cfg.l2_len = if raw { 0 } else { 14 };
+                    array_set(&mut test.plane.bpf, "CONFIG", index, cfg);
+                }
+                let (action, output) = test.run_input(inbound, &frame);
+                assert_eq!(action, -1, "{family:?} {kind}");
+                assert_eq!(&output[..ip], &frame[..ip]);
+                assert_eq!(
+                    &output[ip..],
+                    &expected[14..],
+                    "{family:?} {kind} translation"
+                );
+                // TEST_RUN validates the synthetic skb before invoking BPF;
+                // short IP inputs may be rejected by the kernel itself.
+                let name = if inbound {
+                    "flowcone_tcx_ingress_a"
+                } else {
+                    "flowcone_tcx_egress_a"
+                };
+                let program: &SchedClassifier =
+                    test.plane.bpf.program(name).unwrap().try_into().unwrap();
+                let mut rejected = 0;
+                let mut checked = 0;
+                for length in 14..frame.len() {
+                    let truncated = &frame[..length];
+                    let mut output = vec![0; length + 64];
+                    let result = match program.test_run(TestRunOptions {
+                        data_in: Some(truncated),
+                        data_out: Some(&mut output),
+                        ..Default::default()
+                    }) {
+                        Ok(result) => result,
+                        Err(aya::programs::ProgramError::SyscallError(error))
+                            if error.io_error.raw_os_error() == Some(22) =>
+                        {
+                            rejected += 1;
+                            continue;
+                        }
+                        Err(error) => panic!("{family:?} {kind} length={length}: {error}"),
+                    };
+                    output.truncate(result.data_size_out as usize);
+                    // NAT requires complete IP/UDP headers, but leaves payload
+                    // validity to the stack. A short payload must not affect
+                    // the header rewrite or cause a read beyond packet bounds.
+                    let required = ip + if family.number() == 4 { 28 } else { 48 };
+                    let mut wanted = truncated.to_vec();
+                    if length >= required {
+                        wanted[ip..].copy_from_slice(&expected[14..14 + length - ip]);
+                    }
+                    assert_eq!(output, wanted, "{family:?} {kind} truncated at {length}");
+                    checked += 1;
+                }
+                eprintln!(
+                    "BOUNDS family={family:?} kind={kind} inbound={inbound} checked={checked} kernel_rejected={rejected}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires root, disposable network namespace and rebuilt embedded BPF"]
 fn embedded_bpf_game_udp_gc_regressions() {
     for family in [Family::V4, Family::V6] {
@@ -2260,6 +2363,8 @@ fn allocation_kernel_cost_benchmark() {
         .map(|value| value.parse::<u32>().expect("free port count"))
         .unwrap_or(1);
     assert!((1..=64512).contains(&free_count));
+    let batch = std::env::var("FLOWCONE_ALLOC_BENCH_BATCH").as_deref() == Ok("1");
+    assert!(!batch || u32::from(sample_count) <= free_count);
     for family in [Family::V4, Family::V6] {
         let mode = crate::selected_arena_read_mode();
         let plane = crate::load_data_plane_with_read_mode("lo", mode, |mode| {
@@ -2303,6 +2408,7 @@ fn allocation_kernel_cost_benchmark() {
         let info = program.info().unwrap();
         let program = SchedClassifier::from_program_info(info, "allocator_cost".into()).unwrap();
         let mut samples = Vec::new();
+        let mut allocated_ports = Vec::new();
         for sample in 0..sample_count {
             // Keep expanded samples disjoint from the warmup mapping (45001).
             let internal = 20_000 + sample;
@@ -2331,13 +2437,21 @@ fn allocation_kernel_cost_benchmark() {
                 assert_eq!(allocated, free);
             }
             samples.push(result.duration.as_nanos());
-            let now = crate::get_monotonic_coarse_sec();
-            test.age(allocated, now.wrapping_sub(TIMEOUT + 1));
-            assert_eq!(test.collect(allocated, now), GC_REMOVED);
+            if batch {
+                assert!(
+                    !allocated_ports.contains(&allocated),
+                    "duplicate allocation"
+                );
+                allocated_ports.push(allocated);
+            } else {
+                let now = crate::get_monotonic_coarse_sec();
+                test.age(allocated, now.wrapping_sub(TIMEOUT + 1));
+                assert_eq!(test.collect(allocated, now), GC_REMOVED);
+            }
         }
         samples.sort_unstable();
         eprintln!(
-            "ALLOC_BENCH elf={path} family={} mode={} free_ports={free_count} n={} median_ns={} p90_ns={}",
+            "ALLOC_BENCH elf={path} family={} mode={} free_ports={free_count} batch={batch} n={} median_ns={} p90_ns={}",
             family.number(),
             crate::arena_read_mode_name(test.plane.arena_read_mode()),
             samples.len(),
@@ -2732,3 +2846,6 @@ fn packet_kernel_cost_benchmark() {
         }
     }
 }
+
+#[path = "data_plane_packet_tests.rs"]
+mod packet_paths;

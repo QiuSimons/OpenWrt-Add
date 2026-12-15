@@ -29,3 +29,8 @@ unshare -n env FLOWCONE_ALLOC_BENCH_BPF="$elf" FLOWCONE_ALLOC_BENCH_SAMPLES="$sa
 # These two use the ELF embedded when the test binary was built.
 unshare -n taskset -c "$cpu" "$binary" gc_batch_control_cost_benchmark --ignored --nocapture     > "$output/gc-check.txt" 2>&1
 unshare -n taskset -c "$cpu" "$binary" gc_lifecycle_cost_benchmark --ignored --nocapture     > "$output/gc-lifecycle.txt" 2>&1
+for benchmark in protocol_path_cost_benchmark recovery_scan_cost_benchmark port_reconcile_cost_benchmark udp_scanner_cost_benchmark gc_enqueue_cost_benchmark; do
+    # INET_DIAG fixtures bind both loopback families; fresh netns starts lo down.
+    # shellcheck disable=SC2016 # Positional arguments belong to the child shell.
+    unshare -n sh -c 'ip link set lo up && exec taskset -c "$1" "$2" "$3" --ignored --nocapture' sh "$cpu" "$binary" "$benchmark" > "$output/$benchmark.txt" 2>&1
+done

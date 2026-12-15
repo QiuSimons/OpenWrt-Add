@@ -125,6 +125,18 @@ function makeFixtures(state, opts) {
 		'phy1-ap0': { devtype: 'wlan', up: true, carrier: true, statistics: { rx_bytes: rx(210000000, 620000), tx_bytes: rx(380000000, 1450000) } },
 		'phy2-ap0': { devtype: 'wlan', up: true, carrier: true, statistics: { rx_bytes: rx(60000000, 320000), tx_bytes: rx(110000000, 740000) } }
 	};
+	const switches = {}, switchState = {};
+	if (opts.scenario === 'multiwan') {
+		ifaces.push({
+			'interface': 'wanb', up: true, proto: 'dhcp', l3_device: 'eth2.30', device: 'eth2.30',
+			'ipv4-address': [ { address: '203.0.113.18', mask: 28 } ],
+			route: [ { target: '0.0.0.0', mask: 0, nexthop: '203.0.113.17', metric: 20 } ]
+		});
+		ifaces[0]['ipv4-address'][0].mask = 28;
+		devs['eth2.30'] = { ...ethDev('02:00:5E:00:53:82', '10000F', 9000000, 1000000, 88000, 22000), devtype: 'vlan' };
+		switches['eth2.30'] = { name: 'switch0', vlan: 30, ports: [ { num: 0, role: 'lan', index: 2, vlans: 1 } ] };
+		switchState.switch0 = [ { port: 0, link: true, speed: 1000, duplex: true } ];
+	}
 	if (wiredOnly) {
 		ifaces.push({
 			'interface': 'wg0', up: true, proto: 'wireguard', l3_device: 'wg0', device: 'wg0', uptime: 86400 + tick * 5,
@@ -315,7 +327,7 @@ function makeFixtures(state, opts) {
 		]
 	};
 
-	return { board, info, stat, ifaces, devs, wifi, iwinfo, assoc, fdbHosts, hints, aps, wg, upnp };
+	return { board, info, stat, ifaces, devs, wifi, iwinfo, assoc, fdbHosts, hints, aps, wg, upnp, switches, switchState };
 }
 
 function handleUbus(calls, state, opts) {
@@ -343,7 +355,8 @@ function handleUbus(calls, state, opts) {
 			res = fx.wifi;
 		}
 		else if (obj === 'luci.vantage' && method === 'thermal') res = { zones: [ { name: 'cpu-thermal', temp: 48500 } ] };
-		else if (obj === 'luci.vantage' && method === 'wired') res = { hosts: fx.fdbHosts, crowded: false, switches: {}, neighbours: [] };
+		else if (obj === 'luci.vantage' && method === 'wired') res = { hosts: fx.fdbHosts, crowded: false, switches: fx.switches, neighbours: [] };
+		else if (obj === 'luci' && method === 'getSwconfigPortState') res = { result: fx.switchState[args.switch] || [] };
 		else if (obj === 'luci.vantage' && method === 'routes') res = { routes: { ipv4: { dev: opts.scenario === 'sibling' ? 'br-lan' : 'eth1' } } };
 		else if (obj === 'luci.vantage' && method === 'survey') res = { results: [ { frequency: 2437, noise: -92 }, { frequency: 5180, noise: -94 }, { frequency: 6135, noise: -95 } ] };
 		else if (obj === 'luci.vantage' && method === 'stations') res = { stations: {} };
