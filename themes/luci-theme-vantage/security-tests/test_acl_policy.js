@@ -39,7 +39,10 @@
  *   vlan, vid and ports only (luci.vantage wired, behind a switch), and
  *   imports nothing but uci, ubus, fs's lsdir and readfile, which it
  *   calls on paths under /sys/class/thermal (luci.vantage thermal), on
- *   the bridges' brforward and on /etc/board.json only, fs's access, on
+ *   the bridges' brforward, on /etc/board.json and on the dmesg records
+ *   in /sys/fs/pstore only (luci.vantage crash, whose reply holds checked
+ *   fields of a record, never its text; fs's stat for a record's mtime
+ *   only), fs's access, on
  *   an interface's phy80211 link and on whether a device has a brforward
  *   (is a bridge) only, each at its own place, rtnl for one read-only dump of the bridge
  *   forwarding database and one of each family's neighbours, IPv4 and
@@ -275,7 +278,7 @@ const READ_UBUS = {
 	'luci': [ 'getSwconfigPortState' ],
 	/* stations: a qcawificfg80211 radio's station counters, one
 	   GET_STATION a station (its driver answers no station dump) */
-	'luci.vantage': [ 'routes', 'stations', 'survey', 'thermal', 'wired', 'wireless' ],
+	'luci.vantage': [ 'crash', 'routes', 'stations', 'survey', 'thermal', 'wired', 'wireless' ],
 	/* the app's executable plugin: a DSA switch chip's own byte counters,
 	   ethtool -S on each of the device's DSA ports (#156; PORTS_* below) */
 	'luci.vantage.ports': [ 'counters' ],
@@ -565,7 +568,7 @@ test('the plugin registers exactly the granted luci.vantage methods, writes conf
 	for (const g of Object.values(acl)) for (const kind of [ 'read', 'write' ])
 		for (const m of ((g[kind] || {}).ubus || {})[PLUGIN_OBJECT] || []) granted.add(m);
 	assert.deepEqual(methods, [ ...granted ].sort());
-	assert.deepEqual(methods, [ 'routes', 'set_alias', 'set_port', 'set_quiet', 'stations', 'survey', 'thermal', 'wired', 'wireless' ]);
+	assert.deepEqual(methods, [ 'crash', 'routes', 'set_alias', 'set_port', 'set_quiet', 'stations', 'survey', 'thermal', 'wired', 'wireless' ]);
 	assert.ok(pairs(acl[READ_GROUP].read.ubus).has(PLUGIN_OBJECT + ' wireless'));
 	assert.ok(pairs(acl[READ_GROUP].read.ubus).has(PLUGIN_OBJECT + ' thermal'));
 	assert.ok(pairs(acl[WRITE_GROUP].write.ubus).has(PLUGIN_OBJECT + ' set_alias'));
@@ -590,7 +593,7 @@ function checkPluginSource(src) {
 		'import * as nl80211 from \'nl80211\';',
 		'import { cursor } from \'uci\';',
 		'import { connect } from \'ubus\';',
-		'import { access, lsdir, readfile } from \'fs\';'
+		'import { access, lsdir, readfile, stat } from \'fs\';'
 	]);
 	const word = /\b(system|popen|exec|require|loadfile|loadstring|include|render|writefile|unlink|global)\b/.exec(src);
 	assert.equal(word, null, word && `"${word[1]}" is banned in the plugin, as a word${REWORD}`);
@@ -601,19 +604,55 @@ function checkPluginSource(src) {
 	   brforward of its own (access: a Wi-Fi interface, a bridge), and of
 	   the names' own config: its file's text, compared and never passed
 	   on (whether someone wrote it between a change's read and its
-	   commit), and whether its override is there (access) */
+	   commit), and whether its override is there (access); and the
+	   kernel's crash records in pstore (luci.vantage crash): listed, each
+	   dmesg record read up to PSTORE_MAX and its mtime taken (stat) */
 	assert.match(src, /^const THERMAL = '\/sys\/class\/thermal';$/m);
 	assert.match(src, /^const NET = '\/sys\/class\/net';$/m);
 	assert.match(src, /^const BOARD = '\/etc\/board\.json';$/m);
-	const fsCalls = [ ...src.matchAll(/\b(lsdir|readfile|access)\(([^,)]*)/g) ].map(m => m[1] + '(' + m[2]);
-	assert.ok(fsCalls.length >= 6, 'found the fs calls');
-	for (const c of fsCalls) assert.match(c, /^(lsdir\(THERMAL$|readfile\(THERMAL \+ '\/' \+ n \+ '\/(temp|type)'|lsdir\(NET$|readfile\(NET \+ '\/' \+ n \+ '\/brforward'|readfile\(BOARD|readfile\(CONFIG_FILE|access\(CONFIG_OVERRIDE|access\(NET \+ '\/' \+ dev \+ '\/phy80211'|access\(NET \+ '\/' \+ d \+ '\/(brforward|phy80211)')$/, c);
+	assert.match(src, /^const PSTORE = '\/sys\/fs\/pstore';$/m);
+	const fsCalls = [ ...src.matchAll(/\b(lsdir|readfile|access|stat)\(([^,)]*)/g) ].map(m => m[1] + '(' + m[2]);
+	assert.ok(fsCalls.length >= 9, 'found the fs calls');
+	for (const c of fsCalls) assert.match(c, /^(lsdir\(THERMAL$|readfile\(THERMAL \+ '\/' \+ n \+ '\/(temp|type)'|lsdir\(NET$|readfile\(NET \+ '\/' \+ n \+ '\/brforward'|readfile\(BOARD|readfile\(CONFIG_FILE|access\(CONFIG_OVERRIDE|access\(NET \+ '\/' \+ dev \+ '\/phy80211'|access\(NET \+ '\/' \+ d \+ '\/(brforward|phy80211)'|lsdir\(PSTORE$|readfile\(PSTORE \+ '\/' \+ n$|stat\(PSTORE \+ '\/' \+ n)$/, c);
+	/* pstore: only the dmesg records' names, at most MAX_RECORDS of them
+	   and PSTORE_MAX bytes each; stat only for the record's mtime */
+	assert.deepEqual([ ...src.matchAll(/^.*\b(PSTORE|stat)\b.*$/gm) ].map(m => m[0].trim()).filter(l => !l.startsWith('//')), [
+		'import { access, lsdir, readfile, stat } from \'fs\';',
+		"const PSTORE = '/sys/fs/pstore';",
+		'let names = lsdir(PSTORE);',
+		"let rec = readfile(PSTORE + '/' + n, PSTORE_MAX);",
+		"let at = stat(PSTORE + '/' + n)?.mtime;"
+	], `"PSTORE" and "stat" may appear only on the import, the definition and crash()'s three calls${REWORD}`);
+	assert.match(src, /^const PSTORE_MAX = 131072; /m);
+	assert.match(src, /^const RE_RECORD = \/\^dmesg-\[a-z0-9\]\{1,16\}-\[0-9\]\{1,3\}\$\/;$/m);
+	assert.ok(src.includes('\tfor (let n in slice(sort(filter(names ?? [], n => match(n, RE_RECORD))), 0, MAX_RECORDS)) {\n'), 'the records read: dmesg names, MAX_RECORDS of them');
+	/* a record's text never leaves crash_record(), which answers fields that
+	   each pass their rule; crash() passes on those fields, by name */
+	assert.deepEqual([ ...src.matchAll(/^.*\brec\b.*$/gm) ].map(m => m[0].trim()).filter(l => !l.startsWith('//')), [
+		'function crash_record(rec) {',
+		"let lines = split(rec, '\\n');",
+		"let rec = readfile(PSTORE + '/' + n, PSTORE_MAX);",
+		'if (rec == null)',
+		'let c = crash_record(rec);'
+	], `"rec" (a record as read) may appear only where it is read and parsed${REWORD}`);
+	assert.ok(src.includes("\treturn { kind: kind ?? 'panic', reason: match(panic, RE_REASON) ? panic : '', fn: match(fn, RE_FN) ? fn : '', module: match(mod, RE_MODULE) ? mod : '' };\n"),
+		'crash_record() answers its four checked fields');
+	assert.ok(src.includes("\t\tpush(out, { name: n, at: (type(at) == 'int') ? at : null, kind: c.kind, reason: c.reason, fn: c.fn, module: c.module });\n"),
+		'crash() passes on those fields');
+	assert.ok(src.includes("\treturn { pstore: names != null, now: time(), crashes: slice(out, 0, MAX_CRASHES) };\n"), 'crash() answers those and the clock');
+	assert.deepEqual([ ...src.matchAll(/^.*\blines\b.*$/gm) ].map(m => m[0].trim()).filter(l => !l.startsWith('//')), [
+		"let lines = split(rec, '\\n');",
+		'for (let i = length(lines) - 1; i >= 0 && (kind == null || panic == null || pc == null); i--) {',
+		'let l = lines[i];'
+	], `"lines" may appear only in crash_record()${REWORD}`);
+	for (const re of [ "const RE_REASON = /^[A-Za-z0-9 _.,:()\\/'!=-]{1,120}$/;", 'const RE_FN = /^[A-Za-z0-9_.]{1,64}$/;', 'const RE_MODULE = /^[A-Za-z0-9_]{1,64}$/;' ])
+		assert.ok(src.split('\n').includes(re), 'the field rule ' + re);
 	/* each check at its own place: the override's in write_names(), before any change of the names; the
 	   neighbours' two in plain_dev(), which only neighbours() calls, on a
 	   device's name and the name before its first dot, and the one of cfg80211_dev(), which the survey and
 	   the stations call for the interface asked about before anything else */
 	assert.deepEqual([ ...src.matchAll(/^.*\baccess\b.*$/gm) ].map(m => m[0].trim()), [
-		'import { access, lsdir, readfile } from \'fs\';',
+		'import { access, lsdir, readfile, stat } from \'fs\';',
 		'if (access(CONFIG_OVERRIDE))',
 		"return !access(NET + '/' + d + '/brforward') && !access(NET + '/' + d + '/phy80211');",
 		"return netdev(dev) && dev != '.' && dev != '..' && access(NET + '/' + dev + '/phy80211');"
@@ -747,7 +786,7 @@ test('the plugin source rules catch writes, other configs and calls, and names p
 		'renamed import': add('let w = rw(); w.set(\'wireless\', \'x\', \'encryption\', \'none\'); w.commit(\'wireless\');')
 			.replace('import { cursor } from \'uci\';', 'import { cursor, cursor as rw } from \'uci\';'),
 		'second import': plugin.replace('import { connect } from \'ubus\';', 'import { connect } from \'ubus\';\nimport * as u from \'uci\';'),
-		'fs write': plugin.replace('import { access, lsdir, readfile } from \'fs\';', 'import { access, lsdir, readfile, writefile } from \'fs\';'),
+		'fs write': plugin.replace('import { access, lsdir, readfile, stat } from \'fs\';', 'import { access, lsdir, readfile, stat, writefile } from \'fs\';'),
 		'cursor by reference': add('let mk = cursor; mk().commit(WIRELESS);'),
 		'cursor on a directory': plugin.replace('let uci = cursor();', 'let uci = cursor(\'/etc/init.d\');'),
 		'third cursor': add('let w = cursor(); w.load(\'network\');'),
@@ -810,6 +849,15 @@ test('the plugin source rules catch writes, other configs and calls, and names p
 		'station MAC not normalised': plugin.replace('let mac = norm_mac(m);', 'let mac = m;'),
 		'station on another interface': plugin.replace('\t\tasked[mac] = true;\n', '\t\tasked[mac] = true;\n\t\tdev = \'phy0-ap0\';\n'),
 		'interface dump with a message': plugin.replace('nl80211.const.NL80211_CMD_GET_INTERFACE, nl80211.const.NLM_F_DUMP);', 'nl80211.const.NL80211_CMD_GET_INTERFACE, nl80211.const.NLM_F_DUMP, { dev: \'phy0-ap0\' });'),
+		'stat elsewhere': add('let st = stat(\'/etc/shadow\');'),
+		'stat by reference': add('let s3 = stat;'),
+		'another pstore record read': plugin.replace("let rec = readfile(PSTORE + '/' + n, PSTORE_MAX);", "let rec = readfile(PSTORE + '/../../../etc/shadow', PSTORE_MAX);"),
+		'a record read whole': plugin.replace("let rec = readfile(PSTORE + '/' + n, PSTORE_MAX);", "let rec = readfile(PSTORE + '/' + n);"),
+		'any name in pstore read': plugin.replace('filter(names ?? [], n => match(n, RE_RECORD))', 'names ?? []'),
+		'pstore elsewhere': plugin.replace("const PSTORE = '/sys/fs/pstore';", "const PSTORE = '/etc';"),
+		'the record passed on': plugin.replace('kind: c.kind, reason: c.reason,', 'kind: c.kind, log: rec, reason: c.reason,'),
+		'the reason unchecked': plugin.replace("reason: match(panic, RE_REASON) ? panic : ''", 'reason: panic'),
+		'the reason\'s rule widened': plugin.replace("const RE_REASON = /^[A-Za-z0-9 _.,:()\\/'!=-]{1,120}$/;", 'const RE_REASON = /^.*$/;'),
 		'access elsewhere': add('let seen = access(\'/etc/shadow\');'),
 		'access by reference': add('let a = access;')
 	};
@@ -1725,7 +1773,7 @@ test('switch counters: of the dashboard\'s and the theme\'s files, the plugin al
 	assert.notDeepEqual(plus('luci-app-vantage/root/usr/libexec/rpcd/luci.vantage.x', '#!/usr/bin/ucode\nprint(1);\n').libexec, found.libexec);
 	/* luci.vantage, inside rpcd: its own rules still refuse every way to a program */
 	for (const [ what, src ] of [
-		[ 'popen', plugin.replace('import { access, lsdir, readfile } from \'fs\';', 'import { access, lsdir, popen, readfile } from \'fs\';') ],
+		[ 'popen', plugin.replace('import { access, lsdir, readfile, stat } from \'fs\';', 'import { access, lsdir, popen, readfile, stat } from \'fs\';') ],
 		[ 'system', plugin.replace('\tlet wl = cursor();\n', '\tlet wl = cursor();\n\tsystem([ \'/usr/sbin/ethtool\', \'-S\', \'lan1\' ]);\n') ],
 		[ 'uloop', plugin.replace('import { connect } from \'ubus\';', 'import { connect } from \'ubus\';\nimport * as uloop from \'uloop\';') ]
 	]) {
@@ -2689,7 +2737,7 @@ function trafficProblems(srcs) {
 		if (dash) {
 			if (!text.includes(TRAFFIC_PROBE)) out.push(`${file}: the probe is not the last of load()'s batch`);
 			if (JSON.stringify(flags) !== JSON.stringify([
-				'return { board: r[1] || {}, canWrite: r[2] === true, mdns: r[4], raw: r[5], canRdns: r[6] === true, canTraffic: r[8] === true };',
+				'return { board: r[1] || {}, canWrite: r[2] === true, mdns: r[4], raw: r[5], canRdns: r[6] === true, crash: r[7], canTraffic: r[9] === true };',
 				'if (slow && this.canTraffic && !this.trafficCall && !(now < this.trafficNext))',
 				'this.canTraffic = data.canTraffic === true;'
 			])) out.push(`${file}: canTraffic: ${flags.join(' | ')}`);

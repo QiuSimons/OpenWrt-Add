@@ -157,7 +157,9 @@ address) is looked up anew with every answer and may, rarely, come out
 as the translation of some other string. A label is also how the tile
 knows an item from one answer to the next (its rate and its line): a
 label that changes starts the item over. Data goes in a value, or in
-`text` or `rows`, which are shown as they came.
+`text` or `rows`, which are shown as they came. The dashboard's Hide
+details for screenshots covers every text of `rows` (they name devices
+and addresses) and no `text`: put a name or an address in a list.
 
 ## A complete example
 

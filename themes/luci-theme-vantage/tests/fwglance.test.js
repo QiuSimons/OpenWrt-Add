@@ -1587,3 +1587,38 @@ test('02: IPv6 only: a global uplink is recognised; a default route it cannot pl
 		assert.deepEqual(fw.analyse(open).complex, [], a);
 	}
 });
+
+/* Hide details for screenshots, turned on in the dashboard: the page
+   covers what names a host here (a forward's target, a rule's source
+   addresses, the host an admin warning names), and nothing reads it
+   but its key, the dashboard's own */
+test('overview: with Hide details on, the addresses sit inside vt-sens elements', async () => {
+	assert.equal(load('vantage.kit').PRIVATE_KEY, 'vantage.private.v1', 'the key firewall.js reads');
+	const leaks = (n, sens, out) => {
+		if (n == null || n === '') return out;
+		if (typeof n === 'string') { if (!sens && /192\.0\.2\.|203\.0\.113\./.test(n)) out.push(n); return out; }
+		const mine = sens || /(^| )vt-sens( |$)/.test(n.attrs && n.attrs['class'] || '');
+		(n.children || []).forEach(c => leaks(c, mine, out));
+		return out;
+	};
+	const list = cfg(BASE.concat([
+		[ 'redirect', { name: 'Web', src: 'wan', proto: 'tcp', src_dport: '8443', dest_ip: '192.0.2.10', dest_port: '443' } ],
+		[ 'rule', { name: 'Some', src: 'wan', proto: 'tcp', dest_port: '22', src_ip: '203.0.113.8', target: 'ACCEPT' } ],
+		[ 'rule', { name: 'Except', src: 'wan', proto: 'tcp', dest_port: '8080', src_ip: '!203.0.113.9', target: 'ACCEPT' } ],
+		[ 'redirect', { name: 'Admin', src: 'wan', proto: 'tcp', src_dport: '443', dest_ip: '192.0.2.20' } ]
+	]));
+	const saved = global.window;
+	try {
+		global.window = { localStorage: { getItem: k => k === 'vantage.private.v1' ? '1' : null } };
+		/* without the interface list: the admin warning names its host */
+		const node = await pageNode(list);
+		assert.match(node.attrs['class'], /(^| )vt-private( |$)/);
+		const t = text(node);
+		for (const a of [ '192.0.2.10:443', '203.0.113.8', '203.0.113.9', '192.0.2.20' ]) assert.ok(t.includes(a), a + ' is on the page');
+		assert.deepEqual(leaks(node, false, []), []);
+		global.window = { localStorage: { getItem: () => null } };
+		assert.doesNotMatch((await pageNode(list)).attrs['class'], /vt-private/, 'off: as before');
+	} finally {
+		if (saved === undefined) delete global.window; else global.window = saved;
+	}
+});

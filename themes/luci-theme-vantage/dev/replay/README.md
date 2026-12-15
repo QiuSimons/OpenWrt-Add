@@ -486,7 +486,12 @@ only: uci configs, runtime and report files, `exec.json` outputs and
 stand-ins for the add-ons' rpcd plugins (`luci.ddns`, `luci.upnp`,
 `luci.wol`, `luci.wireguard`, `luci.https-dns-proxy`, `rpc-sys`, and a
 `network` wrapper that adds the `wireguard` protocol). A `wg0` interface
-with two peers is added to the recorded network config.
+with two peers is added to the recorded network config. Its
+`root/sys/fs/pstore/dmesg-ramoops-0` is an invented kernel log tail of an
+arm64 oops that ended in a panic, with documentation addresses in its
+other lines: `luci.vantage crash` (the stand-in) reads it as the plugin
+reads pstore, so the System tile and the device's details show a crash
+kept; its time is the file's mtime.
 
 Covered: acme, adblock, attendedsysupgrade, banip, ddns, https-dns-proxy,
 nlbwmon (with `luci-lib-chartjs`), sqm, statistics (setup pages), ttyd

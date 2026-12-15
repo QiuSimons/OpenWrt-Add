@@ -3186,3 +3186,37 @@ test('build: the groups\' guess from an address takes the longest prefix of a ne
 	/* a network that is down holds nothing */
 	assert.deepEqual(guess([ net('lan', '192.0.2.1', 24), net('cams', '192.0.2.129', 25, false), net('iot', '198.51.100.1', 24) ]), [ 'lan', 'lan', 'iot' ]);
 });
+
+/* luci.vantage crash: the newest record kept, and whether it fell in
+   the hour before this boot. system info's localtime is the device's
+   local time; the reply's now and each record's at are its UTC clock */
+test('crash: the newest record kept, and whether it came in the hour before this boot', () => {
+	const N = 1798000000, U = 3000, info = { localtime: N + 3600, uptime: U };   /* UTC+1, up 50 minutes */
+	const at = s => ({ name: 'dmesg-ramoops-0', at: s, kind: 'oops', reason: 'Oops: Fatal exception', fn: 'mt7915_mac_tx_free', module: 'mt7915e' });
+	const reply = (...crashes) => ({ pstore: true, now: N, crashes });
+	const c = model.crash(reply(at(N - U - 600), Object.assign(at(N - 90000), { name: 'dmesg-ramoops-1' })), info);
+	assert.deepEqual([ c.pstore, c.kept, c.sinceBoot ], [ true, 2, true ]);
+	assert.deepEqual(c.last, { name: 'dmesg-ramoops-0', at: N - U - 600, kind: 'oops', reason: 'Oops: Fatal exception', fn: 'mt7915_mac_tx_free', module: 'mt7915e', when: N - U - 600 + 3600, utc: false });
+	/* the newest is the last, whatever order the reply has */
+	assert.equal(model.crash(reply(at(N - 90000), at(N - U - 600)), info).sinceBoot, true);
+	/* two hours before the boot: a crash, but not what restarted it */
+	assert.equal(model.crash(reply(at(N - U - 7200)), info).sinceBoot, false);
+	/* a clock not set yet (1970, the build date before 2021): unknown */
+	const old = model.crash(reply(at(120)), info);
+	assert.deepEqual([ old.kept, old.sinceBoot, old.last.when ], [ 1, null, 120 + 3600 ]);
+	assert.equal(model.crash(reply(at(1600000000)), { localtime: 1600000000 + 3000, uptime: 2000 }).sinceBoot, null);
+	/* no clock to compare with: the record in UTC, its moment unknown */
+	const noNow = model.crash({ pstore: true, crashes: [ at(N - U - 600) ] }, info);
+	assert.deepEqual([ noNow.sinceBoot, noNow.last.when, noNow.last.utc ], [ null, N - U - 600, true ]);
+	assert.equal(model.crash(reply(at(N - U - 600)), null).sinceBoot, null);
+	/* a recording's localtime, far from the reply's clock: no offset that big */
+	assert.equal(model.crash(reply(at(N - U - 600)), { localtime: N - 30 * 86400, uptime: U }).last.utc, true);
+	/* none kept, no pstore, a failed call */
+	assert.deepEqual(model.crash({ pstore: true, now: N, crashes: [] }, info), { pstore: true, kept: 0, last: null, sinceBoot: null });
+	assert.deepEqual(model.crash({ pstore: false, now: N, crashes: [] }, info), { pstore: false, kept: 0, last: null, sinceBoot: null });
+	for (const bad of [ null, undefined, 6, 'x', [] ]) assert.equal(model.crash(bad, info), null);
+	/* what the plugin would never send is dropped or blanked, never shown */
+	const odd = model.crash(reply(Object.assign(at(N - U - 600), { kind: 'reboot' }), Object.assign(at(N - U - 700), { fn: '<b>x</b>', module: 'a b', reason: 'x\ny', name: 7, at: 'soon' })), info);
+	assert.equal(odd.kept, 1);
+	assert.deepEqual([ odd.last.kind, odd.last.fn, odd.last.module, odd.last.reason, odd.last.name, odd.last.at, odd.sinceBoot ], [ 'oops', '', '', '', '', null, null ]);
+});

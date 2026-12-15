@@ -35,7 +35,7 @@ port in one click, finding anything by typing — not from their look.
 | Package | Contents | Depends |
 |---|---|---|
 | `luci-theme-vantage` | ucode templates, CSS, icons, `menu-vantage.js` (shell: rail, top bar, palette, tabs, indicators), login page, its rpcd ACL (`/etc/config/vantage_theme` only), that config | `+luci-base` |
-| `luci-app-vantage` | dashboard + inspector views under `admin/dashboard` (landing page), its rpcd ACL (reads + its own config only), its rpcd ucode plugin `luci.vantage` (key-free wireless status, temperatures, the wired hosts of its bridges and of its networks without one, the radios' channel survey, validated alias writes), its executable rpcd plugin `luci.vantage.ports` (a DSA switch's own port counters, read with `ethtool -S`), `/etc/config/vantage` | `+luci-base +rpcd +rpcd-mod-iwinfo +rpcd-mod-ucode +ucode-mod-uci +ucode-mod-ubus +ucode-mod-fs +ucode-mod-rtnl +ucode-mod-nl80211` (rpcd-mod-iwinfo, ucode-mod-fs, ucode-mod-rtnl and ucode-mod-nl80211 beyond luci-base; Wi-Fi images already have rtnl and nl80211, as wifi-scripts needs them); reverse DNS (`rpcd-mod-rrdns`), mDNS (`umdns`), `ethtool` (a DSA switch's own counters) and hostapd's ubus objects are optional and degrade |
+| `luci-app-vantage` | dashboard + inspector views under `admin/dashboard` (landing page), its rpcd ACL (reads + its own config only), its rpcd ucode plugin `luci.vantage` (key-free wireless status, temperatures, the cause of the last kernel crashes kept in pstore, the wired hosts of its bridges and of its networks without one, the radios' channel survey, validated alias writes), its executable rpcd plugin `luci.vantage.ports` (a DSA switch's own port counters, read with `ethtool -S`), `/etc/config/vantage` | `+luci-base +rpcd +rpcd-mod-iwinfo +rpcd-mod-ucode +ucode-mod-uci +ucode-mod-ubus +ucode-mod-fs +ucode-mod-rtnl +ucode-mod-nl80211` (rpcd-mod-iwinfo, ucode-mod-fs, ucode-mod-rtnl and ucode-mod-nl80211 beyond luci-base; Wi-Fi images already have rtnl and nl80211, as wifi-scripts needs them); reverse DNS (`rpcd-mod-rrdns`), mDNS (`umdns`), `ethtool` (a DSA switch's own counters) and hostapd's ubus objects are optional and degrade |
 | `luci-app-vantage-aps` (optional) | the access points a router's dashboard shows, over SSH (section "Other access points"): the Network → Access points page, its rpcd ACL and ucode plugin `luci.vantage.pair` (pairing), the collector service (router) and the report command (access point) | `+luci-app-vantage +rpcd-mod-ucode +ucode-mod-fs +ucode-mod-ubus +ucode-mod-uci +ucode-mod-uloop`; Dropbear at run time (server on the access points, `dbclient` on the router), not as a dependency |
 | `luci-app-vantage-traffic` (optional, experimental) | per-device traffic for hosts that share a port of the router, from its connection tracking (section "Per-device traffic"): its rpcd ACL and an executable rpcd plugin, `luci.vantage.traffic`, which rpcd runs as a process of its own | `+luci-app-vantage +rpcd +ucode +ucode-mod-fs +ucode-mod-rtnl +ucode-mod-uci`; `kmod-nf-conntrack` with accounting at run time (a router's default), not as a dependency |
 | `luci-app-vantage-tailscale` (optional) | a read-only provider tile for the local Tailscale service | `+luci-app-vantage +ucode +ucode-mod-socket +ucode-mod-ubus +ucode-mod-uloop` |
@@ -725,7 +725,7 @@ percent smaller than the text around it so it looks the same size.
   reason and a link to the page that fixes it. A radio switched off in
   the configuration is a choice: the Wi-Fi card says so, plain, and it
   never counts as needing attention. Each card carries its own icon (port,
-  CPU, memory, Wi-Fi, signal, storage), plain while all is well and in
+  CPU, memory, Wi-Fi, signal, storage, a warning sign for Restart), plain while all is well and in
   the level's colour when it needs attention, and a small picture on its
   bottom edge: the last five minutes of uplink traffic and CPU, how full
   memory (in use, then cache) and storage are, each radio's airtime where
@@ -734,6 +734,24 @@ percent smaller than the text around it so it looks the same size.
   its details, by a login that may name stations: it stays in the
   lists, and the Signal card leaves it out, of the warning and of the
   weakest. Kept on the router, beside the names.
+- **Why did it restart?** The tail of the kernel log that a panic or an
+  oops leaves in pstore (`/sys/fs/pstore/dmesg-*`, ramoops on most
+  routers) survives the restart. The plugin's `luci.vantage crash` reads
+  at most 8 records, 128 KiB each, and answers for each only its kind
+  (panic, oops, bug, watchdog), the panic's reason, the function the
+  program counter was in and its module, each only where it passes a
+  strict character rule, and the record's time; never the log, which
+  holds addresses, MACs and SSIDs. The page asks once, at load: the
+  records cannot change during one uptime. The System tile has a line
+  with the last crash kept ("Last crash: <date> · Kernel oops in
+  <function> [<module>]"), the device's details its time, cause and
+  function, or "Not kept on this device" without pstore. A Restart
+  health card (a warning) shows for the first day up when the newest
+  record came in the hour before this boot. A router without a
+  real-time clock stamps 1970 or its build date: such a time (before
+  2021) makes no card; the record's time is the device's UTC clock, and
+  the reply carries that clock (`now`) so that the time zone follows
+  from `system info`'s local time.
 - **Layout**: tiles are packed into columns (four, two or one by width);
   each tile has a column, a width and a place in the order, and stacks
   under the earlier tiles in its columns. A tile that ends above the
@@ -780,6 +798,33 @@ percent smaller than the text around it so it looks the same size.
   `tests/view.test.js` holds the two together. The line is outside the
   grid, which is all the layout measures, so showing or closing it moves
   the page as a whole and no tile.
+- **Hide details for screenshots**: a button in the dashboard's head,
+  beside Customize (an eye crossed out, `aria-pressed`), covers what
+  names the network or the people on it, so a screenshot can be shared:
+  client names and aliases, the device's hostname, MAC and IP addresses,
+  SSIDs and BSSIDs, paired access points' names and addresses, WireGuard
+  peers and their endpoints, UPnP hosts, and a provider tile's list rows.
+  Each such text is in an element of its own with the class `vt-sens`;
+  with the setting on, the app's root has `vt-private` and `app.css`
+  draws a solid block where the text was, as wide as the text, so the
+  layout does not move (not a blur: a short name can be read back from
+  one). Its text cannot be selected, and a name field being typed in
+  shows its caret alone. Tooltips that name something (on a `vt-sens`
+  element, or one marked `data-vt-tip="sens"`) are held in
+  `data-vt-title` while it is on and come back when it goes off; a poll
+  that writes one again is caught by a `MutationObserver` before the
+  browser can show it. The setting is kept per browser
+  (`localStorage`, `vantage.private.v1`, off unless turned on) and the
+  firewall overview honours it too (a port forward's target, a rule's
+  source addresses, the host an admin warning names). It reads nothing
+  new and needs no permission. It covers the dashboard only: the
+  theme's header (its hostname) and the command palette's results are
+  not covered, and the button's tooltip says so. Under another theme it
+  works the same. `tests/view.test.js` builds the whole dashboard from
+  the e2e harness's synthetic router, in each of its scenarios and with
+  the compact path, opens every drawer, list and quick filter, and fails
+  where a name, address, MAC or SSID of the fixture is outside a
+  `vt-sens` element or in a tooltip while the setting is on.
 - **Lines to the internet**: every up interface with a default route in
   the main table is a line, the main one first and at most four beside it.
   Lines rank by lowest metric; on a tie the kernel's own answer
@@ -1363,7 +1408,7 @@ percent smaller than the text around it so it looks the same size.
 - ACL: three groups for the app, and the theme's own, below. `luci-app-vantage` (read): `system info/board`,
   `network.interface dump`, `network.device status`, `iwinfo
   info/assoclist`, `hostapd.* get_status/get_clients`, `luci-rpc
-  getHostHints`, `luci.vantage wireless/thermal/wired/routes/survey/stations`,
+  getHostHints`, `luci.vantage wireless/thermal/crash/wired/routes/survey/stations`,
   `luci.vantage.ports counters` (it starts `ethtool`, below), `umdns hosts`, `file read` of
   `/proc/stat`, `uci get` for `vantage`, and LuCI's own `luci
   getSwconfigPortState` (the link state of a swconfig switch's ports: LuCI

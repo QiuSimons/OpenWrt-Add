@@ -724,10 +724,10 @@ test('a list (#188) is drawn as text: its label looked up, its rows as they came
 		const ul = list[0].find('vt-ext-rows')[0];
 		assert.equal(ul.tag, 'ul');
 		assert.deepEqual(ul.children.map(li => [ li.tag, li.children.map(s => [ s.getAttribute('class'), s.textContent ]) ]), [
-			[ 'li', [ [ 'vt-ext-row-main', 'laptop' ], [ 'vt-ext-row-sub', '192.0.2.10' ], [ 'vt-ext-row-sub', '2001:db8::10' ] ] ],
-			[ 'li', [ [ 'vt-ext-row-main', evil ], [ 'vt-ext-row-sub', 'javascript:alert(1)' ] ] ],
-			[ 'li', [ [ 'vt-ext-row-main', 'phone' ] ] ]
-		], 'a value, even one that is a word LuCI translates');
+			[ 'li', [ [ 'vt-ext-row-main vt-sens', 'laptop' ], [ 'vt-ext-row-sub vt-sens', '192.0.2.10' ], [ 'vt-ext-row-sub vt-sens', '2001:db8::10' ] ] ],
+			[ 'li', [ [ 'vt-ext-row-main vt-sens', evil ], [ 'vt-ext-row-sub vt-sens', 'javascript:alert(1)' ] ] ],
+			[ 'li', [ [ 'vt-ext-row-main vt-sens', 'phone' ] ] ]
+		], 'a value, even one that is a word LuCI translates; each covered by Hide details for screenshots');
 		assert.equal(list[0].children[2].textContent, '+9 weitere');
 		const nodes = tile.all();
 		assert.ok(nodes.every(n => n.innerHTML === undefined), 'no markup');

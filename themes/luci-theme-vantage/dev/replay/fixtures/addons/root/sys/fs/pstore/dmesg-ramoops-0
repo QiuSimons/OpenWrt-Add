@@ -1,0 +1,24 @@
+Panic#1 Part1
+<6>[ 3601.104512] br-lan: port 2(phy0-ap0) entered forwarding state
+<6>[ 3602.551203] phy0-ap0: STA 00:00:5e:00:53:01 IEEE 802.11: associated
+<6>[ 3602.551977] neighbour: 192.0.2.1 is reachable via br-lan, SSID ExampleNet
+<1>[ 3605.000001] Unable to handle kernel NULL pointer dereference at virtual address 0000000000000008
+<1>[ 3605.000020] Mem abort info:
+<1>[ 3605.000030]   ESR = 0x0000000096000006
+<0>[ 3605.000210] Internal error: Oops: 0000000096000006 [#1] SMP
+<4>[ 3605.000300] Modules linked in: mt7915e mt76_connac_lib mt76 mac80211 cfg80211
+<4>[ 3605.000350] CPU: 1 PID: 0 Comm: swapper/1 Not tainted 6.12.0 #0
+<4>[ 3605.000360] Hardware name: Example Reference Board (DT)
+<4>[ 3605.000400] pc : mt7915_mac_tx_free+0x1c4/0x6a0 [mt7915e]
+<4>[ 3605.000401] lr : mt7915_mac_tx_free+0x1a0/0x6a0 [mt7915e]
+<4>[ 3605.000500] Call trace:
+<4>[ 3605.000510]  mt7915_mac_tx_free+0x1c4/0x6a0 [mt7915e]
+<4>[ 3605.000520]  mt7915_queue_rx_skb+0x5c/0xa0 [mt7915e]
+<4>[ 3605.000530]  mt76_dma_rx_poll+0x2f8/0x5a0 [mt76]
+<4>[ 3605.000540]  __napi_poll+0x3c/0x1b0
+<0>[ 3605.000800] Code: f9400a61 b4000461 f9401262 f9400442 (f9400441)
+<4>[ 3605.000850] ---[ end trace 0000000000000000 ]---
+<0>[ 3605.000900] Kernel panic - not syncing: Oops: Fatal exception in interrupt
+<2>[ 3605.000950] SMP: stopping secondary CPUs
+<0>[ 3605.001000] Kernel Offset: disabled
+<0>[ 3605.001010] ---[ end Kernel panic - not syncing: Oops: Fatal exception in interrupt ]---

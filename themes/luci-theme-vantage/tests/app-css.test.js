@@ -137,7 +137,8 @@ test('network path: the radio column is 172px, wider when a radio\'s text needs 
 
 test('health cards: a reason part goes whole to the next line, without its dot (#122)', () => {
 	const view = fs.readFileSync(path.join(__dirname, '..', 'luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js'), 'utf8');
-	assert.match(view, /reason\.split\(' · '\)\.map\(function\(p\) \{ return E\('span', \{ 'class': 'vt-part' \}, \[ p \]\); \}\)/, 'parts as text, one span each');
+	/* the one that names a client is covered by Hide details for screenshots */
+	assert.match(view, /reason\.split\(' · '\)\.map\(function\(p\) \{ return E\('span', \{ 'class': 'vt-part' \+ \(c\.sens != null && p === c\.sens \? ' vt-sens' : ''\) \}, \[ p \]\); \}\)/, 'parts as text, one span each');
 	assert.match(rules.find(r => r.sel === '.vt-app .vt-chip-reason').body, /overflow:\s*hidden/, 'the clip that hides the dot at the start of a line');
 	assert.match(rules.find(r => r.sel === '.vt-app .vt-chip-reason > .vt-parts').body, /margin-inline-start:\s*-\.9em/);
 	assert.match(rules.find(r => r.sel === '.vt-app .vt-chip-reason .vt-part').body, /display:\s*inline-block/, 'a part stays whole');

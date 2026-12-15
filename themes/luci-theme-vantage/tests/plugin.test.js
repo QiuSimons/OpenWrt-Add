@@ -1345,6 +1345,145 @@ test('ucode plugin: thermal reads the same file system alike', { skip: NO_UCODE 
 	assert.deepEqual(JSON.parse(r.stdout), { zones: ZONES_OUT });
 });
 
+/* a fake /sys/fs/pstore under a fixtures root: { name: [ mtime, text ] }
+   (text null: a directory of that name). Kernel log tails as a panic or
+   an oops leaves them, with the documentation addresses a real one
+   would hold in their place: none of it may leave the method */
+const T0 = 1798000000;
+const LOG_NOISE = [
+	'<6>[ 3601.104512] br-lan: port 2(phy0-ap0) entered forwarding state',
+	'<6>[ 3602.551203] phy0-ap0: STA 00:00:5e:00:53:01 IEEE 802.11: associated',
+	'<6>[ 3602.551977] neighbour: 192.0.2.1 is reachable via br-lan, SSID ExampleNet'
+];
+const rec = lines => 'Panic#1 Part1\n' + LOG_NOISE.concat(lines).join('\n') + '\n';
+const ARM64 = rec([
+	'<1>[ 3605.000001] Unable to handle kernel NULL pointer dereference at virtual address 0000000000000008',
+	'<0>[ 3605.000210] Internal error: Oops: 0000000096000006 [#1] SMP',
+	'<4>[ 3605.000300] Modules linked in: mt7915e mt76_connac_lib mt76',
+	'<4>[ 3605.000400] pc : mt7915_mac_tx_free+0x1c4/0x6a0 [mt7915e]',
+	'<4>[ 3605.000401] lr : mt7915_mac_tx_free+0x1a0/0x6a0 [mt7915e]',
+	'<0>[ 3605.000900] Kernel panic - not syncing: Oops: Fatal exception in interrupt',
+	/* the kernel's closing line repeats it, bracketed */
+	'<0>[ 3605.001010] ---[ end Kernel panic - not syncing: Oops: Fatal exception in interrupt ]---'
+]);
+const ARM = rec([
+	'<1>[  812.300000] Internal error: Oops: 17 [#1] SMP ARM',
+	'<4>[  812.300100] PC is at __skb_unlink+0x10/0x2c',
+	'<4>[  812.300101] LR is at skb_dequeue+0x40/0x58',
+	'<0>[  812.300900] Kernel panic - not syncing: Fatal exception\r'
+]);
+const MIPS = rec([
+	'<0>[ 1500.200000] watchdog: BUG: soft lockup - CPU#0 stuck for 23s! [kworker/0:1:42]',
+	'<4>[ 1500.200100] epc   : 8012abcd ath10k_ce_per_engine_service+0x8c/0x1e4 [ath10k_core]',
+	'<4>[ 1500.200101] ra    : 8012ab00 ath10k_pci_napi_poll+0x50/0x120 [ath10k_pci]',
+	'<0>[ 1500.200900] Kernel panic - not syncing: softlockup: hung tasks'
+]);
+const X86 = rec([
+	'<1>[   44.100000] BUG: kernel NULL pointer dereference, address: 0000000000000010',
+	'<4>[   44.100100] RIP: 0010:igc_poll.cold+0x5/0x7 [igc]'
+]);
+const QUIET = rec([ '<6>[   10.000000] random: crng init done' ]);
+const HOSTILE = rec([
+	'<4>[   20.000000] pc : evil$fn+0x1/0x2 [mod]',
+	'<0>[   20.000100] Kernel panic - not syncing: <img src=x onerror=alert(1)> 00:00:5e:00:53:01'
+]);
+const VFS = rec([ '<0>[    2.000000] Kernel panic - not syncing: VFS: Unable to mount root fs on unknown-block(0,0)' ]);
+const LONG_FN = rec([
+	'<4>[    3.000000] pc : ' + 'f'.repeat(65) + '+0x1/0x2 [' + 'm'.repeat(65) + ']',
+	'<0>[    3.000100] Kernel panic - not syncing: Fatal exception'
+]);
+/* a NUL in a line: ucode's regexes read the line up to it */
+const NUL = rec([ '<0>[    4.000000] Kernel panic - not syncing: Attempted to kill init!\0 00:00:5e:00:53:01' ]);
+const CRASH_SETS = {
+	/* four architectures' program counters, a record without a marker,
+	   and names that are not dmesg records */
+	arches: {
+		'dmesg-ramoops-0': [ T0 - 100, ARM64 ], 'dmesg-ramoops-1': [ T0 - 200, ARM ], 'dmesg-ramoops-2': [ T0 - 300, MIPS ],
+		'dmesg-efi-3': [ T0 - 400, X86 ], 'dmesg-ramoops-4': [ T0 - 10, QUIET ],
+		'console-ramoops-0': [ T0, ARM64 ], 'pmsg-ramoops-0': [ T0, ARM64 ], 'dmesg-ramoops-5.enc.z': [ T0, ARM64 ], 'dmesg-ramoops-6': [ T0, null ]
+	},
+	/* five crashes: the four newest; what fails its rule is sent as '' */
+	hostile: {
+		'dmesg-ramoops-0': [ T0 - 50, HOSTILE ], 'dmesg-ramoops-1': [ T0 - 40, VFS ], 'dmesg-ramoops-2': [ T0 - 30, LONG_FN ],
+		'dmesg-ramoops-3': [ T0 - 20, NUL ], 'dmesg-ramoops-4': [ T0 - 500, ARM64 ]
+	},
+	/* ten records: the first eight by name are read, and hold nothing */
+	many: Object.fromEntries([ ...Array(10).keys() ].map(i => [ 'dmesg-ramoops-' + i, [ T0 - i, i < 8 ? QUIET : ARM64 ] ])),
+	/* no pstore directory */
+	none: null
+};
+const CRASH_OUT = {
+	arches: [
+		{ name: 'dmesg-ramoops-0', at: T0 - 100, kind: 'oops', reason: 'Oops: Fatal exception in interrupt', fn: 'mt7915_mac_tx_free', module: 'mt7915e' },
+		{ name: 'dmesg-ramoops-1', at: T0 - 200, kind: 'oops', reason: 'Fatal exception', fn: '__skb_unlink', module: '' },
+		{ name: 'dmesg-ramoops-2', at: T0 - 300, kind: 'watchdog', reason: 'softlockup: hung tasks', fn: 'ath10k_ce_per_engine_service', module: 'ath10k_core' },
+		{ name: 'dmesg-efi-3', at: T0 - 400, kind: 'bug', reason: '', fn: 'igc_poll.cold', module: 'igc' }
+	],
+	hostile: [
+		{ name: 'dmesg-ramoops-3', at: T0 - 20, kind: 'panic', reason: 'Attempted to kill init!', fn: '', module: '' },
+		{ name: 'dmesg-ramoops-2', at: T0 - 30, kind: 'panic', reason: 'Fatal exception', fn: '', module: '' },
+		{ name: 'dmesg-ramoops-1', at: T0 - 40, kind: 'panic', reason: 'VFS: Unable to mount root fs on unknown-block(0,0)', fn: '', module: '' },
+		{ name: 'dmesg-ramoops-0', at: T0 - 50, kind: 'panic', reason: '', fn: '', module: '' }
+	],
+	many: [],
+	none: []
+};
+function fakePstore(records) {
+	const dir = mkTmp('vantage-pstore-');
+	const sys = path.join(dir, 'root/sys/fs/pstore');
+	if (records) fs.mkdirSync(sys, { recursive: true });
+	for (const [ name, [ at, body ] ] of Object.entries(records || {})) {
+		const f = path.join(sys, name);
+		if (body == null) fs.mkdirSync(f);
+		else fs.writeFileSync(f, body, 'latin1');
+		fs.utimesSync(f, at, at);
+	}
+	return { dir, sys };
+}
+/* the reply without its clock, which is the device's at the call */
+function withoutNow(reply) {
+	assert.equal(typeof reply.now, 'number', 'now: the device\'s clock');
+	assert.ok(Math.abs(reply.now - Date.now() / 1000) < 60, 'now: the device\'s clock');
+	const { now, ...rest } = reply;
+	return rest;
+}
+function assertNoLog(reply) {
+	const s = JSON.stringify(reply);
+	for (const bit of [ '00:00:5e:00:53:01', '192.0.2.1', 'ExampleNet', 'br-lan', 'onerror', 'Modules linked' ]) assert.ok(!s.includes(bit), bit + ' left the method');
+}
+
+test('stand-in: crash reads the pstore records of a fixtures file system, none without one', () => {
+	const { Fixtures } = require('../dev/replay/fixtures');
+	assert.equal(shim.POLICY.crash && Object.keys(shim.POLICY.crash).length, 0, 'crash takes no argument');
+	for (const [ set, records ] of Object.entries(CRASH_SETS)) {
+		const { dir } = fakePstore(records);
+		const r = shim.call({ fixtures: new Fixtures([ dir ]) }, 'crash', {});
+		assert.equal(r.result[0], 0, set);
+		assert.deepEqual(withoutNow(r.result[1]), { pstore: records != null, crashes: CRASH_OUT[set] }, set);
+		assertNoLog(r.result[1]);
+	}
+	assert.deepEqual(withoutNow(shim.call({ fixtures: null }, 'crash', {}).result[1]), { pstore: false, crashes: [] });
+});
+
+test('ucode plugin: crash reads the same pstore records alike', { skip: NO_UCODE }, () => {
+	const src = fs.readFileSync(PLUGIN, 'utf8');
+	assert.match(src, /^const PSTORE = '\/sys\/fs\/pstore';$/m);
+	for (const [ set, records ] of Object.entries(CRASH_SETS)) {
+		const { dir, sys } = fakePstore(records);
+		const copy = path.join(dir, 'luci.vantage');
+		fs.writeFileSync(copy, src.replace(/^const PSTORE = .*$/m, () => 'const PSTORE = ' + JSON.stringify(sys) + ';'));
+		const args = [ '-L', path.join(__dirname, 'ucode/stubs') ];
+		const lib = path.join(path.dirname(UCODE), '../lib/ucode');
+		if (fs.existsSync(lib)) args.push('-L', lib);
+		args.push('-e', "printf('%J', loadfile(" + JSON.stringify(copy) + ", { raw_mode: true })()['luci.vantage'].crash.call())");
+		const r = spawnSync(UCODE, args, { encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr);
+		const reply = JSON.parse(r.stdout);
+		assert.deepEqual(withoutNow(reply), { pstore: records != null, crashes: CRASH_OUT[set] }, set);
+		assertNoLog(reply);
+	}
+});
+
 /* all but `reverted`: the stand-in drops what a failed commit left in the
    replay's cursor; the plugin stages nothing (it loads its config by its
    path), so it has nothing to drop and never reverts: on a router that

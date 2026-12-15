@@ -512,3 +512,24 @@ test('health: incomplete Wi-Fi read keeps measured Signal when active radios rep
 	const s3 = byId(insight.health(empty, {}), 'signal');
 	assert.deepEqual([ s3.level, s3.value, s3.reason ], [ 'info', '—', 'Client list incomplete' ]);
 });
+
+test('health: a restart after a crash in the hour before boot warns for a day; otherwise no card', () => {
+	const last = { name: 'dmesg-ramoops-0', at: 1, kind: 'oops', reason: 'Oops: Fatal exception', fn: 'mt7915_mac_tx_free', module: 'mt7915e', when: 1, utc: false };
+	const up = s => Object.assign(baseModel(), { device: Object.assign(baseModel().device, { uptime: s }) });
+	const crash = (sinceBoot, l) => ({ pstore: true, kept: 1, last: l === undefined ? last : l, sinceBoot });
+	const r = byId(insight.health(up(3000), { crash: crash(true) }), 'restart');
+	assert.deepEqual([ r.level, r.title, r.value, r.reason ], [ 'warn', 'Restart', 'After a crash', 'Kernel oops in mt7915_mac_tx_free' ]);
+	assert.equal(r.detail, 'Restarted after a crash: Kernel oops in mt7915_mac_tx_free [mt7915e] (Oops: Fatal exception)');
+	assert.deepEqual(r.page, [ 'admin', 'status', 'logs', 'syslog' ]);
+	assert.deepEqual(insight.health(up(3000), { crash: crash(true) }).map(c => c.id), [ 'uplink', 'cpu', 'memory', 'radios', 'signal', 'storage', 'restart' ]);
+	assert.equal(insight.summary(insight.health(up(3000), { cpu: { pct: 7, cores: [ 1 ] }, crash: crash(true) })).count, 1);
+	/* without a function: the kind alone */
+	assert.equal(byId(insight.health(up(60), { crash: crash(true, Object.assign({}, last, { kind: 'panic', fn: '', module: '' })) }), 'restart').reason, 'Kernel panic');
+	/* a day up, a crash not before this boot or of unknown time, none, no reply: no card */
+	for (const [ m, c ] of [ [ up(86400), crash(true) ], [ up(3000), crash(false) ], [ up(3000), crash(null) ], [ up(3000), crash(null, null) ], [ up(3000), null ], [ up(null), crash(true) ] ])
+		assert.equal(byId(insight.health(m, { crash: c }), 'restart'), undefined, JSON.stringify(c));
+	/* the words for each kind */
+	assert.deepEqual([ 'panic', 'oops', 'bug', 'watchdog' ].map(k => insight.crashText(Object.assign({}, last, { kind: k }))),
+		[ 'Kernel panic in mt7915_mac_tx_free [mt7915e]', 'Kernel oops in mt7915_mac_tx_free [mt7915e]', 'Kernel bug in mt7915_mac_tx_free [mt7915e]', 'Watchdog in mt7915_mac_tx_free [mt7915e]' ]);
+	assert.equal(insight.crashText(Object.assign({}, last, { module: '' })), 'Kernel oops in mt7915_mac_tx_free');
+});

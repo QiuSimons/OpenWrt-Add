@@ -723,6 +723,67 @@ async function runSuite(driver, baseUrl) {
 		} finally { await page.close(); }
 	});
 
+	/* the covered elements and the tiles where they are, with the setting
+	   off, on, and on again after a reload: the same boxes, each covered */
+	async function hideDetails(query, label) {
+		const page = await driver.newPage({ viewport: { width: 1440, height: 900 } });
+		try {
+			await page.goto(baseUrl + '/?' + query);
+			await waitReady(page);
+			await page.evaluate(() => { try { localStorage.removeItem('vantage.private.v1'); } catch (e) {} });
+			const boxes = () => page.evaluate(() => {
+				/* laid-out sizes and places, whatever the page's scroll */
+				const size = el => { const b = el.getBoundingClientRect(); return [ Math.round(b.width * 2) / 2, Math.round(b.height * 2) / 2 ]; };
+				const place = el => [ el.offsetLeft, el.offsetTop, el.offsetWidth, el.offsetHeight ];
+				const sens = Array.from(document.querySelectorAll('.vt-app .vt-sens')).filter(el => el.getClientRects().length && el.textContent.trim());
+				return {
+					on: document.querySelector('.vt-app').classList.contains('vt-private'),
+					pressed: document.querySelector('.vt-private-btn').getAttribute('aria-pressed'),
+					sens: sens.map(size), tiles: Array.from(document.querySelectorAll('.vt-grid > .vt-cell')).map(place),
+					/* covered: no text to see, a block where it was */
+					shown: sens.filter(el => { const s = getComputedStyle(el); return s.color !== 'rgba(0, 0, 0, 0)' || s.backgroundColor === 'rgba(0, 0, 0, 0)'; }).map(el => el.textContent.trim()).slice(0, 5),
+					tips: Array.from(document.querySelectorAll('.vt-app .vt-sens[title], .vt-app [data-vt-tip="sens"][title]')).length
+				};
+			});
+			const off = await boxes();
+			assert.equal(off.on, false, label + ': off by default');
+			assert.ok(off.sens.length >= 20, label + ': names and addresses are marked (' + off.sens.length + ')');
+			assert.ok(off.tips > 0, label + ': tooltips that name things, off');
+			await page.evaluate(() => document.querySelector('.vt-private-btn').click());
+			await waitLayout(page);
+			const on = await boxes();
+			assert.equal(on.on, true, label + ': on');
+			assert.equal(on.pressed, 'true');
+			assert.deepEqual(on.sens, off.sens, label + ': every covered element keeps its size');
+			assert.deepEqual(on.tiles, off.tiles, label + ': no tile moves');
+			assert.deepEqual(on.shown, [], label + ': each one covered');
+			assert.equal(on.tips, 0, label + ': no tooltip names anything');
+			await page.goto(baseUrl + '/?' + query);
+			await waitReady(page);
+			const again = await boxes();
+			assert.equal(again.on, true, label + ': kept across a reload');
+			assert.deepEqual(again.shown, []);
+			await page.evaluate(() => document.querySelector('.vt-private-btn').click());
+			await waitLayout(page);
+			const back = await boxes();
+			assert.equal(back.on, false, label + ': off again');
+			assert.ok(back.tips > 0, label + ': the tooltips are back');
+			assert.deepEqual(page.consoleErrors.filter(e => !/404 \(Not Found\)/.test(e)), []);
+			assert.deepEqual(page.pageErrors, []);
+		} finally {
+			await page.evaluate(() => { try { localStorage.removeItem('vantage.private.v1'); } catch (e) {} }).catch(() => {});
+			await page.close();
+		}
+	}
+
+	await run('hide details: covered names and addresses keep their boxes, no tile moves, tooltips held; kept across a reload', async () => {
+		await hideDetails('scenario=router', 'Vantage');
+	});
+
+	await run('hide details under Bootstrap (?theme=bootstrap): the same', async () => {
+		await hideDetails('scenario=router&theme=bootstrap', 'Bootstrap');
+	});
+
 	await run('Multi-WAN: secondary rates follow their wire and the switch port supplies link speed', async () => {
 		const page = await driver.newPage({ viewport: { width: 1440, height: 900 } });
 		try {

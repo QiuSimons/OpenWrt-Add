@@ -15,16 +15,16 @@ const UI = { menu: { load: () => Promise.resolve(null) } };
 /* LuCI's poll: tests pause it */
 const POLL = { on: true, active() { return this.on; } };
 
-function loadView(dom, rpc) {
+function loadView(dom, rpc, more) {
 	const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
-	const stubs = {
+	const stubs = Object.assign({
 		view: { extend: p => p },
 		/* replies come from REPLIES['object method'](...args) when set,
 		   else from REPLIES['*'] (a device that answers nothing); or
 		   an rpc module of the test's */
 		rpc: rpc || { declare: o => function(...args) { const f = REPLIES[o.object + ' ' + o.method] || REPLIES['*']; return f ? f(...args) : Promise.resolve(null); } },
 		poll: POLL, ui: UI, dom: dom || {}
-	};
+	}, more);
 	const params = [], values = [];
 	for (const m of src.matchAll(/^'require ([\w.-]+)(?: as (\w+))?';$/gm)) {
 		params.push(m[2] || m[1]);
@@ -1944,6 +1944,38 @@ test('device drawer: every temperature sensor has a row, the hottest first; no s
 	assert.match(css, /\.vt-app \.vt-dsec-temps dt \{ overflow-wrap: anywhere; \}/);
 });
 
+/* luci.vantage crash as model.crash makes it */
+const CRASH_LAST = { name: 'dmesg-ramoops-0', at: 1798000000, kind: 'oops', reason: 'Oops: Fatal exception', fn: 'mt7915_mac_tx_free', module: 'mt7915e', when: 1798003600, utc: false };
+const crashOf = (last, sinceBoot) => ({ pstore: true, kept: last ? 1 : 0, last, sinceBoot });
+
+test('device drawer: the last crash kept, its cause and where; a device without pstore says so; nothing without an answer', t => {
+	const all = deviceDrawer(t, { crash: crashOf(CRASH_LAST, true) });
+	assert.deepEqual(all.slice(all.indexOf('Last crash'), all.indexOf('Last crash') + 6),
+		[ 'Last crash', '2026-12-23 05:26', 'Cause', 'Kernel oops · Oops: Fatal exception', 'In', 'mt7915_mac_tx_free [mt7915e]' ]);
+	/* a clock not set: the drawer still has the row; UTC when the offset is not known */
+	const old = deviceDrawer(t, { crash: crashOf(Object.assign({}, CRASH_LAST, { at: 120, when: 120, utc: true, reason: '', fn: '', module: '' }), null) });
+	assert.deepEqual(old.slice(old.indexOf('Last crash'), old.indexOf('Last crash') + 6), [ 'Last crash', '1970-01-01 00:02 UTC', 'Cause', 'Kernel oops', 'In', '—' ]);
+	const none = deviceDrawer(t, { crash: crashOf(null, null) });
+	assert.deepEqual(none.slice(none.indexOf('Last crash'), none.indexOf('Last crash') + 2), [ 'Last crash', 'None' ]);
+	const off = deviceDrawer(t, { crash: { pstore: false, kept: 0, last: null, sinceBoot: null } });
+	assert.deepEqual(off.slice(off.indexOf('Last crash'), off.indexOf('Last crash') + 2), [ 'Last crash', 'Not kept on this device' ]);
+	for (const st of [ { crash: null }, {} ]) assert.ok(!deviceDrawer(t, st).includes('Last crash'));
+});
+
+test('System tile: a hint with the last crash kept; nothing without one', () => {
+	const self = Object.create(view);
+	self.st = { crash: crashOf(CRASH_LAST, false) };
+	assert.deepEqual(self.crashHint(), { text: 'Last crash: 2026-12-23 05:26 · Kernel oops in mt7915_mac_tx_free [mt7915e]', title: 'Oops: Fatal exception' });
+	self.st.crash = crashOf(Object.assign({}, CRASH_LAST, { reason: '', fn: '', module: '', when: 120, utc: true }), null);
+	assert.deepEqual(self.crashHint(), { text: 'Last crash: 1970-01-01 00:02 UTC · Kernel oops', title: '' });
+	for (const c of [ crashOf(null, null), { pstore: false, kept: 0, last: null, sinceBoot: null }, null, undefined ]) {
+		self.st.crash = c;
+		assert.equal(self.crashHint(), null);
+	}
+	const src = dashboardSources();
+	assert.match(src, /var hint = this\.crashHint\(\);/, 'paintSystem shows it');
+});
+
 test('CPU: the last reading stands in for ten minutes while the first is measured', () => {
 	const savedWindow = global.window, savedL = global.L, box = {};
 	global.window = {
@@ -3846,6 +3878,7 @@ test('paired access points: an entry another one reports too names it in its det
 	const parts = m => ({ remote: m.clients.filter(c => c.ap)[0], added: m.wiredHosts.filter(h => h.ap)[0], noted: m.wiredHosts.filter(h => h.behind)[0] });
 	const drawers = (self, e) => [ tree(self.drawerClient(e.remote.mac).body), tree(self.drawerWired(e.added).body), tree(self.drawerWired(e.noted).body) ];
 	const lines = n => n.all().filter(s => s.tag === 'small' && /^Also reported by /.test(s.textContent));
+	const shape = s => s.childNodes.map(n => typeof n === 'string' ? n : [ n.attrs.class, n.childNodes ]);
 	const rows = (self, e) => [ tree(self.clientCells(e.remote, 0)).html(), tree(self.wiredCells(e.added, 0)).html(), tree(self.wiredCells(e.noted, 0)).html() ];
 
 	/* one access point: no line anywhere */
@@ -3861,13 +3894,14 @@ test('paired access points: an entry another one reports too names it in its det
 	assert.match(wired.textContent, /Access pointap-hall192\.0\.2\.10Also reported by ap-denPortlan3/);
 	assert.match(local.textContent, /Access pointap-hallits port lan2Also reported by ap-den/);
 	for (const d of [ client, wired, local ]) {
-		assert.deepEqual(lines(d).map(s => s.childNodes), [ [ 'Also reported by ap-den' ] ], 'one line, a text node');
+		/* the names as text, in one span Hide details for screenshots covers */
+		assert.deepEqual(lines(d).map(shape), [ [ 'Also reported by ', [ 'vt-sens', [ 'ap-den' ] ] ] ], 'one line, the names a text node');
 		assert.equal(d.textContent.split('Also reported').length, 2, 'once');
 	}
 	/* several: their names in the model's order, joined; a name is text whatever it holds */
 	e.remote.ap.also = [ DEN, { id: '1111111111111111', name: 'ap-loft' }, { id: '2222222222222222', name: '<b>attic</b>' } ];
 	const many = tree(self.drawerClient(e.remote.mac).body);
-	assert.deepEqual(lines(many).map(s => s.childNodes), [ [ 'Also reported by ap-den, ap-loft, <b>attic</b>' ] ]);
+	assert.deepEqual(lines(many).map(shape), [ [ 'Also reported by ', [ 'vt-sens', [ 'ap-den, ap-loft, <b>attic</b>' ] ] ] ]);
 	assert.ok(!many.all().some(n => n.tag === 'b'), 'no element made of a name');
 	/* an empty or broken field: no line */
 	for (const junk of [ [], null, 'ap-den', {} ]) {
@@ -7545,4 +7579,235 @@ test('presence: real LuCI rpc.js frame { result: [0] } normalizes to {} for wire
 		global.L = saved.L; Date.now = saved.now;
 		if (saved.document === undefined) delete global.document; else global.document = saved.document;
 	}
+});
+
+/* ------------------------------------------ hide details for screenshots */
+
+/* The whole dashboard as a browser builds it, from the e2e harness's
+   synthetic router (dev/e2e/harness.js, its answers through a stand-in
+   of LuCI's rpc): load(), render(), two polls, then every drawer it can
+   open and the name form. Every name, address, MAC and SSID of the
+   fixture must sit inside a vt-sens element, so a new field that
+   forgets the class fails here; with the setting on, no tooltip may
+   carry one either. */
+const harness = require('../dev/e2e/harness.js');
+const PRIVATE_KEY = 'vantage.private.v1';
+
+/* what the fixture holds that names the network or the people on it */
+function secretsOf(scenario) {
+	const fx = harness.makeFixtures({ tick: 1 }, { scenario });
+	const out = new Set([ fx.board.hostname ]);
+	const mac = m => { out.add(m); out.add(m.replace(/:/g, '-')); };
+	const addr = a => { if (a) out.add(String(a)); };
+	Object.keys(fx.hints).forEach(m => { mac(m); out.add(fx.hints[m].name); fx.hints[m].ipaddrs.forEach(addr); });
+	Object.values(fx.assoc).forEach(l => (l || []).forEach(s => mac(s.mac)));
+	fx.fdbHosts.forEach(h => mac(h.mac));
+	Object.values(fx.devs).forEach(d => { if (d.macaddr) mac(d.macaddr); });
+	Object.values(fx.iwinfo).forEach(i => { out.add(i.ssid); mac(i.bssid); });
+	Object.values(fx.wifi || {}).forEach(r => r.interfaces.forEach(i => out.add(i.config.ssid)));
+	fx.ifaces.forEach(i => {
+		(i['ipv4-address'] || []).concat(i['ipv6-address'] || []).forEach(a => addr(a.address));
+		(i.route || []).forEach(r => { if (r.nexthop !== '0.0.0.0') addr(r.nexthop); });
+		(i['dns-server'] || []).forEach(addr);
+	});
+	fx.aps.forEach(a => {
+		out.add(a.name); addr(a.addr); out.add(a.report.hostname); mac(a.report.mac);
+		a.report.ssids.forEach(s => out.add(s.ssid));
+		a.report.stations.concat(a.report.wired).forEach(s => mac(s.mac));
+	});
+	Object.values(fx.wg).forEach(t => t.peers.forEach(p => { out.add(p.name); addr(p.endpoint.split(':')[0]); p.allowed_ips.forEach(a => addr(a.split('/')[0])); }));
+	fx.upnp.rules.forEach(r => { addr(r.intaddr); out.add(r.host_hint); });
+	return [ ...out ].filter(Boolean).map(s => s.toLowerCase());
+}
+
+/* rpc.declare over the harness's ubus answers: reject, expect and filter as LuCI's rpc.js applies them */
+function harnessRpc(scenario) {
+	const state = { tick: 0 }, opts = { scenario };
+	let id = 0;
+	return { declare: o => function(...args) {
+		const a = {};
+		(o.params || []).forEach((p, i) => { if (args[i] !== undefined) a[p] = args[i]; });
+		const r = harness.handleUbus({ id: ++id, params: [ 'sid', o.object, o.method, a ] }, state, opts).result;
+		if (o.reject && r[0] !== 0) return Promise.reject(new Error('RPC call to ' + o.object + '/' + o.method + ' failed with ubus code ' + r[0]));
+		let ret = r.length > 1 ? r[1] : r[0];
+		if (o.expect) {
+			const k = Object.keys(o.expect)[0], want = o.expect[k];
+			if (k && ret != null && typeof ret === 'object') ret = ret[k];
+			if (ret == null || Object.prototype.toString.call(ret) !== Object.prototype.toString.call(want)) ret = want;
+		}
+		return Promise.resolve(o.filter ? o.filter(ret, a) : ret);
+	} };
+}
+
+/* every text outside a vt-sens element, every tooltip and every field
+   value that names something, each with a short path to it */
+function leaks(node, secrets) {
+	const out = [];
+	const bad = s => { s = String(s).toLowerCase(); return secrets.some(x => s.indexOf(x) >= 0); };
+	(function walk(n, sens, where) {
+		if (n == null || n === '') return;
+		if (!(n instanceof FNode)) {
+			const s = typeof n === 'string' ? n : n.data;
+			if (!sens && s != null && bad(s)) out.push(where + ': ' + JSON.stringify(s));
+			return;
+		}
+		const cls = n.attrs.class || '', here = where + ' > ' + n.tag + (cls ? '.' + cls.split(' ').join('.') : '');
+		/* vt-sr: words for a screen reader alone, never on the screen */
+		const mine = sens || n.classList.contains('vt-sens') || n.classList.contains('vt-sr');
+		if (n.text != null && !mine && bad(n.text)) out.push(here + ': ' + JSON.stringify(n.text));
+		if (n.attrs.title != null && bad(n.attrs.title)) out.push(here + ' title: ' + JSON.stringify(n.attrs.title));
+		if (n.tag === 'input' && !mine && n.value && bad(n.value)) out.push(here + ' value: ' + JSON.stringify(n.value));
+		n.childNodes.forEach(c => walk(c, mine, here.split(' > ').slice(-3).join(' > ')));
+	})(node, false, '');
+	return out;
+}
+
+/* the dashboard of one scenario (the harness's, or 'compact': its
+   router with the compact path), its storage as given: the view, its
+   root, what each place it shows leaks, and flush() for a mutation;
+   then(that) runs while the page is still set up */
+async function privateDashboard(scenario, stored, then) {
+	const saved = { now: Date.now };
+	for (const k of [ 'E', 'document', 'window', 'L', 'fetch' ]) saved[k] = global[k];
+	/* the polls 5 s apart: rates, and Top talkers with them */
+	let now = Date.now();
+	Date.now = () => now;
+	let fake;
+	withFakeDom(() => { fake = { E: global.E, document: global.document, window: global.window }; });
+	const observers = [];
+	const store = Object.assign(scenario === 'compact' ? { 'vantage.path.v1': 'compact' } : {}, stored);
+	const fixture = scenario === 'compact' ? undefined : scenario;
+	Object.assign(global, fake);
+	Object.assign(global.window, {
+		localStorage: { getItem: k => Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null, setItem: (k, v) => { store[k] = String(v); }, removeItem: k => { delete store[k]; } },
+		sessionStorage: { getItem: () => null, setItem() {} },
+		addEventListener() {}, setInterval() {}, setTimeout: () => 0, requestAnimationFrame() {}, cancelAnimationFrame() {}, dispatchEvent: () => true,
+		/* the browser's: what it watches gets a call at flush() */
+		MutationObserver: class { constructor(cb) { this.cb = cb; this.on = false; observers.push(this); } observe() { this.on = true; } disconnect() { this.on = false; } }
+	});
+	Object.assign(global.document, { hidden: false, createElement: t => new FNode(t), body: new FNode('body'), hasFocus: () => true,
+		documentElement: { getAttribute() { return null; }, setAttribute() {} } });
+	global.L = { env: { media: '/luci-static/vantage', sessionid: 'x' }, url: (...p) => '/' + p.join('/'), resource: p => '/' + p,
+		bind: (fn, s, ...a) => fn.bind(s, ...a), resolveDefault: (p, d) => Promise.resolve(p).then(v => v == null ? d : v, () => d),
+		isObject: v => v != null && typeof v === 'object' && !Array.isArray(v), require: n => Promise.resolve(load(n, { dom: fdom })) };
+	global.fetch = () => Promise.resolve({ ok: false });
+	FNode.prototype.getClientRects = () => [ {} ];
+	FNode.prototype.scrollIntoView = () => {};
+	const flush = () => observers.forEach(o => { if (o.on) o.cb([]); });
+	try {
+		/* LuCI's menu with the UPnP page: the tile asks */
+		const menu = { satisfied: true, children: { admin: { satisfied: true, children: { services: { satisfied: true, children: { upnp: { satisfied: true } } } } } } };
+		const v = loadView(fdom, harnessRpc(fixture), { poll: { add() {}, active: () => true }, ui: { menu: { load: () => Promise.resolve(menu) } } });
+		const self = Object.create(v);
+		/* no canvas here, so no backdrop to start or stop */
+		self.motionOn = true;
+		const root = self.render(await self.load());
+		for (let i = 0; i < 3; i++) { now += 5000; await self.refresh(); await new Promise(r => setImmediate(r)); }
+		flush();
+		const secrets = secretsOf(fixture);
+		const found = { page: leaks(root, secrets) };
+		self.el.drawer.hidden = false;
+		const open = (kind, id) => { self.ui.drawer = { kind, id }; self.ui.editing = null; self.paintDrawer(); flush(); found[kind + ' ' + id] = leaks(self.el.drawer, secrets); };
+		self.m.clients.concat(self.m.wiredHosts || [], self.m.offline || []).forEach(c => open('client', c.mac));
+		self.m.radios.forEach(r => open('radio', r.id));
+		open('uplink', '');
+		(self.m.uplinks || []).forEach(u => open('uplink', u.iface));
+		open('device', 'device');
+		(self.m.ports || []).forEach(p => open('port', p.id));
+		/* both lists, grouped by network, under each quick filter (an access point's among them), and each SSID's */
+		const list = () => leaks(self.tiles.clients, secrets);
+		self.ui.sorts = { wifi: { key: 'ssid', dir: 1 }, wired: { key: 'net', dir: 1 } };
+		for (const kind of [ 'wifi', 'wired' ]) {
+			self.ui.kind = kind;
+			for (const d of self.filterDefs()) { self.ui.chip = d[0]; self.paintClients(); flush(); found[kind + ' list ' + d[0]] = list(); }
+		}
+		(self.m.ssids || []).forEach(s => { self.filterSsid(s.ssid, s.band, s.id); flush(); found['ssid ' + s.id] = list(); });
+		/* the name form, a name in it */
+		const named = self.m.clients[0] || self.m.wiredHosts[0];
+		open('client', named.mac);
+		self.startRename(Object.assign({}, named, { alias: named.name }));
+		flush();
+		found.rename = leaks(self.el.drawer, secrets);
+		const out = { self, root, found, store, flush, secrets };
+		if (then) await then(out);
+		return out;
+	} finally {
+		delete FNode.prototype.getClientRects;
+		delete FNode.prototype.scrollIntoView;
+		Date.now = saved.now;
+		for (const k of [ 'E', 'document', 'window', 'L', 'fetch' ]) if (saved[k] === undefined) delete global[k]; else global[k] = saved[k];
+	}
+}
+
+for (const scenario of [ 'router', 'compact', 'wired', 'sibling', 'mlo' ]) {
+	test(`hide details (${scenario}): every name, address, MAC and SSID is inside a vt-sens element, and no tooltip names one`, async () => {
+		const { root, found } = await privateDashboard(scenario === 'router' ? undefined : scenario, { [PRIVATE_KEY]: '1' });
+		assert.ok(root.classList.contains('vt-private'), 'the stored setting is on at load');
+		/* by the place shown (the page, a drawer, the name form) */
+		assert.deepEqual(Object.entries(found).filter(e => e[1].length).map(e => e[0] + ' | ' + e[1].join('\n')), []);
+	});
+}
+
+test('hide details: the toggle in the head switches the root, is kept for this browser, and hands the tooltips back', async () => {
+	await privateDashboard(undefined, {}, ({ self, root, store, flush, secrets }) => {
+		const btn = self.el.privateBtn;
+		assert.equal(root.classList.contains('vt-private'), false, 'off by default');
+		assert.equal(btn.getAttribute('aria-pressed'), 'false');
+		assert.ok(btn.getAttribute('aria-label') && btn.getAttribute('title'), 'named for a screen reader and in its tooltip');
+		assert.equal(btn.parent, self.el.layoutBtn.parent, 'in the head, beside Customize');
+		const titled = () => root.all().filter(n => n.attrs.title != null && secrets.some(x => n.attrs.title.toLowerCase().indexOf(x) >= 0)).length;
+		const before = titled();
+		assert.ok(before > 0, 'off: the tooltips name things as before');
+		btn.on.click();
+		assert.equal(root.classList.contains('vt-private'), true);
+		assert.equal(btn.getAttribute('aria-pressed'), 'true');
+		assert.equal(store[PRIVATE_KEY], '1', 'kept for the next load');
+		assert.equal(titled(), 0, 'on: no tooltip names anything');
+		/* a poll that writes a tooltip again: held at once */
+		const tip = root.all().filter(n => n.attrs['data-vt-title'] != null)[0];
+		tip.setAttribute('title', tip.attrs['data-vt-title']);
+		flush();
+		assert.equal(tip.attrs.title, undefined);
+		btn.on.click();
+		assert.equal(root.classList.contains('vt-private'), false);
+		assert.equal(btn.getAttribute('aria-pressed'), 'false');
+		assert.equal(store[PRIVATE_KEY], undefined, 'off: nothing kept');
+		assert.equal(titled(), before, 'off: every tooltip is back');
+		assert.equal(root.all().filter(n => n.attrs['data-vt-title'] != null).length, 0);
+	});
+});
+
+/* last in the file: load() sets the view's menu, which the tests above leave as it is */
+test('crash: asked once, at load, never by the poll; a failed call is no answer', async () => {
+	const saved = { L: global.L, menu: UI.menu, window: global.window, fetch: global.fetch };
+	global.L = { env: { media: '/luci-static/vantage', resource_version: '25.12-1' }, resource: p => '/luci-static/resources/' + p,
+		url: (...a) => '/cgi-bin/luci/' + a.join('/'), resolveDefault: (p, d) => Promise.resolve(p).then(v => v == null ? d : v, () => d) };
+	global.fetch = () => Promise.resolve({ ok: false, text: () => Promise.resolve('') });
+	const store = { getItem: () => null, setItem() {}, removeItem() {} };
+	global.window = { sessionStorage: store, localStorage: store };
+	UI.menu = { load: () => Promise.resolve(null) };
+	const reply = { pstore: true, now: 1798000000, crashes: [ { name: 'dmesg-ramoops-0', at: 1797996400, kind: 'panic', reason: 'Fatal exception', fn: 'mt7915_mac_tx_free', module: 'mt7915e' } ] };
+	let asked = 0;
+	try {
+		REPLIES['system info'] = () => Promise.resolve({ localtime: 1798000000, uptime: 3000 });
+		for (const [ answer, want ] of [ [ () => Promise.resolve(reply), reply ], [ () => Promise.reject(new Error('Access denied')), null ] ]) {
+			REPLIES['luci.vantage crash'] = () => { asked++; return answer(); };
+			const data = await Object.create(view).load();
+			assert.deepEqual(data.crash, want);
+			const self = Object.create(view);
+			self.initState(Object.assign({ board: {}, canWrite: false, canRdns: false, mdns: null }, data));
+			assert.deepEqual(self.st.crash, want && { pstore: true, kept: 1, sinceBoot: true,
+				last: Object.assign({}, reply.crashes[0], { when: 1797996400, utc: false }) });
+		}
+		assert.equal(asked, 2, 'once a page');
+	} finally {
+		global.L = saved.L; UI.menu = saved.menu; global.fetch = saved.fetch;
+		if (saved.window === undefined) delete global.window; else global.window = saved.window;
+		for (const k of Object.keys(REPLIES)) delete REPLIES[k];
+	}
+	const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');
+	assert.equal(src.split('callCrash(').length - 1, 1, 'one call, in load()');
+	assert.ok(/load: function\(\) \{[\s\S]*?L\.resolveDefault\(callCrash\(\), null\)[\s\S]*?\n\t\},/.test(src));
+	/* the health checks see it on every repaint */
+	assert.equal(src.split('insight.health(').length - 1, src.split('crash: st.crash').length - 1);
 });
