@@ -42,6 +42,9 @@ start_service() {
 	# Parent directories must remain traversable by the service user.
 	umask 022
 	mkdir -p "$data_dir" || return 1
+	if [ -d /etc/vc100 ]; then
+		chmod 755 /etc/vc100 || return 1
+	fi
 	chown vc100:vc100 "$data_dir" || return 1
 	chmod 700 "$data_dir" || return 1
 	umask 077
