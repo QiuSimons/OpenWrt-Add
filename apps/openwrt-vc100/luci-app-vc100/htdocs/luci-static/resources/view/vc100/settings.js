@@ -1,0 +1,85 @@
+'use strict';
+'require view';
+'require form';
+'require uci';
+'require poll';
+'require ui';
+'require vc100.common as vc';
+
+return view.extend({
+	load: function() {
+		return uci.load('vc100');
+	},
+	render: function() {
+		var m = new form.Map('vc100', _('VC100'), _('Standalone wireless controller with its original embedded Web interface.'));
+		var statusSection = m.section(form.TypedSection, '_status');
+		statusSection.render = function() { return controls; };
+		var s = m.section(form.NamedSection, 'config', 'vc100');
+		s.anonymous = true;
+		s.tab('general', _('General settings'));
+		s.tab('advanced', _('Advanced settings'));
+		var o;
+		o = s.taboption('general', form.Flag, 'enabled', _('Enable controller'));
+		o.rmempty = false;
+		o.description = _('Connected routers may switch to thin mode and disable DHCP.');
+		o = s.taboption('general', form.Value, 'http_host', _('Web listening IPv4'));
+		o.datatype = 'ip4addr'; o.rmempty = false; o.placeholder = '0.0.0.0';
+		o = s.taboption('general', form.Value, 'http_port', _('Web port'));
+		o.datatype = 'port'; o.rmempty = false; o.placeholder = '36431';
+		o = s.taboption('general', form.Value, 'advertise', _('Controller IPv4 advertised to APs'));
+		o.datatype = 'ip4addr'; o.placeholder = _('Automatic');
+		o.description = _('Set this when automatic selection chooses the wrong interface, or for APs on another subnet.');
+		o = s.taboption('general', form.Value, 'admin_token', _('Administrator token'));
+		o.password = true;
+		o.description = _('Leave empty to use the token automatically generated in the data directory.');
+		o.validate = function(section, value) { return !value || value.length >= 8 ? true : _('Use at least 8 characters'); };
+		o = s.taboption('advanced', form.Value, 'listen_host', _('CAPWAP listening IPv4'));
+		o.datatype = 'ip4addr'; o.rmempty = false; o.placeholder = '0.0.0.0';
+		o = s.taboption('advanced', form.Value, 'listen_port', _('CAPWAP UDP port'));
+		o.datatype = 'port'; o.rmempty = false; o.placeholder = '5246';
+		o = s.taboption('advanced', form.Value, 'data_dir', _('Data directory'));
+		o.rmempty = false;
+		o.placeholder = '/etc/vc100/data';
+		o.validate = function(section, value) {
+			return /^\/(?!$)(?!.*(?:^|\/)\.\.(?:\/|$))[^\x00-\x1f]+$/.test(value) ? true : _('Use an absolute directory path without parent traversal');
+		};
+		o.description = _('Stores the database, certificates and token. Use persistent storage; changing this path does not migrate data.');
+		o = s.taboption('advanced', form.ListValue, 'log_level', _('Log level'));
+		['debug', 'info', 'warn', 'error'].forEach(function(level) { o.value(level, level); });
+		o = s.taboption('advanced', form.Flag, 'metrics', _('Enable Prometheus metrics'));
+		o.rmempty = false;
+		o = s.taboption('advanced', form.Value, 'panel_url', _('Control panel URL override'));
+		o.placeholder = 'https://vc100.example.com/';
+		o.description = _('Optional reverse proxy URL. HTTPS LuCI requires an HTTPS panel.');
+		o.validate = function(section, value) {
+			if (!value) return true;
+			try { var url = new URL(value);
+				if (/^https?:$/.test(url.protocol) && !url.username && !url.password && !url.hash) return true;
+			} catch (error) {}
+			return _('Use an HTTP(S) URL without credentials or fragments');
+		};
+		var status = E('strong', {}, _('Checking service...'));
+		var memory = E('span', { style: 'font-size:12px;color:var(--text-color-medium,#888)' });
+		var controls = E('div', { class: 'cbi-section' }, [
+			E('h3', {}, _('Status')),
+			E('div', { class: 'cbi-value' }, [
+				E('label', { class: 'cbi-value-title' }, _('Running status')),
+				E('div', { class: 'cbi-value-field', style: 'display:flex;align-items:center;gap:12px;flex-wrap:wrap' }, [
+					E('span', {}, [status, memory]),
+					E('button', { type: 'button', class: 'btn cbi-button-action', disabled: vc.readOnly() || null,
+						click: ui.createHandlerFn(this, function() { return vc.reloadService().then(refresh).catch(vc.error); })
+					}, _('Reload service'))
+				])
+			])
+		]);
+		function refresh() {
+			return vc.info().then(function(info) {
+				status.textContent = info.running ? _('VC100 is running') : (info.enabled ? _('VC100 is stopped') : _('Disabled'));
+				status.style.color = info.running ? '#16c653' : '';
+				memory.textContent = info.running && info.memory_kb ? ' (' + _('Memory usage: %s MB').format((info.memory_kb / 1024).toFixed(1)) + ')' : '';
+			}).catch(function() { status.textContent = _('Status unavailable'); });
+		}
+		poll.add(refresh, 5);
+		return m.render().then(function(node) { refresh(); return node; });
+	}
+});

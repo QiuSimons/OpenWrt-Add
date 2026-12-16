@@ -1,0 +1,13 @@
+{
+  "luci-app-vc100": {
+    "description": "Manage VC100 controller",
+    "read": {
+      "ubus": { "vc100": ["info", "logs"] },
+      "uci": ["vc100"]
+    },
+    "write": {
+      "ubus": { "vc100": ["token", "reload"] },
+      "uci": ["vc100"]
+    }
+  }
+}

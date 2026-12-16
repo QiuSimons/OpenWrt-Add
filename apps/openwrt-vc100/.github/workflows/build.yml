@@ -1,0 +1,177 @@
+name: Build packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      openwrt_majors:
+        description: "OpenWrt major versions (space-separated, e.g. 25)"
+        type: string
+        default: "25"
+      check_upstream:
+        description: Check the latest upstream image before building
+        type: boolean
+        default: true
+  push:
+    branches: [main, master]
+    paths:
+      - "vc100/**"
+      - "luci-app-vc100/**"
+      - "scripts/**"
+      - ".github/workflows/build.yml"
+  pull_request:
+  schedule:
+    - cron: "17 */6 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vc100-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  OPENWRT_MAJORS: "25"
+
+jobs:
+  prepare:
+    name: Check sources and prepare release
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.meta.outputs.changed }}
+      version: ${{ steps.meta.outputs.version }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      release_name: ${{ steps.meta.outputs.release_name }}
+      sdks: ${{ steps.matrix.outputs.sdks }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Check sources
+        run: |
+          python3 -m py_compile vc100/image.py scripts/*.py
+          find luci-app-vc100/htdocs -name "*.js" -exec node --check {} \;
+          shellcheck -s dash -e SC1091,SC2034,SC2154,SC2015 vc100/files/etc/init.d/vc100 vc100/files/etc/uci-defaults/90-vc100 luci-app-vc100/root/usr/libexec/rpcd/vc100
+          bash -n scripts/build-local.sh
+      - name: Check upstream image
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.check_upstream)
+        run: python3 scripts/update-image.py
+      - id: meta
+        name: Prepare version
+        run: |
+          python3 scripts/releases.py metadata >> "$GITHUB_OUTPUT"
+          if git diff --quiet -- vc100/upstream.json vc100/version.mk luci-app-vc100/Makefile; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - id: matrix
+        name: Resolve latest stable SDKs
+        env:
+          REQUESTED_MAJORS: ${{ inputs.openwrt_majors || env.OPENWRT_MAJORS }}
+        run: |
+          sdks=$(python3 scripts/releases.py matrix --majors "$REQUESTED_MAJORS")
+          echo "sdks=$sdks" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: upstream-pin
+          path: |
+            vc100/upstream.json
+            vc100/version.mk
+            luci-app-vc100/Makefile
+          retention-days: 3
+
+  build:
+    name: Build ${{ matrix.arch }}-openwrt-${{ matrix.sdk }}
+    needs: prepare
+    if: github.event_name != 'schedule' || needs.prepare.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [aarch64_generic, x86_64]
+        sdk: ${{ fromJson(needs.prepare.outputs.sdks) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: upstream-pin
+          path: .
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Build packages
+        uses: openwrt/gh-action-sdk@f5813d30eeef3534b58ac7e79c5d8842b6035434 # Same revision as luci-app-honk
+        env:
+          CONTAINER: docker.io/openwrt/sdk
+          ARCH: ${{ matrix.arch }}-${{ matrix.sdk }}
+          FEEDNAME: packages_ci
+          PACKAGES: vc100 luci-app-vc100
+          NO_REFRESH_CHECK: true
+          NO_SHFMT_CHECK: true
+      - name: Name release assets
+        env:
+          SDK: ${{ matrix.sdk }}
+          ARCH: ${{ matrix.arch }}
+        run: python3 scripts/releases.py collect --input . --output release-dist --arch "$ARCH" --sdk "$SDK"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.arch }}-openwrt-${{ matrix.sdk }}
+          path: release-dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  release:
+    name: Publish release
+    needs: [prepare, build]
+    if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: upstream-pin
+          path: .
+      - id: source
+        name: Record verified upstream update
+        env:
+          CHANGED: ${{ needs.prepare.outputs.changed }}
+          BRANCH: ${{ github.ref_name }}
+          EXPECTED_HEAD: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$CHANGED" = true ]; then
+            remote_head=$(git ls-remote origin "refs/heads/$BRANCH" | cut -f1)
+            if [ "$remote_head" != "$EXPECTED_HEAD" ]; then
+              echo "Branch changed during the build; retry with the current source."
+              exit 1
+            fi
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -- vc100/upstream.json vc100/version.mk luci-app-vc100/Makefile
+            git commit -m "Update VC100 image pin [skip ci]"
+            git push origin "HEAD:refs/heads/$BRANCH"
+          fi
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: "*-openwrt-*"
+          path: release-dist
+          merge-multiple: true
+      - name: Prepare checksums and release notes
+        env:
+          SDKS: ${{ needs.prepare.outputs.sdks }}
+        run: python3 scripts/releases.py prepare --sdks "$SDKS"
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.prepare.outputs.release_tag }}
+          name: ${{ needs.prepare.outputs.release_name }}
+          target_commitish: ${{ steps.source.outputs.commit }}
+          body_path: release-notes.md
+          files: release-dist/*
+          overwrite_files: true
+          token: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,57 @@
+#!/bin/sh
+
+. /lib/functions.sh
+. /usr/share/libubox/jshn.sh
+
+case "$1" in
+	list)
+		echo '{"info":{},"logs":{},"token":{},"reload":{}}'
+		;;
+	call)
+		config_load vc100
+		case "$2" in
+			info)
+				config_get_bool enabled config enabled 0
+				running=0
+				state="$(ubus call service list '{"name":"vc100"}' 2>/dev/null)"
+				[ "$(printf '%s' "$state" | jsonfilter -e '@.vc100.instances.*.running' 2>/dev/null | sort -u)" != true ] || running=1
+				pid="$(printf '%s' "$state" | jsonfilter -e '@.vc100.instances.instance1.pid' 2>/dev/null)"
+				rss=0
+				case "$pid" in
+					''|*[!0-9]*) ;;
+					*) [ ! -r "/proc/$pid/status" ] || rss="$(awk '/^VmRSS:/ {print $2}' "/proc/$pid/status")" ;;
+				esac
+				json_init
+				json_add_boolean enabled "$enabled"
+				json_add_boolean running "$running"
+				json_add_int memory_kb "${rss:-0}"
+				json_dump
+				;;
+			logs)
+				logs="$(logread -e vc100 2>/dev/null | tail -n 150)"
+				json_init
+				json_add_string logs "$logs"
+				json_dump
+				;;
+			token)
+				config_get token config admin_token
+				if [ -z "$token" ]; then
+					config_get data_dir config data_dir /etc/vc100/data
+					[ ! -f "$data_dir/admin-token" ] || token="$(cat "$data_dir/admin-token")"
+				fi
+				json_init
+				json_add_string token "$token"
+				json_dump
+				;;
+			reload)
+				ok=0
+				/etc/init.d/vc100 reload >/dev/null 2>&1 && ok=1
+				json_init
+				json_add_boolean ok "$ok"
+				json_dump
+				;;
+			*) exit 1 ;;
+		esac
+		;;
+	*) exit 1 ;;
+esac

@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "image": "joaoeraphaela624/vc100",
+  "tag": "latest",
+  "version": "2026.12.16.005130",
+  "digest": "sha256:43cf0e79ef5ab00b20923aac5d4a1ef9466031737d1a61349452f44c7f775aca",
+  "platforms": {
+    "amd64": {
+      "manifest": "sha256:13cf556c4bc83a7b12957fb3fedf3654b0c5ef51466ea23561ca3879dd8d00c1",
+      "created": "2026-12-16T00:51:30.009626871Z",
+      "sha256": "e2e2a14a7c4fc24e585936990c1671e31714360106b8237ba68e37a2e5b1f37a",
+      "size": 14524600
+    },
+    "arm64": {
+      "manifest": "sha256:13439c80ba25fce386bc9ea594c1aaee5f29ed171798bf5b5c44fc2f2b2fc62b",
+      "created": "2026-12-16T00:51:29.547348378Z",
+      "sha256": "0d9c99e5c20d5d7eaf9254dd345a525c9dbcbe649b4f2c6e0441964c9a6b2ef5",
+      "size": 13828280
+    }
+  }
+}

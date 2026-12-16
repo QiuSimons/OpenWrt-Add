@@ -1,0 +1,68 @@
+#!/bin/sh /etc/rc.common
+
+USE_PROCD=1
+START=95
+STOP=10
+
+fail() {
+	logger -t vc100 -- "$*"
+	return 1
+}
+
+start_service() {
+	local enabled http_host http_port listen_host listen_port advertise data_dir admin_token log_level metrics port
+	config_load vc100
+	config_get_bool enabled config enabled 0
+	[ "$enabled" = 1 ] || return 0
+	config_get http_host config http_host 0.0.0.0
+	config_get http_port config http_port 36431
+	config_get listen_host config listen_host 0.0.0.0
+	config_get listen_port config listen_port 5246
+	config_get advertise config advertise
+	config_get data_dir config data_dir /etc/vc100/data
+	config_get admin_token config admin_token
+	config_get log_level config log_level info
+	config_get_bool metrics config metrics 0
+
+	case "$data_dir" in
+		/|*/../*|*/..|/proc/*|/sys/*|/dev/*|/etc|/usr|/var|/tmp) fail "Invalid data directory"; return 1 ;;
+		/*) ;;
+		*) fail "Data directory must be absolute"; return 1 ;;
+	esac
+	case "$log_level" in debug|info|warn|error) ;; *) fail "Invalid log level"; return 1 ;; esac
+	for port in "$http_port" "$listen_port"; do
+		case "$port" in ''|*[!0-9]*) fail "Invalid port"; return 1 ;; esac
+		[ "$port" -ge 1 ] && [ "$port" -le 65535 ] || { fail "Invalid port"; return 1; }
+	done
+	if [ -n "$admin_token" ] && [ "${#admin_token}" -lt 8 ]; then
+		fail "Administrator token must contain at least 8 characters"
+		return 1
+	fi
+
+	# Parent directories must remain traversable by the service user.
+	umask 022
+	mkdir -p "$data_dir" || return 1
+	chown vc100:vc100 "$data_dir" || return 1
+	chmod 700 "$data_dir" || return 1
+	umask 077
+
+	procd_open_instance
+	procd_set_param command /usr/bin/vc100 \
+		--listen "$listen_host:$listen_port" --http "$http_host:$http_port" \
+		--data-dir "$data_dir" --log-level "$log_level"
+	[ -z "$advertise" ] || procd_append_param command --advertise "$advertise"
+	[ "$metrics" = 0 ] || procd_append_param command --metrics
+	[ -z "$admin_token" ] || procd_set_param env "AC_ADMIN_TOKEN=$admin_token"
+	procd_set_param user vc100
+	procd_set_param group vc100
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_set_param file /etc/config/vc100
+	procd_set_param limits core="0"
+	procd_close_instance
+}
+
+service_triggers() {
+	procd_add_reload_trigger vc100
+}

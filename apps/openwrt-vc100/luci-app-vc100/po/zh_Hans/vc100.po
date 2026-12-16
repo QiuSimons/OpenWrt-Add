@@ -1,0 +1,158 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: zh_Hans\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "Settings"
+msgstr "设置"
+
+msgid "Control panel"
+msgstr "控制台"
+
+msgid "Logs"
+msgstr "日志"
+
+msgid "General settings"
+msgstr "基本设置"
+
+msgid "Advanced settings"
+msgstr "高级设置"
+
+msgid "Standalone wireless controller with its original embedded Web interface."
+msgstr "独立无线控制器，内嵌原版 Web 管理界面。"
+
+msgid "Enable controller"
+msgstr "启用控制器"
+
+msgid "Connected routers may switch to thin mode and disable DHCP."
+msgstr "路由器接入后可能切换为瘦模式并关闭 DHCP。"
+
+msgid "Web listening IPv4"
+msgstr "Web 监听 IPv4"
+
+msgid "Web port"
+msgstr "Web 端口"
+
+msgid "Controller IPv4 advertised to APs"
+msgstr "告知 AP 的控制器 IPv4"
+
+msgid "Automatic"
+msgstr "自动选择"
+
+msgid "Set this when automatic selection chooses the wrong interface, or for APs on another subnet."
+msgstr "自动选择了错误网卡，或 AP 位于其他网段时，请手动设置。"
+
+msgid "Administrator token"
+msgstr "管理员令牌"
+
+msgid "Leave empty to use the token automatically generated in the data directory."
+msgstr "留空使用数据目录内自动生成的令牌。"
+
+msgid "Use at least 8 characters"
+msgstr "请至少输入 8 个字符"
+
+msgid "CAPWAP listening IPv4"
+msgstr "CAPWAP 监听 IPv4"
+
+msgid "CAPWAP UDP port"
+msgstr "CAPWAP UDP 端口"
+
+msgid "Data directory"
+msgstr "数据目录"
+
+msgid "Use an absolute directory path without parent traversal"
+msgstr "请使用不含上级目录跳转的绝对路径"
+
+msgid "Stores the database, certificates and token. Use persistent storage; changing this path does not migrate data."
+msgstr "保存数据库、证书和令牌。请使用持久存储；修改路径不会迁移数据。"
+
+msgid "Log level"
+msgstr "日志级别"
+
+msgid "Enable Prometheus metrics"
+msgstr "启用 Prometheus 指标"
+
+msgid "Control panel URL override"
+msgstr "自定义控制台地址"
+
+msgid "Optional reverse proxy URL. HTTPS LuCI requires an HTTPS panel."
+msgstr "可选，填写反向代理地址。HTTPS LuCI 需要 HTTPS 面板。"
+
+msgid "Use an HTTP(S) URL without credentials or fragments"
+msgstr "请使用不含用户名、密码或片段的 HTTP(S) 地址"
+
+msgid "Checking service..."
+msgstr "正在检查服务……"
+
+msgid "Status"
+msgstr "状态"
+
+msgid "Running status"
+msgstr "运行状态"
+
+msgid "Reload service"
+msgstr "重载服务"
+
+msgid "Failed to reload service"
+msgstr "重载服务失败"
+
+msgid "Memory usage: %s MB"
+msgstr "内存占用: %s MB"
+
+msgid "Show administrator token"
+msgstr "查看管理员令牌"
+
+msgid "VC100 is running"
+msgstr "VC100 运行中"
+
+msgid "VC100 is stopped"
+msgstr "VC100 未运行"
+
+msgid "Disabled"
+msgstr "未启用"
+
+msgid "Status unavailable"
+msgstr "无法获取状态"
+
+msgid "VC100 control panel"
+msgstr "VC100 控制台"
+
+msgid "Controller is stopped. Enable it in Settings and apply."
+msgstr "控制器未运行，请在设置中启用并保存应用。"
+
+msgid "HTTPS LuCI requires an HTTPS panel URL."
+msgstr "HTTPS LuCI 需要 HTTPS 面板地址。"
+
+msgid "Invalid control panel URL"
+msgstr "控制台地址无效"
+
+msgid "Service status unavailable. Check the LuCI RPC service."
+msgstr "无法获取服务状态，请检查 LuCI RPC 服务。"
+
+msgid "Reload panel"
+msgstr "重载"
+
+msgid "Fullscreen"
+msgstr "全屏"
+
+msgid "Clear logs"
+msgstr "清空日志"
+
+msgid "Failed to fetch logs"
+msgstr "读取日志失败"
+
+msgid "Use an HTTP(S) URL without credentials"
+msgstr "请使用不含用户名和密码的 HTTP(S) 地址"
+
+msgid "No token yet. Start the controller first."
+msgstr "尚无令牌，请先启动控制器。"
+
+msgid "Use this token to sign in to the original VC100 control panel."
+msgstr "使用此令牌登录原版 VC100 控制台。"
+
+msgid "Show / hide"
+msgstr "显示 / 隐藏"
+
+msgid "Close"
+msgstr "关闭"

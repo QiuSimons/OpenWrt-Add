@@ -1,0 +1,23 @@
+{
+  "admin/services/vc100": {
+    "title": "VC100",
+    "order": 65,
+    "action": { "type": "firstchild" },
+    "depends": { "acl": ["luci-app-vc100"], "uci": { "vc100": true } }
+  },
+  "admin/services/vc100/settings": {
+    "title": "Settings",
+    "order": 10,
+    "action": { "type": "view", "path": "vc100/settings" }
+  },
+  "admin/services/vc100/panel": {
+    "title": "Control panel",
+    "order": 20,
+    "action": { "type": "view", "path": "vc100/panel" }
+  },
+  "admin/services/vc100/logs": {
+    "title": "Logs",
+    "order": 30,
+    "action": { "type": "view", "path": "vc100/logs" }
+  }
+}
