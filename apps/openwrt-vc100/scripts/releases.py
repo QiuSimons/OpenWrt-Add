@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-from artifacts import current_artifacts, expected_versions, write_checksums
+from artifacts import current_artifacts, expected_versions
 
 ROOT = Path(__file__).resolve().parents[1]
 ARCH_TARGETS = {"aarch64_generic": "armsr/armv8", "x86_64": "x86/64"}
@@ -55,8 +55,6 @@ def collect(source, output, arch, sdk):
 
 def prepare(output, notes, sdks):
     output.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(ROOT / "vc100/upstream.json", output / "upstream.json")
-    write_checksums(output, "SHA256SUMS")
     lock = json.loads((ROOT / "vc100/upstream.json").read_text())
     notes.write_text("\n".join([
         "OpenWrt packages for aarch64 and x86-64.", "",

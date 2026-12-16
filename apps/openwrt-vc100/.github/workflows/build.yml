@@ -157,7 +157,7 @@ jobs:
           pattern: "*-openwrt-*"
           path: release-dist
           merge-multiple: true
-      - name: Prepare checksums and release notes
+      - name: Prepare release notes
         env:
           SDKS: ${{ needs.prepare.outputs.sdks }}
         run: python3 scripts/releases.py prepare --sdks "$SDKS"
