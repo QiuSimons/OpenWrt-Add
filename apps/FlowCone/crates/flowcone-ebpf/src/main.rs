@@ -29,7 +29,7 @@ use flowcone_common::{
 use engine::{
     fixup_csum_v4, fixup_csum_v6, fixup_l3_id_v4, fixup_l3_v4, get_or_create_mapping_v4,
     get_or_create_mapping_v6, ipv6_addr_diff, is_short_lived_port, lookup_inbound_v4,
-    lookup_inbound_v6, lookup_outbound_v4, lookup_outbound_v6, now_sec,
+    lookup_inbound_v6, lookup_outbound_v4, lookup_outbound_v6, now_sec, replace_ipv6_pseudo_csum,
 };
 use parsing::{
     FragExtHdr, Ipv4Hdr, Ipv6Hdr, Ipv6L4, L2Info, UdpHdr, bypass_special_udp4, bypass_special_udp6,
@@ -1980,7 +1980,8 @@ fn csum_replace_ipv4_words(mut c: u16, old_ip: u32, new_ip: u32) -> u16 {
     )
 }
 
-#[inline(always)]
+// Bound verifier state growth in the ICMPv6 parser.
+#[inline(never)]
 fn csum_replace_ipv6_words(c: u16, old_ip: &[u8; 16], new_ip: &[u8; 16]) -> u16 {
     // Fold the RFC 1624 sum once; its maximum is 17 * 65535.
     let mut sum = !c as u32;
@@ -2347,22 +2348,14 @@ struct Icmp6CsumUpdate<'a> {
     new_udp_csum: u16,
 }
 
-#[inline(always)]
+// Keep checksum helper branches outside the parser's verifier state tree.
+#[inline(never)]
 fn update_icmpv6_csums(ctx: &TcContext, u: &Icmp6CsumUpdate<'_>) -> bool {
     if u.outer_changed {
         let Some(outer_diff) = ipv6_addr_diff(u.old_outer_ip, u.new_outer_ip) else {
             return false;
         };
-        if ctx
-            .skb
-            .l4_csum_replace(
-                u.icmp_csum_off,
-                0,
-                outer_diff as u64,
-                BPF_F_PSEUDO_HDR | BPF_F_IPV6,
-            )
-            .is_err()
-        {
+        if !replace_ipv6_pseudo_csum(ctx, u.icmp_csum_off, outer_diff, 0) {
             return false;
         }
     }

@@ -48,11 +48,7 @@ jobs:
         with:
           python-version: "3.x"
       - name: Check sources
-        run: |
-          python3 -m py_compile vc100/image.py scripts/*.py
-          find luci-app-vc100/htdocs -name "*.js" -exec node --check {} \;
-          shellcheck -s dash -e SC1091,SC2034,SC2154,SC2015 vc100/files/etc/init.d/vc100 vc100/files/etc/uci-defaults/90-vc100 luci-app-vc100/root/usr/libexec/rpcd/vc100
-          bash -n scripts/build-local.sh
+        run: bash scripts/check.sh
       - name: Check upstream image
         if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.check_upstream)
         run: python3 scripts/update-image.py
@@ -152,7 +148,7 @@ jobs:
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add -- vc100/upstream.json vc100/version.mk luci-app-vc100/Makefile
-            git commit -m "Update VC100 image pin [skip ci]"
+            git commit -m "chore: update VC100 image [skip ci]"
             git push origin "HEAD:refs/heads/$BRANCH"
           fi
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"

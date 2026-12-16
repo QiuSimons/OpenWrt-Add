@@ -142,9 +142,6 @@ msgstr "清空日志"
 msgid "Failed to fetch logs"
 msgstr "读取日志失败"
 
-msgid "Use an HTTP(S) URL without credentials"
-msgstr "请使用不含用户名和密码的 HTTP(S) 地址"
-
 msgid "No token yet. Start the controller first."
 msgstr "尚无令牌，请先启动控制器。"
 

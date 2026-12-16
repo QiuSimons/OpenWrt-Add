@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 import urllib.request
-from artifacts import current_artifacts, remove_stale
+from artifacts import copy_artifacts
 from releases import ARCH_TARGETS, latest_sdks
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,6 +69,10 @@ def main():
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--download-only", action="store_true")
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
+    if not re.fullmatch(r"[0-9]+", args.major):
+        parser.error("--major must be a single major version")
     target = ARCH_TARGETS[args.arch]
     version = args.sdk or latest_sdks(args.major)[0]
     version, url, name, digest = resolve(version, target)
@@ -84,26 +88,14 @@ def main():
         return
     for package in ("vc100", "luci-app-vc100"):
         link = sdk / "package" / package
-        if link.is_symlink():
-            link.unlink()
-        if link.exists():
-            raise ValueError("SDK already contains " + package)
-        link.symlink_to(ROOT / package, target_is_directory=True)
-    # Retain official revisions, but skip unrelated feeds and full Git history.
-    feeds = []
-    feed_names = []
-    for line in (sdk / "feeds.conf.default").read_text().splitlines():
-        fields = line.split()
-        if not fields or fields[0] not in ("src-git", "src-git-full"):
+        source = ROOT / package
+        if link.is_symlink() and link.resolve() == source:
             continue
-        # SDK base feeds have options before the name: --root=package base URL.
-        name_index = next((i for i in range(1, len(fields)) if not fields[i].startswith("--")), len(fields))
-        if len(fields) > name_index + 1 and fields[name_index] in ("base", "luci"):
-            feeds.append("src-git " + " ".join(fields[1:]))
-            feed_names.append(fields[name_index])
-    if sorted(feed_names) != ["base", "luci"]:
-        raise ValueError("Expected base and LuCI SDK feeds")
-    (sdk / "feeds.conf").write_text("\n".join(feeds) + "\n")
+        if link.exists() or link.is_symlink():
+            raise ValueError("SDK already contains " + package)
+        link.symlink_to(source, target_is_directory=True)
+    # Use the SDK's feed options and pinned revisions unchanged.
+    shutil.copyfile(sdk / "feeds.conf.default", sdk / "feeds.conf")
     run(["./scripts/feeds", "update", "-a"], sdk)
     run(["./scripts/feeds", "install", "-a"], sdk)
     (sdk / ".config").write_text("\n".join([
@@ -114,20 +106,9 @@ def main():
     ]))
     run(["make", "defconfig"], sdk)
     for package in ("vc100", "luci-app-vc100"):
-        run(["make", "-j" + str(max(1, args.jobs)), "package/" + package + "/compile", "V=s"], sdk)
+        run(["make", "-j" + str(args.jobs), "package/" + package + "/compile", "V=s"], sdk)
     output = args.output.resolve() / (args.arch + "-openwrt-" + version)
-    output.mkdir(parents=True, exist_ok=True)
-    artifacts = current_artifacts(ROOT, sdk)
-    remove_stale(output)
-    packages = []
-    for path in artifacts:
-        shutil.copy2(path, output / path.name)
-        packages.append(path.name)
-    shutil.copy2(ROOT / "vc100/upstream.json", output / "upstream.json")
-    with (output / "sha256sums").open("w") as sums:
-        for path in sorted(output.iterdir()):
-            if path.name != "sha256sums" and path.is_file():
-                sums.write(hashlib.sha256(path.read_bytes()).hexdigest() + "  " + path.name + "\n")
+    packages = copy_artifacts(ROOT, sdk, output)
     print(json.dumps({"release": version, "arch": args.arch, "packages": packages, "output": str(output)}, indent=2))
 
 

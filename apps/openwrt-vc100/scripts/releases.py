@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """Resolve OpenWrt releases and prepare VC100 release assets."""
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import re
 import shutil
 import subprocess
-from artifacts import current_artifacts, expected_versions
+from artifacts import current_artifacts, expected_versions, write_checksums
 
 ROOT = Path(__file__).resolve().parents[1]
 ARCH_TARGETS = {"aarch64_generic": "armsr/armv8", "x86_64": "x86/64"}
@@ -51,18 +50,13 @@ def collect(source, output, arch, sdk):
         name = (path.stem + suffix + "-openwrt-" + sdk + path.suffix).replace("~", ".")
         shutil.copy2(path, output / name)
         copied.append(name)
-    if not copied:
-        raise ValueError("No package artifacts found")
     return copied
 
 
 def prepare(output, notes, sdks):
     output.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "vc100/upstream.json", output / "upstream.json")
-    with (output / "SHA256SUMS").open("w") as sums:
-        for path in sorted(output.iterdir()):
-            if path.is_file() and path.name != "SHA256SUMS":
-                print(hashlib.sha256(path.read_bytes()).hexdigest() + "  " + path.name, file=sums)
+    write_checksums(output, "SHA256SUMS")
     lock = json.loads((ROOT / "vc100/upstream.json").read_text())
     notes.write_text("\n".join([
         "OpenWrt packages for aarch64 and x86-64.", "",

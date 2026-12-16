@@ -12,28 +12,32 @@ var reload = rpc.declare({ object: 'vc100', method: 'reload', expect: {} });
 return baseclass.extend({
 	info: info,
 	logs: logs,
-	token: token,
 	readOnly: function() { return !L.hasViewPermission(); },
 	reloadService: function() {
 		return reload().then(function(result) {
 			if (!result.ok) throw new Error(_('Failed to reload service'));
 		});
 	},
+	parsePanelUrl: function(value) {
+		var url;
+		try {
+			url = new URL(value);
+		} catch (error) {
+			throw new Error(_('Invalid control panel URL'));
+		}
+		if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.hash)
+			throw new Error(_('Use an HTTP(S) URL without credentials or fragments'));
+		return url.href;
+	},
 	panelUrl: function() {
 		var custom = uci.get('vc100', 'config', 'panel_url');
-		if (custom) {
-			try {
-				var parsed = new URL(custom);
-				if (!/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password)
-					throw new Error(_('Use an HTTP(S) URL without credentials'));
-				return parsed.href;
-			} catch (error) {
-				throw new Error(_('Invalid control panel URL'));
-			}
-		}
+		if (custom)
+			return this.parsePanelUrl(custom);
 		var host = uci.get('vc100', 'config', 'http_host') || '0.0.0.0';
-		if (host === '0.0.0.0') host = window.location.hostname;
-		if (host.indexOf(':') !== -1 && host.charAt(0) !== '[') host = '[' + host + ']';
+		if (host === '0.0.0.0')
+			host = window.location.hostname;
+		if (host.indexOf(':') !== -1 && host.charAt(0) !== '[')
+			host = '[' + host + ']';
 		return 'http://' + host + ':' + (uci.get('vc100', 'config', 'http_port') || '36431') + '/';
 	},
 	showToken: function() {

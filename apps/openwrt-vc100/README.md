@@ -16,6 +16,29 @@ HTTPS LuCI 需要 HTTPS 控制台地址，可在设置中填写反向代理地�
 
 日志页在可见时每 3 秒刷新，显示最近 150 行 VC100 日志。「清空日志」只清除当前页面显示，不删除系统日志。
 
+## 导入原厂配置
+
+在原厂 AC 后台导出配置备份，上传为路由器上的 `/root/config.bin`。仅支持空数据目录或尚未写入业务配置的初始数据库，不会覆盖或合并已有配置。
+
+以 root 登录 OpenWrt，停止服务并导入。以下使用默认数据目录：
+
+```sh
+/etc/init.d/vc100 stop
+chmod 600 /root/config.bin
+/usr/bin/vc100 import-stock --file /root/config.bin --data-dir /etc/vc100/data
+```
+
+确认导入成功后，修正数据权限并启动：
+
+```sh
+chown -R vc100:vc100 /etc/vc100/data
+chmod 755 /etc/vc100
+chmod 700 /etc/vc100/data
+/etc/init.d/vc100 start
+```
+
+导入仅包含原厂第一组 AP 及支持的关联配置；部分认证、射频和终端设置会跳过或使用默认值，具体见[上游说明](https://hub.docker.com/r/joaoeraphaela624/vc100)。核对导入摘要和控制台配置后，再逐台点击「开始下发」。导入的 AP 初始为「仅观察」状态，首次下发可能造成终端重连。备份含无线密码，导入后请妥善保管。
+
 ## 数据与令牌
 
 默认数据目录为 `/etc/vc100/data`，保存数据库、证书和自动生成的令牌。更改目录不会迁移数据；迁移时先停服，复制数据并确保 `vc100` 用户有读写权限。历史采样会持续写盘，空间有限时可使用外部持久存储。
@@ -89,3 +112,5 @@ GitHub Actions 使用官方 `openwrt/gh-action-sdk` 和 SDK 容器构建 `x86_64
 默认分支上影响包、构建脚本或工作流的推送会触发构建，成功后发布 Release。定时任务每 6 小时检查上游，仅在镜像变化时构建；两架构构建成功后提交版本记录并发布。自动提交需要默认分支允许 GitHub Actions 写入。
 
 Release 按 LuCI 包版本命名，例如 `VC100 0.1.0-r6`。核心包按架构提供，LuCI 和中文包每个 OpenWrt 版本各提供一份，并附带 `SHA256SUMS` 和 `upstream.json`。
+
+提交前可运行 `bash scripts/check.sh`，需要 Python 3、Node.js 和 ShellCheck。

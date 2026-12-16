@@ -10,7 +10,7 @@ LUCI_TITLE:=LuCI support for VC100
 LUCI_PKGARCH:=all
 LUCI_DEPENDS:=@(aarch64||x86_64) +vc100 +luci-base +rpcd +jsonfilter +jshn
 
-# Applies to the application and translation packages.
+# Keep source paths out of application and translation package metadata.
 override __pkg_source_makefile:=$(TOPDIR)/package/$(PKG_NAME)
 
 define PrepareRPC

@@ -18,18 +18,31 @@ return view.extend({
 		try {
 			url = vc.panelUrl();
 			mixed = window.location.protocol === 'https:' && new URL(url).protocol === 'http:';
-		} catch (error) { vc.error(error); }
+		} catch (error) {
+			vc.error(error);
+		}
 		var loaded = false;
 		function refresh() {
 			return vc.info().then(function(info) {
 				if (!info.running || !url || mixed) {
-					iframe.style.display = 'none'; status.style.display = '';
-					status.textContent = !info.running ? _('Controller is stopped. Enable it in Settings and apply.') : (mixed ? _('HTTPS LuCI requires an HTTPS panel URL.') : _('Invalid control panel URL'));
+					iframe.style.display = 'none';
+					status.style.display = '';
+					if (!info.running)
+						status.textContent = _('Controller is stopped. Enable it in Settings and apply.');
+					else if (mixed)
+						status.textContent = _('HTTPS LuCI requires an HTTPS panel URL.');
+					else
+						status.textContent = _('Invalid control panel URL');
 					return;
 				}
-				status.style.display = 'none'; iframe.style.display = 'block';
-				if (!loaded) { iframe.src = url; loaded = true; }
+				status.style.display = 'none';
+				iframe.style.display = 'block';
+				if (!loaded) {
+					iframe.src = url;
+					loaded = true;
+				}
 			}).catch(function() {
+				iframe.style.display = 'none';
 				status.textContent = _('Service status unavailable. Check the LuCI RPC service.');
 				status.style.display = '';
 			});

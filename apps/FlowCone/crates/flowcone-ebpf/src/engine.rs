@@ -335,6 +335,36 @@ pub fn fixup_l3_id_v4(ctx: &TcContext, ip_rel: usize, old_id: u16, new_id: u16) 
         .is_ok()
 }
 
+/// Replace an IPv6 pseudo-header delta on kernels with and without BPF_F_IPV6.
+#[inline(always)]
+pub fn replace_ipv6_pseudo_csum(ctx: &TcContext, offset: usize, diff: u32, flags: u64) -> bool {
+    match ctx.skb.l4_csum_replace(
+        offset,
+        0,
+        diff as u64,
+        flags | BPF_F_PSEUDO_HDR | BPF_F_IPV6,
+    ) {
+        Ok(()) => true,
+        Err(-22) => {
+            // Older kernels reject the new flag before modifying the packet.
+            if ctx
+                .skb
+                .l4_csum_replace(offset, 0, diff as u64, flags | BPF_F_PSEUDO_HDR)
+                .is_err()
+            {
+                return false;
+            }
+            // Undo the legacy helper's CHECKSUM_COMPLETE subtraction.
+            // Other checksum states return ENOTSUPP without changing the skb.
+            unsafe {
+                aya_ebpf::helpers::bpf_csum_update(ctx.as_ptr().cast(), diff);
+            }
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 /// Preserve CHECKSUM_COMPLETE when updating the IPv6 UDP checksum.
 #[inline(always)]
 pub fn fixup_csum_v6(
@@ -350,16 +380,7 @@ pub fn fixup_csum_v6(
         return false;
     };
 
-    if ctx
-        .skb
-        .l4_csum_replace(
-            l4_off,
-            0,
-            diff as u64,
-            BPF_F_MARK_MANGLED_0 | BPF_F_PSEUDO_HDR | BPF_F_IPV6,
-        )
-        .is_err()
-    {
+    if !replace_ipv6_pseudo_csum(ctx, l4_off, diff, BPF_F_MARK_MANGLED_0) {
         return false;
     }
 

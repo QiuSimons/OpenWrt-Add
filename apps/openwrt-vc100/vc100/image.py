@@ -106,10 +106,13 @@ class Registry:
                     if len(data) > limit:
                         raise ValueError("Registry response exceeds the size limit")
                     return data
-            except (urllib.error.URLError, TimeoutError, OSError):
+            except urllib.error.HTTPError as error:
+                if error.code not in (429, 500, 502, 503, 504) or attempt == 2:
+                    raise
+            except OSError:
                 if attempt == 2:
-                    raise RuntimeError("Registry download failed after three attempts") from None
-                time.sleep(2 ** attempt)
+                    raise
+            time.sleep(2 ** attempt)
 
     def object(self, path, expected=None, limit=4 * 1024 * 1024):
         data = self.read(REGISTRY + path, authenticated=True, limit=limit)
@@ -135,7 +138,7 @@ class Registry:
                     while name.startswith("./"):
                         name = name[2:]
                     name = name.lstrip("/")
-                    if name == ".wh.ac":
+                    if name in (".wh.ac", ".wh..wh..opq"):
                         removed = True
                     if name == "ac":
                         if not member.isfile() or member.size > MAX_BINARY:

@@ -14,12 +14,18 @@ case "$1" in
 				config_get_bool enabled config enabled 0
 				running=0
 				state="$(ubus call service list '{"name":"vc100"}' 2>/dev/null)"
-				[ "$(printf '%s' "$state" | jsonfilter -e '@.vc100.instances.*.running' 2>/dev/null | sort -u)" != true ] || running=1
+				if [ "$(printf '%s' "$state" | jsonfilter -e '@.vc100.instances.instance1.running' 2>/dev/null)" = true ]; then
+					running=1
+				fi
 				pid="$(printf '%s' "$state" | jsonfilter -e '@.vc100.instances.instance1.pid' 2>/dev/null)"
 				rss=0
 				case "$pid" in
 					''|*[!0-9]*) ;;
-					*) [ ! -r "/proc/$pid/status" ] || rss="$(awk '/^VmRSS:/ {print $2}' "/proc/$pid/status")" ;;
+					*)
+						if [ -r "/proc/$pid/status" ]; then
+							rss="$(awk '/^VmRSS:/ {print $2}' "/proc/$pid/status")"
+						fi
+						;;
 				esac
 				json_init
 				json_add_boolean enabled "$enabled"
@@ -37,7 +43,9 @@ case "$1" in
 				config_get token config admin_token
 				if [ -z "$token" ]; then
 					config_get data_dir config data_dir /etc/vc100/data
-					[ ! -f "$data_dir/admin-token" ] || token="$(cat "$data_dir/admin-token")"
+					if [ -f "$data_dir/admin-token" ]; then
+						token="$(cat "$data_dir/admin-token")"
+					fi
 				fi
 				json_init
 				json_add_string token "$token"

@@ -1,5 +1,9 @@
 /.cache/
 /dist/
+/bin/
+/logs/
+/release-dist/
+/release-notes.md
 /tests/
 __pycache__/
 *.py[cod]
@@ -10,6 +14,7 @@ __pycache__/
 .env
 .env.*
 admin-token
+config.bin
 *.pem
 *.key
 *.db
