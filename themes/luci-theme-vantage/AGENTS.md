@@ -142,7 +142,9 @@ add-ons to it) plus offline tooling. No npm, no
    administrators only, behind its own group (`luci-app-vantage-updater`),
    and runs only `/usr/bin/apk` or `/bin/opkg` (never `--allow-untrusted`
    or `--force-*`) for already-installed allowlisted `luci-(theme|app|i18n)-vantage*`
-   packages, taking zero arguments from the browser; its state lives in
+   packages. Only `upgrade` accepts a browser argument, the confirmation ID
+   issued locally by the last successful check. No browser input reaches
+   the command line. The updater keeps its state in
    `/var/run/vantage-updater` (root's, 0700, files 0600), and its worker
    clears only regular files under `/tmp/luci-indexcache*` and
    `/tmp/luci-modulecache`; `test_acl_policy.js` pins its ACL, menu, view,

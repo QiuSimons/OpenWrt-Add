@@ -267,6 +267,16 @@ function diff_packages(installed, available) {
 	return { packages: packages, targets: targets };
 }
 
+// Compare a stable list, independent of the order of the package database.
+function snapshot(diff) {
+	return sprintf('%J', map(diff.packages, p => [ p.name, p.installed, p.available ]));
+}
+
+function valid_confirmation(id) {
+	return str(id) && length(id) == 36 &&
+		!!match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+}
+
 // Strip ANSI escape sequences and control bytes (other than \n and \t)
 // and keep the tail within max_bytes on a line boundary.
 function tail_log(text, max_bytes) {
@@ -313,5 +323,5 @@ function tail_log(text, max_bytes) {
 export {
 	RE_PKG, RE_VER, valid_pkg, valid_ver, cmp_ver,
 	parse_apk_installed, parse_opkg_status, parse_apk_query, parse_opkg_list,
-	has_vantage_feed, apk_pinned_pkgs, diff_packages, tail_log
+	has_vantage_feed, apk_pinned_pkgs, diff_packages, snapshot, valid_confirmation, tail_log
 };

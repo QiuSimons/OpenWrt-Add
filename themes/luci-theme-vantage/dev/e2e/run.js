@@ -807,6 +807,25 @@ async function runSuite(driver, baseUrl) {
 			const back = await boxes();
 			assert.equal(back.on, false, label + ': off again');
 			assert.ok(back.tips > 0, label + ': the tooltips are back');
+			/* Free text can repeat an address even when the host itself is covered. */
+			const fields = await page.evaluate(async () => {
+				const input = document.querySelector('.vt-filter-input');
+				input.value = '192.0.2.33';
+				input.dispatchEvent(new Event('input', { bubbles: true }));
+				const read = () => [ input, document.querySelector('.vt-upnp-desc') ].map(el => {
+					const s = getComputedStyle(el);
+					return [ el.value || el.textContent, !!el.getClientRects().length, s.color === 'rgba(0, 0, 0, 0)' &&
+						(!s.webkitTextFillColor || s.webkitTextFillColor === 'rgba(0, 0, 0, 0)') ];
+				});
+				const before = read();
+				document.querySelector('.vt-private-btn').click();
+				await window.__vantageTriggerPoll();
+				const hidden = read();
+				document.querySelector('.vt-private-btn').click();
+				return [ before, hidden, read() ];
+			});
+			const expected = hidden => [ [ '192.0.2.33', true, hidden ], [ 'doc-nas @ 192.0.2.33', true, hidden ] ];
+			assert.deepEqual(fields, [ expected(false), expected(true), expected(false) ], label + ': search and UPnP text masked across poll and restored');
 			assert.deepEqual(page.consoleErrors.filter(e => !/404 \(Not Found\)/.test(e)), []);
 			assert.deepEqual(page.pageErrors, []);
 		} finally {

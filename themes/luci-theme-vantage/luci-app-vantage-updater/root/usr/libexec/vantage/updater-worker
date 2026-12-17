@@ -142,6 +142,18 @@ function clear_luci_cache() {
 	}
 }
 
+function query_versions(mgr, installed, names) {
+	if (mgr == 'apk') {
+		let argv = [ APK, 'query', '--no-network', '--from', 'repositories', '--fields', 'name,version', '--format', 'json', '--' ];
+		for (let n in names)
+			push(argv, n);
+		let res = run_capture(argv, CHECK_TIMEOUT_MS);
+		return { rc: res.rc, available: updater.parse_apk_query(res.text) };
+	}
+	let res = run_capture([ OPKG, 'list', 'luci-*-vantage*' ], CHECK_TIMEOUT_MS);
+	return { rc: res.rc, available: updater.parse_opkg_list(res.text, installed) };
+}
+
 function run_check(mgr, started) {
 	reset_log();
 	write_state({
@@ -167,20 +179,8 @@ function run_check(mgr, started) {
 		? run_logged([ APK, 'update' ], CHECK_TIMEOUT_MS)
 		: run_logged([ OPKG, 'update' ], CHECK_TIMEOUT_MS);
 
-	let avail = {};
-	let query_rc = 0;
-	if (mgr == 'apk') {
-		let argv = [ APK, 'query', '--no-network', '--from', 'repositories', '--fields', 'name,version', '--format', 'json', '--' ];
-		for (let n in names)
-			push(argv, n);
-		let res = run_capture(argv, CHECK_TIMEOUT_MS);
-		query_rc = res.rc;
-		avail = updater.parse_apk_query(res.text);
-	} else {
-		let res = run_capture([ OPKG, 'list', 'luci-*-vantage*' ], CHECK_TIMEOUT_MS);
-		query_rc = res.rc;
-		avail = updater.parse_opkg_list(res.text, installed);
-	}
+	let query = query_versions(mgr, installed, names);
+	let avail = query.available, query_rc = query.rc;
 
 	let found = 0;
 	for (let n in names) {
@@ -200,8 +200,20 @@ function run_check(mgr, started) {
 	else if (!found || query_rc !== 0)
 		error = update_rc !== 0 ? 'update_failed' : 'query_failed';
 
-	// An unrelated feed outage can leave a usable index with a warning.
+	// A new check supersedes every open confirmation, even within one second.
+	let id = null, plan = null;
+	if (!error) {
+		let diff = updater.diff_packages(installed, avail);
+		if (length(diff.targets)) {
+			id = trim(readfile('/proc/sys/kernel/random/uuid', 38) ?? '');
+			if (!updater.valid_confirmation(id) || length(diff.targets) > MAX_TARGETS)
+				error = 'query_failed';
+			else
+				plan = updater.snapshot(diff);
+		}
+	}
 	let ok = error == null;
+	// An unrelated feed outage can leave a usable index with a warning.
 	let feed_warning = (update_rc !== 0 && ok);
 	let now = time();
 
@@ -214,6 +226,8 @@ function run_check(mgr, started) {
 		finished_at: now,
 		checked_at: ok ? now : null,
 		available: ok ? avail : {},
+		confirmation: ok ? id : null,
+		plan: plan,
 		feed_warning: feed_warning,
 		error: error,
 		exit_code: ok ? 0 : update_rc !== 0 ? update_rc : query_rc,
@@ -228,7 +242,18 @@ function run_upgrade(mgr, started) {
 	let checked_at = (type(prev?.checked_at) == 'int') ? prev.checked_at : null;
 	let avail = (type(prev?.available) == 'object') ? prev.available : {};
 
-	if (checked_at == null || checked_at > now || now - checked_at > CHECK_MAX_AGE_S) {
+	let installed = read_installed(mgr);
+	let diff = updater.diff_packages(installed, avail);
+	reset_log();
+	let valid = checked_at != null && checked_at <= now && now - checked_at <= CHECK_MAX_AGE_S &&
+		prev.manager === mgr && prev.plan === updater.snapshot(diff);
+	// System Software can refresh the local index independently of Vantage.
+	if (valid) {
+		let names = slice(sort(filter(keys(installed), n => updater.valid_pkg(n))), 0, MAX_TARGETS);
+		let query = query_versions(mgr, installed, names);
+		valid = query.rc === 0 && prev.plan === updater.snapshot(updater.diff_packages(installed, query.available));
+	}
+	if (!valid) {
 		write_state({
 			v: 1, status: 'failed', action: 'upgrade', manager: mgr,
 			started_at: started, finished_at: now, checked_at: checked_at,
@@ -237,11 +262,8 @@ function run_upgrade(mgr, started) {
 		return 1;
 	}
 
-	let installed = read_installed(mgr);
-	let diff = updater.diff_packages(installed, avail);
 	let targets = slice(filter(diff.targets, n => updater.valid_pkg(n) && installed[n] != null), 0, MAX_TARGETS);
 
-	reset_log();
 	if (!length(targets)) {
 		append_log('All installed Vantage packages are already up to date.');
 		write_state({

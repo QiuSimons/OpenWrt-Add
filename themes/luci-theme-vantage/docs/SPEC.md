@@ -194,7 +194,9 @@ everywhere: theme dir `vantage`, media URL `/luci-static/vantage`, uci
   the notice, Appearance shows a **Copy upgrade command** button (using
   `apk` on 25.12 or `opkg` on 24.10, inferred from LuCI's menu and
   `system board`, listing the installed Vantage packages visible in the
-  menu) and, where LuCI's menu grants it, an **Open updater** link (when
+  menu). For apk it checks each package is installed and replaces only
+  file-install hash pins. Where LuCI's menu grants it, the notice also
+  shows an **Open updater** link (when
   `luci-app-vantage-updater` is installed) or a **Software** link to
   LuCI's own package manager page (`admin/system/package-manager` or
   `admin/system/opkg`). The theme itself still installs nothing and adds
@@ -818,7 +820,8 @@ percent smaller than the text around it so it looks the same size.
   names the network or the people on it, so a screenshot can be shared:
   client names and aliases, the device's hostname, MAC and IP addresses,
   SSIDs and BSSIDs, paired access points' names and addresses, WireGuard
-  peers and their endpoints, UPnP hosts, and a provider tile's list rows.
+  peers and their endpoints, UPnP hosts and descriptions, the Clients
+  search text and a provider tile's list rows.
   Each such text is in an element of its own with the class `vt-sens`;
   with the setting on, the app's root has `vt-private` and `app.css`
   draws a solid block where the text was, as wide as the text, so the
@@ -2683,7 +2686,7 @@ measured on few devices so far.
   reads and writes and the dashboard to one call behind the check.
 - `luci-app-vantage-updater` (optional) sits in its own package and
   admin-only permission group (`luci-app-vantage-updater`). Its three
-  zero-argument methods (`status`, `check`, `upgrade`) are served by an
+  methods (`status`, `check`, `upgrade`) are served by an
   executable rpcd plugin (`luci.vantage.updater`): `status` is strictly
   read-only (reading `/lib/apk/db/installed` or `/usr/lib/opkg/status`
   directly and probing the job lock without waiting). `check` and `upgrade` start a
@@ -2693,7 +2696,11 @@ measured on few devices so far.
   (never `--allow-untrusted` or `--force-*`) for already-installed
   packages matching `^luci-(theme|app|i18n)-vantage(-[a-z0-9]+)*$`, with
   zero caller input reaching any command line. An upgrade requires a
-  successful check within the last 30 minutes. It succeeds only if the
+  successful check within the last 30 minutes. Only `upgrade` takes an
+  argument, a confirmation ID generated on the device for that check.
+  Under the job lock the plugin matches the ID and the installed versions,
+  then consumes the ID. The worker rechecks the installed versions and
+  the cached package list before upgrading. It succeeds only if the
   package manager exits successfully and every target reaches at least
   its checked version. If any target advances, even on a partial failure,
   the worker unlinks only regular files under `/tmp/luci-indexcache*` and

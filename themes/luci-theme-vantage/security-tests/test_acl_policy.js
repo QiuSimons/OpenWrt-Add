@@ -3206,7 +3206,7 @@ const updaterPlugin = updaterFile('root/usr/libexec/rpcd/luci.vantage.updater');
 const updaterWorker = updaterFile('root/usr/libexec/vantage/updater-worker');
 const updaterMakefile = updaterFile('Makefile');
 
-test('updater: one admin-only group, three zero-argument methods, menu gated, and no other Vantage group grants it', () => {
+test('updater: one admin-only group, only upgrade accepts a confirmation ID, menu gated, and no other Vantage group grants it', () => {
 	assert.deepEqual(Object.keys(updaterAcl), [ UPDATER_GROUP ]);
 	const g = updaterAcl[UPDATER_GROUP];
 	assert.deepEqual(Object.keys(g).sort(), [ 'description', 'read', 'write' ]);
@@ -3217,10 +3217,12 @@ test('updater: one admin-only group, three zero-argument methods, menu gated, an
 	const entry = updaterMenu['admin/system/vantage_updater'];
 	assert.deepEqual(entry.action, { type: 'view', path: 'vantage/updater' });
 	assert.deepEqual(entry.depends, { acl: [ UPDATER_GROUP ] });
-	/* the view declares exactly the three granted calls, each with no parameters */
+	/* the view declares exactly the three granted calls, only upgrade echoes the ID */
 	const decls = [ ...updaterView.matchAll(/rpc\.declare\(\{([^}]*)\}\)/g) ].map(m => {
 		const obj = /object:\s*'([^']+)'/.exec(m[1]), meth = /method:\s*'([^']+)'/.exec(m[1]);
-		assert.ok(obj && meth && !/\bparams\b/.test(m[1]), 'zero-argument rpc.declare: ' + m[0]);
+		assert.ok(obj && meth);
+		const params = meth[1] === 'upgrade' ? "params: [ 'confirmation' ], " : '';
+		assert.equal(m[0], `rpc.declare({ object: 'luci.vantage.updater', method: '${meth[1]}', ${params}reject: true })`);
 		return obj[1] + ' ' + meth[1];
 	});
 	assert.deepEqual(decls.sort(), [ UPDATER_OBJECT + ' check', UPDATER_OBJECT + ' status', UPDATER_OBJECT + ' upgrade' ]);
@@ -3249,10 +3251,12 @@ function checkUpdaterExec(src, kind) {
 	assert.match(src, /^'use strict';$/m);
 	const code = codeOf(src.replace(/^#![^\n]*\n/, ''), 'the updater ' + kind);
 	assert.deepEqual(linesWith(code, 'import'), [
-		"import { access, chmod, lsdir, lstat, mkdir, open, readfile, rename, unlink, writefile } from 'fs';",
+		kind === 'plugin'
+			? "import { access, chmod, lsdir, lstat, mkdir, open, readfile, rename, stdin, unlink, writefile } from 'fs';"
+			: "import { access, chmod, lsdir, lstat, mkdir, open, readfile, rename, unlink, writefile } from 'fs';",
 		"import * as updater from 'vantage.updater';"
 	], kind + ': pinned imports');
-	const banned = /\b(popen|require|loadfile|loadstring|include|render|global|getenv|stdin|cursor|connect|socket|eval|wget|curl|uclient-fetch)\b/.exec(code);
+	const banned = /\b(popen|require|loadfile|loadstring|include|render|global|getenv|cursor|connect|socket|eval|wget|curl|uclient-fetch)\b/.exec(code);
 	assert.equal(banned, null, banned && `"${banned[1]}" is banned in updater ${kind}`);
 	assert.doesNotMatch(code, /--allow-untrusted|--force-|--no-check-certificate|--check-certificate=false/, kind + ': never bypasses signature verification');
 	assert.ok(src.includes("const APK = '/usr/bin/apk';\n"), kind + ': fixed APK path');
@@ -3261,10 +3265,17 @@ function checkUpdaterExec(src, kind) {
 	assert.ok(src.includes("const DIR = '/var/run/vantage-updater';\n"), kind + ': fixed DIR path');
 	const dirChecks = src.split("return st?.type == 'directory' && st.uid === 0 && !(st.mode & 0077);\n").length - 1;
 	assert.equal(dirChecks, kind === 'plugin' ? 2 : 1, kind + ': every dir check enforces root 0700');
+	assert.deepEqual(linesWith(code, 'stdin'), kind === 'plugin' ? [
+		"import { access, chmod, lsdir, lstat, mkdir, open, readfile, rename, stdin, unlink, writefile } from 'fs';",
+		'let text = stdin.read(513);'
+	] : [], 'only the plugin reads one bounded request');
 	if (kind === 'plugin') {
 		assert.ok(src.includes("const WORKER = '/usr/libexec/vantage/updater-worker';\n"), 'fixed worker path');
 		assert.ok(src.includes("const LAUNCH_SH = '\"$1\" \"$2\" </dev/null >/dev/null 2>&1 &';\n"), 'pinned detached launcher');
-		assert.ok(src.includes("print('{ \"status\": {}, \"check\": {}, \"upgrade\": {} }\\n');\n"), 'zero-argument list');
+		assert.ok(src.includes("print('{ \"status\": {}, \"check\": {}, \"upgrade\": { \"confirmation\": \"string\" } }\\n');\n"), 'only the confirmation ID is declared');
+		assert.ok(code.includes('if (id == null || id !== confirmation(prev, mgr, diff, now)) {'), 'confirm the current plan under lock');
+		assert.ok(code.includes('!updater.valid_confirmation(req.confirmation)'), 'validate the ID');
+		assert.ok(code.includes('st.plan !== updater.snapshot(diff)'), 'bind to installed versions');
 		assert.deepEqual(linesWith(code, 'system'), [
 			'let rc = system([ SH, \'-c\', LAUNCH_SH, \'sh\', WORKER, action ], 5000);'
 		], 'plugin runs only the detached worker');
@@ -3272,6 +3283,8 @@ function checkUpdaterExec(src, kind) {
 		assert.ok(src.includes("const RUN_LOG_SH = 'log=$1; shift; exec \"$@\" >> \"$log\" 2>&1';\n"), 'pinned log shell wrapper');
 		assert.ok(src.includes("const RUN_OUT_SH = 'out=$1; log=$2; shift 2; exec \"$@\" > \"$out\" 2>> \"$log\"';\n"), 'pinned out shell wrapper');
 		assert.ok(src.includes("if (action != 'check' && action != 'upgrade')\n"), 'fixed action values');
+		assert.ok(code.includes('prev.plan === updater.snapshot(diff)'), 'worker checks installed versions');
+		assert.ok(code.includes('prev.plan === updater.snapshot(updater.diff_packages(installed, query.available))'), 'worker rechecks cached index');
 		assert.ok(src.includes("const APK_WORLD = '/etc/apk/world';\n"), 'fixed APK_WORLD path');
 		assert.ok(src.includes("let targets = slice(filter(diff.targets, n => updater.valid_pkg(n) && installed[n] != null), 0, MAX_TARGETS);\n"), 'upgrade targets checked against allowlist and installed');
 		assert.ok(src.includes("let pinned = updater.apk_pinned_pkgs(readfile(APK_WORLD, MAX_WORLD_BYTES), targets);\n"), 'pinned targets derived only from validated targets');
@@ -3315,7 +3328,13 @@ test('updater: the source rules catch each breach', () => {
 		assert.throws(() => checkUpdaterModule(src), assert.AssertionError, name);
 	}
 	const PLUG_MUTANTS = {
-		'rpc takes parameter': updaterPlugin.replace('print(\'{ "status": {}, "check": {}, "upgrade": {} }\\n\');', 'print(\'{ "status": {}, "check": {}, "upgrade": { "pkg": "string" } }\\n\');'),
+		'rpc takes a package': updaterPlugin.replace('"confirmation": "string"', '"confirmation": "string", "pkg": "string"'),
+		'check takes a parameter': updaterPlugin.replace('"check": {}', '"check": { "pkg": "string" }'),
+		'no confirmation': updaterPlugin.replace('{ "confirmation": "string" }', '{}'),
+		'additional input': updaterPlugin + '\nstdin.read(1024);\n',
+		'stale confirmation': updaterPlugin.replace('id !== confirmation(prev, mgr, diff, now)', 'false'),
+		'invalid ID': updaterPlugin.replace('!updater.valid_confirmation(req.confirmation)', 'false'),
+		'unbound plan': updaterPlugin.replace('st.plan !== updater.snapshot(diff)', 'false'),
 		'extra system call': updaterPlugin.replace('let rc = system(', 'system([ "/bin/true" ]);\n\tlet rc = system('),
 		'non-root dir check': updaterPlugin.replace('st.uid === 0', 'st.uid >= 0'),
 		'popen in plugin': updaterPlugin.replace('readfile, rename', 'popen, readfile, rename')
@@ -3328,6 +3347,9 @@ test('updater: the source rules catch each breach', () => {
 		'allow-untrusted flag': updaterWorker.replace("[ APK, 'upgrade', '--' ]", "[ APK, 'upgrade', '--allow-untrusted', '--' ]"),
 		'force flag': updaterWorker.replace("[ APK, 'upgrade', '--' ]", "[ APK, 'upgrade', '--force-overwrite', '--' ]"),
 		'wget added': updaterWorker + "\n// test\nlet x = 'wget';\n".replace('// test\n', '') + 'wget();\n',
+		'changed versions': updaterWorker.replace('prev.plan === updater.snapshot(diff)', 'true'),
+		'changed index': updaterWorker.replace('prev.plan === updater.snapshot(updater.diff_packages(installed, query.available))', 'true'),
+		'worker input': updaterWorker + '\nstdin.read(32);\n',
 		'unchecked targets': updaterWorker.replace("let targets = slice(filter(diff.targets, n => updater.valid_pkg(n) && installed[n] != null), 0, MAX_TARGETS);", 'let targets = diff.targets;'),
 		'unverified post-upgrade': updaterWorker.replace("let upgraded = filter(targets, n => after[n] != null && updater.cmp_ver(after[n], installed[n]) > 0);", 'let upgraded = targets;'),
 		'shell wrapper changed': updaterWorker.replace("const RUN_LOG_SH = 'log=$1; shift; exec \"$@\" >> \"$log\" 2>&1';", "const RUN_LOG_SH = 'eval \"$*\"';"),

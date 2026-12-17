@@ -1544,6 +1544,7 @@ test('daily update check: switched off, the notice and what was kept go; switche
 });
 
 test('update notice: Software/Open updater link and copyable upgrade command', async () => {
+	require('./luci-stub');      /* String.prototype.format */
 	const mkTree = entries => ({
 		children: entries.reduce((acc, [ cat, page ]) => {
 			if (!acc[cat]) acc[cat] = { name: cat, children: {} };
@@ -1614,10 +1615,11 @@ test('update notice: Software/Open updater link and copyable upgrade command', a
 	};
 
 	/* 25.12 with dashboard + package-manager: Software link + apk command */
+	const expectedApk = 'apk update && (for p in luci-theme-vantage luci-app-vantage; do apk info -e "$p" >/dev/null || exit 1; if grep -q "^$p><" /etc/apk/world; then apk add --upgrade -- "$p"; else apk upgrade -- "$p"; fi || exit 1; done)';
 	let env = mkShell({ tree: mkTree([ [ 'dashboard' ], [ 'system', 'package-manager' ] ]), secure: true });
 	let out = env.E('span');
 	env.shell.tellNewer(out, NEWER);
-	assert.equal(env.shell.upgradeCommand(), 'apk update && apk upgrade luci-theme-vantage luci-app-vantage');
+	assert.equal(env.shell.upgradeCommand(), expectedApk);
 	let links = out.all().filter(e => e.tagName === 'A');
 	assert.deepEqual(links.map(a => [ a.textContent, a.attrs.href ]), [
 		[ 'What\'s new', 'https://github.com/anothaDev/luci-theme-vantage/releases/latest' ],
@@ -1625,10 +1627,27 @@ test('update notice: Software/Open updater link and copyable upgrade command', a
 	]);
 	let copyBtn = out.all().find(e => e.tagName === 'BUTTON');
 	assert.equal(copyBtn.textContent, 'Copy upgrade command');
-	assert.equal(copyBtn.attrs.title, 'apk update && apk upgrade luci-theme-vantage luci-app-vantage');
+	assert.equal(copyBtn.attrs.title, expectedApk);
 	copyBtn.fire('click');
 	await new Promise(r => setImmediate(r));
-	assert.deepEqual(env.copied, [ 'apk update && apk upgrade luci-theme-vantage luci-app-vantage' ]);
+	assert.deepEqual(env.copied, [ expectedApk ]);
+	/* Exercise the exact clipboard text without touching a package database. */
+	const tryCommand = fail => {
+		const script = [
+			'apk() { echo "apk $*"; [ "$1" != "$fail" ]; }',
+			'grep() { [ "$3" = /etc/apk/world ] || exit 2; printf "%s\\n" luci-theme-vantage\\>\\<Q1abc= luci-app-vantage=1.3.8-r1 other\\>\\<Q1abc= | command grep "$1" "$2"; }',
+			env.copied[0]
+		].join('\n');
+		return require('node:child_process').spawnSync('/bin/sh', [ '-c', script ], { encoding: 'utf8', env: { PATH: '/bin:/usr/bin', fail } });
+	};
+	const success = tryCommand('');
+	assert.equal(success.status, 0, success.stderr);
+	assert.equal(success.stdout, 'apk update\napk add --upgrade -- luci-theme-vantage\napk upgrade -- luci-app-vantage\n');
+	for (const fail of [ 'update', 'info', 'add', 'upgrade' ]) {
+		const result = tryCommand(fail);
+		assert.notEqual(result.status, 0, 'propagate failed ' + fail);
+		if (fail !== 'upgrade') assert.doesNotMatch(result.stdout, /apk upgrade/);
+	}
 	assert.equal(copyBtn.textContent, 'Copied');
 	assert.equal(env.timers[0].ms, 2000);
 	env.timers[0].f();
@@ -1638,7 +1657,7 @@ test('update notice: Software/Open updater link and copyable upgrade command', a
 	env = mkShell({ tree: mkTree([ [ 'dashboard' ], [ 'network', 'vantage_aps' ], [ 'system', 'package-manager' ], [ 'system', 'vantage_updater' ] ]) });
 	out = env.E('span');
 	env.shell.tellNewer(out, NEWER);
-	assert.equal(env.shell.upgradeCommand(), 'apk update && apk upgrade luci-theme-vantage luci-app-vantage luci-app-vantage-aps luci-app-vantage-updater');
+	assert.equal(env.shell.upgradeCommand(), expectedApk.replace('luci-app-vantage;', 'luci-app-vantage luci-app-vantage-aps luci-app-vantage-updater;'));
 	links = out.all().filter(e => e.tagName === 'A');
 	assert.deepEqual(links.map(a => [ a.textContent, a.attrs.href ]), [
 		[ 'What\'s new', 'https://github.com/anothaDev/luci-theme-vantage/releases/latest' ],

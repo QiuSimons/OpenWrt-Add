@@ -322,7 +322,7 @@ function makeFixtures(state, opts) {
 
 	const upnp = {
 		rules: [
-			{ num: '1', proto: 'TCP', extport: '8443', intaddr: '192.0.2.33', intport: '8443', descr: 'Example Service', expires: 3600, host_hint: 'doc-nas' },
+			{ num: '1', proto: 'TCP', extport: '8443', intaddr: '192.0.2.33', intport: '8443', descr: 'doc-nas @ 192.0.2.33', expires: 3600, host_hint: 'doc-nas' },
 			{ num: '2', proto: 'UDP', extport: '51413', intaddr: '192.0.2.23', intport: '51413', descr: 'Example Peer', expires: 1800, host_hint: 'doc-laptop' }
 		]
 	};

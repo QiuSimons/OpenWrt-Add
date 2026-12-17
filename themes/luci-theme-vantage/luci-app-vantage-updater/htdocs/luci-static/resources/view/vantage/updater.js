@@ -13,7 +13,7 @@
 
 var callStatus = rpc.declare({ object: 'luci.vantage.updater', method: 'status', reject: true });
 var callCheck = rpc.declare({ object: 'luci.vantage.updater', method: 'check', reject: true });
-var callUpgrade = rpc.declare({ object: 'luci.vantage.updater', method: 'upgrade', reject: true });
+var callUpgrade = rpc.declare({ object: 'luci.vantage.updater', method: 'upgrade', params: [ 'confirmation' ], reject: true });
 
 var INSTALL_GUIDE = 'https://github.com/anothaDev/luci-theme-vantage/blob/main/docs/INSTALL.md#signed-repository';
 var POLL_S = 2;
@@ -181,6 +181,7 @@ return view.extend({
 		this.actionErr = null;
 		this.el.checkBtn.disabled = true;
 		this.el.upgradeBtn.disabled = true;
+		this.paintConfirm();
 		callCheck().then(function(res) {
 			if (!res || res.ok !== true) {
 				self.actionErr = errorText(res && res.error);
@@ -196,13 +197,14 @@ return view.extend({
 
 	askConfirm: function() {
 		var pkgs = this.upgradablePackages();
-		if (!pkgs.length) return;
-		this.confirming = true;
+		if (!pkgs.length || !this.st.confirmation) return;
+		this.confirming = this.st.confirmation;
 		this.actionErr = null;
 		this.paintConfirm();
 	},
 
-	startUpgrade: function() {
+	startUpgrade: function(id) {
+		if (!id || id !== this.confirming || id !== this.st.confirmation) return;
 		var self = this;
 		this.confirming = false;
 		this.actionErr = null;
@@ -210,8 +212,9 @@ return view.extend({
 		this.el.checkBtn.disabled = true;
 		this.el.upgradeBtn.disabled = true;
 		this.paintConfirm();
-		callUpgrade().then(function(res) {
+		callUpgrade(id).then(function(res) {
 			if (!res || res.ok !== true) {
+				if (res && res.error === 'check_required') self.st.confirmation = null;
 				self.actionErr = errorText(res && res.error);
 				self.paint();
 				return;
@@ -281,7 +284,7 @@ return view.extend({
 		el.checkedAt.hidden = !stamp;
 
 		el.checkBtn.disabled = busy || !hasMgr;
-		el.upgradeBtn.disabled = busy || !hasMgr || !upgradable.length;
+		el.upgradeBtn.disabled = busy || !hasMgr || !upgradable.length || !st.confirmation;
 		el.upgradeBtn.textContent = upgradable.length === 1
 			? _('Upgrade 1 package')
 			: upgradable.length > 1
@@ -297,9 +300,12 @@ return view.extend({
 	paintBanners: function() {
 		var st = this.st, out = [];
 
-		if (this.actionErr) {
+		var message = this.actionErr;
+		if (!message && !st.busy && st.status === 'done' && !st.confirmation && this.upgradablePackages().length)
+			message = errorText('check_required');
+		if (message) {
 			out.push(E('div', { 'class': 'vtu-banner vtu-banner-err', 'role': 'alert' }, [
-				E('span', { 'class': 'vtu-banner-text' }, [ this.actionErr ])
+				E('span', { 'class': 'vtu-banner-text' }, [ message ])
 			]));
 		}
 
@@ -343,7 +349,9 @@ return view.extend({
 
 	paintConfirm: function() {
 		var self = this, box = this.el.confirmBox, pkgs = this.upgradablePackages();
-		if (!this.confirming || !pkgs.length || (this.st && this.st.busy)) {
+		var id = this.confirming;
+		if (!id || !pkgs.length || this.st.busy || id !== this.st.confirmation) {
+			this.confirming = false;
 			box.hidden = true;
 			dom.content(box, []);
 			return;
@@ -355,7 +363,7 @@ return view.extend({
 				return E('li', {}, [ p.name + ': ' + p.installed + ' → ' + p.available ]);
 			})),
 			E('div', { 'class': 'vtu-actions' }, [
-				E('button', { 'type': 'button', 'class': 'vtu-btn vtu-btn-primary', 'click': function() { self.startUpgrade(); } }, [ _('Confirm upgrade') ]),
+				E('button', { 'type': 'button', 'class': 'vtu-btn vtu-btn-primary', 'click': function() { self.startUpgrade(id); } }, [ _('Confirm upgrade') ]),
 				E('button', { 'type': 'button', 'class': 'vtu-btn', 'click': function() { self.confirming = false; self.paintConfirm(); } }, [ _('Cancel') ])
 			])
 		]);

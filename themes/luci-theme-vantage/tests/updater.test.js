@@ -343,8 +343,9 @@ exit 1
 		.replace(/^const OPKG_CONF_DIR = .*$/m, 'const OPKG_CONF_DIR = ' + JSON.stringify(path.join(etc, 'opkg')) + ';');
 	fs.writeFileSync(pluginUc, pluginSrc, { mode: 0o755 });
 
-	const call = (...args) => {
-		const r = spawnSync(UCODE, ucodeArgs().concat([ pluginUc, ...args ]), { encoding: 'utf8' });
+	const call = (verb, method, request = {}) => {
+		const args = method ? [ verb, method ] : [ verb ];
+		const r = spawnSync(UCODE, ucodeArgs().concat([ pluginUc, ...args ]), { encoding: 'utf8', input: JSON.stringify(request) });
 		assert.equal(r.status, 0, 'plugin exit ' + r.status + ': ' + r.stderr + r.stdout);
 		return JSON.parse(r.stdout);
 	};
@@ -365,6 +366,80 @@ exit 1
 	};
 }
 
+test('updater e2e: a second check cannot change the packages confirmed by a stale tab', { skip: NO_UCODE }, async () => {
+	const theme = 'luci-theme-vantage - 1.3.9-r1 - Theme\n';
+	const sb = setupSandbox('opkg', { listOut: theme });
+	try {
+		assert.equal(sb.call('call', 'check').ok, true);
+		const first = await sb.waitDone();
+		assert.equal(first.upgradable, 1);
+		fs.writeFileSync(path.join(sb.dir, 'opkg-list.txt'), theme + 'luci-app-vantage-updater - 1.3.9-r1 - Updater\n');
+		assert.equal(sb.call('call', 'check').ok, true);
+		const second = await sb.waitDone();
+		assert.equal(second.upgradable, 2);
+		const current = second.confirmation;
+		for (const request of [
+			{ confirmation: first.confirmation }, {}, { confirmation: 1 }, { confirmation: [ current ] },
+			{ confirmation: current + '\0' }, { confirmation: current, pkg: 'luci-theme-vantage' },
+			{ confirmation: current, padding: 'x'.repeat(600) }
+		]) {
+			assert.deepEqual(sb.call('call', 'upgrade', request), { ok: false, error: 'check_required' });
+		}
+		assert.match(current, /^[0-9a-f-]{36}$/);
+		assert.notEqual(current, first.confirmation);
+		assert.equal(sb.call('call', 'status').confirmation, current);
+		assert.doesNotMatch(fs.readFileSync(sb.callsLog, 'utf8'), /opkg upgrade/);
+		assert.equal(sb.call('call', 'upgrade', { confirmation: current, ubus_rpc_session: '0'.repeat(32) }).ok, true);
+		const done = await sb.waitDone();
+		assert.deepEqual(done.upgraded, [ 'luci-theme-vantage', 'luci-app-vantage-updater' ]);
+		assert.equal(done.confirmation, null);
+	} finally {
+		sb.cleanup();
+	}
+});
+
+test('updater e2e: installed changes invalidate a confirmation before launch', { skip: NO_UCODE }, async () => {
+	const sb = setupSandbox('apk');
+	try {
+		assert.equal(sb.call('call', 'check').ok, true);
+		const { confirmation } = await sb.waitDone();
+		assert.ok(confirmation);
+		const db = path.join(sb.dir, 'db/installed');
+		fs.writeFileSync(db, fs.readFileSync(db, 'utf8').replace('1.3.8-r1', '1.3.7-r1'));
+		assert.equal(sb.call('call', 'status').confirmation, null);
+		assert.deepEqual(sb.call('call', 'upgrade', { confirmation }), { ok: false, error: 'check_required' });
+		assert.doesNotMatch(fs.readFileSync(sb.callsLog, 'utf8'), /apk (add|upgrade)/);
+	} finally {
+		sb.cleanup();
+	}
+});
+
+for (const changed of [ 'installed', 'available' ]) {
+	test('updater e2e: the worker refuses changed ' + changed + ' versions after confirmation', { skip: NO_UCODE }, async () => {
+		const sb = setupSandbox('opkg');
+		try {
+			assert.equal(sb.call('call', 'check').ok, true);
+			const { confirmation } = await sb.waitDone();
+			const wrapper = path.join(sb.dir, 'worker-run.sh');
+			const pending = path.join(sb.dir, 'pending.sh');
+			fs.renameSync(wrapper, pending);
+			fs.writeFileSync(wrapper, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+			assert.equal(sb.call('call', 'upgrade', { confirmation }).ok, true);
+			const file = path.join(sb.dir, changed === 'installed' ? 'db/status' : 'opkg-list.txt');
+			fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/1\.3\.\d+-r1/, changed === 'installed' ? '1.3.7-r1' : '1.3.10-r1'));
+			const worker = spawnSync(pending, [ 'upgrade' ], { encoding: 'utf8' });
+			assert.equal(worker.status, 1, worker.stderr);
+			const result = await sb.waitDone();
+			assert.equal(result.status, 'failed');
+			assert.equal(result.error, 'check_required');
+			assert.equal(result.confirmation, null);
+			assert.doesNotMatch(fs.readFileSync(sb.callsLog, 'utf8'), /opkg upgrade/);
+		} finally {
+			sb.cleanup();
+		}
+	});
+}
+
 test('updater e2e (apk / 25.12): list, read-only status, check, upgrade, cache cleanup and guards', { skip: NO_UCODE }, async () => {
 	const sb = setupSandbox('apk');
 	try {
@@ -377,7 +452,7 @@ test('updater e2e (apk / 25.12): list, read-only status, check, upgrade, cache c
 		fs.writeFileSync(path.join(sb.modCache, 'mod.bin'), 'x');
 		fs.symlinkSync(victim, path.join(sb.modCache, 'sym.bin'));
 
-		assert.deepEqual(sb.call('list'), { status: {}, check: {}, upgrade: {} });
+		assert.deepEqual(sb.call('list'), { status: {}, check: {}, upgrade: { confirmation: 'string' } });
 
 		/* status is strictly read-only: does not create state dir */
 		const s0 = sb.call('call', 'status');
@@ -409,7 +484,7 @@ test('updater e2e (apk / 25.12): list, read-only status, check, upgrade, cache c
 		assert.equal(fs.statSync(path.join(sb.stateDir, 'state.json')).mode & 0o777, 0o600, 'state.json is 0600');
 
 		/* upgrade runs ONLY on the 2 upgradable packages, never --allow-untrusted or up-to-date ones */
-		assert.deepEqual(sb.call('call', 'upgrade'), { ok: true, action: 'upgrade' });
+		assert.deepEqual(sb.call('call', 'upgrade', { confirmation: s1.confirmation }), { ok: true, action: 'upgrade' });
 		const s2 = await sb.waitDone();
 		assert.equal(s2.status, 'done');
 		assert.equal(s2.action, 'upgrade');
@@ -419,6 +494,7 @@ test('updater e2e (apk / 25.12): list, read-only status, check, upgrade, cache c
 		const calls = fs.readFileSync(sb.callsLog, 'utf8').trim().split('\n');
 		assert.deepEqual(calls, [
 			'apk update',
+			'apk query --no-network --from repositories --fields name,version --format json -- luci-app-vantage luci-app-vantage-updater luci-theme-vantage',
 			'apk query --no-network --from repositories --fields name,version --format json -- luci-app-vantage luci-app-vantage-updater luci-theme-vantage',
 			'apk upgrade -- luci-theme-vantage luci-app-vantage'
 		]);
@@ -443,13 +519,16 @@ test('updater e2e (apk / 25.12): unpins >< file-install world entries and detect
 	const pinned = setupSandbox('apk', { world: 'luci-theme-vantage><Q1abc=\nluci-app-vantage\n' });
 	try {
 		assert.deepEqual(pinned.call('call', 'check'), { ok: true, action: 'check' });
-		await pinned.waitDone();
-		assert.deepEqual(pinned.call('call', 'upgrade'), { ok: true, action: 'upgrade' });
+		const { confirmation } = await pinned.waitDone();
+		assert.deepEqual(pinned.call('call', 'upgrade', { confirmation }), { ok: true, action: 'upgrade' });
 		const st = await pinned.waitDone();
 		assert.equal(st.status, 'done');
 		assert.deepEqual(st.upgraded, [ 'luci-theme-vantage', 'luci-app-vantage' ]);
 		const calls = fs.readFileSync(pinned.callsLog, 'utf8').trim().split('\n');
-		assert.deepEqual(calls.slice(2), [
+		assert.deepEqual(calls, [
+			'apk update',
+			'apk query --no-network --from repositories --fields name,version --format json -- luci-app-vantage luci-app-vantage-updater luci-theme-vantage',
+			'apk query --no-network --from repositories --fields name,version --format json -- luci-app-vantage luci-app-vantage-updater luci-theme-vantage',
 			'apk add --upgrade -- luci-theme-vantage',
 			'apk upgrade -- luci-app-vantage'
 		]);
@@ -461,11 +540,14 @@ test('updater e2e (apk / 25.12): unpins >< file-install world entries and detect
 	const noop = setupSandbox('apk', { noOpUpgrade: true });
 	try {
 		assert.deepEqual(noop.call('call', 'check'), { ok: true, action: 'check' });
-		await noop.waitDone();
-		assert.deepEqual(noop.call('call', 'upgrade'), { ok: true, action: 'upgrade' });
+		const { confirmation } = await noop.waitDone();
+		assert.deepEqual(noop.call('call', 'upgrade', { confirmation }), { ok: true, action: 'upgrade' });
 		const st = await noop.waitDone();
 		assert.equal(st.status, 'failed');
 		assert.equal(st.error, 'no_change');
+		assert.equal(st.confirmation, null);
+		assert.deepEqual(noop.call('call', 'upgrade', { confirmation }), { ok: false, error: 'check_required' },
+			'confirmations are single-use even after a silent no-op');
 		assert.deepEqual(st.upgraded, []);
 	} finally {
 		noop.cleanup();
@@ -480,10 +562,11 @@ test('updater e2e: opkg running the old postrm during self-upgrade keeps the liv
 		fs.writeFileSync(path.join(sb.dir, 'bin/opkg.postrm'),
 			'killall() { exit 1; }\n' + script.replaceAll('/var/run/vantage-updater', sb.stateDir));
 		assert.equal(sb.call('call', 'check').ok, true);
-		assert.equal((await sb.waitDone()).upgradable, 2);
+		const checked = await sb.waitDone();
+		assert.equal(checked.upgradable, 2);
 		const lock = path.join(sb.stateDir, 'lock');
 		const inode = fs.statSync(lock).ino;
-		assert.equal(sb.call('call', 'upgrade').ok, true);
+		assert.equal(sb.call('call', 'upgrade', { confirmation: checked.confirmation }).ok, true);
 		const st = await sb.waitDone();
 		assert.equal(st.status, 'done');
 		assert.equal(st.action, 'upgrade');
@@ -500,10 +583,11 @@ test('updater e2e: exit zero with one unchanged target reports a partial upgrade
 	const sb = setupSandbox('apk', { holdApp: true });
 	try {
 		assert.equal(sb.call('call', 'check').ok, true);
-		assert.equal((await sb.waitDone()).upgradable, 2);
+		const checked = await sb.waitDone();
+		assert.equal(checked.upgradable, 2);
 		const cache = path.join(sb.modCache, 'module');
 		fs.writeFileSync(cache, 'old');
-		assert.equal(sb.call('call', 'upgrade').ok, true);
+		assert.equal(sb.call('call', 'upgrade', { confirmation: checked.confirmation }).ok, true);
 		const st = await sb.waitDone();
 		assert.equal(st.status, 'failed');
 		assert.equal(st.error, 'partial_upgrade');
@@ -519,8 +603,9 @@ test('updater e2e: an intermediate version is recorded but does not count as rea
 	const sb = setupSandbox('opkg', { listOut: 'luci-theme-vantage - 1.3.10-r1 - Theme\nluci-app-vantage-updater - 1.3.9-r1 - Updater\n' });
 	try {
 		assert.equal(sb.call('call', 'check').ok, true);
-		assert.equal((await sb.waitDone()).upgradable, 2);
-		assert.equal(sb.call('call', 'upgrade').ok, true);
+		const checked = await sb.waitDone();
+		assert.equal(checked.upgradable, 2);
+		assert.equal(sb.call('call', 'upgrade', { confirmation: checked.confirmation }).ok, true);
 		const st = await sb.waitDone();
 		assert.equal(st.status, 'failed');
 		assert.equal(st.error, 'partial_upgrade');
@@ -544,7 +629,7 @@ test('updater e2e (opkg / 24.10): partial feed failure sets feed_warning and sti
 		assert.equal(s1.feed_warning, true, 'unrelated broken feed raises feed_warning without blocking check');
 		assert.equal(s1.upgradable, 2);
 
-		assert.deepEqual(sb.call('call', 'upgrade'), { ok: true, action: 'upgrade' });
+		assert.deepEqual(sb.call('call', 'upgrade', { confirmation: s1.confirmation }), { ok: true, action: 'upgrade' });
 		const s2 = await sb.waitDone();
 		assert.equal(s2.status, 'done');
 		assert.deepEqual(s2.upgraded, [ 'luci-theme-vantage', 'luci-app-vantage-updater' ]);
@@ -552,6 +637,7 @@ test('updater e2e (opkg / 24.10): partial feed failure sets feed_warning and sti
 		const calls = fs.readFileSync(sb.callsLog, 'utf8').trim().split('\n');
 		assert.deepEqual(calls, [
 			'opkg update',
+			'opkg list luci-*-vantage*',
 			'opkg list luci-*-vantage*',
 			'opkg upgrade luci-theme-vantage luci-app-vantage-updater'
 		]);
@@ -635,12 +721,13 @@ test('updater e2e: an expired or future check cannot authorize an upgrade after 
 	const sb = setupSandbox('apk');
 	try {
 		assert.equal(sb.call('call', 'check').ok, true);
-		assert.equal((await sb.waitDone()).upgradable, 2);
+		const checked = await sb.waitDone();
+		assert.equal(checked.upgradable, 2);
 		const file = path.join(sb.stateDir, 'state.json');
 		const state = JSON.parse(fs.readFileSync(file, 'utf8'));
 		for (const offset of [ -3600, 3600 ]) {
 			fs.writeFileSync(file, JSON.stringify({ ...state, checked_at: state.checked_at + offset }));
-			assert.deepEqual(sb.call('call', 'upgrade'), { ok: false, error: 'check_required' });
+			assert.deepEqual(sb.call('call', 'upgrade', { confirmation: checked.confirmation }), { ok: false, error: 'check_required' });
 		}
 		assert.equal(fs.readFileSync(sb.callsLog, 'utf8').trim().split('\n').length, 2);
 	} finally {
@@ -748,6 +835,7 @@ test('updater.js view: renders table, two-step confirmation, polling, reload ban
 	const src = fs.readFileSync(VIEW, 'utf8');
 	const calls = [];
 	const pollState = { active: [], add(fn, s) { this.active.push({ fn, s }); }, remove(fn) { this.active = this.active.filter(x => x.fn !== fn); } };
+	const id = 'a923908d-0011-4187-8af7-000000000001';
 	const replies = { status: null, check: { ok: true }, upgrade: { ok: true } };
 	let reloaded = 0;
 
@@ -793,7 +881,11 @@ test('updater.js view: renders table, two-step confirmation, polling, reload ban
 	const dom = { content(el, list) { el.setContent(list); } };
 	const rpc = {
 		declare(spec) {
-			return () => {
+			return (...args) => {
+				if (spec.method === 'upgrade') {
+					assert.deepEqual(spec.params, [ 'confirmation' ]);
+					assert.deepEqual(args, [ id ]);
+				} else assert.deepEqual(args, []);
 				calls.push(spec.object + '.' + spec.method);
 				return Promise.resolve(typeof replies[spec.method] === 'function' ? replies[spec.method]() : replies[spec.method]);
 			};
@@ -843,7 +935,7 @@ test('updater.js view: renders table, two-step confirmation, polling, reload ban
 	/* 2. Two-step confirmation: Upgrade opens confirm panel, Confirm triggers callUpgrade + polling */
 	m = await mount({
 		manager: 'apk', feed_configured: true, busy: false, status: 'done', action: 'check',
-		error: null, feed_warning: true, checked_at: 1700000000, upgraded: [], log: 'OK\n',
+		confirmation: id, error: null, feed_warning: true, checked_at: 1700000000, upgraded: [], log: 'OK\n',
 		packages: [
 			{ name: 'luci-app-vantage', installed: '1.3.8-r1', available: '1.3.9-r1', upgradable: true },
 			{ name: 'luci-theme-vantage', installed: '1.3.8-r1', available: '1.3.8-r1', upgradable: false }
@@ -926,7 +1018,7 @@ test('updater.js view: renders table, two-step confirmation, polling, reload ban
 
 	/* A self-upgrade may reload rpcd before the first status reply. */
 	const checked = {
-		manager: 'opkg', feed_configured: true, busy: false, status: 'done', action: 'check',
+		confirmation: id, manager: 'opkg', feed_configured: true, busy: false, status: 'done', action: 'check',
 		checked_at: 1700000000, packages: [
 			{ name: 'luci-app-vantage-updater', installed: '1.3.8-r1', available: '1.3.9-r1', upgradable: true }
 		]
@@ -947,6 +1039,19 @@ test('updater.js view: renders table, two-step confirmation, polling, reload ban
 	assert.equal(m.inst.el.statePill.textContent, 'Updated');
 	assert.equal(m.inst.el.checkBtn.disabled, false);
 	assert.deepEqual(calls, [ 'status', 'upgrade', 'status', 'status' ].map(method => 'luci.vantage.updater.' + method));
+
+	/* A stale confirmation requires another check before retrying. */
+	m = await mount(checked);
+	m.inst.el.upgradeBtn.click();
+	replies.upgrade = { ok: false, error: 'check_required' };
+	m.inst.el.confirmBox.all(n => n.tag === 'button').find(b => b.textContent === 'Confirm upgrade').click();
+	await new Promise(resolve => setImmediate(resolve));
+	assert.match(m.inst.el.banners.textContent, /Check for updates first/);
+	assert.equal(m.inst.el.upgradeBtn.disabled, true);
+	assert.equal(m.inst.el.checkBtn.disabled, false);
+	m = await mount({ ...checked, confirmation: null });
+	assert.equal(m.inst.el.upgradeBtn.disabled, true);
+	assert.match(m.inst.el.banners.textContent, /Check for updates first/);
 
 	/* 3. Unavailable rpcd (null status) handled cleanly */
 	m = await mount(null);

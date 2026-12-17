@@ -1,7 +1,7 @@
 #!/usr/bin/ucode
 // luci-app-vantage-updater: executable rpcd plugin (luci.vantage.updater).
 //
-// Exposes three zero-argument methods gated by admin-only ACL group
+// Exposes three methods gated by admin-only ACL group
 // luci-app-vantage-updater:
 //   status  read-only; reads installed Vantage packages straight from
 //           the package database (never invokes apk/opkg, so it never
@@ -9,11 +9,11 @@
 //           last check's state and returns bounded log output.
 //   check   starts /usr/libexec/vantage/updater-worker check detached.
 //   upgrade starts /usr/libexec/vantage/updater-worker upgrade detached
-//           when a recent check found upgradable Vantage packages.
+//           for the confirmed result of a recent check.
 
 'use strict';
 
-import { access, chmod, lsdir, lstat, mkdir, open, readfile, rename, unlink, writefile } from 'fs';
+import { access, chmod, lsdir, lstat, mkdir, open, readfile, rename, stdin, unlink, writefile } from 'fs';
 import * as updater from 'vantage.updater';
 
 const APK = '/usr/bin/apk';
@@ -140,6 +140,32 @@ function starting(st, now) {
 		started <= now && now - started <= START_GRACE_S;
 }
 
+function confirmation(st, mgr, diff, now) {
+	if (st?.action !== 'check' || st.status !== 'done' || st.manager !== mgr ||
+	    type(st.checked_at) != 'int' || st.checked_at > now || now - st.checked_at > CHECK_MAX_AGE_S ||
+	    !updater.valid_confirmation(st.confirmation) || st.plan !== updater.snapshot(diff))
+		return null;
+	return st.confirmation;
+}
+
+// rpcd supplies the session alongside the one field sent by the view.
+function read_confirmation() {
+	let text = stdin.read(513);
+	if (type(text) != 'string' || length(text) > 512)
+		return null;
+	try {
+		let req = json(text);
+		if (type(req) != 'object' || !updater.valid_confirmation(req.confirmation))
+			return null;
+		for (let key in keys(req))
+			if (key != 'confirmation' && key != 'ubus_rpc_session')
+				return null;
+		return req.confirmation;
+	} catch (e) {
+		return null;
+	}
+}
+
 function status() {
 	let mgr = detect_manager();
 	let installed = read_installed(mgr);
@@ -176,6 +202,7 @@ function status() {
 		started_at: started,
 		finished_at: (type(st?.finished_at) == 'int') ? st.finished_at : null,
 		exit_code: (type(st?.exit_code) == 'int') ? st.exit_code : null,
+		confirmation: running ? null : confirmation(st, mgr, diff, now),
 		packages: diff.packages,
 		upgradable: length(diff.targets),
 		upgraded: (type(st?.upgraded) == 'array') ? filter(st.upgraded, n => updater.valid_pkg(n)) : [],
@@ -183,7 +210,7 @@ function status() {
 	};
 }
 
-function start(action) {
+function start(action, id) {
 	let mgr = detect_manager();
 	if (!mgr)
 		return { ok: false, error: 'no_manager' };
@@ -218,6 +245,10 @@ function start(action) {
 			lock.close();
 			return { ok: false, error: 'up_to_date' };
 		}
+		if (id == null || id !== confirmation(prev, mgr, diff, now)) {
+			lock.close();
+			return { ok: false, error: 'check_required' };
+		}
 	}
 
 	let saved = put('state.json', sprintf('%J\n', {
@@ -229,6 +260,7 @@ function start(action) {
 		finished_at: null,
 		checked_at: (action == 'upgrade') ? checked_at : null,
 		available: (action == 'upgrade') ? avail : {},
+		plan: (action == 'upgrade') ? prev.plan : null,
 		feed_warning: false,
 		error: null,
 		exit_code: null,
@@ -248,10 +280,10 @@ function start(action) {
 }
 
 if (ARGV[0] == 'list')
-	print('{ "status": {}, "check": {}, "upgrade": {} }\n');
+	print('{ "status": {}, "check": {}, "upgrade": { "confirmation": "string" } }\n');
 else if (ARGV[0] == 'call' && ARGV[1] == 'status')
 	printf('%J\n', status());
 else if (ARGV[0] == 'call' && ARGV[1] == 'check')
 	printf('%J\n', start('check'));
 else if (ARGV[0] == 'call' && ARGV[1] == 'upgrade')
-	printf('%J\n', start('upgrade'));
+	printf('%J\n', start('upgrade', read_confirmation()));

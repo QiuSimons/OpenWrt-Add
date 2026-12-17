@@ -184,8 +184,8 @@ together, before dependencies. Overlay compression affects actual usage.
 
 | OpenWrt | Download | Installed |
 |---|---:|---:|
-| 25.12 | 325 KB | 1.09 MB |
-| 24.10 | 325 KB | 1.20 MB |
+| 25.12 | 360 KB | 1.14 MB |
+| 24.10 | 357 KB | 1.25 MB |
 
 ### Browser
 
@@ -981,9 +981,12 @@ opkg install luci-app-vantage-updater   # OpenWrt 24.10
 
 Then log out of LuCI and back in. When **Check for updates** under
 Appearance sees a newer release, its notice also offers an **Open
-updater** link directly to this page. (Without this add-on installed, the
-notice offers a link to **System → Software** and a **Copy upgrade
-command** button.)
+updater** link directly to this page. Without this add-on it links to
+**System → Software** where available. **Copy upgrade command** includes
+the theme and the Vantage packages visible in the menu. On 25.12 the
+command checks that each one is installed. It replaces file-install hash
+pins with repository package names and uses a named upgrade for the rest.
+Configure the signed repository before running the command.
 
 How it works:
 
@@ -999,6 +1002,9 @@ How it works:
    `/tmp/luci-indexcache*` and `/tmp/luci-modulecache/*` caches, and
    prompts you to reload LuCI. A check is valid for 30 minutes. If the
    router's clock moves back past the check time, check again.
+   A new check in another tab replaces the previous confirmation ID.
+   If a check has been replaced, an installed version has changed or
+   the package list has changed, check again and review the new list.
 
 **Incomplete check** means the repository had no version for at least one
 installed package. If the package lists could not be read or returned no
@@ -1501,8 +1507,8 @@ Then reload the page. To remove Vantage entirely, see
   [Tailscale tile](#tailscale-tile-optional).
 - **The in-LuCI updater.** `luci-app-vantage-updater` (optional) is for
   administrators only, behind its own group (`luci-app-vantage-updater`).
-  Its three RPC methods take no arguments from the browser; its detached
-  worker only runs `/usr/bin/apk` or `/bin/opkg` (never `--allow-untrusted`
+  Only the upgrade call takes an argument, the confirmation ID issued
+  by the device. Its detached worker only runs `/usr/bin/apk` or `/bin/opkg` (never `--allow-untrusted`
   or `--force-*`) for already-installed packages matching
   `^luci-(theme|app|i18n)-vantage(-[a-z0-9]+)*$`, keeps its lock and
   status in `/var/run/vantage-updater` (`0700`, files `0600`, root-only),
