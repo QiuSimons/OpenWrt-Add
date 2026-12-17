@@ -173,7 +173,7 @@ config flowcone 'config'
 ## 注意事项与已知限制
 
 - **协议覆盖范围**：FlowCone 转换 UDP 及引用 UDP 的 ICMP/ICMPv6 差错报文（RFC 5508）。TCP 和普通 ICMP 请求由系统 Netfilter/fw4 处理。
-- **硬件流表卸载 (Hardware Flow Offload)**：硬件加速（PPE / DSA）会直接绕过 CPU 网络层及 TC 钩子，导致 FlowCone 无法截获并翻译报文。使用 FlowCone 时**必须关闭硬件流表卸载**；软件流表（Software Flow Offload）可正常兼容。
+- **硬件流表卸载（PPE）**：FlowCone 的 UDP 翻译依赖 TC，支持软件加速。仅卸载 TCP 理论上可行，尚未在真机上验证，欢迎[反馈实测结果](https://github.com/QiuSimons/FlowCone/issues)。自动管理 nft 时，写入 WAN 硬件流表的规则都要以 `meta l4proto tcp` 开头，否则 FlowCone 会暂停 UDP 翻译。
 - **Hairpin NAT**：当前未在 LAN 侧网络接口配置 TC 入口，未实现 RFC 4787 REQ-9 要求的局域网回流（Hairpin）。从局域网内直接访问本路由器 WAN 口公网 IP 及映射端口不会经过 FlowCone 转换。
 - **IP 分片**：每个方向、每个协议族最多缓存 4096 个分片映射。缓存满时，新分片映射可能建立失败。没有有效缓存时，先于首片到达的后续分片无法转换，不满足 RFC 4787 REQ-14 的乱序分片要求。
 - **映射容量**：默认端口池为 1024–65535，每个协议族最多提供 64,512 个候选 UDP 端口，实际可用数量还需扣除本地保留端口。普通 GC 不暂停其他新映射的创建；回收中的端口暂不可用，端口池或分片缓存耗尽时会丢弃无法建立映射的报文。

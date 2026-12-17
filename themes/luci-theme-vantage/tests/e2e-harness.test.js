@@ -5,7 +5,7 @@
    dashboard modules without leaking outside package roots. */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { handleUbus } = require('../dev/e2e/harness');
+const { createServer, handleUbus } = require('../dev/e2e/harness');
 
 test('e2e harness: ubus handler serves full dashboard fixture set and advances counters on each poll', () => {
 	const state = { tick: 0 };
@@ -37,4 +37,27 @@ test('e2e harness: ubus handler serves full dashboard fixture set and advances c
 	assert.ok(call('luci.wireguard', 'getWgInstances').result[1].wg0.peers.length >= 1);
 	const wired = call('luci.vantage', 'wired').result[1].hosts;
 	assert.ok(wired.some(h => h.vlan === 3) && wired.some(h => h.vlan === 30));
+});
+
+test('e2e harness: a poll shares one counter sample regardless of RPC arrival order', async t => {
+	const server = createServer();
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	t.after(() => new Promise(resolve => server.close(resolve)));
+	const call = async (poll, obj, method, args = {}) => {
+		const res = await fetch('http://127.0.0.1:' + server.address().port + '/ubus?poll=' + poll, {
+			method: 'POST', body: JSON.stringify({ id: 1, method: 'call', params: [ 'sid', obj, method, args ] })
+		});
+		return (await res.json()).result[1];
+	};
+	const rx = async poll => (await call(poll, 'network.device', 'status', { name: 'lan2' })).statistics.rx_bytes;
+	const before = await rx(1);
+	const start = (await call(1, 'system', 'info')).localtime;
+	await call(1, 'network.interface', 'dump');
+	assert.equal(await rx(1), before, 'dump cannot advance an in-flight poll');
+	const next = await rx(2);
+	await call(2, 'network.interface', 'dump');
+	assert.equal(next - before, 390000, 'one increment per poll');
+	assert.equal((await call(2, 'system', 'info')).localtime - start, 5);
+	assert.equal(await rx(1), before, 'late replies retain their original sample');
+	assert.equal(await rx(2), next);
 });

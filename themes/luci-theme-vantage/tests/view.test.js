@@ -2258,7 +2258,7 @@ test('a qcawificfg80211 station the driver answers for without its byte counters
 /* #166 at the full poll (no fast lane here): two lines, each on a device that carries a LAN's VLAN too */
 test('a line with VLANs to take off: the poll\'s rate, each line\'s history and its details leave them out', () => {
 	const saved = global.window, savedL = global.L;
-	global.L = { env: {} };
+	global.L = { env: {}, url: (...p) => '/cgi-bin/luci/' + p.join('/') };
 	global.window = { sessionStorage: { getItem: () => null, setItem() {} }, localStorage: { getItem: () => null, setItem() {} } };
 	const net = (name, dev) => ({ interface: name, up: true, proto: 'static', device: dev, l3_device: dev, route: [] });
 	const wan = { interface: 'wan', up: true, proto: 'dhcp', device: 'eth1', l3_device: 'eth1', metric: 10, route: [ { target: '0.0.0.0', mask: 0, nexthop: '203.0.113.1' } ] };
@@ -2269,7 +2269,8 @@ test('a line with VLANs to take off: the poll\'s rate, each line\'s history and 
 	const raw = t => ({ at: t, info: { localtime: t / 1000 }, stat: '', ifaces: [ wan, wanb, net('lan', 'eth1.3'), net('lanb', 'eth2.3') ], wifi: null, hints: {}, thermal: [], fdb: [],
 		assoc: {}, hapd: {}, hapdStatus: {}, iwinfo: {}, devs: { eth1: dev(t * 10, t * 10), 'eth1.3': dev(t, t * 9, vlan), eth2: dev(t * 4, t * 4), 'eth2.3': dev(t, t * 3, vlan) } });
 	try {
-		const self = Object.create(view);
+		/* A fresh view keeps earlier menu loads from hiding the drawer links. */
+		const self = Object.create(loadView());
 		self.initState({ board: {}, canWrite: false, canRdns: false, mdns: null });
 		const t0 = 1.8e12;
 		for (let k = 0; k < 3; k++) self.ingest(raw(t0 + k * 5000));
@@ -2279,6 +2280,7 @@ test('a line with VLANs to take off: the poll\'s rate, each line\'s history and 
 		assert.deepEqual([ last('up:wan'), last('up:wanb') ], [ [ 72000, 8000 ], [ 24000, 8000 ] ], 'the chart of each');
 		withDom(() => {
 			const d = self.drawerUplink('wanb'), all = texts({ children: d.title.concat(d.body) }).join(' | ');
+			assert.deepEqual(d.body[0].children.map(a => a.attrs.href), [ '/cgi-bin/luci/admin/network/network', '/cgi-bin/luci/admin/status/realtime' ]);
 			assert.ok(all.includes('| 24.0 kbit/s |') && all.includes('| 8 kbit/s |') && !all.includes('32.0 kbit/s'), 'the other line\'s details: ' + all.slice(0, 200));
 		});
 		/* and no place reads a line's device for its rate: all of them go through model.lineRate */
@@ -2865,7 +2867,7 @@ test('client table: by name until a header is clicked, and the pick is kept for 
 		self.paintClients = () => {};
 		return self;
 	};
-	const byName = { wifi: { key: 'name', dir: 1 }, wired: { key: 'name', dir: 1 } };
+	const byName = { wifi: { key: 'name', dir: 1 }, wired: { key: 'name', dir: 1 }, all: { key: 'name', dir: 1 } };
 	try {
 		let self = load();
 		assert.deepEqual(self.ui.sorts, byName);
@@ -2875,13 +2877,13 @@ test('client table: by name until a header is clicked, and the pick is kept for 
 		assert.deepEqual(self.ui.sorts.wifi, { key: 'live', dir: 1 }, 'a second click turns it round');
 		self.ui.kind = 'wired';
 		self.setSort('seen');
-		assert.deepEqual(load().ui.sorts, { wifi: { key: 'live', dir: 1 }, wired: { key: 'seen', dir: 1 } }, 'kept, each list its own');
+		assert.deepEqual(load().ui.sorts, { wifi: { key: 'live', dir: 1 }, wired: { key: 'seen', dir: 1 }, all: { key: 'name', dir: 1 } }, 'kept, each list its own');
 		/* another tab, opened before those picks, changes one list: the other's pick stays */
 		const other = load();
 		box.v = JSON.stringify({ wifi: { key: 'signal', dir: -1 }, wired: { key: 'seen', dir: 1 } });
 		other.ui.kind = 'wired';
 		other.setSort('link');
-		assert.deepEqual(load().ui.sorts, { wifi: { key: 'signal', dir: -1 }, wired: { key: 'link', dir: -1 } });
+		assert.deepEqual(load().ui.sorts, { wifi: { key: 'signal', dir: -1 }, wired: { key: 'link', dir: -1 }, all: { key: 'name', dir: 1 } });
 		/* the header's click goes through setSort, the table is in the pick's order, and the
 		   backdrop and a pick made while the page is open follow Motion when not in focus (#131) */
 		const src = dashboardSources();
@@ -3811,7 +3813,7 @@ test('paired access points: a host behind one, alone on its port there, has the 
 	assert.ok(details.includes('Traffic↓ ' + fmt.bits(50000) + ' · ↑ ' + fmt.bits(2000) + 'Counted by ap-hall on its port lan2the port in total: ↓ ' + fmt.bits(7e6)), details);
 	assert.ok(details.includes('Access pointap-hallits port lan2'), 'the note stays');
 	const src = dashboardSources();
-	assert.match(src, /all\.forEach\(function\(c\) \{ var r = wired \? self\.listRate\(c\) : st\.staRates\[c\.mac\];/, 'the bars are scaled by what the list shows');
+	assert.match(src, /all\.forEach\(function\(c\) \{ var r = wired \|\| \(mixed && typeof c\.port === 'string'\) \? self\.listRate\(c\) : st\.staRates\[c\.mac\];/, 'the bars are scaled by what the list shows');
 
 	/* Top talkers ranks a wired host by ownRate: no port of its own here (portRate), one at ap-hall */
 	assert.equal(self.portRate(host), null);
@@ -5874,7 +5876,7 @@ function clientsPage(m, ui) {
 	const insert = el.tbody.insertBefore.bind(el.tbody);
 	el.tbody.insertBefore = (n, ref) => { if (el.tbody.childNodes.includes(n)) el.tbody.removeChild(n); n.parentNode = el.tbody; return insert(n, ref); };
 	el.filterMenu.hidden = true;
-	Object.assign(self, { m, el, ui: Object.assign({ sorts: { wifi: { key: 'name', dir: 1 }, wired: { key: 'name', dir: 1 } }, kind: 'wifi', chip: 'all', filter: '', drawer: null }, ui),
+	Object.assign(self, { m, el, ui: Object.assign({ sorts: { wifi: { key: 'name', dir: 1 }, wired: { key: 'name', dir: 1 }, all: { key: 'name', dir: 1 } }, kind: 'wifi', chip: 'all', filter: '', drawer: null }, ui),
 		st: { staRates: {}, devRates: {}, gone: [], named: Object.create(null) }, rowMap: new Map(), aliases: OFF_NAMES, quiet: {}, lastRaw: {} });
 	m.clients.forEach(c => { c.exp = { score: 90, level: 'ok', grade: 'Excellent', reason: '', short: '' }; });
 	self.picked = 0;
@@ -5907,6 +5909,65 @@ const menuOf = self => self.el.filterMenu.children.map(i => i.find('vt-fmenu-lab
 const rowsOf = self => self.el.tbody.children.map(tr => tr.children.map(td => td.textContent));
 const pickFilter = (self, label) => self.el.filterMenu.children.filter(i => i.find('vt-fmenu-label')[0].textContent === label)[0].on.click();
 
+test('All clients: Seen orders station durations and wired ages together in both directions', () => withClientsDom(() => {
+	const m = offModel();
+	for (const c of m.clients) c.connected = c.mac.endsWith('01') ? 120 : 10;
+	const self = clientsPage(m, { kind: 'all' }).paint1();
+	const order = () => self.el.tbody.children.map(tr => tr.getAttribute('data-mac').slice(-2));
+	const seen = () => self.el.thead.find('vt-sort')[4].on.click();
+	seen();
+	assert.deepEqual(order(), [ '33', '02', '32', '01' ], '3, 10, 20 and 120 seconds');
+	seen();
+	assert.deepEqual(order(), [ '01', '32', '02', '33' ]);
+	self.ui.filter = 'wifi';
+	assert.deepEqual(rowsOf(self.paint1()).map(row => row.length), [ 5, 5 ]);
+	assert.deepEqual(order(), [ '01', '02' ]);
+	seen();
+	assert.deepEqual(order(), [ '02', '01' ]);
+	assert.deepEqual(self.ui.sorts.wifi, { key: 'name', dir: 1 });
+	assert.deepEqual(self.ui.sorts.wired, { key: 'name', dir: 1 });
+}));
+
+test('All clients: wifi and wired filter by kind even when names and networks contain those words', () => withClientsDom(() => {
+	const m = offModel(OFF_LEFT);
+	Object.assign(m.clients[0], { name: 'wired-printer', ssid: 'wired', network: 'lab' });
+	Object.assign(m.wiredHosts[0], { name: 'wifi-bridge', network: 'wi-fi' });
+	const self = clientsPage(m, { kind: 'all' });
+	const hits = q => {
+		self.ui.filter = q;
+		return self.paint1().el.tbody.children.map(tr => tr.getAttribute('data-mac').slice(-2));
+	};
+	assert.deepEqual(hits('wifi'), [ '02' ]);
+	assert.deepEqual(hits('Wi-Fi'), [ '02' ]);
+	assert.deepEqual(hits('WIRED'), [ '33' ]);
+	assert.deepEqual(hits('wifi wired'), []);
+	assert.deepEqual(hits('wired printer'), []);
+	assert.deepEqual(hits('printer  WiFi'), [ '02' ]);
+	assert.deepEqual(hits('wired 0000.5e00.5333'), [ '33' ]);
+	assert.deepEqual(hits('wifi lab'), [ '02' ]);
+	assert.deepEqual(hits('wifi-bridge'), [ '33' ]);
+	assert.deepEqual(hits('wired-printer'), [ '02' ]);
+	self.ui.kind = 'wifi';
+	assert.deepEqual(hits('wired'), [ '02' ]);
+	self.ui.kind = 'wired';
+	assert.deepEqual(hits('wifi'), [ '33' ]);
+}));
+
+test('All clients: Link orders the displayed downlink alongside wired port speeds', () => withClientsDom(() => {
+	const m = offModel();
+	for (const c of m.clients) {
+		c.tx = { rate: c.mac.endsWith('01') ? 25000 : 2400000 };
+		c.rx = { rate: 1500000 };
+	}
+	const self = clientsPage(m, { kind: 'all' }).paint1();
+	const link = () => self.el.thead.find('vt-sort')[1].on.click();
+	const order = () => self.el.tbody.children.map(tr => tr.getAttribute('data-mac').slice(-2));
+	link();
+	assert.deepEqual(order(), [ '02', '32', '33', '01' ], '2.4 Gbit/s, two 1 Gbit/s ports, 25 Mbit/s');
+	link();
+	assert.deepEqual(order(), [ '01', '32', '33', '02' ]);
+}));
+
 test('offline: a quick filter beside the others, only while a named device is in neither list; its rows by name with the alias\'s name, icon and MAC', () => withClientsDom(() => {
 	const m = offModel(OFF_LEFT);
 	const self = clientsPage(m);
@@ -5916,8 +5977,36 @@ test('offline: a quick filter beside the others, only while a named device is in
 	self.markOffline(m, {}, null);
 	self.paint1();
 	assert.deepEqual(menuOf(self), [ 'All 1*', '5 GHz 1', 'Active 0', 'Weak signal 0', 'New 0', 'Offline 4' ], 'last in the menu, with how many; the Wi-Fi count is its own');
-	assert.deepEqual(self.el.kinds.children.map(k => [ k.textContent, k.getAttribute('aria-pressed') ]), [ [ 'Wi-Fi1', 'true' ], [ 'Wired1', 'false' ] ], 'in neither count');
+	assert.deepEqual(self.el.kinds.children.map(k => [ k.textContent, k.getAttribute('aria-pressed') ]), [ [ 'All2', 'false' ], [ 'Wi-Fi1', 'true' ], [ 'Wired1', 'false' ] ], 'in neither count');
 	assert.equal(rowsOf(self).length, 1);
+	/* All: the station and the wired host in one list, five cells each, as the header has them */
+	self.el.kinds.children[0].on.click();
+	assert.equal(self.ui.kind, 'all');
+	assert.deepEqual(self.el.thead.find('vt-sort').map(n => n.children[0].textContent), [ 'Device', 'Link', 'Network', 'Live', 'Seen' ]);
+	assert.equal(self.el.tbody.children.length, 2, 'both');
+	assert.ok(self.el.tbody.children.every(tr => tr.children.length === 5));
+	/* the cards' two extra lines for a station (app.css), on its rate and time cells only */
+	assert.deepEqual(self.el.tbody.children.map(tr => tr.children.filter(td => td.classList.contains('vt-td-all')).map(td => td.classList.contains('vt-td-rate') ? 'rate' : 'time')),
+		self.el.tbody.children.map(tr => tr.find('vt-td-rate').length ? [ 'rate', 'time' ] : []));
+	assert.equal(self.el.count.textContent, '2 devices');
+	self.ui.filter = '53:33';
+	assert.equal(rowsOf(self.paint1()).length, 1, 'one search over both');
+	/* an address without its colons, with dashes or in dotted groups; the kind as a word; a network a station is on */
+	const hits = q => { self.ui.filter = q; return self.paint1().el.tbody.children.map(tr => tr.getAttribute('data-mac').slice(-2)); };
+	assert.deepEqual([ '00005e005333', '00-00-5E-00-53-33', '0000.5e00.5333', '5e00 5333' ].map(hits), [ [ '33' ], [ '33' ], [ '33' ], [ '33' ] ]);
+	assert.deepEqual([ '5333z', '00005e', '5e5' ].map(hits), [ [], [ '02', '33' ], [] ], 'digits of an address, four at least: three across a colon stay unfound, as before');
+	assert.deepEqual([ 'wired', 'wifi', 'Wi-Fi', 'wired wifi' ].map(hits), [ [ '33' ], [ '02' ], [ '02' ], [] ]);
+	const iot = Object.assign({}, m.clients[0], { network: 'iot' });
+	self.ui.filter = 'iot';
+	assert.equal(self.matches(iot), true, 'a station is found by its network too');
+	self.ui.kind = 'wifi';
+	assert.equal(hits('wired').length, 0, 'the kind words are the list of both');
+	self.ui.kind = 'all';
+	self.ui.filter = '';
+	self.el.kinds.children[2].on.click();
+	assert.equal(self.paint1().el.tbody.children.length, 1);
+	Object.assign(self, { picked: 0 }).ui.kind = 'wifi';
+	self.paint1();
 	/* picked: the named devices that are in neither list */
 	pickFilter(self, 'Offline');
 	assert.deepEqual([ self.ui.chip, self.picked ], [ 'offline', 1 ]);
@@ -5944,7 +6033,7 @@ test('offline: a quick filter beside the others, only while a named device is in
 	assert.deepEqual(self.ui.sorts.wifi, { key: 'signal', dir: -1 }, 'the Wi-Fi list keeps its own');
 	/* the tag in the search box, its own count, and neither Wi-Fi nor Wired pressed */
 	assert.deepEqual([ self.el.filterTag.hidden, self.el.filterTag.textContent, self.el.count.textContent, self.el.count.hidden ], [ false, 'Offline', '4 devices', false ]);
-	assert.deepEqual(self.el.kinds.children.map(k => k.getAttribute('aria-pressed')), [ 'false', 'false' ]);
+	assert.deepEqual(self.el.kinds.children.map(k => k.getAttribute('aria-pressed')), [ 'false', 'false', 'false' ]);
 	assert.deepEqual(menuOf(self).slice(-1), [ 'Offline 4*' ]);
 	/* the search finds them by name, MAC and address */
 	for (const [ q, want ] of [ [ 'den', [ 'Den speaker' ] ], [ '53:c2', [ 'attic camera' ] ], [ '192.0.2.1', [ 'Laptop', 'NAS' ] ], [ 'nothing', [] ] ]) {
@@ -5961,8 +6050,8 @@ test('offline: a quick filter beside the others, only while a named device is in
 	self.paint1().el.tbody.children[1].on.click();
 	assert.deepEqual(opened, [ [ 'client', '00:00:5e:00:53:c1' ] ]);
 	/* a click on Wi-Fi, the list it came from, goes back to it */
-	self.el.kinds.children[0].on.click();
-	assert.deepEqual([ self.ui.kind, self.ui.chip, rowsOf(self).length, self.el.kinds.children[0].getAttribute('aria-pressed') ], [ 'wifi', 'all', 1, 'true' ]);
+	self.el.kinds.children[1].on.click();
+	assert.deepEqual([ self.ui.kind, self.ui.chip, rowsOf(self).length, self.el.kinds.children[1].getAttribute('aria-pressed') ], [ 'wifi', 'all', 1, 'true' ]);
 	/* the wired list has the filter too */
 	self.ui.kind = 'wired';
 	assert.deepEqual(menuOf(self.paint1()), [ 'All 1*', 'Offline 4' ]);

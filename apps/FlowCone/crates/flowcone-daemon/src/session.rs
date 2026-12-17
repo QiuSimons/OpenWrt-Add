@@ -933,8 +933,6 @@ impl SessionManager {
             }
             return false;
         }
-        // A concurrent claimant publishes its own bit. Only clearing a set bit
-        // needs the fresh owner check below; an already-free bit needs no RMW.
         if map.load(slot, Ordering::SeqCst) & mask == 0 {
             return false;
         }
@@ -1740,8 +1738,6 @@ impl SessionManager {
             26 => self.frag_arena_out6.load_header(index),
             _ => return false,
         };
-        // Only skip FREE headers; live payloads still use syscall snapshots and
-        // the collector revalidates identity before retirement or release.
         arena_phase(header) == ARENA_FREE
     }
     fn family_len(&self, family: u32) -> u32 {

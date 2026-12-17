@@ -6,7 +6,7 @@ things at more length.
 
 ## The project
 
-Five OpenWrt 25.12 LuCI packages (a theme, a dashboard and three optional
+Six OpenWrt 25.12 LuCI packages (a theme, a dashboard and four optional
 add-ons to it) plus offline tooling. No npm, no
 `package.json`, no build step for the UI: the files under `htdocs/` and
 `ucode/` ship as they are.
@@ -18,6 +18,7 @@ add-ons to it) plus offline tooling. No npm, no
 | `luci-app-vantage-aps/` | Optional add-on: the access points a router's dashboard shows, read over SSH. Pairing page (`htdocs/.../view/vantage/aps.js`, Network → Access points), rpcd ucode plugin `luci.vantage.pair` (`root/usr/share/rpcd/ucode/luci.vantage-pair`), shared checks (`root/usr/share/ucode/vantage/aps.uc`), the collector daemon and the report command (`root/usr/libexec/vantage/`), init script, its own ACL groups and catalogue |
 | `luci-app-vantage-traffic/` | Optional, experimental add-on: per-device traffic from the router's connection tracking. Executable rpcd plugin `luci.vantage.traffic` (`root/usr/libexec/rpcd/luci.vantage.traffic`, a ucode script rpcd runs as a process), its removal script (`postrm` in the `Makefile`), its own ACL group and catalogue; nothing in `htdocs/` (the dashboard draws it); `dev/traffic/bench.uc` measures a read on a device |
 | `luci-app-vantage-tailscale/` | Optional add-on: a provider tile (`docs/TILES.md`) with the router's tailnet. Its service (`root/usr/libexec/vantage/tailnet`, ucode under procd as root, `root/etc/init.d/vantage-tailnet`) publishes `vantage.tile.tailnet`; its module (`root/usr/share/ucode/vantage/tailnet.uc`) reads tailscaled's LocalAPI and makes the tile; the tile's ACL group (`vantage-tile-tailnet`), its removal script (`postrm` in the `Makefile`) and catalogue; no rule of ubusd's; nothing in `htdocs/` |
+| `luci-app-vantage-updater/` | Optional add-on: in-LuCI updater (`htdocs/.../view/vantage/updater.js`, System → Vantage Updates) for already-installed Vantage packages from the router's configured signed `apk`/`opkg` repository. Pure module (`root/usr/share/ucode/vantage/updater.uc`), executable rpcd plugin `luci.vantage.updater` (`root/usr/libexec/rpcd/luci.vantage.updater`), detached worker (`root/usr/libexec/vantage/updater-worker`), admin-only ACL group (`luci-app-vantage-updater`), `postrm` in the `Makefile` and catalogue |
 | `dev/replay/` | Offline LuCI server that replays a recording; see its README |
 | `dev/e2e/` | Self-contained synthetic LuCI harness (`harness.js`) and real-browser E2E/geometry runner (`run.js`: Playwright in CI, built-in Chromium CDP locally) |
 | `dev/verify.sh` | Single-command runner for unit tests, `update.sh --check`, all four security checks and optional `--e2e` |
@@ -137,7 +138,15 @@ add-ons to it) plus offline tooling. No npm, no
    (`vantage-tile-tailnet`). `test_acl_policy.js` pins the service, the
    request, every line that reads a field, the absence of a ubusd rule
    and of a user, and every signal the package sends (rpcd's hangup on
-   removal alone).
+   removal alone). The updater add-on (`luci-app-vantage-updater`) is for
+   administrators only, behind its own group (`luci-app-vantage-updater`),
+   and runs only `/usr/bin/apk` or `/bin/opkg` (never `--allow-untrusted`
+   or `--force-*`) for already-installed allowlisted `luci-(theme|app|i18n)-vantage*`
+   packages, taking zero arguments from the browser; its state lives in
+   `/var/run/vantage-updater` (root's, 0700, files 0600), and its worker
+   clears only regular files under `/tmp/luci-indexcache*` and
+   `/tmp/luci-modulecache`; `test_acl_policy.js` pins its ACL, menu, view,
+   module, plugin, worker and `postrm`.
 7. **Theme and app stay independent.** The app is styled only through the
    theme's `--v-*` custom properties, each with a fallback, and its classes
    are `vt-*` scoped under `.vt-app`. The theme doesn't style app
@@ -231,7 +240,8 @@ the result.
   Catalogues are `luci-app-vantage/po/<lang>/vantage.po`,
   `luci-app-vantage-aps/po/<lang>/vantage-aps.po`,
   `luci-app-vantage-traffic/po/<lang>/vantage-traffic.po`,
-  `luci-app-vantage-tailscale/po/<lang>/vantage-tailscale.po` and
+  `luci-app-vantage-tailscale/po/<lang>/vantage-tailscale.po`,
+  `luci-app-vantage-updater/po/<lang>/vantage-updater.po` and
   `luci-theme-vantage/po/<lang>/vantage-theme.po`; nothing else goes in
   `po/`.
 - Comments are short and say why, not what.

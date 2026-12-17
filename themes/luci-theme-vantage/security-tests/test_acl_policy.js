@@ -3192,6 +3192,153 @@ test('tailscale: the service and module rules catch each breach', () => {
 	}
 });
 
+/* ------------------------------------------- luci-app-vantage-updater */
+
+const UPDATER_PKG = path.resolve(process.env.VANTAGE_UPDATER_PKG || path.join(__dirname, '..', 'luci-app-vantage-updater'));
+const updaterFile = rel => fs.readFileSync(path.join(UPDATER_PKG, rel), 'utf8');
+const UPDATER_GROUP = 'luci-app-vantage-updater';
+const UPDATER_OBJECT = 'luci.vantage.updater';
+const updaterAcl = JSON.parse(updaterFile('root/usr/share/rpcd/acl.d/luci-app-vantage-updater.json'));
+const updaterMenu = JSON.parse(updaterFile('root/usr/share/luci/menu.d/luci-app-vantage-updater.json'));
+const updaterView = updaterFile('htdocs/luci-static/resources/view/vantage/updater.js');
+const updaterModule = updaterFile('root/usr/share/ucode/vantage/updater.uc');
+const updaterPlugin = updaterFile('root/usr/libexec/rpcd/luci.vantage.updater');
+const updaterWorker = updaterFile('root/usr/libexec/vantage/updater-worker');
+const updaterMakefile = updaterFile('Makefile');
+
+test('updater: one admin-only group, three zero-argument methods, menu gated, and no other Vantage group grants it', () => {
+	assert.deepEqual(Object.keys(updaterAcl), [ UPDATER_GROUP ]);
+	const g = updaterAcl[UPDATER_GROUP];
+	assert.deepEqual(Object.keys(g).sort(), [ 'description', 'read', 'write' ]);
+	assert.deepEqual(g.read, { ubus: { [UPDATER_OBJECT]: [ 'status' ] } });
+	assert.deepEqual(g.write, { ubus: { [UPDATER_OBJECT]: [ 'check', 'upgrade' ] } });
+	assert.match(g.description, /administrators only/);
+	assert.deepEqual(Object.keys(updaterMenu), [ 'admin/system/vantage_updater' ]);
+	const entry = updaterMenu['admin/system/vantage_updater'];
+	assert.deepEqual(entry.action, { type: 'view', path: 'vantage/updater' });
+	assert.deepEqual(entry.depends, { acl: [ UPDATER_GROUP ] });
+	/* the view declares exactly the three granted calls, each with no parameters */
+	const decls = [ ...updaterView.matchAll(/rpc\.declare\(\{([^}]*)\}\)/g) ].map(m => {
+		const obj = /object:\s*'([^']+)'/.exec(m[1]), meth = /method:\s*'([^']+)'/.exec(m[1]);
+		assert.ok(obj && meth && !/\bparams\b/.test(m[1]), 'zero-argument rpc.declare: ' + m[0]);
+		return obj[1] + ' ' + meth[1];
+	});
+	assert.deepEqual(decls.sort(), [ UPDATER_OBJECT + ' check', UPDATER_OBJECT + ' status', UPDATER_OBJECT + ' upgrade' ]);
+	for (const [ name, grp ] of Object.entries(acl).concat(Object.entries(apsAcl), Object.entries(trafficAcl), Object.entries(tailnetAcl))) {
+		assert.notEqual(name, UPDATER_GROUP);
+		for (const kind of [ 'read', 'write' ])
+			for (const k of pairs((grp[kind] || {}).ubus)) assert.ok(!k.startsWith(UPDATER_OBJECT + ' '), `${name}.${kind}: ${k}`);
+	}
+	assert.ok(!grantedCalls().has(UPDATER_OBJECT + ' status'));
+	assert.ok(!grantedCalls().has(UPDATER_OBJECT + ' check'));
+	assert.ok(!grantedCalls().has(UPDATER_OBJECT + ' upgrade'));
+});
+
+function checkUpdaterModule(src) {
+	const code = codeOf(src, 'the updater shared module');
+	assert.match(src, /^'use strict';$/m);
+	assert.deepEqual(linesWith(code, 'import'), [], 'imports nothing');
+	const banned = /\b(system|popen|exec|require|loadfile|loadstring|include|render|global|getenv|stdin|open|readfile|writefile|unlink|rename|mkdir|chmod|symlink|rmdir|cursor|connect|socket|eval)\b/.exec(code);
+	assert.equal(banned, null, banned && `"${banned[1]}" is banned in updater.uc`);
+	assert.ok(src.includes('const RE_PKG = /^luci-(theme|app|i18n)-vantage(-[a-z0-9]+)*$/;\n'), 'exact package allowlist');
+	assert.ok(src.includes('return type(v) == \'string\' && index(v, "\\x00") < 0;\n'), 'NUL byte guard');
+}
+
+function checkUpdaterExec(src, kind) {
+	assert.ok(src.startsWith('#!/usr/bin/ucode\n'), kind + ': shebang');
+	assert.match(src, /^'use strict';$/m);
+	const code = codeOf(src.replace(/^#![^\n]*\n/, ''), 'the updater ' + kind);
+	assert.deepEqual(linesWith(code, 'import'), [
+		"import { access, chmod, lsdir, lstat, mkdir, open, readfile, rename, unlink, writefile } from 'fs';",
+		"import * as updater from 'vantage.updater';"
+	], kind + ': pinned imports');
+	const banned = /\b(popen|require|loadfile|loadstring|include|render|global|getenv|stdin|cursor|connect|socket|eval|wget|curl|uclient-fetch)\b/.exec(code);
+	assert.equal(banned, null, banned && `"${banned[1]}" is banned in updater ${kind}`);
+	assert.doesNotMatch(code, /--allow-untrusted|--force-|--no-check-certificate|--check-certificate=false/, kind + ': never bypasses signature verification');
+	assert.ok(src.includes("const APK = '/usr/bin/apk';\n"), kind + ': fixed APK path');
+	assert.ok(src.includes("const OPKG = '/bin/opkg';\n"), kind + ': fixed OPKG path');
+	assert.ok(src.includes("const SH = '/bin/sh';\n"), kind + ': fixed SH path');
+	assert.ok(src.includes("const DIR = '/var/run/vantage-updater';\n"), kind + ': fixed DIR path');
+	const dirChecks = src.split("return st?.type == 'directory' && st.uid === 0 && !(st.mode & 0077);\n").length - 1;
+	assert.equal(dirChecks, kind === 'plugin' ? 2 : 1, kind + ': every dir check enforces root 0700');
+	if (kind === 'plugin') {
+		assert.ok(src.includes("const WORKER = '/usr/libexec/vantage/updater-worker';\n"), 'fixed worker path');
+		assert.ok(src.includes("const LAUNCH_SH = '\"$1\" \"$2\" </dev/null >/dev/null 2>&1 &';\n"), 'pinned detached launcher');
+		assert.ok(src.includes("print('{ \"status\": {}, \"check\": {}, \"upgrade\": {} }\\n');\n"), 'zero-argument list');
+		assert.deepEqual(linesWith(code, 'system'), [
+			'let rc = system([ SH, \'-c\', LAUNCH_SH, \'sh\', WORKER, action ], 5000);'
+		], 'plugin runs only the detached worker');
+	} else {
+		assert.ok(src.includes("const RUN_LOG_SH = 'log=$1; shift; exec \"$@\" >> \"$log\" 2>&1';\n"), 'pinned log shell wrapper');
+		assert.ok(src.includes("const RUN_OUT_SH = 'out=$1; log=$2; shift 2; exec \"$@\" > \"$out\" 2>> \"$log\"';\n"), 'pinned out shell wrapper');
+		assert.ok(src.includes("if (action != 'check' && action != 'upgrade')\n"), 'fixed action values');
+		assert.ok(src.includes("const APK_WORLD = '/etc/apk/world';\n"), 'fixed APK_WORLD path');
+		assert.ok(src.includes("let targets = slice(filter(diff.targets, n => updater.valid_pkg(n) && installed[n] != null), 0, MAX_TARGETS);\n"), 'upgrade targets checked against allowlist and installed');
+		assert.ok(src.includes("let pinned = updater.apk_pinned_pkgs(readfile(APK_WORLD, MAX_WORLD_BYTES), targets);\n"), 'pinned targets derived only from validated targets');
+		assert.ok(src.includes("let upgraded = filter(targets, n => after[n] != null && updater.cmp_ver(after[n], installed[n]) > 0);\n"), 'verifies installed versions advanced after upgrade');
+		assert.ok(src.includes("const RE_INDEXCACHE = /^luci-indexcache(\\.[A-Za-z0-9._-]+)?$/;\n"), 'cache clear pattern');
+		assert.equal(src.split("if (lstat(p)?.type == 'file')\n").length - 1, 2, 'both cache clear loops skip symlinks');
+		assert.deepEqual(linesWith(code, 'system'), [
+			'return system(cmd, timeout_ms);',
+			'let rc = system(cmd, timeout_ms);'
+		], 'worker calls system only in run_logged and run_capture');
+	}
+}
+
+test('updater: shared module is pure, plugin and worker run only fixed apk/opkg commands on allowlisted Vantage packages, and postrm cleans RAM state only', () => {
+	checkUpdaterModule(updaterModule);
+	checkUpdaterExec(updaterPlugin, 'plugin');
+	checkUpdaterExec(updaterWorker, 'worker');
+	const rm = /^define Package\/luci-app-vantage-updater\/postrm\n([\s\S]*?)\nendef$/m.exec(updaterMakefile);
+	assert.ok(rm, 'postrm present');
+	assert.deepEqual(rm[1].split('\n').filter(l => !/^\s*#/.test(l) && l.trim()).map(l => l.trim()), [
+		'[ -n "$${IPKG_INSTROOT}" ] || {',
+		'if [ "$${1:-}" = upgrade ] || [ "$${PKG_UPGRADE:-}" = 1 ]; then',
+		'[ ! -f /var/run/vantage-updater/upgrading ] || exit 0',
+		'fi',
+		'rm -rf /var/run/vantage-updater',
+		TAILNET_POSTRM_KILL,
+		'}',
+		'exit 0'
+	]);
+});
+
+test('updater: the source rules catch each breach', () => {
+	const MOD_MUTANTS = {
+		'widened package allowlist': updaterModule.replace('const RE_PKG = /^luci-(theme|app|i18n)-vantage(-[a-z0-9]+)*$/;', 'const RE_PKG = /^[a-z0-9-]+$/;'),
+		'missing NUL guard': updaterModule.replace("return type(v) == 'string' && index(v, \"\\x00\") < 0;", "return type(v) == 'string';"),
+		'import added': updaterModule.replace("'use strict';", "'use strict';\nimport { readfile } from 'fs';"),
+		'exec in module': updaterModule + '\nsystem([ "/bin/true" ]);\n'
+	};
+	for (const [ name, src ] of Object.entries(MOD_MUTANTS)) {
+		assert.notEqual(src, updaterModule, name + ': applies');
+		assert.throws(() => checkUpdaterModule(src), assert.AssertionError, name);
+	}
+	const PLUG_MUTANTS = {
+		'rpc takes parameter': updaterPlugin.replace('print(\'{ "status": {}, "check": {}, "upgrade": {} }\\n\');', 'print(\'{ "status": {}, "check": {}, "upgrade": { "pkg": "string" } }\\n\');'),
+		'extra system call': updaterPlugin.replace('let rc = system(', 'system([ "/bin/true" ]);\n\tlet rc = system('),
+		'non-root dir check': updaterPlugin.replace('st.uid === 0', 'st.uid >= 0'),
+		'popen in plugin': updaterPlugin.replace('readfile, rename', 'popen, readfile, rename')
+	};
+	for (const [ name, src ] of Object.entries(PLUG_MUTANTS)) {
+		assert.notEqual(src, updaterPlugin, name + ': applies');
+		assert.throws(() => checkUpdaterExec(src, 'plugin'), assert.AssertionError, name);
+	}
+	const WORK_MUTANTS = {
+		'allow-untrusted flag': updaterWorker.replace("[ APK, 'upgrade', '--' ]", "[ APK, 'upgrade', '--allow-untrusted', '--' ]"),
+		'force flag': updaterWorker.replace("[ APK, 'upgrade', '--' ]", "[ APK, 'upgrade', '--force-overwrite', '--' ]"),
+		'wget added': updaterWorker + "\n// test\nlet x = 'wget';\n".replace('// test\n', '') + 'wget();\n',
+		'unchecked targets': updaterWorker.replace("let targets = slice(filter(diff.targets, n => updater.valid_pkg(n) && installed[n] != null), 0, MAX_TARGETS);", 'let targets = diff.targets;'),
+		'unverified post-upgrade': updaterWorker.replace("let upgraded = filter(targets, n => after[n] != null && updater.cmp_ver(after[n], installed[n]) > 0);", 'let upgraded = targets;'),
+		'shell wrapper changed': updaterWorker.replace("const RUN_LOG_SH = 'log=$1; shift; exec \"$@\" >> \"$log\" 2>&1';", "const RUN_LOG_SH = 'eval \"$*\"';"),
+		'symlink unlink allowed': updaterWorker.replace("if (lstat(p)?.type == 'file')", 'if (lstat(p))')
+	};
+	for (const [ name, src ] of Object.entries(WORK_MUTANTS)) {
+		assert.notEqual(src, updaterWorker, name + ': applies');
+		assert.throws(() => checkUpdaterExec(src, 'worker'), assert.AssertionError, name);
+	}
+});
+
 /* ------------------------------------- how the browser files reach rpcd */
 
 /* The checks above read the calls the JavaScript declares; these hold
@@ -3211,13 +3358,14 @@ test('tailscale: the service and module rules catch each breach', () => {
    - .prototype only as (Object|Array).prototype.<name>.call(, and no
      defineProperty, defineProperties, setPrototypeOf, getPrototypeOf,
      __proto__, __defineGetter__/__defineSetter__ or Reflect. */
-const BROWSER_PKGS = [ PKG, APS_PKG ];
+const BROWSER_PKGS = [ PKG, APS_PKG, UPDATER_PKG ];
 const browserFiles = pkgs => pkgs.flatMap(p => fs.existsSync(path.join(p, 'htdocs')) ? jsFiles(path.join(p, 'htdocs')).map(f => ({ file: path.relative(path.dirname(p), f), text: fs.readFileSync(f, 'utf8') })) : []);
 const RPC_EXCEPTIONS = { 'vantage/fmt.js': [ 'no DOM, no rpc. Every' ] };
 const FETCHES = {
 	'view/vantage/overview.js': [ "fetch(L.resource('vantage/app.css') + '?v=' + L.env.resource_version).then(", "fetch(L.resource('menu-vantage.js'), { method: 'HEAD', cache: 'no-store' }).then(" ],
 	'view/vantage/firewall.js': [ "fetch(L.resource('vantage/app.css') + '?v=' + L.env.resource_version).then(" ],
-	'view/vantage/aps.js': [ "fetch(L.resource('vantage/app.css') + '?v=' + L.env.resource_version).then(", "fetch(L.resource('vantage/aps.css') + '?v=' + L.env.resource_version).then(" ]
+	'view/vantage/aps.js': [ "fetch(L.resource('vantage/app.css') + '?v=' + L.env.resource_version).then(", "fetch(L.resource('vantage/aps.css') + '?v=' + L.env.resource_version).then(" ],
+	'view/vantage/updater.js': [ "fetch(L.resource('vantage/updater.css') + '?v=' + L.env.resource_version).then(" ]
 };
 const OTHER_WAYS = /\b(?:XMLHttpRequest|sendBeacon|WebSocket|EventSource|importScripts)\b|\bL\s*\.\s*(?:Request|request|get|post)\b/g;
 const BUILTIN_CHANGES = /\b(?:defineProperty|defineProperties|setPrototypeOf|getPrototypeOf|__proto__|__defineGetter__|__defineSetter__|Reflect)\b/g;

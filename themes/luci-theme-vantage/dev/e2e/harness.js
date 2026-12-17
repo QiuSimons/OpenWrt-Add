@@ -334,7 +334,10 @@ function handleUbus(calls, state, opts) {
 	const batch = Array.isArray(calls);
 	const list = batch ? calls : [ calls ];
 	const isFull = list.some(c => c && c.params && c.params[1] === 'network.interface' && c.params[2] === 'dump');
-	if (isFull) state.tick++;
+	/* Browser RPCs for one poll arrive separately, in any order. Direct
+	   calls without a poll number still advance on the interface dump. */
+	if (Number.isSafeInteger(opts.poll) && opts.poll > 0) state.tick = opts.poll;
+	else if (isFull) state.tick++;
 	const fx = makeFixtures(state, opts);
 
 	const answerOne = req => {
@@ -473,7 +476,7 @@ ${themeHead}
 	var BaseClass = makeClass(Object.prototype, {});
 	var ViewClass = BaseClass.extend({});
 
-	var rpcSeq = 1;
+	var rpcSeq = 1, pollNumber = 1;
 	var rpcMod = {
 		declare: function(opts) {
 			return function() {
@@ -481,7 +484,7 @@ ${themeHead}
 				var names = opts.params || [];
 				for (var i = 0; i < names.length; i++) params[names[i]] = arguments[i];
 				var payload = { jsonrpc: '2.0', id: rpcSeq++, method: 'call', params: [ 'e2e00001', opts.object, opts.method, params ] };
-				return fetch(UBUS_URL, {
+				return fetch(UBUS_URL + '&poll=' + pollNumber, {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
 					body: JSON.stringify(payload)
@@ -516,6 +519,7 @@ ${themeHead}
 		add: function(fn, interval) { pollers.push({ fn: fn, interval: interval }); }
 	};
 	window.__vantageTriggerPoll = function() {
+		pollNumber++;
 		if (window.__vantageView) window.__vantageView.fullAt = 0;
 		var full = pollers[pollers.length - 1];
 		return full ? Promise.resolve(full.fn()) : Promise.resolve();
@@ -626,7 +630,7 @@ function createServer() {
 					if (!states.has(key)) states.set(key, { tick: 0 });
 					const isUpnp = !Array.isArray(parsed) && parsed.params && parsed.params[1] === 'luci.upnp';
 					const respond = () => {
-						const out = handleUbus(parsed, states.get(key), { scenario });
+						const out = handleUbus(parsed, states.get(key), { scenario, poll: Number(url.searchParams.get('poll')) });
 						res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
 						res.end(JSON.stringify(out));
 					};

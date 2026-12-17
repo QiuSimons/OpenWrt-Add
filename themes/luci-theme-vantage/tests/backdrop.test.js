@@ -252,6 +252,36 @@ function withStorage(initial, fn) {
 	try { return fn(store); } finally { global.window = saved; }
 }
 
+for (const missing of [ 'getContext', '2D context', 'Path2D' ]) {
+	test('mount: the dashboard can pause and resume without ' + missing, () => {
+		const saved = { document: global.document, Path2D: global.Path2D };
+		const canvas = { setAttribute() {} };
+		if (missing !== 'getContext') canvas.getContext = () => missing === '2D context' ? null : {};
+		const view = Object.create(loadView());
+		try {
+			global.document = { createElement: () => canvas };
+			if (missing === 'Path2D') delete global.Path2D;
+			view.clock = { raf: 0, timer: 0, last: 0 };
+			const b = view.backdrop = bd.mount({ insertBefore() { assert.fail('no canvas should be attached'); } }, {}, 'stars', { external: true });
+			assert.equal(b.canvas, null);
+			view.setMotion(true);
+			view.setMotion(false);
+			view.showBackdrop('grid');
+			b.update({ down: 1e6, up: 0 });
+			view.setMotion(true);
+			assert.equal(view.motionBusy(), false);
+			assert.equal(b.running(), false);
+			assert.equal(b.wants(), false);
+			assert.equal(b.frame(1000), false);
+			assert.equal(b.period(), bd.frameMs(0));
+			b.stop();
+		} finally {
+			global.Path2D = saved.Path2D;
+			if (saved.document === undefined) delete global.document; else global.document = saved.document;
+		}
+	});
+}
+
 test('backdrop pick: read back, junk ignored, a change restyles and is remembered', () => {
 	const view = loadView();
 	assert.deepEqual(bd.STYLES, [ 'grid', 'stars', 'none' ]);

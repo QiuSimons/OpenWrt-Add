@@ -641,7 +641,9 @@ fn ingress_v6(ctx: &TcContext, cfg: &GlobalConfig, ip_rel: usize) -> i32 {
 }
 
 #[inline(always)]
-fn dispatch_tcx(
+// Keep the one-byte packet bound explicit for the verifier.
+#[allow(clippy::int_plus_one)]
+fn dispatch_tcx<const INGRESS: bool>(
     ctx: &TcContext,
     targets: &'static ProgramArray,
     scratch: &'static PerCpuArray<u32>,
@@ -649,6 +651,18 @@ fn dispatch_tcx(
     let Some((active, cfg, l2)) = prepare_packet_slot(ctx) else {
         return TC_ACT_UNSPEC;
     };
+    let protocol_offset = if l2.proto == ETH_P_IP {
+        l2.ip_rel + 9
+    } else if l2.proto == ETH_P_IPV6 {
+        l2.ip_rel + 6
+    } else {
+        return TC_ACT_UNSPEC;
+    };
+    let protocol = ctx.data() + protocol_offset;
+    // Only packets with a base-header TCP protocol return here.
+    if protocol + 1 <= ctx.data_end() && unsafe { *(protocol as *const u8) } == 6 {
+        return TC_ACT_UNSPEC;
+    }
     let target = if l2.proto == ETH_P_IP && cfg.enabled_v4 != 0 {
         TARGET_FAMILY_V4
     } else if l2.proto == ETH_P_IPV6 && cfg.enabled_v6 != 0 {
@@ -659,6 +673,13 @@ fn dispatch_tcx(
     if let Some(p) = scratch.get_ptr_mut(0) {
         unsafe {
             *p = (active << 16) | ((l2.ip_rel as u32) & 0x3f);
+            if target == TARGET_FAMILY_V4 {
+                return if INGRESS {
+                    ingress_v4(ctx, cfg, l2.ip_rel)
+                } else {
+                    egress_v4(ctx, cfg, l2.ip_rel)
+                };
+            }
             targets.tail_call(ctx, target);
         }
     }
@@ -2311,23 +2332,23 @@ pub fn flowcone_icmp_egress_target(ctx: TcContext) -> i32 {
 /// Primary A/B TCX ingress dispatcher.
 #[classifier]
 pub fn flowcone_tcx_ingress_a(ctx: TcContext) -> i32 {
-    dispatch_tcx(&ctx, &INGRESS_TARGET, &INGRESS_L2_SCRATCH)
+    dispatch_tcx::<true>(&ctx, &INGRESS_TARGET, &INGRESS_L2_SCRATCH)
 }
 
 #[classifier]
 pub fn flowcone_tcx_ingress_b(ctx: TcContext) -> i32 {
-    dispatch_tcx(&ctx, &INGRESS_TARGET, &INGRESS_L2_SCRATCH)
+    dispatch_tcx::<true>(&ctx, &INGRESS_TARGET, &INGRESS_L2_SCRATCH)
 }
 
 /// Primary A/B TCX egress dispatcher.
 #[classifier]
 pub fn flowcone_tcx_egress_a(ctx: TcContext) -> i32 {
-    dispatch_tcx(&ctx, &EGRESS_TARGET, &EGRESS_L2_SCRATCH)
+    dispatch_tcx::<false>(&ctx, &EGRESS_TARGET, &EGRESS_L2_SCRATCH)
 }
 
 #[classifier]
 pub fn flowcone_tcx_egress_b(ctx: TcContext) -> i32 {
-    dispatch_tcx(&ctx, &EGRESS_TARGET, &EGRESS_L2_SCRATCH)
+    dispatch_tcx::<false>(&ctx, &EGRESS_TARGET, &EGRESS_L2_SCRATCH)
 }
 
 #[panic_handler]

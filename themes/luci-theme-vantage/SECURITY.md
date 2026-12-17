@@ -26,7 +26,7 @@ Please include:
 
 - the affected package (`luci-theme-vantage`, `luci-app-vantage`,
   `luci-app-vantage-aps`, `luci-app-vantage-traffic`,
-  `luci-app-vantage-tailscale` or the dev tooling)
+  `luci-app-vantage-tailscale`, `luci-app-vantage-updater` or the dev tooling)
   and version, and your
   OpenWrt version
 - what an attacker can do, and what they need first (logged in or not,
@@ -69,6 +69,12 @@ In scope:
   text of another device's choosing, the tile answered without its
   permission, another account able to publish its object, or the add-on
   writing anything on the device
+- the optional updater add-on (`luci-app-vantage-updater`): running
+  anything other than `apk`/`opkg` on already-installed allowlisted
+  Vantage packages, bypassing signature checks, a caller's input
+  reaching a command line, clearing files outside LuCI's `/tmp` caches
+  or following symlinks, running without its permission, or its state in
+  `/var/run/vantage-updater` readable by another account
 - packaging: the install and removal scripts, file permissions
 - the dev tooling that handles recorded device data (`dev/replay/`),
   for example real identifiers leaking into demo output or the

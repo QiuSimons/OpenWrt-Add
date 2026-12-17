@@ -100,6 +100,7 @@ Each package has its own catalogue, generated with LuCI's own tools:
 | access points add-on | `luci-app-vantage-aps/po/templates/vantage-aps.pot` | `luci-app-vantage-aps/po/<lang>/vantage-aps.po` |
 | traffic add-on | `luci-app-vantage-traffic/po/templates/vantage-traffic.pot` | `luci-app-vantage-traffic/po/<lang>/vantage-traffic.po` |
 | Tailscale add-on | `luci-app-vantage-tailscale/po/templates/vantage-tailscale.pot` | `luci-app-vantage-tailscale/po/<lang>/vantage-tailscale.po` |
+| updater add-on | `luci-app-vantage-updater/po/templates/vantage-updater.pot` | `luci-app-vantage-updater/po/<lang>/vantage-updater.po` |
 
 `dev/i18n/update.sh` needs git, perl and GNU gettext (Debian/Ubuntu:
 `apt install gettext`; macOS: `brew install gettext`). On its first run it
@@ -114,7 +115,7 @@ fetches LuCI's i18n scripts at the commit the pinned SDK builds with
 dev/i18n/update.sh --add de
 ```
 
-This creates the five catalogues from the templates. Translate them with any
+This creates the six catalogues from the templates. Translate them with any
 PO editor (Poedit, Lokalize, or a text editor): fill in each `msgstr`. An
 empty `msgstr` keeps the English text, so you can translate in several
 steps.
@@ -170,8 +171,8 @@ helper, run `dev/i18n/update.sh` and commit the templates with it.
 
 CI builds one language package per package and language
 (`luci-i18n-vantage-<lang>`, `luci-i18n-vantage-theme-<lang>`,
-`luci-i18n-vantage-aps-<lang>`, `luci-i18n-vantage-traffic-<lang>` and
-`luci-i18n-vantage-tailscale-<lang>`,
+`luci-i18n-vantage-aps-<lang>`, `luci-i18n-vantage-traffic-<lang>`,
+`luci-i18n-vantage-tailscale-<lang>` and `luci-i18n-vantage-updater-<lang>`,
 with `<lang>` as LuCI's package suffix, e.g. `zh-cn`) and checks each against
 your catalogues; there is nothing else to set up.
 
@@ -239,7 +240,7 @@ request. It then builds the packages with the pinned SDK.
 ## Releases
 
 1. Add the release to `CHANGELOG.md` (user-visible changes, newest
-   first), bump `PKG_VERSION` in the five Makefiles and the `VERSION`
+   first), bump `PKG_VERSION` in the six Makefiles and the `VERSION`
    lines of `overview.js` and `menu-vantage.js`
    (`tests/version.test.js` checks them), with the version in
    `overview.js`'s `NEWS_URL` (the "what's new" link;

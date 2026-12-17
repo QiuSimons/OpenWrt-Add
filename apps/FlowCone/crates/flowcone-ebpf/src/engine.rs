@@ -335,7 +335,7 @@ pub fn fixup_l3_id_v4(ctx: &TcContext, ip_rel: usize, old_id: u16, new_id: u16) 
         .is_ok()
 }
 
-/// Replace an IPv6 pseudo-header delta on kernels with and without BPF_F_IPV6.
+/// Update an IPv6 pseudo-header checksum across old and new kernel helpers.
 #[inline(always)]
 pub fn replace_ipv6_pseudo_csum(ctx: &TcContext, offset: usize, diff: u32, flags: u64) -> bool {
     match ctx.skb.l4_csum_replace(
@@ -346,7 +346,7 @@ pub fn replace_ipv6_pseudo_csum(ctx: &TcContext, offset: usize, diff: u32, flags
     ) {
         Ok(()) => true,
         Err(-22) => {
-            // Older kernels reject the new flag before modifying the packet.
+            // Linux 6.12 rejects BPF_F_IPV6 without changing the checksum.
             if ctx
                 .skb
                 .l4_csum_replace(offset, 0, diff as u64, flags | BPF_F_PSEUDO_HDR)
@@ -354,8 +354,7 @@ pub fn replace_ipv6_pseudo_csum(ctx: &TcContext, offset: usize, diff: u32, flags
             {
                 return false;
             }
-            // Undo the legacy helper's CHECKSUM_COMPLETE subtraction.
-            // Other checksum states return ENOTSUPP without changing the skb.
+            // The legacy helper adjusts CHECKSUM_COMPLETE as if this were IPv4.
             unsafe {
                 aya_ebpf::helpers::bpf_csum_update(ctx.as_ptr().cast(), diff);
             }
@@ -1096,42 +1095,43 @@ macro_rules! impl_alloc_port {
             let off = if $epoch_index == ALLOC_RETRY_EPOCH_V4_INDEX {
                 // Walk adjacent words to avoid division in sparse IPv4 pools.
                 // Both offsets are below span, so one subtraction suffices.
-                let off = scan.off + (index >> 1);
+                let off = scan.off + index;
                 if off >= scan.span {
                     off - scan.span
                 } else {
                     off
                 }
             } else {
-                (scan.off + (index >> 1) * scan.stride) % scan.span
+                (scan.off + index * scan.stride) % scan.span
             };
             let slot = scan.start_slot + off;
-            let even = if index & 1 == 0 {
-                scan.want_even
-            } else {
-                !scan.want_even
+            // Visit both parities in one callback, preferred parity first.
+            let preferred = scan.want_even;
+            let visit = |even: bool| {
+                let scan = unsafe { &mut *raw.cast::<PortScan<'_, $wan_arg_ty, $val_ty>>() };
+                let map = if even { &$even_map } else { &$odd_map };
+                let Some(ptr) = map.get_ptr(slot) else {
+                    scan.allocated = PORT_SCAN_ABORTED;
+                    return true;
+                };
+                let free = !unsafe { core::ptr::read_volatile(ptr) };
+                if free == 0 {
+                    return false;
+                }
+                scan.free = free;
+                scan.slot = slot;
+                scan.even = even;
+                // Isolate candidate retries from the outer scan's verifier states.
+                let visited = unsafe { bpf_loop(64, $bit_name as *mut core::ffi::c_void, raw, 0) };
+                // The nested callback mutably borrows the same context. End the
+                // outer borrow before the helper and reborrow after it returns.
+                let scan = unsafe { &mut *raw.cast::<PortScan<'_, $wan_arg_ty, $val_ty>>() };
+                if visited < 0 || visited != 64 && scan.free != 0 && scan.allocated == 0 {
+                    scan.allocated = PORT_SCAN_ABORTED;
+                }
+                scan.allocated != 0
             };
-            let map = if even { &$even_map } else { &$odd_map };
-            let Some(ptr) = map.get_ptr(slot) else {
-                scan.allocated = PORT_SCAN_ABORTED;
-                return 1;
-            };
-            let free = !unsafe { core::ptr::read_volatile(ptr) };
-            if free == 0 {
-                return 0;
-            }
-            scan.free = free;
-            scan.slot = slot;
-            scan.even = even;
-            // Isolate candidate retries from the outer scan's verifier states.
-            let visited = unsafe { bpf_loop(64, $bit_name as *mut core::ffi::c_void, raw, 0) };
-            // The nested callback mutably borrows the same context. End the
-            // outer borrow before the helper and reborrow after it returns.
-            let scan = unsafe { &mut *raw.cast::<PortScan<'_, $wan_arg_ty, $val_ty>>() };
-            if visited < 0 || visited != 64 && scan.free != 0 && scan.allocated == 0 {
-                scan.allocated = PORT_SCAN_ABORTED;
-            }
-            if scan.allocated != 0 { 1 } else { 0 }
+            i64::from(visit(preferred) || visit(!preferred))
         }
 
         #[inline(always)]
@@ -1166,13 +1166,13 @@ macro_rules! impl_alloc_port {
             // and neither callback nor context outlives this synchronous helper.
             let visited = unsafe {
                 bpf_loop(
-                    span * 2,
+                    span,
                     $scan_name as *mut core::ffi::c_void,
                     (&mut scan as *mut PortScan<'_, $wan_arg_ty, $val_ty>).cast(),
                     0,
                 )
             };
-            if visited != (span * 2) as i64 && scan.allocated == 0 {
+            if visited != span as i64 && scan.allocated == 0 {
                 PORT_SCAN_ABORTED
             } else {
                 scan.allocated

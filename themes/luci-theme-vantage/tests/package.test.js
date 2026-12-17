@@ -118,11 +118,11 @@ test('verify_built_apk: Makefile parsing and generated scripts', () => {
 	assert.equal(V.parseMakefile(floor('rpcd (>=$(PKG_VERSION))'), 'M').minDepends, 'rpcd');
 	for (const bad of [ 'wget (>=$(PKG_VERSION))', 'rpcd (>=1.0)', 'rpcd (=$(PKG_VERSION))', 'rpcd', 'rpcd (>=$(PKG_VERSION)), luci-base (>=$(PKG_VERSION))', '' ])
 		assert.throws(() => V.parseMakefile(floor(bad), 'M'), /LUCI_EXTRA_DEPENDS is not/, bad);
-	for (const name of [ 'luci-theme-vantage', 'luci-app-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-traffic', 'luci-app-vantage-tailscale' ]) {
+	for (const name of [ 'luci-theme-vantage', 'luci-app-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-traffic', 'luci-app-vantage-tailscale', 'luci-app-vantage-updater' ]) {
 		const real = V.parseMakefile(fs.readFileSync(path.join(ROOT, name, 'Makefile'), 'utf8'), name);
 		assert.equal(real.name, name);
-		/* the add-ons come with the dashboard, which brings luci-base */
-		assert.ok(real.depends.includes(/^luci-app-vantage-/.test(name) ? 'luci-app-vantage' : 'luci-base'));
+		/* the dashboard add-ons come with the dashboard; the theme and standalone updater bring luci-base directly */
+		assert.ok(real.depends.includes(/^luci-app-vantage-/.test(name) && name !== 'luci-app-vantage-updater' ? 'luci-app-vantage' : 'luci-base'));
 	}
 	assert.equal(V.substituteVersion('<script src="{{ resource }}/cbi.js"></script> "{{ media }}/x.svg"', 'a.ut', '1.2'),
 		'<script src="{{ resource }}/cbi.js?v=1.2"></script> "{{ media }}/x.svg"');
@@ -388,7 +388,7 @@ test('dashboard: it ships exactly these root files, two of them run on the devic
 /* luci.mk installs more than root/ and htdocs/: ucode/ goes to /usr/share/ucode/luci, luasrc/ to the Lua tree, and src/
    is built. Neither package has any of them, so that the two lists above are all that reaches a device */
 test('dashboard and add-ons: nothing is installed from a directory the file lists do not cover', () => {
-	for (const pkg of [ 'luci-app-vantage', 'luci-app-vantage-aps' ])
+	for (const pkg of [ 'luci-app-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-updater' ])
 		assert.deepEqual(fs.readdirSync(path.join(ROOT, pkg)).sort(), [ 'Makefile', 'htdocs', 'po', 'root' ], pkg);
 	for (const pkg of [ 'luci-app-vantage-traffic', 'luci-app-vantage-tailscale' ])
 		assert.deepEqual(fs.readdirSync(path.join(ROOT, pkg)).sort(), [ 'Makefile', 'po', 'root' ], pkg);
@@ -474,8 +474,68 @@ test('tailscale: it ships exactly its service, module, init script and the tile\
 	assert.deepEqual(Object.keys(mk.script).filter(k => mk.script[k] != null), [ 'postrm' ], 'no install script of its own: luci.mk\'s');
 	assert.equal(mk.basename, 'vantage-tailscale', 'language packages luci-i18n-vantage-tailscale-<lang>');
 	/* strictly optional: no other package names it */
-	for (const pkg of [ 'luci-theme-vantage', 'luci-app-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-traffic' ])
+	for (const pkg of [ 'luci-theme-vantage', 'luci-app-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-traffic', 'luci-app-vantage-updater' ])
 		assert.doesNotMatch(fs.readFileSync(path.join(ROOT, pkg, 'Makefile'), 'utf8'), /tailscale|tailnet/, pkg);
+});
+
+/* luci-app-vantage-updater: opt-in admin-only in-LuCI updater */
+const UPDATER = path.join(ROOT, 'luci-app-vantage-updater');
+test('updater: it ships exactly its view, stylesheet, menu, ACL, module, plugin and worker; nothing else depends on it', () => {
+	const files = tree(path.join(UPDATER, 'root'), path.join(UPDATER, 'root'));
+	assert.deepEqual(files, [
+		'usr/libexec/rpcd/luci.vantage.updater',
+		'usr/libexec/vantage/updater-worker',
+		'usr/share/luci/menu.d/luci-app-vantage-updater.json',
+		'usr/share/rpcd/acl.d/luci-app-vantage-updater.json',
+		'usr/share/ucode/vantage/updater.uc'
+	]);
+	assert.deepEqual(tree(path.join(UPDATER, 'htdocs'), path.join(UPDATER, 'htdocs')), [
+		'luci-static/resources/vantage/updater.css',
+		'luci-static/resources/view/vantage/updater.js'
+	]);
+	for (const f of files) {
+		const st = fs.lstatSync(path.join(UPDATER, 'root', f)), must = /^usr\/libexec\//.test(f);
+		assert.ok(st.isFile(), f + ' is a plain file');
+		assert.equal((st.mode & 0o111) !== 0, must, f + (must ? ' must be executable' : ' must not be executable'));
+	}
+	const mk = V.parseMakefile(fs.readFileSync(path.join(UPDATER, 'Makefile'), 'utf8'), 'luci-app-vantage-updater/Makefile');
+	assert.deepEqual(mk.depends, [ 'luci-base', 'rpcd', 'ucode', 'ucode-mod-fs' ]);
+	assert.equal(mk.minDepends, null);
+	assert.deepEqual(Object.keys(mk.script).filter(k => mk.script[k] != null), [ 'postrm' ], 'no install script of its own');
+	assert.equal(mk.basename, 'vantage-updater', 'language packages luci-i18n-vantage-updater-<lang>');
+	/* strictly optional: no other package Makefile names it */
+	for (const pkg of [ 'luci-theme-vantage', 'luci-app-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-traffic', 'luci-app-vantage-tailscale' ])
+		assert.doesNotMatch(fs.readFileSync(path.join(ROOT, pkg, 'Makefile'), 'utf8'), /updater/, pkg);
+});
+
+test('updater postrm: removes its state directory, that and nothing else, and has rpcd let go of the plugin, but not on an upgrade', () => {
+	const mk = V.parseMakefile(fs.readFileSync(path.join(UPDATER, 'Makefile'), 'utf8'), 'updater');
+	const POSTRM = mk.script.postrm;
+	assert.equal((POSTRM.match(/\brm\b/g) || []).length, 1, 'the one removal');
+	assert.ok(POSTRM.includes('\n\trm -rf /var/run/vantage-updater\n'), 'a literal path, the plugin\'s DIR');
+	assert.match(fs.readFileSync(path.join(UPDATER, 'root/usr/libexec/rpcd/luci.vantage.updater'), 'utf8'), /^const DIR = '\/var\/run\/vantage-updater';$/m);
+	assert.match(fs.readFileSync(path.join(UPDATER, 'root/usr/libexec/vantage/updater-worker'), 'utf8'), /^const DIR = '\/var\/run\/vantage-updater';$/m);
+	const run = (args, env, upgrading = false) => {
+		const dir = tmp(), state = path.join(dir, 'run', 'vantage-updater'), log = path.join(dir, 'killall.log');
+		fs.mkdirSync(path.join(dir, 'bin'));
+		fs.mkdirSync(state, { recursive: true });
+		fs.writeFileSync(path.join(state, 'state.json'), '{}');
+		if (upgrading) fs.writeFileSync(path.join(state, 'upgrading'), '1\n');
+		fs.writeFileSync(path.join(dir, 'run', 'beside'), 'kept');
+		fs.writeFileSync(path.join(dir, 'bin', 'killall'), '#!/bin/sh\necho "$*" >> "$KILLALL_LOG"\n', { mode: 0o755 });
+		fs.writeFileSync(path.join(dir, 'postrm'), POSTRM.replaceAll('/var/run/vantage-updater', state) + '\n', { mode: 0o755 });
+		const r = spawnSync('sh', [ path.join(dir, 'postrm'), ...args ], { env: Object.assign({ PATH: path.join(dir, 'bin') + ':' + process.env.PATH, KILLALL_LOG: log }, env), encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr);
+		return { state: fs.existsSync(state), beside: fs.readFileSync(path.join(dir, 'run', 'beside'), 'utf8'), hup: fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim() : null };
+	};
+	assert.deepEqual(run([ 'remove' ]), { state: false, beside: 'kept', hup: '-HUP rpcd' });
+	assert.deepEqual(run([ '1.3.8-r1' ]), { state: false, beside: 'kept', hup: '-HUP rpcd' });
+	assert.deepEqual(run([ 'upgrade', '1.3.9-r1' ]), { state: false, beside: 'kept', hup: null }, 'an upgrade: the state goes, rpcd is left alone');
+	assert.deepEqual(run([ '1.3.8-r1' ], { PKG_UPGRADE: '1' }), { state: false, beside: 'kept', hup: null });
+	assert.deepEqual(run([ 'upgrade', '1.3.9-r1' ], {}, true), { state: true, beside: 'kept', hup: null });
+	assert.deepEqual(run([ '1.3.8-r1' ], { PKG_UPGRADE: '1' }, true), { state: true, beside: 'kept', hup: null });
+	assert.deepEqual(run([ 'remove' ], {}, true), { state: false, beside: 'kept', hup: '-HUP rpcd' }, 'a stale marker cannot prevent uninstall');
+	assert.deepEqual(run([ 'remove' ], { IPKG_INSTROOT: '/build/root' }), { state: true, beside: 'kept', hup: null });
 });
 
 test('tailscale: the init script runs the service, as root (no user of its own), and nothing else: no signal to ubusd', () => {

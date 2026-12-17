@@ -3,7 +3,7 @@
    of LuCI's own luci.upnp get_status (luci-app-upnp's rpcd plugin, the
    call of its status page); the view, which asks only where LuCI's menu
    lets this login open the UPnP page (the entry the firewall overview
-   looks for), with the slow part of the poll and at most every 30 s, in
+   looks for), with the slow part of the poll, normally every 30 s, in
    a request of its own that no poll waits on for more than 2 s, and
    draws the maps read-only (IPv4 ones: the plugin lists no others); the layout, where the tile exists only then;
    and the replay's --upnp scene. Without the package, or for a login
@@ -195,6 +195,71 @@ test('UPnP: with the slow poll, without arguments, then not for 30 s; between, t
 	assert.equal(c.asked, 4);
 	/* its declaration: LuCI's object and method, no parameters, a failed call rejected */
 	assert.ok(VIEW_SRC.includes("var callUpnp = rpc.declare({ object: 'luci.upnp', method: 'get_status', expect: { '': {} }, reject: true, nobatch: true });"));
+}));
+
+test('UPnP: retry an unreadable answer at the next slow poll, then show the maps and resume the normal interval (#205)', () => upnpPolls(async c => {
+	const one = { rules: [ rule('UDP', 12345, '192.0.2.5', 12345) ] };
+	for (const bad of [ { rules: [], error: 'Unable to read port mapping firewall rules' }, {}, { rules: 'x' }, { rules: [ {} ] } ]) {
+		c.fresh();
+		c.self.st = {};
+		const asked = c.asked;
+		c.answer = () => Promise.resolve(bad);
+		assert.equal(noted(c.self, await c.poll(0)), true);
+		assert.deepEqual([ c.self.st.upnp, c.self.st.upnpReading ], [ null, false ], 'cannot tell');
+		c.answer = () => Promise.resolve(one);
+		const back = await c.poll(5e3);
+		assert.equal(c.asked, asked + 2, JSON.stringify(bad));
+		assert.equal(noted(c.self, back), true);
+		assert.deepEqual(c.self.st.upnp, { ...model.upnp(one), at: c.t });
+		for (let i = 0; i < 5; i++) assert.equal(await c.poll(5e3), back);
+		assert.equal(c.asked, asked + 2);
+		await c.poll(5e3);
+		assert.equal(c.asked, asked + 3);
+	}
+}));
+
+test('UPnP: one early retry per run of unreadable replies, even after a good read', () => upnpPolls(async c => {
+	const empty = { rules: [] }, partial = { rules: [ {}, rule('TCP', 80, '192.0.2.5', 80) ], error: 'partial' };
+	c.self.st = {};
+	for (const good of [ empty, partial ]) {
+		const asked = c.asked;
+		c.answer = () => Promise.resolve(good);
+		const ok = await c.poll(30e3);
+		assert.equal(noted(c.self, ok), true);
+		assert.equal(c.self.st.upnp.maps.length, good === empty ? 0 : 1);
+		c.answer = () => Promise.resolve({ rules: [], error: 'read failed' });
+		for (let i = 0; i < 5; i++) assert.equal(await c.poll(5e3), ok);
+		assert.equal(c.asked, asked + 1, 'a readable reply still gets 30 s');
+		assert.equal(noted(c.self, await c.poll(5e3)), true);
+		assert.equal(c.self.st.upnp, null, 'the error replaces even an earlier empty list');
+		c.answer = () => Promise.resolve({});
+		let again = await c.poll(5e3);
+		assert.equal(c.asked, asked + 3, 'one early retry');
+		for (let n = 3; n <= 4; n++) {
+			for (let i = 0; i < 5; i++) assert.equal(await c.poll(5e3), again);
+			assert.equal(c.asked, asked + n, 'no more early retries until a good read');
+			again = await c.poll(5e3);
+			assert.equal(c.asked, asked + n + 1);
+		}
+	}
+}));
+
+test('UPnP: an unreadable reply keeps the slow-device and low-power limits', () => upnpPolls(async c => {
+	for (const [ took, low, wait ] of [ [ 1500, false, 30 ], [ 5000, false, 50 ], [ 0, true, 30 ] ]) {
+		c.fresh();
+		c.low = low;
+		/* A missing thermal reading makes the slow part run again even in low-power mode. */
+		if (low) REPLIES['luci.vantage thermal'] = () => Promise.resolve(null);
+		c.took = took;
+		const asked = c.asked;
+		c.answer = () => Promise.resolve({ rules: [], error: 'read failed' });
+		const bad = await c.poll(0);
+		c.answer = () => Promise.resolve({ rules: [] });
+		for (let s = 5; s < wait; s += 5) assert.equal(await c.poll(5e3), bad, 'wait ' + wait + ' s');
+		assert.equal(c.asked, asked + 1);
+		assert.deepEqual(await c.poll(5e3), { reply: { rules: [] }, at: c.t });
+		assert.equal(c.asked, asked + 2);
+	}
 }));
 
 /* the call in a request of its own (nobatch), and no poll waits for it more than 2 s: here the wait is cut short */

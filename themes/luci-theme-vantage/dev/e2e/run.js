@@ -290,6 +290,45 @@ async function runSuite(driver, baseUrl) {
 		} finally { await page.close(); }
 	});
 
+	await run('Software: the disk meter fills its row and a long title wraps only on a narrow screen (#205)', async () => {
+		const page = await driver.newPage({ viewport: { width: 1440, height: 900 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=router');
+			await waitReady(page);
+			await page.evaluate(() => {
+				/* LuCI's package-manager.js gives the disk meter a full row. */
+				const title = '5% 已使用 (102.40 MiB 已使用，总共 2.00 GiB，剩余 1.90 GiB)';
+				const bar = E('div', { 'class': 'cbi-progressbar', title, style: '--fs-micro: 16px' }, E('div', { style: 'width: 5%' }));
+				const row = E('div', { style: 'display: flex; flex-wrap: wrap; white-space: nowrap' }, [
+					E('label', { id: 'disk-space-label', style: 'flex-basis: 100%' }, [ 'Disk space' ]), bar
+				]);
+				document.body.appendChild(E('div', { id: 'view' }, [ E('div', { 'class': 'controls' }, [ row ]), bar.cloneNode(true) ]));
+			});
+			const measure = () => page.evaluate(() => {
+				const bar = document.querySelector('#disk-space-label + .cbi-progressbar');
+				const line = parseFloat(getComputedStyle(bar, '::before').lineHeight);
+				return {
+					row: bar.parentElement.clientWidth, width: bar.clientWidth, content: bar.scrollWidth,
+					lines: Math.round(parseFloat(getComputedStyle(bar).gridTemplateRows) / line),
+					other: document.querySelector('#view > .cbi-progressbar').clientWidth
+				};
+			});
+			const wide = await measure();
+			assert.ok(wide.row > 1000);
+			assert.equal(wide.width, wide.row);
+			assert.equal(wide.content, wide.width);
+			assert.equal(wide.lines, 1);
+			assert.equal(wide.other, 520, 'ordinary progress bars keep their cap');
+			await page.setViewport(390, 850);
+			await waitReady(page);
+			const phone = await measure();
+			assert.ok(phone.row <= 390 && phone.lines > 1);
+			assert.equal(phone.width, phone.row);
+			assert.equal(phone.content, phone.width);
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+
 	/* forced colours drop box-shadow and keep one border colour: a field whose focus is a border and a ring
 	   needs an outline (Chromium emulates it; the other engines' emulation is not relied on) */
 	if (/^chromium/.test(driver.name)) await run('forced colours: a focused filter, form field and LuCI dropdown keep an outline', async () => {

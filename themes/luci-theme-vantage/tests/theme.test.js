@@ -1226,7 +1226,7 @@ test('daily update check: off unless picked, and silent: nothing asked, nothing 
 	p.check.fire('click');
 	await b.settle();
 	assert.equal(b.asked.length, 1, 'asked on the click');
-	assert.equal(p.line.textContent, 'Version ' + NEWER + ' is available. What\'s new');
+	assert.equal(p.line.textContent, 'Version ' + NEWER + ' is available. What\'s new Copy upgrade command');
 	assert.deepEqual(b.store, {}, 'off: the answer is not kept');
 	assert.ok(!p.dot(), 'off: no dot');
 });
@@ -1460,7 +1460,7 @@ test('daily update check: the dot on the gear, its label, and the manual check\'
 	assert.equal(b.asked.length, 1);
 	assert.ok(p.dot());
 	assert.equal(p.line.hidden, false);
-	assert.equal(p.line.textContent, 'Version ' + NEWER + ' is available. What\'s new', 'the manual check\'s own line');
+	assert.equal(p.line.textContent, 'Version ' + NEWER + ' is available. What\'s new Copy upgrade command', 'the manual check\'s own line');
 	const link = p.line.children.find(c => c.tagName === 'A');
 	assert.deepEqual(link.attrs, { href: 'https://github.com/anothaDev/luci-theme-vantage/releases/latest', target: '_blank', rel: 'noopener noreferrer' }, 'the constant link');
 	assert.equal(p.line.getAttribute('role'), 'status');
@@ -1488,7 +1488,7 @@ test('daily update check: the dot on the gear, its label, and the manual check\'
 	assert.equal(m.asked.length, 1);
 	assert.deepEqual(m.last(), { at: 1700000000000 + 3600 * 1000, latest: NEWER });
 	assert.ok(mp.dot(), 'the dot comes with the answer');
-	assert.equal(mp.line.textContent, 'Version ' + NEWER + ' is available. What\'s new');
+	assert.equal(mp.line.textContent, 'Version ' + NEWER + ' is available. What\'s new Copy upgrade command');
 	m.now += m.DAY - 1;
 	await m.page();
 	assert.equal(m.asked.length, 1, 'the daily check waits a day from it');
@@ -1539,8 +1539,141 @@ test('daily update check: switched off, the notice and what was kept go; switche
 	await manual.settle();
 	mp.pick('on');
 	mp.pick('off');
-	assert.equal(mp.line.textContent, 'Version ' + NEWER + ' is available. What\'s new');
+	assert.equal(mp.line.textContent, 'Version ' + NEWER + ' is available. What\'s new Copy upgrade command');
 	assert.equal(mp.line.hidden, false);
+});
+
+test('update notice: Software/Open updater link and copyable upgrade command', async () => {
+	const mkTree = entries => ({
+		children: entries.reduce((acc, [ cat, page ]) => {
+			if (!acc[cat]) acc[cat] = { name: cat, children: {} };
+			if (cat === 'dashboard') acc[cat].action = { path: 'vantage/overview' };
+			if (page) acc[cat].children[page] = { name: page };
+			return acc;
+		}, {})
+	});
+	const uiMenu = {
+		getChildren: node => Object.values((node && node.children) || {})
+	};
+	const mkShell = ({ tree, board, secure, clipOk, execOk } = {}) => {
+		const timers = [], copied = [], appended = [];
+		let focused = null;
+		const text = s => ({ nodeType: 3, data: String(s), get textContent() { return this.data; } });
+		const E = (tag, attrs, kids) => {
+			const el = {
+				tagName: String(tag).toUpperCase(), attrs: {}, children: [], listeners: {},
+				parentNode: null, isConnected: true, hidden: false,
+				setAttribute(k, v) { this.attrs[k] = String(v); },
+				getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+				appendChild(c) { if (c && typeof c === 'object') { c.parentNode = this; this.children.push(c); } return c; },
+				removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) { this.children.splice(i, 1); c.parentNode = null; } },
+				addEventListener(t, f) { (this.listeners[t] = this.listeners[t] || []).push(f); },
+				fire(t) { (this.listeners[t] || []).forEach(f => f({ target: this })); },
+				focus() { focused = this; },
+				select() {},
+				get textContent() { return this.children.map(c => c.textContent).join(''); },
+				set textContent(v) { this.children = v === '' ? [] : [ text(v) ]; },
+				all() { const out = [ this ]; for (const c of this.children) if (c.all) out.push(...c.all()); return out; }
+			};
+			for (const [ k, v ] of Object.entries(attrs || {})) el.setAttribute(k, v);
+			for (const c of [].concat(kids == null ? [] : kids)) if (c !== '') el.appendChild(typeof c === 'object' ? c : text(c));
+			return el;
+		};
+		const body = E('body');
+		body.appendChild = c => { c.parentNode = body; appended.push(c); body.children.push(c); return c; };
+		const document = {
+			visibilityState: 'visible',
+			body,
+			getElementById: () => null,
+			createTextNode: text,
+			addEventListener: () => {},
+			execCommand: cmd => {
+				if (cmd !== 'copy') return false;
+				const ta = body.children.find(c => c.tagName === 'TEXTAREA');
+				if (ta && execOk !== false) { copied.push(ta.textContent); return true; }
+				return false;
+			}
+		};
+		const window = { isSecureContext: !!secure };
+		const navigator = secure ? {
+			clipboard: {
+				writeText: t => {
+					if (clipOk === false) return Promise.reject(new Error('denied'));
+					copied.push(t);
+					return Promise.resolve();
+				}
+			}
+		} : {};
+		const L = { url: (...parts) => '/cgi-bin/luci/' + parts.join('/') };
+		const proto = new Function('baseclass', 'ui', 'rpc', 'host', 'E', 'L', '_', 'document', 'window', 'localStorage', 'fetch', 'Date', 'setTimeout', 'clearTimeout', 'navigator', src)(
+			{ extend: x => x }, { menu: uiMenu }, { declare: () => () => Promise.resolve({}) }, {}, E, L, t => t, document, window,
+			{ getItem: () => null, setItem: () => {}, removeItem: () => {} }, () => Promise.reject(new Error('no fetch')), Date,
+			(f, ms) => { timers.push({ f, ms }); return timers.length; }, () => {}, navigator);
+		const shell = Object.assign(Object.create(proto), { admin: tree || null, board: board || null });
+		return { shell, E, timers, copied, appended, body, focused: () => focused };
+	};
+
+	/* 25.12 with dashboard + package-manager: Software link + apk command */
+	let env = mkShell({ tree: mkTree([ [ 'dashboard' ], [ 'system', 'package-manager' ] ]), secure: true });
+	let out = env.E('span');
+	env.shell.tellNewer(out, NEWER);
+	assert.equal(env.shell.upgradeCommand(), 'apk update && apk upgrade luci-theme-vantage luci-app-vantage');
+	let links = out.all().filter(e => e.tagName === 'A');
+	assert.deepEqual(links.map(a => [ a.textContent, a.attrs.href ]), [
+		[ 'What\'s new', 'https://github.com/anothaDev/luci-theme-vantage/releases/latest' ],
+		[ 'Software', '/cgi-bin/luci/admin/system/package-manager' ]
+	]);
+	let copyBtn = out.all().find(e => e.tagName === 'BUTTON');
+	assert.equal(copyBtn.textContent, 'Copy upgrade command');
+	assert.equal(copyBtn.attrs.title, 'apk update && apk upgrade luci-theme-vantage luci-app-vantage');
+	copyBtn.fire('click');
+	await new Promise(r => setImmediate(r));
+	assert.deepEqual(env.copied, [ 'apk update && apk upgrade luci-theme-vantage luci-app-vantage' ]);
+	assert.equal(copyBtn.textContent, 'Copied');
+	assert.equal(env.timers[0].ms, 2000);
+	env.timers[0].f();
+	assert.equal(copyBtn.textContent, 'Copy upgrade command');
+
+	/* with luci-app-vantage-updater + aps: Open updater takes precedence over Software */
+	env = mkShell({ tree: mkTree([ [ 'dashboard' ], [ 'network', 'vantage_aps' ], [ 'system', 'package-manager' ], [ 'system', 'vantage_updater' ] ]) });
+	out = env.E('span');
+	env.shell.tellNewer(out, NEWER);
+	assert.equal(env.shell.upgradeCommand(), 'apk update && apk upgrade luci-theme-vantage luci-app-vantage luci-app-vantage-aps luci-app-vantage-updater');
+	links = out.all().filter(e => e.tagName === 'A');
+	assert.deepEqual(links.map(a => [ a.textContent, a.attrs.href ]), [
+		[ 'What\'s new', 'https://github.com/anothaDev/luci-theme-vantage/releases/latest' ],
+		[ 'Open updater', '/cgi-bin/luci/admin/system/vantage_updater' ]
+	]);
+
+	/* 24.10 via admin/system/opkg menu node + plain HTTP fallback copy */
+	env = mkShell({ tree: mkTree([ [ 'dashboard' ], [ 'system', 'opkg' ] ]), secure: false });
+	out = env.E('span');
+	env.shell.tellNewer(out, NEWER);
+	assert.equal(env.shell.upgradeCommand(), 'opkg update && opkg upgrade luci-theme-vantage luci-app-vantage');
+	links = out.all().filter(e => e.tagName === 'A');
+	assert.deepEqual(links.map(a => [ a.textContent, a.attrs.href ]), [
+		[ 'What\'s new', 'https://github.com/anothaDev/luci-theme-vantage/releases/latest' ],
+		[ 'Software', '/cgi-bin/luci/admin/system/opkg' ]
+	]);
+	copyBtn = out.all().find(e => e.tagName === 'BUTTON');
+	copyBtn.fire('click');
+	assert.deepEqual(env.copied, [ 'opkg update && opkg upgrade luci-theme-vantage luci-app-vantage' ]);
+	assert.equal(env.appended.length, 1, 'fallback created a hidden probe textarea');
+	assert.equal(env.appended[0].attrs.class, 'vt-copy-probe');
+	assert.equal(env.body.children.length, 0, 'probe textarea removed after copy');
+	assert.equal(env.focused(), copyBtn, 'focus restored to the Copy button');
+	assert.equal(copyBtn.textContent, 'Copied');
+
+	/* fallback when copy fails */
+	env = mkShell({ tree: mkTree([ [ 'dashboard' ] ]), board: { release: { version: '24.10.8' } }, secure: false, execOk: false });
+	out = env.E('span');
+	env.shell.tellNewer(out, NEWER);
+	assert.equal(env.shell.upgradeCommand(), 'opkg update && opkg upgrade luci-theme-vantage luci-app-vantage', '24.10 inferred from system board when software page is absent');
+	links = out.all().filter(e => e.tagName === 'A');
+	assert.equal(links.length, 1, 'no Software link when menu grants none');
+	copyBtn = out.all().find(e => e.tagName === 'BUTTON');
+	copyBtn.fire('click');
+	assert.equal(copyBtn.textContent, 'Not copied');
 });
 
 test('daily update check: this browser\'s alone: never saved for every browser, unknown to the templates and the login page', async () => {

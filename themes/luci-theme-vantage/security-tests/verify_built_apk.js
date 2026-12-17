@@ -89,7 +89,7 @@ const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
-const PACKAGES = [ 'luci-theme-vantage', 'luci-app-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-traffic', 'luci-app-vantage-tailscale' ];
+const PACKAGES = [ 'luci-theme-vantage', 'luci-app-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-traffic', 'luci-app-vantage-tailscale', 'luci-app-vantage-updater' ];
 /* files the device runs: 0755 in the package whatever git has (luci.mk
    makes uci-defaults executable itself; an init script or a libexec
    program that lost its bit in git would ship dead, and fails here) */

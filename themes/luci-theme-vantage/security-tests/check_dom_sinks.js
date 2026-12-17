@@ -1958,7 +1958,7 @@ function selfTest() {
 
 function main(argv) {
 	if (argv[0] === '--self-test') return selfTest() ? 0 : 1;
-	const roots = argv.length ? argv : [ 'luci-theme-vantage', 'luci-app-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-traffic', 'luci-app-vantage-tailscale' ]
+	const roots = argv.length ? argv : [ 'luci-theme-vantage', 'luci-app-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-traffic', 'luci-app-vantage-tailscale', 'luci-app-vantage-updater' ]
 		.map((pkg) => path.join(__dirname, '..', pkg, 'htdocs')).filter((p) => fs.existsSync(p));
 	const files = [];
 	for (const r of roots) collect(r, files);

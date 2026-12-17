@@ -267,7 +267,7 @@ test('sdk-build.sh --sign: a complete set only, checked before the key is read a
 	const { spawnSync } = require('child_process');
 	const crypto = require('crypto');
 	const mkTmp = require('./tmpdir');
-	const PKGS = [ 'luci-theme-vantage', 'luci-app-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-traffic', 'luci-app-vantage-tailscale' ];
+	const PKGS = [ 'luci-theme-vantage', 'luci-app-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-traffic', 'luci-app-vantage-tailscale', 'luci-app-vantage-updater' ];
 	const NAMES = PKGS.map(p => p + '-1.0.0-r1.apk').concat('luci-i18n-vantage-de-1.0.0-r1.apk');
 
 	/* a repository with the script, five packages (one translated) and a build of them in dist/ */

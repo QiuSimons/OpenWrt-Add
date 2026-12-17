@@ -71,7 +71,7 @@ test('every length of the stylesheets is in rem, so the Text size scales it; px 
 	const dirs = [ path.join(root, 'luci-theme-vantage/htdocs/luci-static/vantage') ]
 		.concat(fs.readdirSync(root).filter(d => /^luci-app-vantage/.test(d)).map(d => path.join(root, d, 'htdocs/luci-static/resources/vantage')));
 	const sheets = dirs.filter(d => fs.existsSync(d)).flatMap(d => fs.readdirSync(d).filter(f => f.endsWith('.css')).map(f => [ f, fs.readFileSync(path.join(d, f), 'utf8') ]));
-	assert.deepEqual(sheets.map(s => s[0]).sort(), [ 'app.css', 'aps.css', 'icons.css', 'vantage.css' ]);
+	assert.deepEqual(sheets.map(s => s[0]).sort(), [ 'app.css', 'aps.css', 'icons.css', 'updater.css', 'vantage.css' ]);
 	const left = (css) => {
 		const out = [];
 		/* comments, media conditions and attribute selectors (LuCI's inline "height:300px") are no lengths of ours */

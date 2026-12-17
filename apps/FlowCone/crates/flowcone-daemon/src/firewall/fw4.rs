@@ -27,36 +27,66 @@ pub(crate) const SET_DEFS_FILE: &str = "/etc/nftables.d/flowcone.nft";
 pub(crate) const FLOWCONE_TAG_START: &str = "# --- flowcone start ---";
 pub(crate) const FLOWCONE_TAG_END: &str = "# --- flowcone end ---";
 
-/// Match the named device in the same flowtable stanza as the offload flag.
+// nft scopes flowtable names to their parent table. A single unguarded
+// insertion can send UDP past both TC hooks.
 fn hardware_offloads_device(text: &str, iface: &str) -> bool {
-    let mut in_table = false;
-    let mut device = false;
-    let mut hardware = false;
-    for line in text.lines() {
-        let words = tokens(line.trim());
-        match words.first().map(String::as_str) {
-            Some("flowtable") => {
-                in_table = true;
-                device = false;
-                hardware = false;
+    text.split("\ntable ").any(|table| {
+        let mut hardware = Vec::new();
+        let mut tcp_only = std::collections::HashMap::new();
+        let mut unknown = false;
+        let mut current = None;
+        let mut device = false;
+        let mut offload = false;
+        for line in table.lines() {
+            let line = line.trim();
+            if current.is_none() && !line.contains("flow") {
+                continue;
             }
-            Some("}") => in_table = false,
-            Some("devices") if in_table => {
-                device |= words
-                    .iter()
-                    .skip_while(|w| w.as_str() != "{")
-                    .skip(1)
-                    .take_while(|w| w.as_str() != "}")
-                    .any(|w| w != "," && w.trim_matches('"') == iface)
+            let words = tokens(&strip_rule_comments(line));
+            match words.first().map(String::as_str) {
+                Some("flowtable") => {
+                    current = words.get(1).cloned();
+                    device = false;
+                    offload = false;
+                }
+                Some("}") => current = None,
+                Some("devices") if current.is_some() => {
+                    device |= words.iter().skip(2).any(|w| w.trim_matches('"') == iface);
+                }
+                Some("flags") if current.is_some() => {
+                    offload |= words.iter().skip(1).any(|w| w == "offload");
+                }
+                _ => {
+                    for (i, word) in words.iter().enumerate() {
+                        if word != "flow"
+                            || !matches!(
+                                words.get(i + 1).map(String::as_str),
+                                Some("add" | "offload")
+                            )
+                        {
+                            continue;
+                        }
+                        let Some(target) = words.get(i + 2).and_then(|w| w.strip_prefix('@'))
+                        else {
+                            unknown = true;
+                            continue;
+                        };
+                        let tcp = i >= 3 && words[..3] == ["meta", "l4proto", "tcp"];
+                        *tcp_only.entry(target.to_owned()).or_insert(true) &= tcp;
+                    }
+                }
             }
-            Some("flags") if in_table => hardware |= words.iter().skip(1).any(|w| w == "offload"),
-            _ => {}
+            if device
+                && offload
+                && let Some(name) = current.take()
+            {
+                hardware.push(name);
+            }
         }
-        if device && hardware {
-            return true;
-        }
-    }
-    false
+        hardware
+            .iter()
+            .any(|name| unknown || tcp_only.get(name) != Some(&true))
+    })
 }
 
 pub(crate) fn hardware_offloads_wan(iface: &str) -> Option<bool> {

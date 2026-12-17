@@ -1263,7 +1263,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 Some(true) => {
                                     if !offload_warned {
                                         eprintln!(
-                                            "flowcone: hardware offload on {}, suspending UDP translation; disable flow_offloading_hw to restore full-cone NAT",
+                                            "flowcone: cannot confirm TCP-only hardware offload on {}, suspending UDP translation; restrict flow add to TCP or disable hardware offload",
                                             config.iface
                                         );
                                         offload_warned = true;
