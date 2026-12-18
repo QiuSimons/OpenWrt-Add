@@ -126,13 +126,20 @@ function makeFixtures(state, opts) {
 		'phy2-ap0': { devtype: 'wlan', up: true, carrier: true, statistics: { rx_bytes: rx(60000000, 320000), tx_bytes: rx(110000000, 740000) } }
 	};
 	const switches = {}, switchState = {};
-	if (opts.scenario === 'multiwan') {
+	if (opts.scenario === 'multiwan' || opts.scenario === 'weighted' || opts.scenario === 'failover') {
 		ifaces.push({
 			'interface': 'wanb', up: true, proto: 'dhcp', l3_device: 'eth2.30', device: 'eth2.30',
 			'ipv4-address': [ { address: '203.0.113.18', mask: 28 } ],
 			route: [ { target: '0.0.0.0', mask: 0, nexthop: '203.0.113.17', metric: 20 } ]
 		});
 		ifaces[0]['ipv4-address'][0].mask = 28;
+		if (opts.scenario === 'failover') {
+			ifaces[ifaces.length - 1].interface = 'backup';
+			if (tick === 2 || tick === 3) {
+				Object.assign(ifaces[0], { up: false, route: [], 'ipv4-address': [], 'ipv6-address': [] });
+				devs.eth1.carrier = false;
+			}
+		}
 		devs['eth2.30'] = { ...ethDev('02:00:5E:00:53:82', '10000F', 9000000, 1000000, 88000, 22000), devtype: 'vlan' };
 		switches['eth2.30'] = { name: 'switch0', vlan: 30, ports: [ { num: 0, role: 'lan', index: 2, vlans: 1 } ] };
 		switchState.switch0 = [ { port: 0, link: true, speed: 1000, duplex: true } ];
@@ -297,6 +304,15 @@ function makeFixtures(state, opts) {
 		});
 		devs.wg0 = { devtype: 'wireguard', up: true, carrier: true, statistics: { rx_bytes: rx(2500000, 12000), tx_bytes: rx(1800000, 9000) } };
 	}
+	if (opts.scenario === 'apstats') {
+		const report = aps[0].report;
+		report.ssids[0].htmode = 'HE80';
+		report.ssids[0].txpower = 0;
+		Object.assign(report.stations[0], {
+			rxPhy: { ht: true, mhz: 20 }, txPhy: { ht: true, mhz: 20 }, rxRate: 72200, txRate: 144400,
+			txPackets: 800, txRetries: 400, txFailed: 200
+		});
+	}
 	if (sibling) {
 		/* Third AP with no local port -> wired from gateway on its own root lane */
 		aps.push({
@@ -363,6 +379,10 @@ function handleUbus(calls, state, opts) {
 			at: fx.info.localtime - fx.info.uptime - 1200, kind: 'oops', reason: 'Oops: Fatal exception in interrupt', fn: 'mt7915_mac_tx_free', module: 'mt7915e' } ] };
 		else if (obj === 'luci.vantage' && method === 'wired') res = { hosts: fx.fdbHosts, crowded: false, switches: fx.switches, neighbours: [] };
 		else if (obj === 'luci' && method === 'getSwconfigPortState') res = { result: fx.switchState[args.switch] || [] };
+		else if (obj === 'luci.vantage' && method === 'routes' && opts.scenario === 'failover')
+			res = { routes: [ fx.ifaces[0].up ? { family: 4, dev: 'eth1', metric: 0 } : { family: 4, dev: 'eth2.30', metric: 20 } ] };
+		else if (obj === 'luci.vantage' && method === 'routes' && opts.scenario === 'weighted')
+			res = { routes: [ { family: 4, dev: null, metric: 0, multipath: [ { dev: 'eth2.30', weight: 1 }, { dev: 'eth1', weight: 2 } ] } ] };
 		else if (obj === 'luci.vantage' && method === 'routes') res = { routes: { ipv4: { dev: opts.scenario === 'sibling' ? 'br-lan' : 'eth1' } } };
 		else if (obj === 'luci.vantage' && method === 'survey') res = { results: [ { frequency: 2437, noise: -92 }, { frequency: 5180, noise: -94 }, { frequency: 6135, noise: -95 } ] };
 		else if (obj === 'luci.vantage' && method === 'stations') res = { stations: {} };
@@ -480,6 +500,8 @@ ${themeHead}
 	var rpcMod = {
 		declare: function(opts) {
 			return function() {
+				if (window.__vantageRoutesLost && opts.object === 'luci.vantage' && opts.method === 'routes')
+					return Promise.reject(new Error('routes unavailable'));
 				var params = {};
 				var names = opts.params || [];
 				for (var i = 0; i < names.length; i++) params[names[i]] = arguments[i];

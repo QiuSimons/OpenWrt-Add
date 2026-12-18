@@ -315,6 +315,28 @@ test('extraUplinks: failover by metric, the backup line beside the main one with
 	assert.deepEqual(model.extraUplinks(ifaces, {}, [], null), []);
 });
 
+test('IPv4 route weights require a complete match to distinct live uplinks (#270)', () => {
+	const ifaces = [ LAN, wanIf('wanb', 'eth2', 20), wanIf('wan', 'eth1', 10) ];
+	const hops = [ { dev: 'eth2', weight: 1 }, { dev: 'eth1', weight: 2 } ];
+	const weights = (multipath, route, extra = {}) => model.build({
+		ifaces, devs: { eth1: { carrier: true }, eth2: { carrier: true } },
+		routes: [ { family: 4, dev: null, metric: 0, multipath, ...route } ], ...extra
+	}).uplinks.map(x => x.routeWeight);
+	assert.deepEqual(weights(hops), [ 2, 1 ]);
+	assert.deepEqual(weights([ ...hops ].reverse()), [ 2, 1 ], 'device identity, not hop order');
+	assert.deepEqual(weights([ ...hops, { dev: 'eth3', weight: 5 } ], {}, {
+		ifaces: [ ...ifaces, wanIf('lte', 'eth3', 30) ]
+	}), [ 2, 1, 5 ]);
+	const none = [ undefined, undefined ];
+	for (const bad of [ null, [], [ hops[0] ], [ hops[0], hops[0] ], [ ...hops, { dev: 'tun0', weight: 1 } ],
+		[ hops[0], null ], [ hops[0], { dev: 'eth1', weight: '2' } ], [ hops[0], { dev: 'eth1', weight: 257 } ] ])
+		assert.deepEqual(weights(bad), none);
+	assert.deepEqual(weights(hops, { family: 6 }), none);
+	assert.deepEqual(weights(hops, { dev: 'eth1' }), none);
+	assert.deepEqual(weights(hops, {}, { devs: { eth2: { carrier: false } } }), none);
+	assert.deepEqual(weights(hops, {}, { routes: [] }), none);
+});
+
 test('extraUplinks: two lines with equal metrics (mwan3) are both lines, wan the main one by name', () => {
 	const [ main, ...extra ] = lines([ wanIf('isp2', 'eth2', 0), wanIf('wan', 'eth1', 0), LAN ]);
 	assert.equal(main.iface, 'wan');
@@ -3219,4 +3241,68 @@ test('crash: the newest record kept, and whether it came in the hour before this
 	const odd = model.crash(reply(Object.assign(at(N - U - 600), { kind: 'reboot' }), Object.assign(at(N - U - 700), { fn: '<b>x</b>', module: 'a b', reason: 'x\ny', name: 7, at: 'soon' })), info);
 	assert.equal(odd.kept, 1);
 	assert.deepEqual([ odd.last.kind, odd.last.fn, odd.last.module, odd.last.reason, odd.last.name, odd.last.at, odd.sinceBoot ], [ 'oops', '', '', '', '', null, null ]);
+});
+
+test('paired AP: only explicit HT frames in both directions mark a Wi-Fi 4 link on a newer radio (#307)', () => {
+	const ht = { ht: true, mhz: 20, mcs: 4, nss: 1 };
+	const built = (htmode, extra, band) => {
+		const r = report({ stations: [ sta21(Object.assign({ rxPhy: ht, txPhy: ht, signal: -50 }, extra)) ] });
+		r.ssids[0].htmode = htmode;
+		if (band) r.ssids[0].band = band;
+		return model.build(router({ aps: [ ap(AP1, 'hall', r) ] })).clients.find(c => c.ap);
+	};
+	for (const mode of [ 'HE80', 'HE80+80', 'EHT160' ]) {
+		const c = built(mode);
+		assert.equal(c.legacyOnRadio, true);
+		assert.equal(c.ap.radioGen, mode.startsWith('EHT') ? 'Wi-Fi 7' : 'Wi-Fi 6');
+		assert.equal(load('vantage.insight').experience(c).score, 100, 'link samples do not prove device capability');
+	}
+	for (const mode of [ undefined, 'NOHT', 'HT40', 'VHT80', 'HE999', 'HE80bad', 'HE80\0', 'EHT320', 80 ])
+		assert.equal(built(mode).legacyOnRadio, false, String(mode));
+	for (const extra of [ { rxRate: null }, { txRate: 0 }, { rxPhy: null }, { txPhy: {} }, { txPhy: { he: true } }, { rxPhy: { ht: true, vht: true } } ])
+		assert.equal(built('HE80', extra).legacyOnRadio, false, JSON.stringify(extra));
+	assert.equal(built('HE80', {}, '6g').legacyOnRadio, false, 'HT on 6 GHz is inconsistent');
+	assert.equal(built('HE160', {}, '2g').legacyOnRadio, false, 'impossible band and width');
+	assert.equal(built('HE40', {}, '2g').legacyOnRadio, true);
+});
+
+test('paired AP: only complete sent and failed samples affect delivery scores (#309)', () => {
+	const experience = c => load('vantage.insight').experience(c).score;
+	const built = fields => {
+		const r = report({ stations: [ sta21(Object.assign({ signal: -50 }, fields)) ] });
+		return model.build(router({ aps: [ ap(AP1, 'hall', r) ] })).clients.find(c => c.ap);
+	};
+	const bad = built({ txPackets: 800, txRetries: 400, txFailed: 200 });
+	assert.deepEqual([ bad.txPackets, bad.txRetries, bad.txFailed ], [ 800, 400, 200 ]);
+	assert.equal(experience(bad), 75);
+	assert.equal(experience(built({ txPackets: 199, txFailed: 1 })), 100);
+	assert.equal(experience(built({ txPackets: 0, txFailed: 200 })), 75);
+	assert.equal(experience(built({ txPackets: 1000, txRetries: 400, txFailed: 0 })), 100);
+	for (const missing of [ undefined, null, false, '0', -1, 0.1, 4294967296 ]) {
+		const c = built({ txPackets: missing, txRetries: 0, txFailed: 200 });
+		assert.deepEqual([ c.txPackets, c.txRetries, c.txFailed ], [ null, 0, 200 ]);
+		assert.equal(experience(c), 100, 'an unavailable sent count is not zero');
+	}
+	const older = built({});
+	assert.deepEqual([ older.txPackets, older.txRetries, older.txFailed ], [ null, null, null ]);
+	assert.equal(experience(built({ rxRate: null, txRate: null, signal: null, txFailed: 300 })), null);
+});
+
+test('paired AP: width and power use only reported values appropriate for the band (#309)', () => {
+	const built = (htmode, band, txpower) => {
+		const r = report({ stations: [ sta21() ] });
+		Object.assign(r.ssids[0], { htmode, band, txpower });
+		return model.build(router({ aps: [ ap(AP1, 'hall', r) ] })).clients.find(c => c.ap).ap;
+	};
+	for (const [ mode, band, width ] of [
+		[ 'HE80', '5g', 80 ], [ 'HT40+', '2g', 40 ], [ 'HE80+80', '5g', '80+80' ],
+		[ 'EHT320', '6g', 320 ], [ 'VHT80', '6g' ], [ 'EHT320', '5g' ], [ 'HE160', '2g' ],
+		[ 'NOHT', '5g' ], [ 'HE80bad', '5g' ], [ undefined, '5g' ], [ 'HE80\n', '5g' ]
+	]) {
+		const ap = built(mode, band, 0);
+		assert.equal(ap.width, width, String(mode));
+		assert.equal(ap.txpower, 0);
+	}
+	for (const v of [ undefined, null, '23', false, 1.5, -129, 128 ])
+		assert.equal(built('HE80', '5g', v).txpower, undefined);
 });

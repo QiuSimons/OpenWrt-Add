@@ -2270,6 +2270,8 @@ const REPORT_PINS = [
 		'if (!locked)',
 		'if (!locked)',
 		'if (type(services?.dropbear?.instances) != \'object\' || vaps.forced_listener(services))',
+		'...vaps.radio_mode(i.htmode, i.txpower) });',
+		'...vaps.frame_counts(s.tx?.packets, s.tx?.retries, s.tx?.failed, dry)',
 		'for (let d in (lsdir(NET) ?? [])) {',
 		'let m = netdev(d) ? norm_mac(trim(readfile(NET + \'/\' + d + \'/address\', 64) ?? \'\')) : null;',
 		'let self = lan ? norm_mac(trim(readfile(NET + \'/\' + lan + \'/address\', 64) ?? \'\')) : null;',
@@ -2353,6 +2355,9 @@ test('add-on: the report reads and prints, and changes nothing but its own lock 
 	assert.ok(reportSrc.includes(at), 'insertion point');
 	const add = code => reportSrc.replace(at, at + code + '\n');
 	const MUTANTS = {
+		'raw radio mode': reportSrc.replace('...vaps.radio_mode(i.htmode, i.txpower)', 'htmode: i.htmode'),
+		'raw transmit power': reportSrc.replace('...vaps.radio_mode(i.htmode, i.txpower)', '...vaps.radio_mode(i.htmode), txpower: i.txpower'),
+		'raw transmission data': reportSrc.replace('...vaps.frame_counts(s.tx?.packets, s.tx?.retries, s.tx?.failed, dry)', 'tx: s.tx'),
 		'a write': reportSrc.replace('import { access, lsdir, lstat, mkdir, open, readfile } from \'fs\';', 'import { access, lsdir, lstat, mkdir, open, readfile, writefile } from \'fs\';'),
 		'the command asked for': reportSrc.replace('getenv(\'SSH_CLIENT\')', 'getenv(\'SSH_ORIGINAL_COMMAND\')'),
 		'a revoked router still answered': reportSrc.replace('\tif (!held)\n\t\texit(1);\n', ''),
@@ -2604,7 +2609,7 @@ const MODULE_PINS = [
 	[ '\\b(?:own_file|st)\\b', [
 		'function own_file(st, uid) {',
 		'return type(st) == \'object\' && st.type == \'file\' && (st.uid === 0 || (type(uid) == \'int\' && st.uid === uid));',
-		'export { MAX_APS, MAX_ROUTERS, MAX_CODE, COMMENT, key, name, name_of, id, addr, mac, net, port, router_code, ap_code, parse_router, parse_ap, auth_line, parse_auth_line, forced_listener, aps, network_of, net_of, network_named, find_addrs, next_addr, own_file, fetch_error, state, moved, band, parseable, normalize, view };'
+		'export { MAX_APS, MAX_ROUTERS, MAX_CODE, COMMENT, key, name, name_of, id, addr, mac, net, port, router_code, ap_code, parse_router, parse_ap, auth_line, parse_auth_line, forced_listener, aps, network_of, net_of, network_named, find_addrs, next_addr, own_file, fetch_error, state, moved, band, parseable, radio_mode, frame_counts, normalize, view };'
 	] ],
 	[ '\\b(?:KEY_OPTIONS|COMMENT|RE_TAIL|ED25519|key_id|auth_line|parse_auth_line)\\b', [
 		'const ED25519 = \'ssh-ed25519\';',
@@ -2623,7 +2628,7 @@ const MODULE_PINS = [
 		'if (length(f) != 4 || f[0] != KEY_OPTIONS || f[1] != ED25519 || !key(f[2]) || substr(f[3], 0, length(COMMENT)) != COMMENT)',
 		'let rest = split(substr(f[3], length(COMMENT)), \'+\');',
 		'return (length(rest) == 2 && name(rest[0]) && rest[1] === key_id(f[2])) ? { key: f[2], name: rest[0], comment: f[3] } : null;',
-		'export { MAX_APS, MAX_ROUTERS, MAX_CODE, COMMENT, key, name, name_of, id, addr, mac, net, port, router_code, ap_code, parse_router, parse_ap, auth_line, parse_auth_line, forced_listener, aps, network_of, net_of, network_named, find_addrs, next_addr, own_file, fetch_error, state, moved, band, parseable, normalize, view };'
+		'export { MAX_APS, MAX_ROUTERS, MAX_CODE, COMMENT, key, name, name_of, id, addr, mac, net, port, router_code, ap_code, parse_router, parse_ap, auth_line, parse_auth_line, forced_listener, aps, network_of, net_of, network_named, find_addrs, next_addr, own_file, fetch_error, state, moved, band, parseable, radio_mode, frame_counts, normalize, view };'
 	] ]
 ];
 /* which dropbear listener runs a command of its own for root: the plugin (before it writes a key) and the report (before it

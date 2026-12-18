@@ -1183,6 +1183,8 @@ test('report: where iwinfo has no bytes for any station of an interface, the dri
 		[ MAC(44), 'ath1', null, null ], [ MAC(45), 'ath2', null, null ], [ MAC(46), 'ath2', null, null ],
 		[ MAC(32), 'phy0-ap0', 1000, 2000 ], [ MAC(33), 'phy0-ap0', null, null ],
 		[ MAC(47), 'ra0', 0, 0 ], [ MAC(48), 'ra0', 0, 9 ] ]);
+	assert.equal(first.out.stations[0].tx_packets, undefined, 'no fabricated delivery data on a dry interface');
+	assert.equal(first.out.stations[9].tx_packets, 0, 'a measured zero on a working interface');
 	/* the rest of such a station as iwinfo has it */
 	assert.deepEqual(first.out.stations[1], { mac: MAC(41), ifname: 'ath0', signal: -50, rx_rate: 1000, tx_rate: 2000, rx_bytes: null, tx_bytes: null, connected: null,
 		rx_phy: { mhz: null, mcs: null, nss: null, ht: false, vht: false, he: false, eht: false, sgi: false },
@@ -1975,6 +1977,29 @@ test('collector: the fullest report an access point can make now passes the coun
 			signal: -120, rx_rate: 100000000, tx_rate: 100000000, rx_bytes: B, tx_bytes: B, connected: 2147483647, rx_phy: PHY, tx_phy: PHY })),
 		ports: Object.fromEntries(Array.from({ length: 32 }, (_, i) => [ 'lan' + i, { speed: 1000000, rx_bytes: B, tx_bytes: B, hosts: 4, hw_rx_bytes: B, hw_tx_bytes: B } ])),
 		wired: Array.from({ length: 128 }, (_, i) => ({ mac: '02:00:5e:01:00:' + i.toString(16).padStart(2, '0'), port: 'lan' + (i % 32) })) }) + '\n';
+	/* Include the 64 own addresses and all optional fields together. Older
+	   collectors count commas even inside strings before parsing JSON. */
+	const max = JSON.parse(full(','));
+	max.macs = Array.from({ length: 64 }, (_, i) => MAC(128 + i));
+	for (const radio of max.ssids) radio.htmode = 'EHT80+80';
+	for (const sta of max.stations) Object.assign(sta, { tx_packets: 4294967295, tx_retries: 4294967295, tx_failed: 4294967295 });
+	const text = JSON.stringify(max);
+	assert.equal(text.match(/,/g).length, 8163);
+	assert.ok(Buffer.byteLength(text) < 262144);
+	const { results: samples } = runCollector({ hosts: { '192.0.2.10': { out: text } } }, [ ASK, wait(2), ASK ]);
+	const received = samples[2].aps[0];
+	assert.equal(received.state, 'ok');
+	assert.equal(received.report.macs.length, 64);
+	assert.equal(received.report.ssids[15].htmode, 'EHT80+80');
+	assert.equal(received.report.stations[255].txFailed, 4294967295);
+	for (const radio of max.ssids) radio.txpower = 23;
+	const extended = JSON.stringify(max);
+	assert.equal(extended.match(/,/g).length, 8179);
+	assert.ok(Buffer.byteLength(extended) < 262144);
+	const withPower = runCollector({ hosts: { '192.0.2.10': { out: extended } } }, [ ASK, wait(2), ASK ]).results[2].aps[0];
+	assert.equal(withPower.state, 'ok');
+	assert.equal(withPower.report.ssids[15].txpower, 23);
+	assert.equal(withPower.report.stations[255].txFailed, 4294967295);
 	for (const fill of [ 'x', '{', '[', ',' ]) {
 		const out = full(fill);
 		const { results } = runCollector({ hosts: { '192.0.2.10': { out } } }, [ ASK, wait(2), ASK ]);
@@ -1998,4 +2023,53 @@ test('listeners: every option OpenWrt\'s dropbear start script can pass is one o
 		for (const w of m[1].split(/\s+/)) if (/^-[A-Za-z0-9]$/.test(w)) passed.add(w[1]);
 	assert.ok(passed.has('p') && passed.has('c') && passed.has('w'), 'the script was read: ' + [ ...passed ].join(''));
 	assert.deepEqual([ ...passed ].filter(l => !(known[1] + known[2]).includes(l)), [], 'options the tables do not know');
+});
+
+test('report: valid radio modes survive both checks, unknown modes stay absent (#307)', { skip: NO_UCODE }, () => {
+	const ubus = structuredClone(REPORT_UBUS);
+	ubus['iwinfo info phy0-ap0'].htmode = 'HE80';
+	ubus['iwinfo info ra0'].htmode = 'HE80trailing';
+	const { out, calls } = reportRun({ ubus });
+	assert.equal(out.ssids[0].htmode, 'HE80');
+	assert.equal(out.ssids[1].htmode, undefined);
+	assert.deepEqual(calls, reportRun({ ubus: REPORT_UBUS }).calls);
+	const modes = [ 'HE80', 'HT40+', 'VHT80+80', 'EHT320', 'NOHT', 'HE999', 'HT0', 'HE80bad', 'HE80\0x', 'HT20\n', true, null, {} ];
+	const rows = runModule(modes.map(htmode => [ 'normalize', { ...out, ssids: [ { ...out.ssids[0], htmode } ] } ]));
+	const views = runModule(rows.map(r => [ 'view', r, null, 10 ]));
+	assert.deepEqual(views.map(v => v.ssids[0].htmode), modes.map((m, i) => i < 5 ? m : undefined));
+});
+
+test('report: per-station delivery counters stay optional and bounded at both ends (#309)', { skip: NO_UCODE }, () => {
+	const ubus = structuredClone(REPORT_UBUS);
+	const [ first, second ] = ubus['iwinfo assoclist phy0-ap0'].results;
+	Object.assign(first.tx, { packets: 800, retries: 400, failed: 200 });
+	Object.assign(second.tx, { packets: 0, retries: -1, failed: '200' });
+	const { out, calls } = reportRun({ ubus });
+	assert.deepEqual(calls, reportRun({ ubus: REPORT_UBUS }).calls);
+	const raw = s => [ s.tx_packets, s.tx_retries, s.tx_failed ];
+	assert.deepEqual(raw(out.stations[0]), [ 800, 400, 200 ]);
+	assert.deepEqual(raw(out.stations[1]), [ 0, null, null ]);
+	assert.deepEqual(raw(out.stations[2]), [ undefined, undefined, undefined ]);
+	Object.assign(out.stations[2], { tx_packets: 4294967295, tx_retries: 4294967296, tx_failed: 1.5 });
+	Object.assign(out.stations[3], { tx_packets: -1, tx_retries: 0, tx_failed: true });
+	const [ checked ] = runModule([ [ 'normalize', out ] ]);
+	const [ v ] = runModule([ [ 'view', checked, null, 10 ] ]);
+	assert.deepEqual(v.stations.map(s => [ s.txPackets, s.txRetries, s.txFailed ]), [
+		[ 800, 400, 200 ], [ 0, null, null ], [ 4294967295, null, null ], [ null, 0, null ]
+	]);
+});
+
+test('report: AP transmit power is optional, bounded and independent of radio mode (#309)', { skip: NO_UCODE }, () => {
+	const ubus = structuredClone(REPORT_UBUS);
+	ubus['iwinfo info phy0-ap0'].txpower = 0;
+	ubus['iwinfo info ra0'].txpower = 9999;
+	const { out, calls } = reportRun({ ubus });
+	assert.deepEqual(calls, reportRun({ ubus: REPORT_UBUS }).calls);
+	assert.equal(out.ssids[0].txpower, 0);
+	assert.equal(out.ssids[1].txpower, undefined);
+	const powers = [ 0, 23, -2, -129, 128, null, 2.5, '20', false, {} ];
+	const rows = runModule(powers.map(txpower => [ 'normalize', { ...out, ssids: [ { ...out.ssids[0], txpower } ] } ]));
+	const views = runModule(rows.map(r => [ 'view', r, null, 10 ]));
+	for (const result of [ rows, views ])
+		assert.deepEqual(result.map(r => r.ssids[0].txpower), powers.map((v, i) => i < 3 ? v : undefined));
 });

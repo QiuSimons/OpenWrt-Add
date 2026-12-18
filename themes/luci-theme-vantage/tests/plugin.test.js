@@ -318,6 +318,9 @@ const LOOKUPS = {
 	ownTable: { 2: rt(2, 'wg1', 0, { table: 100 }), 10: false },
 	blackhole: { 2: rt(2, 'lo', 0, { type: 6 }), 10: false },
 	multipath: { 2: rt(2, null, 5, { multipath: [ { dev: 'eth0' }, { dev: 'eth9' } ] }), 10: false },
+	weighted: { 2: rt(2, null, 0, { multipath: [
+		{ dev: 'eth9', weight: 1, gateway: '192.0.2.1', realm: 7 }, { dev: 'eth0', weight: 2, onlink: true }
+	] }), 10: false },
 	oddDev: { 2: rt(2, 'bad name!', -3), 10: false },
 	notSent: { 2: rt(2, 'eth0', 0), 10: null },
 	junk: { 2: 'x', 10: 7 }
@@ -452,6 +455,10 @@ const BEHAVIOUR = [
 	{ method: 'routes', lookup: LOOKUPS.ownTable },
 	{ method: 'routes', lookup: LOOKUPS.blackhole },
 	{ method: 'routes', lookup: LOOKUPS.multipath },
+	{ method: 'routes', lookup: LOOKUPS.weighted },
+	...[ 0, -1, 257, 1.5, '2', null ].map(weight => ({ method: 'routes', lookup: {
+		2: rt(2, null, 0, { multipath: [ { dev: 'eth0', weight: 1 }, { dev: 'eth9', weight } ] }), 10: false
+	} })),
 	{ method: 'routes', lookup: LOOKUPS.oddDev },
 	{ method: 'routes', lookup: LOOKUPS.notSent },
 	{ method: 'routes', lookup: LOOKUPS.junk },
@@ -991,6 +998,22 @@ test('stand-in: wired lists the neighbours that answered on a device without a b
 	assert.ok(!perDev.neighbours.some(h => h.mac === mac6(199)), 'not of one over the cap');
 	assert.equal(inAll.neighbours.length, 512, 'at most 512 in all');
 	assert.deepEqual(shim.neighbours(null, () => true), []);
+});
+
+test('routes: only device and weight for every hop of a complete IPv4 multipath default (#270)', () => {
+	const hops = LOOKUPS.weighted[2].multipath;
+	const weights = [ { dev: 'eth9', weight: 1 }, { dev: 'eth0', weight: 2 } ];
+	const route = { family: 4, dev: null, metric: 0 };
+	assert.deepEqual(shim.routes(LOOKUPS.weighted), [ { ...route, multipath: weights } ]);
+	const lookup = (multipath, oif = null) => shim.routes({ 2: rt(2, oif, 0, { multipath }), 10: false });
+	for (const weight of [ 0, -1, 257, 1.5, '2', null ])
+		assert.deepEqual(lookup([ hops[0], { dev: 'eth0', weight } ]), [ route ]);
+	for (const other of [ null, {}, hops[0], { dev: 'invalid name', weight: 1 } ])
+		assert.deepEqual(lookup([ hops[0], other ]), [ route ]);
+	assert.deepEqual(lookup(hops.slice(0, 1)), [ route ]);
+	assert.deepEqual(lookup(Array.from({ length: 6 }, (_, i) => ({ dev: 'eth' + i, weight: 1 }))), [ route ]);
+	assert.deepEqual(lookup(hops, 'eth0'), [ { ...route, dev: 'eth0' } ]);
+	assert.deepEqual(shim.routes({ 2: false, 10: rt(10, null, 5, { multipath: hops }) }), [ { family: 6, dev: null, metric: 5 } ]);
 });
 
 test('stand-in: routes keeps the lookups\' default routes in the main table, device and metric only', () => {
@@ -1938,4 +1961,29 @@ test('wired: only omitted learned hosts flag a partial list, including a cached 
 test('wired: a router without bridges does not report unavailable when AF_BRIDGE fails', { skip: NO_UCODE }, () => {
 	assert.deepEqual(spawnUcodeReply({ method: 'wired', fdb: null }, false), { hosts: [] }, 'no bridges: empty, not unavailable');
 	assert.deepEqual(spawnUcodeReply({ method: 'wired', fdb: null }), { hosts: [], unavailable: true }, 'with bridges: failed dump is unavailable');
+});
+
+test('device icons: the picker, replay and rpcd agree on manual appliance icons (#304)', { skip: NO_UCODE }, () => {
+	const ids = [ 'nas', 'vacuum', 'humidifier', 'printer3d', 'mediaserver', 'homeassistant', 'fridge', 'oven',
+		'netswitch', 'server', 'sbc', 'dish', 'cctv', 'doorbell', 'plug', 'thermostat', 'aircon', 'washer', 'solar', 'car', 'headphones', 'ereader' ];
+	const paths = load('vantage.kit').ICONS;
+	assert.equal(new Set(ids.map(id => JSON.stringify(paths[id]))).size, ids.length);
+	assert.deepEqual(names.ICONS, shim.ICONS);
+	const cases = [];
+	for (const icon of ids) {
+		assert.ok(Array.isArray(paths[icon]) && paths[icon].length > 0, icon);
+		assert.equal(names.validIcon(icon), icon);
+		assert.equal(names.validPortIcon(icon), icon);
+		cases.push({ method: 'set_alias', args: { mac: MAC, name: 'Lab', icon } },
+			{ method: 'set_port', args: { device: 'lan2', name: 'Lab', icon } });
+	}
+	const replay = runShim(cases), actual = runUcode(cases);
+	assert.equal(actual.length, cases.length);
+	for (const [ i, saved ] of replay.entries()) {
+		assert.equal(actual[i].reverted, undefined);
+		assert.deepEqual(saved, { ...actual[i], reverted: false });
+		assert.equal(saved.committed, true);
+		assert.equal(saved.reply.ok, true);
+		assert.equal(saved.sections[0].icon, cases[i].args.icon);
+	}
 });

@@ -1,7 +1,7 @@
 'use strict';
 /* The page switcher in the top bar (menu-vantage.js), run against a small
-   fake DOM: its button is a disclosure (no aria-haspopup), a rail timer
-   left pending does not close it, passing over the rail leaves it open,
+   fake DOM: its button is a disclosure (no aria-haspopup), moving
+   the pointer over or away from the rail leaves it open,
    and the keyboard can open it, walk into it and leave it. Also what the
    shell lists: crumbs (a repeated one merged, a 404), flyouts and the
    palette's rows, a provider's among them. */
@@ -85,12 +85,14 @@ class El {
 	getClientRects() { let n = this; for (; n && n.tagName; n = n.parentNode) if (n.hidden) return []; return [ 1 ]; }
 }
 
-function setup(dispatchpath, nodespec) {
+function setup(dispatchpath, nodespec, options = {}) {
 	const timers = [];
 	let now = 0, seq = 0, rootPx = 16;
 	/* window events: the palette asks whoever listens (vantage:palette) */
 	const heard = {};
 	const window = {
+		location: { hash: options.hash || '' },
+		sessionStorage: options.session,
 		innerWidth: 1440,
 		getComputedStyle: () => ({ fontSize: rootPx + 'px' }),
 		setTimeout: (fn, ms) => { timers.push({ id: ++seq, at: now + (ms || 0), fn }); return seq; },
@@ -152,6 +154,15 @@ function setup(dispatchpath, nodespec) {
 		system: page('System', { system: page('System'), flash: page('Backup / Flash Firmware') }),
 		logout: page('Log out')
 	} } } };
+	if (options.dhcp) tree.children.admin.children.network = page('Network', {
+		dhcp: page(options.dhcp), ...(options.dns ? { dns: page('DNS') } : {})
+	});
+	const storage = options.storage || new Map();
+	const local = {
+		getItem: key => storage.get(key) || null,
+		setItem: (key, value) => storage.set(key, value),
+		removeItem: key => storage.delete(key)
+	};
 	const ui = { menu: {
 		load: () => ({ then() {} }),
 		getChildren: node => Object.keys((node && node.children) || {}).map(name => Object.assign({ name }, node.children[name]))
@@ -160,11 +171,11 @@ function setup(dispatchpath, nodespec) {
 	const rpc = { declare: () => () => Promise.resolve({}) };
 	const baseclass = { extend: proto => proto };
 
-	const proto = new Function('baseclass', 'ui', 'rpc', 'host', 'E', 'L', '_', 'document', 'window', SRC)(baseclass, ui, rpc, {}, E, L, s => s, document, window);
+	const proto = new Function('baseclass', 'ui', 'rpc', 'host', 'E', 'L', '_', 'document', 'window', 'localStorage', SRC)(baseclass, ui, rpc, {}, E, L, s => s, document, window, local);
 	const shell = Object.assign(Object.create(proto), {
 		root: new El(document, 'html'),
 		mqMobile: window.matchMedia(), mqNarrow: window.matchMedia(),
-		closeTimer: null, openTimer: null, entries: [], trail: { all: new Set(), page: new Set() }
+		entries: [], trail: { all: new Set(), page: new Set() }
 	});
 	shell.render(tree);
 	const fly = document.getElementById('vt-flyout');
@@ -197,19 +208,20 @@ test('switcher: the dropdown stays inside the window: 20rem at its widest, at an
 	assert.equal(at(), '8px', 'never off the left edge');
 });
 
-test('switcher: a rail timer left pending does not close it', () => {
-	/* close timer: the pointer left a category just before the click */
+test('switcher: a click takes over from an open category or a pointer crossing', () => {
+	/* The pointer leaves an open category just before the click. */
 	let s = setup([ 'admin', 'status', 'realtime', 'load' ]);
 	s.rail.dispatch('pointerenter', { pointerType: 'mouse' });
-	s.advance(120);                                    /* the category opened */
+	s.advance(120);
+	assert.equal(s.fly.hidden, true);
+	s.rail.querySelector('button').click();
+	assert.equal(s.fly.hidden, false);
 	s.rail.dispatch('pointerleave', { pointerType: 'mouse' });
 	s.btn.click();
 	s.advance(400);
-	assert.ok(isOpen(s.fly, s.btn), 'still open after the close delay');
+	assert.ok(isOpen(s.fly, s.btn), 'still open after the pointer left');
 
-	/* close timer with the panel still hidden: a category crossed too
-	   briefly to open, then the crumb clicked (closeFlyout() returned early
-	   on a hidden panel and never cancelled it) */
+	/* A quick pass over the rail, then a click on the crumb. */
 	s = setup([ 'admin', 'status', 'realtime', 'load' ]);
 	s.rail.dispatch('pointerenter', { pointerType: 'mouse' });
 	s.advance(30);
@@ -217,9 +229,9 @@ test('switcher: a rail timer left pending does not close it', () => {
 	s.advance(20);
 	s.btn.click();
 	s.advance(400);
-	assert.ok(isOpen(s.fly, s.btn), 'not closed by the pending timer');
+	assert.ok(isOpen(s.fly, s.btn), 'still open after a quick crossing');
 
-	/* open timer: the pointer crossed a category on its way to the crumb */
+	/* The pointer crossed a category on its way to the crumb. */
 	s = setup([ 'admin', 'status', 'realtime', 'load' ]);
 	s.rail.dispatch('pointerenter', { pointerType: 'mouse' });
 	s.btn.click();
@@ -494,4 +506,211 @@ test('palette: no text of a provider entry is handed to E() as markup', () => {
 		assert.ok(s.shell.pal.list.textContent.includes('<b>5 GHz</b>'), q);
 	}
 	s.shell.closePalette();
+});
+
+test('navigation: pins follow the granted menu and survive a reload until explicitly removed', () => {
+	const key = 'vantage.nav.pins', route = 'status/realtime/load';
+	const storage = new Map([ [ key, JSON.stringify([ 'gone/hidden', 'logout', '__proto__' ]) ] ]);
+	const open = () => setup([ 'admin', 'status', 'overview' ], null, { storage });
+	const first = open();
+	assert.equal(first.shell.quick.hidden, true);
+	const star = first.document.querySelector('[data-pin="' + route + '"]');
+	assert.equal(star.getAttribute('aria-label'), 'Pin Load');
+	star.click();
+	assert.equal(star.getAttribute('aria-pressed'), 'true');
+	assert.equal(star.getAttribute('aria-label'), 'Unpin Load');
+	assert.deepEqual(JSON.parse(storage.get(key)), [ route ]);
+	const again = open();
+	assert.equal(again.shell.quick.hidden, false);
+	assert.equal(again.shell.quick.querySelector('a').getAttribute('href'), '/admin/' + route);
+	const remove = again.shell.quick.querySelector('.vt-unpin');
+	assert.equal(remove.getAttribute('aria-label'), 'Unpin Load');
+	remove.click();
+	assert.equal(again.shell.quick.hidden, true);
+	assert.equal(again.document.querySelector('[data-pin="' + route + '"]').getAttribute('aria-pressed'), 'false');
+	assert.deepEqual(JSON.parse(storage.get(key)), []);
+	storage.set(key, '{');
+	assert.equal(open().shell.quick.hidden, true);
+});
+
+test('navigation: combined DHCP and DNS, separate pages and restricted menus use different paths', () => {
+	const open = options => setup([ 'admin', 'network', 'dhcp' ], null, options);
+	const legacy = open({ dhcp: 'DHCP and DNS' });
+	const combined = legacy.document.querySelector('[data-route="network/dhcp"]');
+	assert.ok(combined.querySelector('[data-form-tab="leases"]'));
+	assert.equal(combined.querySelector('[data-form-tab="cache"]').getAttribute('href'), '/admin/network/dhcp#vt-tab=cache');
+	assert.equal(combined.querySelector('[data-form-tab="dnsmasq"]'), null);
+	for (const dns of [ true, false ]) {
+		const current = open({ dhcp: 'DHCP', dns });
+		const list = current.document.querySelector('[data-route="network/dhcp"]');
+		const toggle = list.querySelector('.vt-nav-expand');
+		assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+		toggle.click();
+		assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+		assert.equal(list.querySelector('[data-form-tab="dnsmasq/relay"]').getAttribute('href'), '/admin/network/dhcp#vt-tab=dnsmasq/relay');
+		assert.equal(list.querySelector('[data-form-tab="cache"]'), null);
+		const cache = current.document.querySelector('[data-form-tab="cache"]');
+		assert.equal(cache && cache.getAttribute('href'), dns ? '/admin/network/dns#vt-tab=cache' : null);
+	}
+});
+
+test('navigation: only a click opens, switches or toggles a compact category', () => {
+	const { document, rail, fly, advance } = setup([ 'admin', 'status', 'overview' ]);
+	const other = document.querySelector('[data-cat="system"]');
+	const mouse = { pointerType: 'mouse' };
+	rail.dispatch('pointerenter', mouse);
+	advance(500);
+	assert.equal(fly.hidden, true, 'resting on an icon must not open it');
+	rail.querySelector('button').click();
+	assert.equal(fly.getAttribute('data-cat'), 'status');
+	assert.equal(fly.hidden, false);
+	rail.dispatch('pointerleave', mouse);
+	fly.dispatch('pointerleave', mouse);
+	advance(500);
+	assert.equal(fly.hidden, false, 'moving away cannot close a menu');
+	other.dispatch('pointerenter', mouse);
+	advance(500);
+	assert.equal(fly.getAttribute('data-cat'), 'status', 'passing another icon keeps the chosen category');
+	other.querySelector('button').click();
+	assert.equal(fly.getAttribute('data-cat'), 'system');
+	assert.equal(fly.hidden, false);
+	other.querySelector('button').click();
+	assert.equal(fly.hidden, true, 'a second click closes it');
+});
+
+test('navigation: resting over a pinned category or a nested row leaves it closed until clicked', () => {
+	const storage = new Map([ [ 'vantage.rail', 'pinned' ] ]);
+	const { document, advance } = setup([ 'admin', 'status', 'overview' ], null, { storage, dhcp: 'DHCP', dns: true });
+	const category = document.querySelector('[data-cat="network"]');
+	const dhcp = category.querySelector('[data-route="network/dhcp"]');
+	const dnsmasq = dhcp.querySelector('[data-form-tab="dnsmasq"]').parentNode;
+	for (const row of [ category.firstChild, dhcp.firstChild, dnsmasq ]) {
+		const toggle = row.tagName === 'BUTTON' ? row : row.querySelector('.vt-nav-expand');
+		row.isConnected = true;
+		row.matches = sel => sel === ':hover';
+		row.dispatch('pointermove', { pointerType: 'mouse', buttons: 0 });
+		advance(500);
+		assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+		toggle.click();
+		assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+		row.dispatch('pointerleave', { pointerType: 'mouse' });
+		document.getElementById('vt-rail-list').dispatch('pointerleave', { pointerType: 'mouse' });
+		advance(500);
+		assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+	}
+	const toggle = dnsmasq.querySelector('.vt-nav-expand');
+	toggle.click();
+	assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+	assert.equal(dhcp.firstChild.querySelector('.vt-nav-expand').getAttribute('aria-expanded'), 'true');
+});
+
+test('navigation: shorten only the stock firmware link in the rail, flyout and pins', () => {
+	const { shell, document } = setup([ 'admin', 'system', 'flash' ]);
+	const row = document.querySelector('[data-route="system/flash"]');
+	assert.equal(row.querySelector('a').textContent, 'Backup/Firmware');
+	assert.equal(row.querySelector('a').getAttribute('href'), '/admin/system/flash');
+	assert.equal(shell.pageList(shell.cats.find(c => c.name === 'system'), false).querySelector('[data-route="system/flash"]').querySelector('a').textContent, 'Backup/Firmware');
+	row.querySelector('[data-pin="system/flash"]').click();
+	assert.equal(shell.quick.querySelector('a').textContent, 'Backup/Firmware');
+	assert.equal(shell.quick.querySelector('.vt-unpin').getAttribute('aria-label'), 'Unpin Backup/Firmware');
+	assert.equal(shell.cats.find(c => c.name === 'system').pages.find(p => p.name === 'flash').title, 'Backup / Flash Firmware');
+});
+
+test('navigation: a loading form reserves the arrow column until LuCI supplies its real controls', () => {
+	for (const populated of [ true, false ]) {
+		const { shell, document, window } = setup([ 'admin', 'network', 'dhcp' ], null, { dhcp: 'DHCP', dns: true });
+		const node = (tag, cls) => {
+			const n = new El(document, tag);
+			n.setAttribute('class', cls);
+			return n;
+		};
+		const view = document.body.appendChild(node('div', ''));
+		view.setAttribute('id', 'view');
+		view.firstElementChild = view.appendChild(node('div', 'spinning'));
+		let notify, next;
+		window.MutationObserver = class { constructor(cb) { notify = cb; } observe() {} };
+		window.requestAnimationFrame = fn => { next = fn; };
+		window.location = { hash: '' };
+		const menu = document.body.appendChild(shell.pageList(shell.cats.find(c => c.name === 'network'), false));
+		const li = menu.querySelector('[data-route="network/dhcp"]');
+		const pin = li.querySelector('.vt-nav-pin');
+		for (const item of document.querySelectorAll('.vt-form-parent')) {
+			item.dataset = { route: item.getAttribute('data-route') };
+			item.firstElementChild = item.firstChild;
+		}
+		li.isConnected = true;
+		shell.syncPageTabs = () => {};
+		shell.watchPageTabs();
+		next();
+		assert.ok(li.querySelector('.vt-nav-loading'));
+		assert.equal(li.querySelector('.vt-nav-expand'), null);
+		assert.ok(menu.querySelector('[data-route="network/dns"]').querySelector('.vt-nav-expand'));
+		const loading = view.firstElementChild;
+		loading.remove();
+		const content = view.appendChild(node('div', 'cbi-map'));
+		view.firstElementChild = content;
+		if (populated) {
+			const tabs = content.appendChild(node('ul', 'cbi-tabmenu'));
+			for (const name of [ 'a', 'b' ]) {
+				const tab = tabs.appendChild(node('li', ''));
+				tab.setAttribute('data-tab', name);
+				tab.appendChild(node('a', '')).textContent = name;
+			}
+		}
+		notify([ { type: 'childList', target: view, removedNodes: [ loading ], addedNodes: [ content ] } ]);
+		next();
+		assert.equal(li.querySelector('.vt-nav-loading'), null);
+		assert.equal(li.querySelector('.vt-nav-pin'), pin);
+		assert.equal(!!li.querySelector('.vt-nav-expand'), populated);
+		assert.equal(!!li.querySelector('[data-form-tab="b"]'), populated);
+		assert.equal(li.querySelector('[data-form-tab="dnsmasq"]'), null, 'hints cannot override the loaded form');
+	}
+});
+
+test('navigation: restore the destination only, including a nested tab before its view arrives', () => {
+	const values = new Map(), storage = new Map([ [ 'vantage.rail', 'pinned' ] ]);
+	const session = {
+		getItem: k => values.get(k), setItem: (k, v) => values.set(k, v), removeItem: k => values.delete(k)
+	};
+	const load = (name, hash, extra) => setup([ 'admin', 'network', name ], null, { dhcp: 'DHCP', dns: true, hash, session, storage, ...extra });
+	const first = load('dhcp');
+	const item = (page, name) => page.document.querySelector('[data-route="network/' + name + '"]');
+	for (const name of [ 'dhcp', 'dns' ]) item(first, name).firstChild.querySelector('.vt-nav-expand').click();
+	first.window.dispatchEvent({ type: 'pagehide' });
+	const next = load('dns');
+	assert.equal(item(next, 'dns')._expanded, true);
+	assert.equal(item(next, 'dhcp')._expanded, false);
+	assert.equal(values.size, 0, 'the handoff is consumed on the next page');
+	assert.equal(storage.size, 1, 'no persistent navigation history');
+	const blocked = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } };
+	const deep = load('dhcp', '#vt-tab=dnsmasq/tagsparent/settags', { session: blocked });
+	const parent = item(deep, 'dhcp');
+	assert.equal(parent._expanded, true);
+	for (const key of [ 'dnsmasq', 'dnsmasq/tagsparent' ])
+		assert.equal(parent.querySelector('[data-form-tab="' + key + '"]').parentNode.parentNode._expanded, true);
+	assert.equal(parent.querySelector('[data-form-tab="dnsmasq/tagsparent/settags"]').getAttribute('aria-current'), 'location');
+	deep.window.dispatchEvent({ type: 'pagehide' });
+	const group = load('dhcp', '#vt-tab=dnsmasq');
+	assert.equal(item(group, 'dhcp').querySelector('[data-form-tab="dnsmasq"]').parentNode.parentNode._expanded, true);
+	const other = load('dhcp', '#vt-tab=dnsmasq/unknown');
+	assert.equal(item(other, 'dhcp')._expanded, false, 'a made-up fragment does not open a branch');
+});
+
+test('navigation: an expanded destination keeps its links through the spinner and live tab discovery', () => {
+	const { shell, document, window } = setup([ 'admin', 'network', 'dns' ], null, { dhcp: 'DHCP', dns: true, hash: '#vt-tab=cache', storage: new Map([ [ 'vantage.rail', 'pinned' ] ]) });
+	window.MutationObserver = class {};
+	const view = document.body.appendChild(new El(document, 'div'));
+	view.setAttribute('id', 'view');
+	view.firstElementChild = view.appendChild(new El(document, 'div'));
+	view.firstElementChild.classList.add('spinning');
+	const network = shell.cats.find(c => c.name === 'network');
+	const page = shell.pageList(network, true).querySelector('[data-route="network/dns"]');
+	const link = page.querySelector('[data-form-tab="cache"]');
+	assert.ok(link);
+	assert.equal(page._expanded, true);
+	assert.ok(page.firstChild.querySelector('.vt-nav-loading'));
+	shell.formBranch(page, shell.tabHints['network/dns']);
+	assert.equal(page.querySelector('[data-form-tab="cache"]'), link, 'matching tabs keep their elements');
+	assert.equal(page.firstChild.querySelector('.vt-nav-loading'), null);
+	assert.equal(page._expanded, true);
 });

@@ -56,8 +56,32 @@ everywhere: theme dir `vantage`, media URL `/luci-static/vantage`, uci
 ### Shell
 
 - **Icon rail** (left, 56 px) with the top-level categories from
-  `ui.menu`; hover/click opens a **flyout** of that category's pages;
-  the rail can be pinned open with labels (remembered per browser).
+  `ui.menu`. Click a category to toggle its **flyout**, or pin the rail
+  open to expand categories inline. The browser remembers that choice.
+  Click a page's arrow to expand or collapse its children. The page name
+  stays a link. Moving the pointer leaves menus as they are. Right and
+  left arrow keys open and close a branch. Reduced motion skips the
+  animation. The star pins a page to the expanded rail and the × beside
+  it removes it. The × appears on hover or keyboard focus and stays
+  visible on touch. While a known form loads, a spinner takes the place
+  of the arrow so the star stays put. An open destination stays open
+  in the pinned rail while LuCI loads its tabs. The browser tab carries
+  open route keys and the scroll offset to the next page, which consumes
+  them and restores only the destination. A known tab link also opens
+  its ancestors when browser storage is unavailable. The rail and pinned list use
+  Backup/Firmware. The palette keeps LuCI's full title.
+  Only paths still present in the current login's menu
+  are eligible. The browser stores route keys, never page labels.
+  Shortcuts to common LuCI tabs use the combined DHCP and DNS page on
+  24.10 and the separate views on 25.12. On the loaded page, the actual
+  tab controls and translated headings decide which targets are available.
+  Ambiguous groups have no shortcuts. Selecting a tab on the same form
+  preserves changes in progress. Diagnostics shortcuts focus an input
+  without submitting it.
+- **Page loads.** On supporting browsers the previous rail and top bar
+  cover the brief gap while LuCI rebuilds them. Both pages must have a
+  signed-in shell. The browser transition excludes the page content.
+  Search stays in place as the device name and refresh status arrive.
 - **Top bar**: breadcrumb (Category › Page › Tab; a crumb that only
   repeats the one before it, "System › System", is shown once, with the
   deeper link), **command palette**
@@ -111,12 +135,16 @@ everywhere: theme dir `vantage`, media URL `/luci-static/vantage`, uci
   (no flash), exposed as `html[data-darkmode]`. The top bar's switch
   shows the pick (auto, sun, moon) and cycles auto → the look the system
   doesn't have → the one it has → auto, so the first click always
-  changes the page; it saves as Appearance does. Appearance sits under
-  the gear next to it. Appearance (this mode, the Text size, what
-  shows next to the logo after login, the login and network path
-  backgrounds, Motion when not in focus and, with the dashboard, Speed
-  units, Client rates and Low-power router) is saved on the router for every
-  browser, in `/etc/config/vantage_theme` (section `appearance`), by
+  changes the page. It saves as Appearance does.
+- **Appearance** opens under the gear on the Display tab, with Theme,
+  Text size, Logo label, Login background and Motion when unfocused.
+  When LuCI's menu includes the dashboard, the Dashboard tab offers
+  Network path background, Speed units, Client rates (with a button for
+  help) and Low-power router. With focus on a tab, Left and Right move
+  between tabs and Home and End go to the first and last. Escape closes
+  the menu and returns focus to the gear.
+  Display and Dashboard settings are saved on the router for every
+  browser in `/etc/config/vantage_theme` (section `appearance`), by
   sessions holding the theme's rpcd group `luci-theme-vantage` (uci `set`,
   `commit` and `revert` on that config only; rpcd refuses commit and
   revert alike while a rollback is pending, so a save starts with a
@@ -156,7 +184,7 @@ everywhere: theme dir `vantage`, media URL `/luci-static/vantage`, uci
   `vantage.layout` validates them again. The router's come first for a
   login that may save; any other keeps this browser's, and sees the
   router's where it has none. Without the theme they stay in the browser.
-- **Updates**: Appearance ends with the installed version and **Check
+- **Updates** shows the installed version and **Check
   for updates** (#102). On that click the browser reads the project's
   24.10 package list on GitHub Pages (the same release as 25.12's),
   without cookies or a referrer. `menu-vantage.js` has one request and
@@ -186,8 +214,9 @@ everywhere: theme dir `vantage`, media URL `/luci-static/vantage`, uci
   off there (without a stream, as text, cut there); where the browser's storage cannot keep
   the try, the daily check asks nothing (every page would ask again). A
   manual check made with the option on counts and is kept the same way.
-  While the list's version is newer than the running one, the gear
-  carries a small dot, said in its label, and Appearance shows the
+  While the list's version is newer than the running one, the gear and
+  the Updates tab carry a small dot and announce the version in their
+  labels. The tab shows the
   manual check's line ("Version 1.1.0 is available." with the constant
   link). Both go once the running version is that one or a later one,
   or the option is switched off, which also forgets the last try. Beside
@@ -210,7 +239,22 @@ everywhere: theme dir `vantage`, media URL `/luci-static/vantage`, uci
   segment is a whole control high to click or tap (the gap between the
   track's edge and the drawn segment is part of the segment), so a
   one-row track is one control high too. The page tabs carry their own
-  class (`vt-pagetabs`): the theme styles no class the app uses.
+  class (`vt-pagetabs`). The selection moves and resizes behind the labels,
+  including across rows. Page links still navigate normally. The new
+  page moves the selection from the previous page when the browser
+  identifies it as a sibling in the same menu. Panels fade in without
+  delaying LuCI. The selected pane starts at 65% opacity and reaches
+  full contrast in 140 ms. Short loads finish before the spinner appears.
+  A single translated Loading status spans both stages of a view load.
+  The 32 px ring with a 4 px stroke at the default text size sits in the
+  centre of the available content area. Dashboard and Status Overview
+  show neutral placeholders shaped like the default cards and rows.
+  These make no requests, carry no data and have no focus targets.
+  Screen readers get the same status. Forced colours keep the ring.
+  Other progress indicators retain their own sizes and messages.
+  Appearance and the dashboard's client filter use the same motion.
+  Reduced motion and forced colours keep the instant switch. Browsers
+  without pseudo-element animation keep the static selection.
 - **Page switcher**: page tabs scroll with the page; on such a page the
   current crumb in the top bar is a switcher that lists them (a dropdown
   under the crumb, a bottom sheet on phones). It is a disclosure
@@ -220,8 +264,7 @@ everywhere: theme dir `vantage`, media URL `/luci-static/vantage`, uci
   last link closes it and goes on to the next top-bar control, Shift+Tab
   from its first link returns to the crumb, Escape closes it, and focus
   moving anywhere else closes it. It shares the panel with the rail's
-  flyouts: hovering the rail while it is open leaves it open (a click on
-  a category replaces it), and rail hover timers never close it.
+  flyouts. Clicking a category replaces the switcher with its flyout.
 - **Hit targets**: everything clickable in the shell is at least the
   control height (36 px with a mouse, 44 px on touch): tab segments, the
   crumb switch and its links, crumb links, and on touch the top bar's
@@ -846,7 +889,14 @@ percent smaller than the text around it so it looks the same size.
 - **Lines to the internet**: every up interface with a default route in
   the main table is a line, the main one first and at most four beside it.
   Lines rank by lowest metric; on a tie the kernel's own answer
-  (`luci.vantage routes`) decides, then the name. wan6 on wan's device and
+  (`luci.vantage routes`) decides, then the name. When the main IPv4
+  default route has multiple next hops, each participating line shows
+  its **IPv4 weight** (#270). The main line must be one of them and
+  each next hop must match a different up line by its L3 device. A
+  missing match, lost carrier or failed lookup hides all the weights.
+  These are the kernel's relative route weights. They say nothing about
+  traffic shares, vendor settings or rules that select another table.
+  wan6 on wan's device and
   IPv6 on the port under PPPoE are part of their line, and so is 6rd, 6in4
   or 6to4 IPv6 when there's only one line. A softwire (DS-Lite, MAP-E, 464XLAT) carries the line's IPv4. A VPN
   that holds the route ordinary traffic takes is a full tunnel, drawn as a
@@ -1204,7 +1254,7 @@ percent smaller than the text around it so it looks the same size.
   draws over the path's height only, 20 frames a second up to
   100 kbit/s and up to 30 from 10 Mbit/s (each frame is asked for when
   it is drawn, not on every display refresh), and stops while another
-  window has the focus (unless Motion when not in focus is on), the tab
+  window has the focus (unless Motion when unfocused is on), the tab
   is hidden, the tile is out of view or folded; with
   reduced motion it is one still frame. Under the Vantage theme it is
   saved with the theme's Appearance (on the router for every browser);
@@ -1394,7 +1444,8 @@ percent smaller than the text around it so it looks the same size.
   between. Nothing moves, and nothing stands still mid-move: no backdrop
   (the dot grid stays; the pick is kept for when it is off), no flow dots
   (busy wires as the still dotted line of reduced motion), no particles on
-  the login page, no pulse on the theme's refresh dot. After 5 minutes
+  the login page, no pulse on the theme's refresh dot. Navigation branches,
+  tab selections and panels switch immediately. After 5 minutes
   without input (a page left open on a screen nobody touches) the full
   poll runs every 30 s and the 2 s lane waits; the next input (pointer,
   key, wheel, touch, the window's focus) is live at once. Saved like the
@@ -1402,7 +1453,7 @@ percent smaller than the text around it so it looks the same size.
 - Motion stops while another window has the focus (the status circle's
   ring, the Live beat, the flow dots, the backdrop and the theme's refresh
   dot): a moving part keeps the browser drawing every frame. The numbers
-  still update. **Motion when not in focus** (#131), under the theme's
+  still update. **Motion when unfocused** (#131), under the theme's
   Appearance and off by default, lets it all go on, for a dashboard kept
   in view beside other work; the login page's particles follow it too. A
   hidden tab, reduced motion and Low-power router stop motion as before.
@@ -1567,7 +1618,10 @@ percent smaller than the text around it so it looks the same size.
   swconfig may still apply it): a port in one VLAN carries that VLAN
   alone, which the uplink's rate by its switch port needs (#166).
   `routes` returns the default route the kernel takes to the internet,
-  for IPv4 and IPv6 (family, device and metric; no gateways): one
+  for IPv4 and IPv6. Each answer has a family, device and metric.
+  For an IPv4 multipath default with two to five distinct devices, the
+  optional `multipath` list names only each device and its weight (1 to
+  256). Gateways and other next-hop attributes stay on the router. One
   read-only lookup a family (RTM_GETROUTE with RTM_F_FIB_MATCH, as `ip
   route get fibmatch`) of a documentation address no network uses, kept
   when the answer is a unicast default route in the main table; the work
@@ -2031,9 +2085,9 @@ dashboard package itself stays read-only.
   text is counted before it is
   parsed (at most 2048 objects and arrays and 8192 commas): `json()`
   builds every value before a check can drop one, and 128 KiB of empty
-  objects took 66 MB. The fullest report has 949 and 6676 since each
-  station carries its link and each port the switch's counters, and its
-  free text can add 639 to either; routers of 1.1.0 and 1.1.1 refuse
+  objects took 66 MB. The fullest report has 950 objects and arrays and
+  7540 commas including the 64 addresses, radio modes, power and delivery counts.
+  Free text can add 639 to either. Routers of 1.1.0 and 1.1.1 refuse
   more than 1280 and 4096, so an access point with more than about 150
   stations has its reports refused by them. After a pause in looking, the last report stands
   until the next fetch has ended or could not be started; an access
@@ -2046,20 +2100,23 @@ dashboard package itself stays read-only.
   whatever the router asks for (the key's forced command): the
   hostname, model, uptime and LAN MAC, with every other address of its
   own (#167, at most 64); its access-point interfaces
-  (SSID, BSSID, frequency, channel); their stations (MAC, signal, link
-  rates, byte counts, time connected; iwinfo, as the dashboard reads its
-  own, and every station it lists: `authorized: false` leaves none out,
-  since MediaTek's and Qualcomm's vendor drivers say it of each, #214;
-  a MAC two of its interfaces list is listed once, on the one whose row
-  says `authorized: true` where only one does, else on the one it has
-  been connected to for the shorter time where both say how long, else
-  on the first; on an interface where iwinfo has no byte above 0 for any
-  station (Qualcomm's `qcawificfg80211`) the byte counts are the
-  driver's, asked of the access point's own `luci.vantage stations` for
-  at most 128 stations, and `null` for both where it gives none, never
-  iwinfo's 0), those on the interface of a network's VLAN under that network
-  (#164: the one with the interface's BSSID); and the wired hosts behind its ports other than the ones towards
-  its gateway or the router (none when those are not found) and the
+  (SSID, BSSID, frequency, channel and optional iwinfo mode and transmit
+  power). The dashboard derives width from a valid mode for the band.
+  A split channel remains 80+80 MHz. Missing values stay absent.
+  The station report includes MAC, signal, link rates, byte counts,
+  time connected and optional sent, retry and failure counters. It uses
+  iwinfo, as the dashboard does for local stations. Every listed station
+  counts, even with `authorized: false`, since some MediaTek and Qualcomm
+  drivers report that for every station (#214). If two interfaces list
+  the same MAC, the report prefers the only authorized entry, then the
+  more recent association if both give a duration, then the first entry.
+  When iwinfo reports no positive byte counts for any station on an
+  interface (Qualcomm's `qcawificfg80211`), the report asks the AP's own
+  `luci.vantage stations` for up to 128 stations. Both byte counters
+  stay `null` if either is unavailable. The report groups VLAN stations
+  under the network with the matching BSSID (#164).
+  It also lists wired hosts behind the AP's ports, excluding the ports
+  towards its gateway or the router (none when those are not found) and the
   rest of such a port's wire, the device a VLAN is on and its other
   VLANs (#167: where each VLAN is a device of its own, `eth0.3` beside
   `eth0.1`; it knows the gateway in its own network only, and the
@@ -2097,6 +2154,15 @@ dashboard package itself stays read-only.
   an earlier version reads only those). The
   MAC it places the access point by is the one from pairing, never the
   one in the report.
+- **Paired AP link and delivery measurements** (#307, #309). Both ends
+  check the mode and each unsigned 32-bit counter. Missing counters
+  stay unknown. On an interface where iwinfo has no byte samples, an
+  all-zero set of packet counters is treated as missing. Only a complete
+  sent and failed pair contributes to the existing experience score.
+  The list and drawer mark an observed Wi-Fi 4 link when both directions
+  report HT rates on a 2.4 or 5 GHz HE or EHT radio. Last frames alone
+  cannot establish the device's maximum generation, so this observation
+  costs no experience points. Older reports still work.
 - **Its place on the dashboard.** What an access point reports adds
   entries, marked as its; it never renames or re-addresses one (except
   that the entries it adds count when deciding whether an mDNS name is
@@ -2602,7 +2668,7 @@ measured on few devices so far.
   ports its script may move to (none with `luci.main.vantage_https`
   `stay`), and of the
   Appearance only the colour mode, the Text size, the login background,
-  whether Low-power router is on and Motion when not in focus. Not in the theme's control: LuCI's core
+  whether Low-power router is on and Motion when unfocused. Not in the theme's control: LuCI's core
   `header.ut` prints `L = new LuCI({...})` after the theme header on every
   page, with the LuCI build and package-database time in the `luci.js`
   URL and `nodespec: dispatched`, which on an anonymous 404 is the whole

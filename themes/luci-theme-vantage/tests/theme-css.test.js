@@ -776,3 +776,87 @@ test('iStoreOS QuickStart and Network Guide (#203): their palettes follow the th
 	/* !important only against the apps' inline styles */
 	assert.deepEqual(mine.filter((r) => /!important/.test(r.body)).map((r) => /(\.item\[style\*="background-color"\]|\.device_container|\.custom-table thead|\.custom-table tbody tr|\.custom-table td span\[style\*="rgb\(85"\])$/.test(r.sel)), [ true, true, true, true, true ]);
 });
+
+test('navigation: submenus share the page height and the pin and chevron share one column', () => {
+	const rows = themeRules.filter(r => r.sel.some(s => s.endsWith('.vt-nav-row')) && /(?:^|;)\s*(?:min-)?height:/.test(r.body));
+	assert.deepEqual(rows.map(r => r.sel), [ [ '.vt-nav-row' ] ], 'no smaller rows at deeper levels');
+	assert.match(rows[0].body, /min-height:\s*var\(--ctl-h\)/);
+	const paint = themeRules.find(r => r.sel.includes('.vt-nav-tabs .vt-nav-row::before') && r.body.includes('inset-block'));
+	assert.match(paint.body, /inset-block:\s*0;/);
+	assert.match(paint.body, /inset-inline:\s*\.3125rem 0;/, 'space beside the guide only');
+	const action = themeRules.find(r => r.sel.includes('.vt-nav-row button') && !r.media);
+	assert.match(action.body, /width:\s*var\(--nav-action\)/);
+	for (const r of themeRules.filter(r => r.sel.some(s => /\.vt-(nav-pin|nav-expand|unpin)$/.test(s))))
+		assert.doesNotMatch(r.body, /(?:^|;)\s*width:|translateX\(/, 'no independent size or slide on the pin or chevron');
+	const touch = themeRules.find(r => r.media.includes('pointer: coarse') && r.sel.includes('.vt-rail') && r.body.includes('--nav-action:'));
+	assert.match(touch.body, /--nav-action:\s*max\(44px, 2\.75rem\)/);
+});
+
+test('tabs: only the selection moves, the loading cue waits and panel fades never translate content', () => {
+	const motion = themeRules.filter(r => r.media.includes('prefers-reduced-motion: no-preference') && r.media.includes('forced-colors: none'));
+	const marker = motion.find(r => r.sel.some(s => s.includes('vt-tab-moving::before')));
+	assert.match(marker.body, /pointer-events:\s*none/);
+	assert.match(marker.body, /position:\s*absolute/);
+	const selected = motion.find(r => r.sel.includes('.cbi-tabmenu.vt-tab-moving > li.cbi-tab > a'));
+	assert.ok(selected.sel.includes('.vt-pagetabs.vt-tab-moving > .vt-tab[aria-current]'));
+	assert.ok(selected.sel.includes('.vt-appear-track.vt-tab-moving > .vt-appear-opt:has(> input:checked)'));
+	assert.match(selected.body, /background-color:\s*transparent/);
+	const loader = motion.find(r => r.sel.includes('#view > .spinning:first-child'));
+	assert.match(loader.body, /animation:\s*vt-load-in .* \.18s backwards/);
+	const panels = motion.find(r => r.body.includes('vt-pane-in'));
+	assert.ok(panels.sel.some(s => s.includes('.vt-tabs:not([hidden])')));
+	assert.ok(panels.sel.some(s => s.includes('[data-tab-active="true"]')));
+	const fade = themeCss.match(/@keyframes vt-pane-in \{([^\n]+)\}/);
+	assert.match(fade[1], /opacity:\s*1;/);
+	assert.doesNotMatch(fade[1], /transform|translate|scale|top:/);
+});
+
+test('navigation: keep focus inside the row, leave room for loading, and reveal unpin for mouse and keyboard', () => {
+	const focus = themeRules.find(r => r.sel.includes('.vt-rail-link:focus-visible'));
+	assert.match(focus.body, /outline-offset:\s*-\.125rem;/);
+	const load = themeRules.find(r => r.sel.includes('.vt-nav-loading'));
+	assert.match(load.body, /width:\s*var\(--nav-action\)/);
+	const hidden = themeRules.find(r => r.sel.includes('.vt-quick .vt-unpin') && r.body.includes('opacity: 0'));
+	assert.match(hidden.media, /hover: hover/);
+	assert.match(hidden.media, /pointer: fine/);
+	assert.ok(themeRules.some(r => r.media === hidden.media && r.sel.join(' ').includes(':focus-visible') &&
+		r.sel.join(' ').includes(':hover') && r.sel.join(' ').includes('.vt-unpin') && r.body.includes('opacity: 1')));
+	const snapshots = themeRules.filter(r => r.body.includes('view-transition-name:'));
+	assert.deepEqual(snapshots.map(r => r.sel[0]), [
+		'html:not([data-vt-power="low"]) .vt-rail', 'html:not([data-vt-power="low"]) .vt-topbar'
+	]);
+	for (const r of snapshots) assert.match(r.media, /prefers-reduced-motion: no-preference/);
+});
+
+test('page loader: one delayed status spans both LuCI startup frames and leaves small spinners alone', () => {
+	const ring = themeRules.find(r => r.sel.includes('.vt-view-loading > .spinning::before'));
+	assert.ok(ring);
+	assert.match(ring.body, /width:\s*2rem;\s*height:\s*2rem;/);
+	assert.match(ring.body, /border-width:\s*\.25rem;/);
+	const base = themeRules.find(r => r.sel.includes('.vt-view-loading') && !r.media);
+	assert.match(base.body, /display:\s*none/);
+	const reveal = themeRules.find(r => r.sel.some(s => s.endsWith('~ .vt-view-loading')) && r.body.includes('display: flex'));
+	assert.match(reveal.sel.join(','), /:only-child/);
+	assert.match(reveal.sel.join(','), /\+ script:last-child/);
+	const delay = themeRules.find(r => r.sel.includes('.vt-view-loading') && /vt-load-in/.test(r.body));
+	assert.match(delay.body, /\.18s backwards/);
+	assert.match(delay.media, /prefers-reduced-motion: no-preference/);
+	assert.match(themeCss, /@keyframes vt-pane-in \{ from \{ opacity: \.6[0-9]?; /, 'rendered panes stay legible during a switch');
+});
+
+test('loading: use the space left by the bars and footer, with still placeholders in low power', () => {
+	const load = themeRules.find(r => r.sel.includes('.vt-view-loading') && !r.media);
+	assert.match(load.body, /flex:\s*1 0 auto/);
+	assert.match(load.body, /align-items:\s*center;\s*justify-content:\s*center/);
+	assert.doesNotMatch(load.body, /\d+vh/);
+	const layout = themeRules.find(r => r.sel.some(s => s.startsWith('.vt-main:has(') && s.includes('.spinning')) && r.body.includes('flex-direction: column'));
+	assert.ok(layout);
+	const motion = themeRules.filter(r => r.sel.some(s => s.includes('vt-skeleton')) && r.body.includes('animation:'));
+	assert.ok(motion.length);
+	for (const r of motion) {
+		assert.match(r.media, /prefers-reduced-motion: no-preference/);
+		assert.match(r.media, /forced-colors: none/);
+		assert.doesNotMatch(r.body, /infinite/);
+		assert.ok(r.sel.some(s => s.includes(':not([data-vt-power="low"])')));
+	}
+});
