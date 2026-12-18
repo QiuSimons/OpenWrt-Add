@@ -8,8 +8,8 @@ use std::process::Command;
 use super::netlink::NetlinkLivenessClient;
 use super::nft::{
     SET_FWD4, SET_FWD6, SET_V4, SET_V6, generate_forward_rule_v4, generate_forward_rule_v6,
-    generate_srcnat_rule_v4, generate_srcnat_rule_v6, nft_apply, nft_output, nft_table_exists,
-    refresh_table_liveness, set_definitions,
+    generate_srcnat_rule_v4, generate_srcnat_rule_v6, nft_apply, nft_output, nft_ruleset_text,
+    nft_table_exists, refresh_table_liveness, set_definitions,
 };
 
 pub(crate) const FW4_USER_PATH: &str = "/etc/firewall4.user";
@@ -27,9 +27,76 @@ pub(crate) const SET_DEFS_FILE: &str = "/etc/nftables.d/flowcone.nft";
 pub(crate) const FLOWCONE_TAG_START: &str = "# --- flowcone start ---";
 pub(crate) const FLOWCONE_TAG_END: &str = "# --- flowcone end ---";
 
+// Only a literal protocol match before this flow action restricts the packet.
+fn skip_values(words: &[String], allowed: &[&str]) -> Option<usize> {
+    let mut index = usize::from(words.first().is_some_and(|word| word == "!="));
+    let braced = words.get(index).is_some_and(|word| word == "{");
+    if braced {
+        index += 1;
+    }
+    let mut count = 0;
+    loop {
+        if !allowed.contains(&words.get(index)?.as_str()) {
+            return None;
+        }
+        index += 1;
+        count += 1;
+        if words.get(index).is_some_and(|word| word == ",") {
+            index += 1;
+        } else {
+            break;
+        }
+    }
+    if count == 0 || braced && !words.get(index).is_some_and(|word| word == "}") {
+        return None;
+    }
+    Some(index + usize::from(braced))
+}
+
+fn tcp_guarded(mut words: &[String]) -> bool {
+    while let [key, rest @ ..] = words {
+        let next = rest.first().map(String::as_str);
+        match (key.as_str(), next) {
+            ("meta", Some("l4proto")) => {
+                let rhs = &rest[1..];
+                let rhs = if rhs.first().is_some_and(|v| v == "==") {
+                    &rhs[1..]
+                } else {
+                    rhs
+                };
+                return rhs.first().is_some_and(|v| v == "tcp" || v == "6");
+            }
+            ("ct", Some("state")) => {
+                let Some(skip) =
+                    skip_values(&rest[1..], &["invalid", "established", "related", "new"])
+                else {
+                    return false;
+                };
+                words = &rest[1 + skip..];
+            }
+            ("ct", Some("direction")) if rest.len() >= 2 => words = &rest[2..],
+            ("meta", Some("nfproto")) => {
+                let Some(skip) =
+                    skip_values(&rest[1..], &["ipv4", "ipv6", "arp", "bridge", "netdev"])
+                else {
+                    return false;
+                };
+                words = &rest[1 + skip..];
+            }
+            ("iifname" | "oifname", Some(value)) if value.starts_with('"') => words = &rest[1..],
+            ("counter", Some("packets")) if rest.len() >= 4 && rest[2] == "bytes" => {
+                words = &rest[4..];
+            }
+            ("counter", _) => words = rest,
+            _ => return false,
+        }
+    }
+    false
+}
+
 // nft scopes flowtable names to their parent table. A single unguarded
 // insertion can send UDP past both TC hooks.
-fn hardware_offloads_device(text: &str, iface: &str) -> bool {
+fn unsafe_hardware_flowtable(text: &str, matches_wan: impl Fn(&str) -> bool) -> bool {
     text.split("\ntable ").any(|table| {
         let mut hardware = Vec::new();
         let mut tcp_only = std::collections::HashMap::new();
@@ -51,7 +118,11 @@ fn hardware_offloads_device(text: &str, iface: &str) -> bool {
                 }
                 Some("}") => current = None,
                 Some("devices") if current.is_some() => {
-                    device |= words.iter().skip(2).any(|w| w.trim_matches('"') == iface);
+                    device |= words
+                        .iter()
+                        .skip(1)
+                        .filter(|w| !matches!(w.as_str(), "{" | "}" | "," | ";" | "="))
+                        .any(|w| matches_wan(w));
                 }
                 Some("flags") if current.is_some() => {
                     offload |= words.iter().skip(1).any(|w| w == "offload");
@@ -71,8 +142,8 @@ fn hardware_offloads_device(text: &str, iface: &str) -> bool {
                             unknown = true;
                             continue;
                         };
-                        let tcp = i >= 3 && words[..3] == ["meta", "l4proto", "tcp"];
-                        *tcp_only.entry(target.to_owned()).or_insert(true) &= tcp;
+                        *tcp_only.entry(target.to_owned()).or_insert(true) &=
+                            tcp_guarded(&words[..i]);
                     }
                 }
             }
@@ -89,8 +160,324 @@ fn hardware_offloads_device(text: &str, iface: &str) -> bool {
     })
 }
 
+// fw4 can list the ports below a bridge or VLAN instead of the WAN itself.
+fn wan_devices(root: &Path, iface: &str) -> std::io::Result<Vec<String>> {
+    let mut devices = vec![iface.to_owned()];
+    let mut i = 0;
+    while i < devices.len() {
+        for entry in fs::read_dir(root.join(&devices[i]))? {
+            let name = entry?.file_name();
+            if let Some(link) = name.to_str().and_then(|name| {
+                name.strip_prefix("lower_")
+                    .or_else(|| name.strip_prefix("upper_"))
+            }) && !devices.iter().any(|dev| dev == link)
+            {
+                devices.push(link.to_owned());
+            }
+        }
+        i += 1;
+    }
+    Ok(devices)
+}
+
 pub(crate) fn hardware_offloads_wan(iface: &str) -> Option<bool> {
-    nft_output(&["-t", "list", "ruleset"]).map(|text| hardware_offloads_device(&text, iface))
+    let text = nft_output(&["-t", "list", "ruleset"])?;
+    if !text.contains("offload") {
+        return Some(false);
+    }
+    let devices = wan_devices(Path::new("/sys/class/net"), iface);
+    Some(unsafe_hardware_flowtable(&text, |pattern| {
+        devices.as_ref().map_or(true, |names| {
+            names
+                .iter()
+                .any(|name| discovery::iface_matches(pattern, name) != Some(false))
+        })
+    }))
+}
+
+const HARDWARE_SPLIT_COMMENT: &str = "flowcone-hw-split";
+
+fn rule_handle(line: &str) -> Option<u64> {
+    let (_, handle) = line.rsplit_once("# handle ")?;
+    handle.trim().parse().ok()
+}
+
+fn brace_delta(line: &str) -> i32 {
+    let mut delta = 0;
+    let mut quoted = false;
+    let mut escaped = false;
+    for ch in line.chars() {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                quoted = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => quoted = true,
+            '#' => break,
+            '{' => delta += 1,
+            '}' => delta -= 1,
+            _ => {}
+        }
+    }
+    delta
+}
+
+fn without_handle(line: &str) -> String {
+    let line = line.trim();
+    match line.rsplit_once(" # handle ") {
+        Some((rule, _)) => rule.trim().to_string(),
+        None => line.to_string(),
+    }
+}
+
+fn is_mixed_offload(tokens: &[String]) -> bool {
+    tokens.len() == 10
+        && tokens[..8] == ["meta", "l4proto", "{", "tcp", ",", "udp", "}", "flow"]
+        && matches!(tokens[8].as_str(), "add" | "offload")
+        && tokens[9] == "@ft"
+}
+
+fn is_tcp_offload(tokens: &[String]) -> bool {
+    tokens.len() == 6
+        && tokens[..4] == ["meta", "l4proto", "tcp", "flow"]
+        && matches!(tokens[4].as_str(), "add" | "offload")
+        && tokens[5] == "@ft"
+}
+
+#[derive(Debug, Default)]
+struct FlowtableText {
+    devices: Vec<String>,
+    hardware: bool,
+    attributes: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+struct Fw4OffloadScan {
+    ft: Option<FlowtableText>,
+    forward: Vec<(u64, Vec<String>, bool)>,
+    ft_refs: usize,
+    split_handles: Vec<u64>,
+}
+
+fn scan_fw4_offload(text: &str) -> Fw4OffloadScan {
+    enum Block {
+        Flowtable(String, FlowtableText),
+        Chain(String),
+    }
+    let mut out = Fw4OffloadScan::default();
+    let mut active = false;
+    let mut depth = 0i32;
+    let mut block: Option<Block> = None;
+
+    for raw in text.lines() {
+        let trimmed = raw.trim();
+        if !active {
+            if trimmed.starts_with("table ") {
+                let words = tokens(&strip_rule_comments(trimmed));
+                if words.len() >= 3 && words[..3] == ["table", "inet", "fw4"] {
+                    active = true;
+                    depth = brace_delta(raw);
+                    block = None;
+                }
+            }
+            continue;
+        }
+        let before = depth;
+        let delta = brace_delta(raw);
+        if before == 1 {
+            let words = tokens(&strip_rule_comments(trimmed));
+            match words.first().map(String::as_str) {
+                Some("flowtable") if words.len() >= 2 => {
+                    block = Some(Block::Flowtable(words[1].clone(), FlowtableText::default()));
+                }
+                Some("chain") if words.len() >= 2 => block = Some(Block::Chain(words[1].clone())),
+                _ if trimmed.starts_with('}') => {
+                    active = false;
+                    depth = 0;
+                    continue;
+                }
+                _ => {}
+            }
+        } else if before >= 2
+            && let Some(block) = &mut block
+        {
+            match block {
+                Block::Flowtable(name, info) => {
+                    if before == 2 && !trimmed.starts_with('}') {
+                        let line = without_handle(raw);
+                        let words = tokens(&strip_rule_comments(&line));
+                        if words.first().map(String::as_str) == Some("devices") {
+                            info.devices.extend(
+                                words
+                                    .iter()
+                                    .skip(1)
+                                    .filter(|word| {
+                                        !matches!(word.as_str(), "=" | "{" | "}" | "," | ";")
+                                    })
+                                    .cloned(),
+                            );
+                        }
+                        if words.first().map(String::as_str) == Some("flags")
+                            && words.iter().skip(1).any(|word| word == "offload")
+                        {
+                            info.hardware = true;
+                        }
+                        info.attributes.push(line);
+                    } else if before == 2 && name == "ft" {
+                        out.ft = Some(std::mem::take(info));
+                    }
+                }
+                Block::Chain(name) => {
+                    if before == 2
+                        && delta == 0
+                        && !trimmed.starts_with('}')
+                        && let Some(handle) = rule_handle(trimmed)
+                    {
+                        let words = tokens(&strip_rule_comments(trimmed));
+                        let marker =
+                            trimmed.contains(&format!("comment \"{HARDWARE_SPLIT_COMMENT}\""));
+                        if words.iter().any(|word| word == "@ft") {
+                            out.ft_refs += 1;
+                        }
+                        if name == "forward" {
+                            if marker && is_tcp_offload(&words) {
+                                out.split_handles.push(handle);
+                            }
+                            out.forward.push((handle, words, marker));
+                        }
+                    }
+                }
+            }
+        }
+        depth = before + delta;
+        if depth == 1 {
+            block = None;
+        }
+        if depth == 0 {
+            active = false;
+            block = None;
+        }
+    }
+    out
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum HardwarePlan {
+    NotApplicable,
+    AlreadySplit,
+    Rewrite { handle: u64 },
+    Unsupported,
+}
+
+fn plan_hardware_offload(scan: &Fw4OffloadScan, wan: &[String]) -> HardwarePlan {
+    let Some(ft) = &scan.ft else {
+        return HardwarePlan::NotApplicable;
+    };
+    let on_wan = ft.devices.iter().any(|device| {
+        wan.iter()
+            .any(|name| discovery::iface_matches(device, name) == Some(true))
+    });
+    if !ft.hardware || !on_wan {
+        return HardwarePlan::NotApplicable;
+    }
+    let Some((handle, words, marker)) = scan.forward.first() else {
+        return HardwarePlan::Unsupported;
+    };
+    if scan.ft_refs != 1 {
+        return HardwarePlan::Unsupported;
+    }
+    if *marker && is_tcp_offload(words) {
+        return if scan.split_handles.len() == 1 {
+            HardwarePlan::AlreadySplit
+        } else {
+            HardwarePlan::Unsupported
+        };
+    }
+    if is_mixed_offload(words) && !*marker {
+        HardwarePlan::Rewrite { handle: *handle }
+    } else {
+        HardwarePlan::Unsupported
+    }
+}
+
+fn hardware_split_script(handle: u64, attributes: &[String]) -> String {
+    let mut script = format!(
+        "delete rule inet fw4 forward handle {handle}\n\
+         delete flowtable inet fw4 ft\n\
+         add flowtable inet fw4 ft {{\n"
+    );
+    for line in attributes {
+        script.push('\t');
+        script.push_str(line);
+        script.push('\n');
+    }
+    script.push_str("}\n");
+    script.push_str(&format!(
+        "insert rule inet fw4 forward meta l4proto tcp flow offload @ft comment \"{HARDWARE_SPLIT_COMMENT}\"\n"
+    ));
+    script
+}
+
+/// Narrow OpenWrt's standard mixed hardware rule to TCP when FlowCone can
+/// safely own it. Restores the stock rule on shutdown. No files are changed.
+pub(crate) fn prepare_hardware_offload_wan(iface: &str) -> Result<Option<bool>, String> {
+    let Some(text) = nft_ruleset_text() else {
+        return Ok(None);
+    };
+    let Ok(devices) = wan_devices(Path::new("/sys/class/net"), iface) else {
+        return Ok(hardware_offloads_wan(iface));
+    };
+    let scan = scan_fw4_offload(&text);
+    match plan_hardware_offload(&scan, &devices) {
+        HardwarePlan::AlreadySplit => Ok(hardware_offloads_wan(iface)),
+        HardwarePlan::Rewrite { handle } => {
+            let Some(ft) = scan.ft.as_ref() else {
+                return Ok(hardware_offloads_wan(iface));
+            };
+            match nft_apply(&hardware_split_script(handle, &ft.attributes)) {
+                Ok(()) => {
+                    println!(
+                        "flowcone: hardware offload on {iface}: TCP stays offloaded, UDP uses FlowCone"
+                    );
+                    Ok(hardware_offloads_wan(iface))
+                }
+                Err(e) => Err(e),
+            }
+        }
+        HardwarePlan::NotApplicable | HardwarePlan::Unsupported => Ok(hardware_offloads_wan(iface)),
+    }
+}
+
+pub(crate) fn restore_hardware_offload_wan() {
+    let Some(text) = nft_ruleset_text() else {
+        return;
+    };
+    let scan = scan_fw4_offload(&text);
+    if scan.split_handles.is_empty() {
+        return;
+    }
+    let mut script = String::new();
+    for handle in scan.split_handles {
+        script.push_str(&format!(
+            "replace rule inet fw4 forward handle {handle} meta l4proto {{ tcp, udp }} flow offload @ft\n"
+        ));
+    }
+    if let Err(e) = nft_apply(&script) {
+        eprintln!("flowcone: warning: could not restore original hardware offload rule: {e}");
+    }
+}
+
+#[cfg(test)]
+fn hardware_offloads_device(text: &str, iface: &str) -> bool {
+    unsafe_hardware_flowtable(text, |pattern| {
+        discovery::iface_matches(pattern, iface) != Some(false)
+    })
 }
 
 #[cfg(test)]
@@ -109,6 +496,49 @@ flowtable wan {
 
 pub(crate) fn has_table_inet_fw4() -> bool {
     nft_table_exists("inet", "fw4")
+}
+
+#[cfg(test)]
+#[test]
+fn test_wan_devices_follow_vlan_and_bridge_links() {
+    let root = std::env::temp_dir().join(format!("flowcone-wan-links-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    for name in ["wan", "wan.2", "eth0"] {
+        fs::create_dir_all(root.join(name)).unwrap();
+    }
+    fs::write(root.join("wan/upper_wan.2"), []).unwrap();
+    fs::write(root.join("wan/lower_eth0"), []).unwrap();
+    fs::write(root.join("wan.2/lower_wan"), []).unwrap();
+    let devices = wan_devices(&root, "wan").unwrap();
+    assert_eq!(devices.len(), 3);
+    assert!(devices.iter().any(|device| device == "wan.2"));
+    assert!(devices.iter().any(|device| device == "eth0"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn test_tcp_guard_accepts_established_related_lists() {
+    for rule in [
+        "ct state established,related meta l4proto tcp flow add @ft",
+        "ct state { established, related } meta nfproto ipv4 meta l4proto tcp flow add @ft",
+        "ct state established,related meta l4proto 6 flow offload @ft",
+    ] {
+        let text = format!(
+            "flowtable ft {{\n devices = {{ wan }}\n flags offload\n}}\nchain forward {{\n{rule} # handle 1\n}}"
+        );
+        assert!(!hardware_offloads_device(&text, "wan"), "{rule}");
+    }
+    for rule in [
+        "ct state established,related meta l4proto != tcp flow add @ft",
+        "ct state established,unknown meta l4proto tcp flow add @ft",
+        "ct state established,related flow add @ft meta l4proto tcp",
+    ] {
+        let text = format!(
+            "flowtable ft {{\n devices = {{ wan }}\n flags offload\n}}\nchain forward {{\n{rule} # handle 1\n}}"
+        );
+        assert!(hardware_offloads_device(&text, "wan"), "{rule}");
+    }
 }
 
 /// Strip `comment "..."` literals and unquoted `# ...` tail comments so rule
@@ -867,5 +1297,118 @@ table inet nat {
         assert!(defs.contains("set flowcone_fwd4"));
         assert!(defs.contains("set flowcone_fwd6"));
         assert!(defs.contains("flags interval,timeout"));
+    }
+
+    const STOCK_OFFLOAD: &str = "table inet fw4 {
+	flowtable ft { # handle 3
+		hook ingress priority filter
+		devices = { lan, wan }
+		counter
+		flags offload
+	}
+
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		meta l4proto { tcp, udp } flow add @ft # handle 4
+		counter packets 0 bytes 0 comment \"after\" # handle 5
+	}
+}
+";
+
+    #[test]
+    fn test_stock_hardware_offload_split_plan() {
+        let scan = scan_fw4_offload(STOCK_OFFLOAD);
+        let wan = vec!["br-lan.10".to_string(), "wan".to_string()];
+        assert_eq!(scan.ft_refs, 1);
+        assert_eq!(
+            plan_hardware_offload(&scan, &wan),
+            HardwarePlan::Rewrite { handle: 4 }
+        );
+        let ft = scan.ft.unwrap();
+        let script = hardware_split_script(4, &ft.attributes);
+        assert!(script.contains("delete rule inet fw4 forward handle 4"));
+        assert!(script.contains("delete flowtable inet fw4 ft"));
+        assert!(script.contains("flags offload"));
+        assert!(script.contains("insert rule inet fw4 forward meta l4proto tcp flow offload @ft"));
+        assert!(script.contains(HARDWARE_SPLIT_COMMENT));
+    }
+
+    #[test]
+    fn test_hardware_split_recognizes_only_exact_marked_rule() {
+        let split = STOCK_OFFLOAD.replace(
+            "meta l4proto { tcp, udp } flow add @ft # handle 4",
+            "meta l4proto tcp flow add @ft comment \"flowcone-hw-split\" # handle 7",
+        );
+        let scan = scan_fw4_offload(&split);
+        assert_eq!(scan.split_handles, vec![7]);
+        assert_eq!(
+            plan_hardware_offload(&scan, &["wan".to_string()]),
+            HardwarePlan::AlreadySplit
+        );
+        assert!(!hardware_offloads_device(&split, "wan"));
+        // A foreign marker or a rule with extra predicates is not ours.
+        let foreign = STOCK_OFFLOAD.replace(
+            "meta l4proto { tcp, udp } flow add @ft # handle 4",
+            "iifname \"wan\" meta l4proto tcp flow add @ft comment \"flowcone-hw-split\" # handle 7",
+        );
+        assert_eq!(
+            plan_hardware_offload(&scan_fw4_offload(&foreign), &["wan".to_string()]),
+            HardwarePlan::Unsupported
+        );
+        let tcp_only = STOCK_OFFLOAD.replace(
+            "meta l4proto { tcp, udp } flow add @ft # handle 4",
+            "meta l4proto tcp flow add @ft # handle 7",
+        );
+        assert_eq!(
+            plan_hardware_offload(&scan_fw4_offload(&tcp_only), &["wan".to_string()]),
+            HardwarePlan::Unsupported
+        );
+    }
+
+    #[test]
+    fn test_hardware_split_refuses_nonstandard_or_ambiguous_rules() {
+        let wan = vec!["wan".to_string()];
+        let before = STOCK_OFFLOAD.replace(
+            "		meta l4proto { tcp, udp } flow add @ft # handle 4",
+            "		counter # handle 6
+		meta l4proto { tcp, udp } flow add @ft # handle 4",
+        );
+        assert_eq!(
+            plan_hardware_offload(&scan_fw4_offload(&before), &wan),
+            HardwarePlan::Unsupported
+        );
+        let extra_ref = STOCK_OFFLOAD.replace(
+            "		counter packets 0 bytes 0 comment \"after\" # handle 5",
+            "		meta l4proto tcp flow add @ft # handle 5",
+        );
+        let scan = scan_fw4_offload(&extra_ref);
+        assert_eq!(scan.ft_refs, 2);
+        assert_eq!(
+            plan_hardware_offload(&scan, &wan),
+            HardwarePlan::Unsupported
+        );
+        let custom = STOCK_OFFLOAD.replace(
+            "meta l4proto { tcp, udp } flow add @ft # handle 4",
+            "iifname \"wan\" meta l4proto { tcp, udp } flow add @ft # handle 4",
+        );
+        assert_eq!(
+            plan_hardware_offload(&scan_fw4_offload(&custom), &wan),
+            HardwarePlan::Unsupported
+        );
+        let other_wan = vec!["wan0".to_string()];
+        assert_eq!(
+            plan_hardware_offload(&scan_fw4_offload(STOCK_OFFLOAD), &other_wan),
+            HardwarePlan::NotApplicable
+        );
+        let software = STOCK_OFFLOAD.replace("		flags offload\n", "");
+        assert_eq!(
+            plan_hardware_offload(&scan_fw4_offload(&software), &wan),
+            HardwarePlan::NotApplicable
+        );
+        let other_family = STOCK_OFFLOAD.replace("table inet fw4", "table ip fw4");
+        assert_eq!(
+            plan_hardware_offload(&scan_fw4_offload(&other_family), &wan),
+            HardwarePlan::NotApplicable
+        );
     }
 }

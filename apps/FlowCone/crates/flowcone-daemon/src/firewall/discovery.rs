@@ -93,7 +93,7 @@ fn operands(words: &[String], start: usize) -> Option<(bool, Vec<&str>, usize)> 
     Some((negative, values, i))
 }
 
-fn iface_matches(value: &str, iface: &str) -> Option<bool> {
+pub(super) fn iface_matches(value: &str, iface: &str) -> Option<bool> {
     let raw = if value.starts_with('"') {
         value.strip_prefix('"')?.strip_suffix('"')?
     } else {

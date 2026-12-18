@@ -10,7 +10,6 @@ use flowcone_common::{
 use rustix::fd::{AsFd, BorrowedFd, OwnedFd};
 use rustix::mm::{MapFlags, ProtFlags};
 use rustix::net::RecvFlags;
-use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap as IdentityMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -111,8 +110,31 @@ impl Drop for AtomicBitmap {
     }
 }
 
-type Expiry4 = Reverse<(u32, EndpointKey4, u16)>;
-type Expiry6 = Reverse<(u32, EndpointKey6, u16)>;
+// Heap order depends only on time; endpoint identity is validated after pop.
+#[derive(Clone, Copy, Debug)]
+struct Expiry<K> {
+    deadline: u32,
+    key: K,
+    port: u16,
+}
+impl<K> PartialEq for Expiry<K> {
+    fn eq(&self, other: &Self) -> bool {
+        self.deadline == other.deadline
+    }
+}
+impl<K> Eq for Expiry<K> {}
+impl<K> Ord for Expiry<K> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        other.deadline.cmp(&self.deadline)
+    }
+}
+impl<K> PartialOrd for Expiry<K> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+type Expiry4 = Expiry<EndpointKey4>;
+type Expiry6 = Expiry<EndpointKey6>;
 
 const GC_QUEUE_DRAIN_MAX: usize = 32768;
 const GC_EXPIRY_MAX_PER_TICK: usize = 1024;
@@ -741,21 +763,25 @@ fn expiry_step(now: u32, timeout: u32, seen: Option<u32>) -> ExpiryStep {
         _ => ExpiryStep::Drop,
     }
 }
-fn schedule_family<K: Ord>(
-    heap: &mut BinaryHeap<Reverse<(u32, K, u16)>>,
+fn schedule_family<K>(
+    heap: &mut BinaryHeap<Expiry<K>>,
     lost: &mut bool,
     deadline: u32,
     key: K,
     port: u16,
 ) {
     if heap.len() < (MAX_BINDINGS as usize) * 2 {
-        heap.push(Reverse((deadline, key, port)));
+        heap.push(Expiry {
+            deadline,
+            key,
+            port,
+        });
     } else {
         *lost = true;
     }
 }
-fn select_expired<K: Copy + Ord>(
-    heap: &mut BinaryHeap<Reverse<(u32, K, u16)>>,
+fn select_expired<K: Copy>(
+    heap: &mut BinaryHeap<Expiry<K>>,
     lost: &mut bool,
     selected: &mut Vec<GcRequest>,
     now: u32,
@@ -767,7 +793,12 @@ fn select_expired<K: Copy + Ord>(
         if selected.len() >= budget {
             break;
         }
-        let Some(Reverse((deadline, key, port))) = heap.peek().copied() else {
+        let Some(Expiry {
+            deadline,
+            key,
+            port,
+        }) = heap.peek().copied()
+        else {
             break;
         };
         if deadline >= now {
@@ -1385,8 +1416,8 @@ impl SessionManager {
             let _ = self.gc_flags.set(0, &0, 0);
         }
         self.scan_recovery(now, timeout);
-        if !self.heap4.peek().is_some_and(|Reverse((d, ..))| *d < now)
-            && !self.heap6.peek().is_some_and(|Reverse((d, ..))| *d < now)
+        if !self.heap4.peek().is_some_and(|e| e.deadline < now)
+            && !self.heap6.peek().is_some_and(|e| e.deadline < now)
         {
             return;
         }
@@ -1539,8 +1570,8 @@ impl SessionManager {
             || !self.gc_work.ready.is_empty()
             || self.recovery_cursor.is_some()
             || self.lost_notifications
-            || self.heap4.peek().is_some_and(|Reverse((d, ..))| *d < now)
-            || self.heap6.peek().is_some_and(|Reverse((d, ..))| *d < now)
+            || self.heap4.peek().is_some_and(|e| e.deadline < now)
+            || self.heap6.peek().is_some_and(|e| e.deadline < now)
     }
     pub fn gc_tick(&mut self, now: u32, timeout: u32) -> (usize, usize, bool) {
         self.drain_events(now, timeout);
@@ -1609,8 +1640,8 @@ impl SessionManager {
     // A missed ring notification must still be discovered at the maintenance deadline.
     pub fn next_expiry_delay(&self, now: u32) -> Option<std::time::Duration> {
         [
-            self.heap4.peek().map(|Reverse((d, ..))| *d),
-            self.heap6.peek().map(|Reverse((d, ..))| *d),
+            self.heap4.peek().map(|e| e.deadline),
+            self.heap6.peek().map(|e| e.deadline),
             self.fragment_expiry,
         ]
         .into_iter()
@@ -1919,6 +1950,14 @@ impl SessionManager {
 mod gc_preparation_tests {
     use super::*;
 
+    fn expiry(deadline: u32, key: u32, port: u16) -> Expiry<u32> {
+        Expiry {
+            deadline,
+            key,
+            port,
+        }
+    }
+
     fn hint(key: u32, port: u16, deadline: u32) -> (GcRequest, u32) {
         (
             GcRequest {
@@ -1930,9 +1969,91 @@ mod gc_preparation_tests {
         )
     }
 
+    // Isolate scheduling, selection and batch deduplication from map syscalls and grace periods.
+    #[test]
+    #[ignore = "release-mode expiry queue microbenchmark"]
+    fn expiry_queue_cost_benchmark() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        fn measure<K: Copy + Ord>(family: u32, key: impl Fn(u16) -> K) {
+            for size in [1024u16, 32768] {
+                for mode in ["burst", "mixed", "spread"] {
+                    let mut heap = BinaryHeap::with_capacity(size.into());
+                    let mut selected = Vec::with_capacity(GC_EXPIRY_MAX_PER_TICK);
+                    let mut lost = false;
+                    for sample in 0..16 {
+                        let start = Instant::now();
+                        for port in 1..=size {
+                            let d = match mode {
+                                "burst" => 1,
+                                "mixed" => 1 + u32::from(port % 8),
+                                _ => u32::from(port.wrapping_mul(40503)),
+                            };
+                            schedule_family(&mut heap, &mut lost, d, key(port), port);
+                        }
+                        let push = start.elapsed();
+                        let start = Instant::now();
+                        let mut retired = 0;
+                        for _ in 0..usize::from(size).div_ceil(GC_EXPIRY_MAX_PER_TICK) {
+                            select_expired(
+                                &mut heap,
+                                &mut lost,
+                                &mut selected,
+                                65536,
+                                GC_EXPIRY_MAX_PER_TICK,
+                                |key, port| {
+                                    black_box(key);
+                                    if mode == "mixed" && port % 4 == 0 {
+                                        return None;
+                                    }
+                                    let d = if mode == "mixed" && port % 4 == 1 {
+                                        65540
+                                    } else {
+                                        1
+                                    };
+                                    Some((
+                                        GcRequest {
+                                            family,
+                                            token: arena_token(port, 1, ARENA_ACTIVE),
+                                            ..Default::default()
+                                        },
+                                        d,
+                                    ))
+                                },
+                            );
+                            retired += black_box(&selected).len();
+                        }
+                        let pop = start.elapsed();
+                        assert!(!lost);
+                        let n = usize::from(size);
+                        assert_eq!(retired, if mode == "mixed" { n / 2 } else { n });
+                        assert_eq!(heap.len(), if mode == "mixed" { n / 4 } else { 0 });
+                        heap.clear();
+                        println!(
+                            "EXPIRY {family} {size} {mode} {sample} {} {}",
+                            push.as_nanos(),
+                            pop.as_nanos()
+                        );
+                    }
+                }
+            }
+        }
+        measure(4, |port| EndpointKey4 {
+            ip: u32::from(port).wrapping_mul(2654435761),
+            port,
+            _pad: 0,
+        });
+        measure(6, |port| EndpointKey6 {
+            ip: u128::from(port).wrapping_mul(2654435761).to_be_bytes(),
+            port,
+            _pad: 0,
+        });
+    }
+
     #[test]
     fn refreshed_or_vanished_hints_do_not_select_a_gated_batch() {
-        let mut heap = BinaryHeap::from(vec![Reverse((1, 1u32, 11)), Reverse((1, 2, 12))]);
+        let mut heap = BinaryHeap::from(vec![expiry(1, 1u32, 11), expiry(1, 2, 12)]);
         let mut selected = Vec::new();
         let mut lost = false;
         select_expired(&mut heap, &mut lost, &mut selected, 10, 1024, |key, _| {
@@ -1946,17 +2067,50 @@ mod gc_preparation_tests {
             selected.is_empty(),
             "no close/GP1 work for refreshed or vanished hints"
         );
-        assert_eq!(heap.into_sorted_vec(), vec![Reverse((20, 1, 11))]);
+        assert_eq!(heap.len(), 1);
+        assert_eq!(
+            heap.pop().map(|e| (e.deadline, e.key, e.port)),
+            Some((20, 1, 11))
+        );
+        assert!(!lost);
+    }
+
+    #[test]
+    fn recycled_endpoint_hints_do_not_collect_the_new_mapping() {
+        let mut heap = BinaryHeap::from(vec![
+            expiry(1, 1u32, 11),
+            expiry(1, 2, 11),
+            expiry(10, 3, 13),
+        ]);
+        let mut selected = Vec::new();
+        let mut lost = false;
+        let select_current = |key: &u32, port| {
+            if port == 11 && *key != 2 {
+                return None;
+            }
+            Some(hint(*key, port, if port == 11 { 1 } else { 10 }))
+        };
+
+        select_expired(&mut heap, &mut lost, &mut selected, 10, 1, select_current);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].token, hint(2, 11, 1).0.token);
+
+        select_expired(&mut heap, &mut lost, &mut selected, 10, 1, select_current);
+        assert!(
+            selected.is_empty(),
+            "the stale key for a reused port is ignored"
+        );
+        assert_eq!(heap.peek().map(|e| e.deadline), Some(10));
         assert!(!lost);
     }
 
     #[test]
     fn duplicate_expired_hints_share_one_collector_operation() {
         let mut heap = BinaryHeap::from(vec![
-            Reverse((1, 1u32, 11)),
-            Reverse((2, 1, 11)),
-            Reverse((2, 2, 12)),
-            Reverse((10, 3, 13)),
+            expiry(1, 1u32, 11),
+            expiry(2, 1, 11),
+            expiry(2, 2, 12),
+            expiry(10, 3, 13),
         ]);
         let mut selected = Vec::new();
         select_expired(
@@ -1971,13 +2125,16 @@ mod gc_preparation_tests {
             selected.iter().map(|r| r.token).collect::<Vec<_>>(),
             vec![hint(1, 11, 1).0.token, hint(2, 12, 1).0.token]
         );
-        assert_eq!(heap.peek(), Some(&Reverse((10, 3, 13))));
+        assert_eq!(
+            heap.peek().map(|e| (e.deadline, e.key, e.port)),
+            Some((10, 3, 13))
+        );
     }
 
     #[test]
     fn recovery_and_fragment_backlogs_drain_with_normal_operation_budget() {
-        let mut heap4 = (0..4096).map(|key| Reverse((1, key, 11))).collect();
-        let mut heap6 = (0..4096).map(|key| Reverse((1, key, 12))).collect();
+        let mut heap4 = (0..4096).map(|key| expiry(1, key, 11)).collect();
+        let mut heap6 = (0..4096).map(|key| expiry(1, key, 12)).collect();
         let mut fragments = 4096;
         let mut total = 0;
         loop {

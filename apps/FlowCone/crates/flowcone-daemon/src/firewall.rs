@@ -345,6 +345,7 @@ impl FirewallManager {
     }
 
     pub(crate) fn remove_rules(&mut self, verbose: bool) {
+        restore_hardware_offload_wan();
         clean_chain_pre_files();
         clean_firewall4_user_file();
         clean_fw4_set_definitions();

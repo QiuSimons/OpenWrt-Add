@@ -1255,28 +1255,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let wan_eligible = if config.manage_nft && applied.l2_known {
                         match resume.map(|r| r.wan_eligible) {
                             Some(eligible) => eligible,
-                            None => match firewall::hardware_offloads_wan(&config.iface) {
-                                Some(false) => {
+                            None => match firewall::prepare_hardware_offload_wan(&config.iface) {
+                                Ok(Some(false)) => {
                                     offload_warned = false;
                                     true
                                 }
-                                Some(true) => {
+                                Ok(Some(true)) => {
                                     if !offload_warned {
                                         eprintln!(
-                                            "flowcone: cannot confirm TCP-only hardware offload on {}, suspending UDP translation; restrict flow add to TCP or disable hardware offload",
+                                            "flowcone: unsupported hardware offload on {}, suspending UDP translation; adjust hardware offload rules or disable hardware offload",
                                             config.iface
                                         );
                                         offload_warned = true;
                                     }
                                     false
                                 }
-                                None => {
-                                    // Same policy as firewall::sync_rules: defer.
+                                Ok(None) => {
                                     eprintln!(
                                         "flowcone: cannot enumerate nft rules, deferring data-plane update"
                                     );
                                     retry_deadline = Some(Instant::now() + RETRY_INTERVAL);
                                     break 'apply;
+                                }
+                                Err(e) => {
+                                    if !offload_warned {
+                                        eprintln!(
+                                            "flowcone: could not safely split hardware flowtable on {}; disabling UDP translation and retrying: {e}",
+                                            config.iface
+                                        );
+                                        offload_warned = true;
+                                    }
+                                    retry_deadline = Some(Instant::now() + RETRY_INTERVAL);
+                                    false
                                 }
                             },
                         }
