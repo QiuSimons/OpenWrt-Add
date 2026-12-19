@@ -1,12 +1,29 @@
 # AGENTS.md
 
-Instructions for coding agents working in this repository. Human
-contributors: see [CONTRIBUTING.md](CONTRIBUTING.md), which says the same
-things at more length.
+Read the [contribution guide](CONTRIBUTING.md) and the agreed scope before
+working on a change. The implementation and verification rules below apply
+to every package.
+
+## Contributions
+
+- Keep each PR to one change. Small fixes, documentation and translations
+  can go straight to a PR. For features, integrations and larger changes,
+  agree on scope in an issue before implementation. Check the
+  [provider contract](docs/TILES.md) before proposing a new dashboard API.
+- Use the [issue forms](.github/ISSUE_TEMPLATE/) and the
+  [PR template](.github/pull_request_template.md). Link the issue if one
+  exists, explain the observed behavior and give a reproducible check.
+  Distinguish tests run from checks skipped. Keep early work in draft.
+- Never weaken a test to make it pass. For fixes, reproduce the failure
+  and add regression coverage where possible. Explain any change to an
+  existing expectation. Flag ACL, template, installation and upgrade impact.
+- Leave version bumps to releases. Change workflows, security tests,
+  keys, build tooling or release manifests only when the task requires
+  it and explain why. Follow the Git and device rules below.
 
 ## The project
 
-Six OpenWrt 25.12 LuCI packages (a theme, a dashboard and four optional
+Six LuCI packages for OpenWrt 25.12 and 24.10 (a theme, a dashboard and four optional
 add-ons to it) plus offline tooling. No npm, no
 `package.json`, no build step for the UI: the files under `htdocs/` and
 `ucode/` ship as they are.

@@ -1622,3 +1622,133 @@ test('overview: with Hide details on, the addresses sit inside vt-sens elements'
 		if (saved === undefined) delete global.window; else global.window = saved;
 	}
 });
+
+/* #321: a side router reaches the main router and its administrator
+   through the same bridge. The unused stock WAN zone is still configured. */
+const sideLan = iface('lan', ip(10, 23, 8, 30), {
+	l3_device: 'br-lan', device: 'br-lan',
+	route: [ { target: '0.0.0.0', mask: 0, nexthop: ip(10, 23, 8, 1) } ]
+});
+const sideDump = [ sideLan, v6('lan6', 'br-lan', [ '2001:db8:1::2' ]),
+	{ interface: 'loopback', up: true, l3_device: 'lo' }, { ...WAN_UP, up: false } ];
+const sideZones = zoneOpts(STOCK, 'lan', { network: [ 'lan', 'lan6' ], masq: '1' });
+
+test('#321: an accepting input policy is never an instruction to cut off management access', async () => {
+	const t = await page(cfg(sideZones), sideDump);
+	assert.doesNotMatch(t, /Set this zone's Input to reject|Anything on the internet can reach the router/);
+	assert.match(t, /LuCI and SSH/);
+});
+
+test('#321: unzoned and unreadable uplinks keep their warnings without prescribing a policy change', async () => {
+	const conf = cfg(acceptIn(STOCK));
+	for (const [ dump, warning ] of [ [ [ iface('isp', PUBLIC, { uplink: true }) ], 'outside-input' ], [ null, 'uplinks-unknown' ] ]) {
+		assert.deepEqual(fw.analyse(conf, dump).warnings.map(w => w.code), [ warning ]);
+		const t = await page(conf, dump);
+		assert.doesNotMatch(t, /set Input to reject|Add it to the wan zone/i);
+		assert.match(t, /LuCI and SSH/);
+	}
+});
+
+test('#321: a private LAN gateway on the only active device leaves exposure uncertain even with masquerading', async () => {
+	const conf = cfg(sideZones);
+	const r = fw.analyse(conf, sideDump);
+	assert.equal(r.level, 'unknown');
+	assert.deepEqual(r.complex, [ { why: 'upstream', name: 'lan', other: null } ]);
+	assert.deepEqual(r.warnings, []);
+	assert.deepEqual(r.unconfirmed.map(w => [ w.code, w.zone ]), [ [ 'input-accept', 'lan' ] ]);
+	const node = await pageNode(conf, sideDump);
+	const t = text(node);
+	assert.match(t, /Internet exposure is uncertain/);
+	assert.match(t, /upstream firewall.*IPv4 and IPv6/);
+	assert.match(t, /Input on lan is set to accept/);
+	assert.match(t, /LuCI and SSH/);
+	assert.doesNotMatch(t, /Internet-facing:|lan accepts every connection|Nothing is open|Open from the internet/);
+	const dom = JSON.stringify(node);
+	assert.match(dom, /vt-orb-unknown/);
+	assert.match(dom, /"aria-label":"Settings to check"/);
+	assert.doesNotMatch(dom, /vt-chip-err|vt-fg-pol is-risk/);
+	const rows = [];
+	(function visit(n) {
+		if (!n || !n.tag) return;
+		if (n.attrs.class && n.attrs.class.split(' ').includes('vt-fg-zone')) rows.push(n);
+		n.children.forEach(visit);
+	})(node);
+	assert.equal(rows.length, 2);
+	assert.match(text(rows[0]), /^lan\n/);
+	assert.doesNotMatch(text(rows[0]), /internet/);
+	assert.match(text(rows[1]), /wan\n+internet/);
+});
+
+test('#321: a side router still lists explicit admin and forwarding risks as conditional settings', async () => {
+	const conf = cfg(withDefaults(sideZones, { forward: 'ACCEPT' }).concat([
+		[ 'zone', { name: 'guest', input: 'REJECT' } ],
+		[ 'forwarding', { src: 'lan', dest: 'guest' } ],
+		[ 'rule', { name: 'Guest traffic', src: 'lan', dest: 'guest', proto: 'all', target: 'ACCEPT' } ],
+		[ 'rule', { name: 'Remote SSH', src: 'lan', dest_port: '22', proto: 'tcp', target: 'ACCEPT' } ]
+	]));
+	const r = fw.analyse(conf, [ sideLan ]);
+	assert.equal(r.level, 'unknown');
+	assert.deepEqual(r.unconfirmed.map(w => w.code).sort(), [ 'admin-open', 'default-forward', 'forward-into', 'input-accept', 'rule-into' ]);
+	const t = await page(conf, [ sideLan ]);
+	assert.match(t, /Remote SSH/);
+	assert.match(t, /lan is forwarded into guest/);
+	assert.match(t, /Guest traffic allows traffic into guest/);
+	assert.match(t, /The default Forward policy allows traffic between networks/);
+	assert.doesNotMatch(t, /Anything on the internet can reach|any address on the internet reach|lets the internet into|Nothing is open/);
+});
+
+test('#321: a private address alone never clears the warning on a real or possible WAN', async () => {
+	const gateway = next => [ { ...sideLan, route: [ { target: '0.0.0.0', mask: 0, nexthop: next } ] } ];
+	const cases = [
+		[ 'other active device', sideZones, [ sideLan, WAN_DEV ] ],
+		[ 'public uplink', sideZones, [ sideLan, WAN_UP ] ],
+		[ 'IPv6 tunnel', sideZones, [ sideLan, TUNNEL ] ],
+		[ 'public IPv4 alias', sideZones, [ sideLan, { ...WAN_UP, interface: 'extra', l3_device: 'br-lan', route: [] } ] ],
+		[ 'active WAN alias', sideZones.slice(0, 2), [ sideLan, { ...sideLan, interface: 'wan6', route: [] } ] ],
+		[ 'unrelated masquerading zone', zones({}, { name: 'outside', network: 'isp', masq: '1', input: 'ACCEPT' }), [ { ...sideLan, interface: 'isp' } ] ],
+		[ 'missing interface dump', sideZones, null ],
+		[ 'missing gateway', sideZones, gateway(undefined) ],
+		[ 'gateway off subnet', sideZones, gateway(ip(10, 23, 9, 1)) ],
+		[ 'own address', sideZones, gateway(ip(10, 23, 8, 30)) ],
+		[ 'carrier shared address', sideZones, [ { ...gateway(ip(100, 72, 0, 1))[0], 'ipv4-address': [ { address: ip(100, 72, 0, 2), mask: 24 } ] } ] ],
+		[ 'private WAN', zoneOpts(STOCK, 'wan', { input: 'ACCEPT' }), [ { ...sideLan, interface: 'wan' } ] ]
+	];
+	for (const [ label, zones, dump ] of cases) {
+		const r = fw.analyse(cfg(zones), dump);
+		assert.equal(r.level, 'err', label);
+		assert.ok(r.warnings.some(w => w.code === 'input-accept'), label);
+		assert.doesNotMatch(await page(cfg(zones), dump), /Internet exposure is uncertain|Set this zone's Input to reject/, label);
+	}
+});
+
+test('#321: a WAN sharing the LAN device keeps the existing overlap warning', () => {
+	const dump = [ sideLan, { ...sideLan, interface: 'wan6', route: [] } ];
+	const r = fw.analyse(cfg(sideZones), dump);
+	assert.equal(r.level, 'unknown');
+	assert.deepEqual(r.complex.map(c => c.why), [ 'shared' ]);
+	assert.ok(r.unconfirmed.some(w => w.zone === 'lan' && w.code === 'input-accept'));
+});
+
+test('#321: the narrow fallback honours the local prefix and does not require the unused WAN zone', () => {
+	const conf = cfg(sideZones.slice(0, 2));
+	const link = (addr, next, bits) => [ { ...sideLan, 'ipv4-address': [ { address: addr, mask: bits } ],
+		route: [ { target: '0.0.0.0', mask: 0, nexthop: next } ] } ];
+	const own = ip(172, 20, 2, 190), gateway = ip(172, 20, 2, 129);
+	const reported = fw.analyse(conf, link(own, gateway, 26));
+	assert.equal(reported.level, 'unknown');
+	assert.equal(reported.unconfirmed[0].code, 'input-accept');
+	for (const bad of [ link(own, ip(172, 20, 2, 126), 26), link(own, gateway, 0), link(own, gateway, 32),
+		link(own, gateway, undefined), link(own, 'invalid', 26), link(own, gateway, 26.5) ])
+		assert.equal(fw.analyse(conf, bad).level, 'err');
+});
+
+test('#321: unresolved firewall rules do not replace the upstream warning', async () => {
+	const conf = cfg(zoneOpts(sideZones, 'lan', { subnet: '192.0.2.0/25' }));
+	const r = fw.analyse(conf, sideDump);
+	assert.deepEqual(r.complex.map(c => c.why).sort(), [ 'subnet', 'upstream' ]);
+	const t = await page(conf, sideDump);
+	assert.match(t, /covered subnets of zone lan/);
+	assert.match(t, /Check the upstream firewall for both IPv4 and IPv6/);
+	assert.match(t, /LuCI and SSH/);
+	assert.doesNotMatch(t, /Nothing is open|lan accepts every connection/);
+});

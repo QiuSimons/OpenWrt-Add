@@ -2,25 +2,16 @@
 
 ## Supported versions
 
-| Version | OpenWrt | Supported |
-|---|---|---|
-| 1.3.x | 25.12 | Yes |
-| 1.3.x | 24.10 | Yes |
-| 1.3.x | 23.05 and older | No (untested) |
-| 1.2.x and older | any | No: update to 1.3 |
-
-Fixes go into the latest release. Only the newest release is supported.
+Security fixes go into the [latest release](https://github.com/anothaDev/luci-theme-vantage/releases/latest).
+Only that release is supported, on the [supported OpenWrt versions](docs/INSTALL.md#openwrt).
 
 ## Reporting a vulnerability
 
-Please report security problems **privately**, not in a public issue:
-
-1. Open the repository's **Security** tab on GitHub.
-2. Choose **Report a vulnerability**. This uses GitHub's private
-   vulnerability reporting, so only the maintainers see your report.
-
-If the button is missing, open an issue that asks for a private contact,
-without any details of the problem.
+**[Report a vulnerability privately](https://github.com/anothaDev/luci-theme-vantage/security/advisories/new)**
+or choose **Report a vulnerability** in the repository's Security tab.
+If you cannot open the form, ask for a private contact in
+[Q&A](https://github.com/anothaDev/luci-theme-vantage/discussions/categories/q-a)
+without sharing any details of the problem.
 
 Please include:
 

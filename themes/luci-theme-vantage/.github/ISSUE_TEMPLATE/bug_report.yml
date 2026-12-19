@@ -1,53 +1,67 @@
-name: Bug report
-description: Something in the theme or dashboard doesn't work or looks wrong
+name: Report a bug
+description: Something looks wrong, stopped working or failed to install.
 labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
-        Security problem? Don't file it here; see the Security policy (SECURITY.md).
-        Please remove IP addresses, MAC addresses, SSIDs and device names from everything you paste or upload.
-  - type: dropdown
-    id: packages
-    attributes:
-      label: Installed packages
-      options:
-        - Theme and dashboard
-        - Theme only
-        - Dashboard only (other theme)
-    validations:
-      required: true
-  - type: input
-    id: version
-    attributes:
-      label: Vantage version
-      description: Output of `apk list --installed | grep vantage`
-    validations:
-      required: true
-  - type: textarea
-    id: openwrt
-    attributes:
-      label: OpenWrt version
-      description: Output of `cat /etc/openwrt_release`
-      render: shell
-    validations:
-      required: true
-  - type: input
-    id: browser
-    attributes:
-      label: Browser and version
-      placeholder: Firefox 131 on Linux
-    validations:
-      required: true
+        For help setting up Vantage, [ask in Q&A](https://github.com/anothaDev/luci-theme-vantage/discussions/categories/q-a).
+        [Report security problems privately](https://github.com/anothaDev/luci-theme-vantage/security/advisories/new).
+        Remove network details and credentials from everything you share.
   - type: textarea
     id: what
     attributes:
-      label: What happened
-      description: Steps to reproduce, what you expected, and what happened instead. For a broken page, include the browser console output (F12).
+      label: What went wrong?
+      description: Which page or command were you using? What did you expect to see?
+      placeholder: On the dashboard, the uplink shows uploads but downloads stay at zero during a download.
     validations:
       required: true
   - type: textarea
-    id: screenshots
+    id: steps
     attributes:
-      label: Screenshots
-      description: Optional. Taken with the replay's --demo mode, or with your network's details removed.
+      label: How can we reproduce it?
+      description: Give the shortest steps you know. If it only happens sometimes, tell us when.
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Device and role
+      description: Model or VM, and what it does on your network. For paired APs, tell us which device shows the problem.
+      placeholder: x86 VM acting as a second router on the same LAN as the gateway
+  - type: input
+    id: openwrt
+    attributes:
+      label: Firmware and version
+      description: See Status → Overview. Include the distribution name if you use a fork.
+      placeholder: OpenWrt 25.12.6
+    validations:
+      required: true
+  - type: textarea
+    id: version
+    attributes:
+      label: Vantage packages and versions
+      description: |
+        Copy the Vantage entries from System → Software if available, including add-ons. If installation failed, give the version you tried.
+        For OpenWrt 25.12 use `apk list --installed | grep vantage`. For 24.10 use `opkg list-installed | grep vantage`.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: last-working
+    attributes:
+      label: Which Vantage version last worked?
+      description: Leave blank if you don't know.
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and theme
+      description: For display or interaction problems, include the browser version and whether you use Vantage or another LuCI theme.
+      placeholder: Firefox on Android, Bootstrap theme
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Screenshots or relevant errors
+      description: |
+        A screenshot or a few lines from the browser console can help. Remove addresses, device names, SSIDs, keys and session tokens first.
+        Never upload a recording of network data, a config backup or a full browser network trace.

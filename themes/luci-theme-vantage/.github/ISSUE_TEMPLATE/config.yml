@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Get help
+    url: https://github.com/anothaDev/luci-theme-vantage/discussions/categories/q-a
+    about: Ask the community about installation, configuration or using Vantage.
   - name: Report a security vulnerability
-    url: https://github.com/anothaDev/luci-theme-vantage/security/policy
-    about: Please report security problems privately, as described in the Security policy.
+    url: https://github.com/anothaDev/luci-theme-vantage/security/advisories/new
+    about: Send details privately to the maintainers.

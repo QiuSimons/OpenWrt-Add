@@ -15,6 +15,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
+const gitEnv = require('./git-env');
 
 const CI = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'ci.yml'), 'utf8');
 
@@ -280,7 +281,11 @@ test('sdk-build.sh --sign: a complete set only, checked before the key is read a
 		for (const p of PKGS) put(p + '/Makefile', 'PKG_VERSION:=1.0.0\nPKG_RELEASE:=1\nPKG_PO_VERSION:=$(PKG_VERSION)-r$(PKG_RELEASE)\n');
 		put('luci-app-vantage/po/de/vantage.po', 'msgid ""\n');
 		put('.gitignore', 'dist/\n.stub/\n');
-		const git = (...a) => { const r = spawnSync('git', [ '-C', repo, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...a ], { encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+		const git = (...a) => {
+			const r = spawnSync('git', [ '-C', repo, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...a ], { encoding: 'utf8', env: gitEnv(repo) });
+			assert.equal(r.status, 0, r.stderr);
+			return r.stdout.trim();
+		};
 		git('init', '-q'); git('add', '-A'); git('commit', '-q', '-m', 'packages');
 		const rev = git('rev-parse', 'HEAD'), dist = path.join(repo, 'dist', '25.12.6');
 		for (const n of NAMES) put('dist/25.12.6/' + n, 'package ' + n);
@@ -289,7 +294,7 @@ test('sdk-build.sh --sign: a complete set only, checked before the key is read a
 		put('.stub/bin/podman', PODMAN, 0o755);
 		const run = env => {
 			const r = spawnSync('bash', [ path.join(repo, 'dev/build/sdk-build.sh'), '--sign', '25.12.6' ], { cwd: repo, encoding: 'utf8', input: 'the key\n',
-				env: Object.assign({}, process.env, { PATH: path.join(stub, 'bin') + path.delimiter + process.env.PATH, STUB: stub, TMPDIR: mkTmp('vantage-sign-tmp-'),
+				env: Object.assign(gitEnv(repo, mkTmp('vantage-sign-tmp-')), { PATH: path.join(stub, 'bin') + path.delimiter + process.env.PATH, STUB: stub,
 					VANTAGE_SIGN_KEY: '-', VANTAGE_SIGN_PUB: '', VANTAGE_SDK_IMAGE: '', STUB_RC: '', STUB_TOUCH: '' }, env || {}) });
 			let log = '';
 			try { log = fs.readFileSync(path.join(stub, 'log'), 'utf8'); } catch (e) {}

@@ -1,25 +1,29 @@
-name: Feature request
-description: Suggest an improvement to the theme or dashboard
+name: Suggest a feature
+description: Describe a task that could be easier in Vantage.
 labels: [enhancement]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the [roadmap](https://github.com/anothaDev/luci-theme-vantage/blob/main/docs/ROADMAP.md) and [existing requests](https://github.com/anothaDev/luci-theme-vantage/issues?q=is%3Aissue+label%3Aenhancement) first.
+        For a new provider tile or package, [propose an integration](https://github.com/anothaDev/luci-theme-vantage/issues/new?template=integration.yml).
   - type: textarea
     id: problem
     attributes:
-      label: What would you like to do?
-      description: The problem or task, in your own words, before any solution.
+      label: What are you trying to do?
+      description: Walk us through one occasion when you needed this. How do you handle it today?
+      placeholder: When I switch between routers in several tabs, I have to open each one to find the right device.
     validations:
       required: true
   - type: textarea
-    id: idea
+    id: outcome
     attributes:
-      label: Idea
-      description: Optional. How you imagine it working.
-  - type: dropdown
-    id: area
+      label: What would a good result look like?
+      description: A short example is enough. A sketch is welcome if the layout matters.
+      placeholder: I'd like to be able to tell the routers apart even when the tabs are narrow.
+    validations:
+      required: true
+  - type: markdown
     attributes:
-      label: Area
-      options:
-        - Theme
-        - Dashboard
-        - Install or packaging
-        - Other
+      value: |
+        Want to build it? Say so above and wait for a maintainer to agree on scope before starting.

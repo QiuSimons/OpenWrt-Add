@@ -1,7 +1,8 @@
 # Roadmap
 
-Ideas and planned work, roughly in priority order. Nothing here is
-promised; issues and pull requests for any of it are welcome.
+Ideas and planned work, roughly in priority order. Before building a
+feature, [agree on scope](../CONTRIBUTING.md#before-you-start) in an issue.
+An idea here can change as we learn more about the problem.
 
 ## Next
 

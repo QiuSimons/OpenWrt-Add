@@ -1334,6 +1334,17 @@ percent smaller than the text around it so it looks the same size.
   the warnings it would give shown in amber as settings to check (they
   apply if traffic reaches them as configured), except for a rule whose
   set it cannot find.
+  A side router (#321) can also masquerade on its management LAN. If
+  all active interfaces except loopback share one device and the IPv4
+  default route goes through a private gateway on the local subnet,
+  masquerading on a LAN zone alone leaves internet exposure uncertain.
+  This applies to a zone or network named `lan`, with no independently
+  identified uplink, active WAN interface or uncovered uplink. IPv6
+  aliases on the same bridge count as the same device. Keep checking
+  the rules, show potential risks as settings to check, omit the
+  internet badge on that LAN, and point to the upstream firewall for
+  both address families. Changing Input can cut off LuCI and SSH, so
+  the overview warns about that risk before any policy change.
 - **Controls** (buttons, filter, chips, sort headers, icon buttons) take
   the theme's control height through `--v-ctl-h` (2.25rem, 36 px at
   the default; 44 px at least on touch) and the theme's control radius

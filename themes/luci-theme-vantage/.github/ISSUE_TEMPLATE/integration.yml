@@ -1,0 +1,39 @@
+name: Propose an integration
+description: Discuss a new provider tile, optional package or data source.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The [provider guide](https://github.com/anothaDev/luci-theme-vantage/blob/main/docs/TILES.md) shows how a separate package can supply a dashboard tile.
+        Already built something? [Show it to the community](https://github.com/anothaDev/luci-theme-vantage/discussions/categories/show-and-tell).
+  - type: textarea
+    id: task
+    attributes:
+      label: What should someone be able to see or do?
+      description: Name the service or device and give one example of when this would help.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: What would Vantage need to change?
+      description: Could this work as a separate provider? If something is missing, describe the smallest change that would help. It's fine to be unsure.
+    validations:
+      required: true
+  - type: textarea
+    id: device
+    attributes:
+      label: What would run on the router or AP?
+      description: |
+        If known, mention the data source, permissions, writes, polling interval and any background service.
+        What happens on a low-power device or when the service is missing?
+  - type: input
+    id: reference
+    attributes:
+      label: Link to documentation or a prototype
+      description: Public links only. Keep network details and credentials private.
+  - type: markdown
+    attributes:
+      value: |
+        Please wait for agreement on scope before opening an implementation PR.

@@ -69,13 +69,13 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 
       - name: Cache compiled ucode
         id: ucode-cache
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ucode
           key: ucode-${{ runner.os }}-${{ env.UCODE_REV }}
@@ -141,13 +141,13 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 
       - name: Cache Playwright runtime and browsers
         id: pw-cache
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ runner.temp }}/pw
@@ -170,6 +170,65 @@ jobs:
         env:
           PLAYWRIGHT_DIR: ${{ runner.temp }}/pw
         run: node dev/e2e/run.js --browsers chromium,firefox,webkit
+
+  # Advisory only. Keep the diff visible when a failed check prevented a build.
+  impact:
+    name: PR impact
+    needs: build
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout the merge and its parents
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Resolve the merge base
+        run: |
+          set -euo pipefail
+          # Compare against the exact main commit merged into GITHUB_SHA;
+          # the event's base SHA can lag behind main and sit outside depth 2.
+          echo "BASE=$(git rev-parse --verify "${GITHUB_SHA}^1")" >> "$GITHUB_ENV"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - name: Collect package downloads for these exact revisions
+        if: needs.build.result == 'success'
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          fetch_sizes() {
+            local side=$1 run=$2 sdk dir
+            for sdk in "$SDK_APK" "$SDK_IPK"; do
+              dir="impact/$side/vantage-$sdk"
+              if gh run download "$run" -R "$GITHUB_REPOSITORY" -n "vantage-$sdk" -D "$dir.partial"; then
+                mv "$dir.partial" "$dir"
+              else
+                echo "::notice::No $side artifact available for $sdk"
+              fi
+            done
+          }
+          fetch_sizes pr "$GITHUB_RUN_ID"
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&status=success&head_sha=$BASE" \
+            --jq '.workflow_runs[0].id // empty') || run=''
+          if [[ "$run" =~ ^[0-9]+$ ]]; then
+            fetch_sizes base "$run"
+          else
+            echo "::notice::No successful main build found for the PR base"
+          fi
+
+      - name: Summarize grant, test and package changes
+        run: node dev/ci/pr-impact.js "$BASE" "$GITHUB_SHA" "$RUNNER_TEMP/impact" >> "$GITHUB_STEP_SUMMARY"
 
   build:
     # named by OpenWrt line, not point release: the main branch's ruleset
@@ -199,7 +258,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 
@@ -223,7 +282,7 @@ jobs:
             echo "::error::CI build does not match $manifest"; exit 1; }
 
       - name: Upload packages
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vantage-${{ env.SDK_RELEASE }}
           path: |
@@ -267,7 +326,7 @@ jobs:
           persist-credentials: false
 
       - name: Download the packages as built
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: vantage-${{ env.SDK_RELEASE }}
           path: dist/${{ env.SDK_RELEASE }}
@@ -298,7 +357,7 @@ jobs:
           printf '%s\n' "$key" | VANTAGE_SIGN_KEY=- dev/build/sdk-build.sh --sign "$SDK_RELEASE"
 
       - name: Upload the signed packages
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-${{ env.SDK_RELEASE }}
           path: |
@@ -344,7 +403,7 @@ jobs:
           persist-credentials: false
 
       - name: Download the packages as built
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: vantage-${{ env.SDK_RELEASE }}
           path: dist/${{ env.SDK_RELEASE }}
@@ -356,7 +415,7 @@ jobs:
           printf '%s\n' "$key" | VANTAGE_SIGN_KEY=- VANTAGE_SIGN_PUB="$RUNNER_TEMP/throwaway.pub" dev/build/sdk-build.sh --sign "$SDK_RELEASE"
 
       - name: Upload the signed packages
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rehearsal-${{ env.SDK_RELEASE }}
           retention-days: 1
@@ -380,7 +439,7 @@ jobs:
       contents: write
     steps:
       - name: Download packages
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: signed-*
           path: release
@@ -465,7 +524,7 @@ jobs:
           persist-credentials: false
 
       - name: Download packages
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: signed-*
           path: release
@@ -485,7 +544,7 @@ jobs:
           find site -type f | sort
 
       - name: Upload site
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: site
 
@@ -580,7 +639,7 @@ jobs:
           find site -type f | sort
 
       - name: Upload site
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: site
 

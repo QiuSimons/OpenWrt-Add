@@ -1888,16 +1888,20 @@ function collect(p, out) {
 	} else if (p.endsWith('.js')) out.push(p);
 }
 
+// Also used by the PR report to distinguish actual calls from example text.
+function tokenize(src) {
+	const lineStarts = [0];
+	for (let k = 0; k < src.length; k++) if (src[k] === '\n') lineStarts.push(k + 1);
+	return lex(src, 0, false, lineStarts).tokens;
+}
+
 function analyse(files) {
 	const prog = new Program();
 	const errors = [];
 	for (const file of files) {
 		const src = fs.readFileSync(file, 'utf8');
-		const lineStarts = [0];
-		for (let k = 0; k < src.length; k++) if (src[k] === '\n') lineStarts.push(k + 1);
 		try {
-			const { tokens } = lex(src, 0, false, lineStarts);
-			prog.units.push(buildUnit(file, tokens, null));
+			prog.units.push(buildUnit(file, tokenize(src), null));
 		} catch (e) {
 			if (!(e instanceof LexError)) throw e;
 			errors.push(`${file}: cannot tokenize: ${e.message}`);
@@ -1971,4 +1975,5 @@ function main(argv) {
 	return res.errors.length ? 2 : v ? 1 : 0;
 }
 
-process.exitCode = main(process.argv.slice(2));
+module.exports = { tokenize };
+if (require.main === module) process.exitCode = main(process.argv.slice(2));
