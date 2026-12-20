@@ -168,7 +168,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: appdpi-common-${{ matrix.sdk }}
-          path: .ci-dist/*.${{ matrix.pkg_ext }}
+          path: .ci-dist/*
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
@@ -213,7 +213,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: appdpi-core-${{ matrix.arch }}-${{ matrix.sdk }}
-          path: .ci-dist/*.${{ matrix.pkg_ext }}
+          path: .ci-dist/*
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
@@ -227,6 +227,9 @@ jobs:
       - core
     if: ${{ inputs.release == 'true' }}
     steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
       - name: 下载全部构建产物
         uses: actions/download-artifact@v4
         with:
@@ -241,12 +244,21 @@ jobs:
           ls -lah release-dist
           find release-dist -type f \( -name '*.ipk' -o -name '*.apk' \) | grep -q .
 
+      - name: 生成 Release 说明
+        shell: bash
+        run: |
+          set -eu
+          python3 scripts/release-notes.py --dist release-dist --out release-notes.md
+
       - name: 创建或更新 GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.prepare.outputs.release_tag }}
           name: ${{ needs.prepare.outputs.release_name }}
           target_commitish: ${{ github.sha }}
-          files: release-dist/*
+          body_path: release-notes.md
+          files: |
+            release-dist/*.ipk
+            release-dist/*.apk
           generate_release_notes: true
           token: ${{ secrets.GITHUB_TOKEN }}

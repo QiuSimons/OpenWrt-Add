@@ -113,6 +113,37 @@ fi
 echo "==> 收集产物"
 mkdir -p "$OUT"
 n=0
+
+# apk 的已安装体积在包内元数据里；主机工具随 SDK 提供。ipk 的
+# Installed-Size 由 release 脚本直接读 control，这里只为 apk 写侧车，
+# 避免 GitHub Release runner 没有 apk 工具时无法统计。
+APK_BIN=$(find staging_dir -type f -path '*/host/bin/apk' -perm -111 2>/dev/null | head -n 1 || true)
+
+write_size_sidecar() {
+    src=$1
+    name=$2
+    case "$name" in
+        *.apk)
+            [ -n "$APK_BIN" ] || {
+                echo "找不到 SDK 的 apk 工具，无法统计 $name 的安装体积" >&2
+                exit 1
+            }
+            info=$("$APK_BIN" adbdump "$src" 2>/dev/null) || {
+                echo "无法读取 APK 元数据：$src" >&2
+                exit 1
+            }
+            pkg=$(printf '%s\n' "$info" | sed -n 's/^[[:space:]]*name:[[:space:]]*//p' | head -n 1)
+            arch=$(printf '%s\n' "$info" | sed -n 's/^[[:space:]]*arch:[[:space:]]*//p' | head -n 1)
+            size=$(printf '%s\n' "$info" | sed -n 's/^[[:space:]]*installed-size:[[:space:]]*//p' | head -n 1)
+            if [ -z "$pkg" ] || [ -z "$arch" ] || [ -z "$size" ]; then
+                echo "APK 元数据缺少 name/arch/installed-size：$src" >&2
+                exit 1
+            fi
+            printf '%s\t%s\t%s\n' "$pkg" "$arch" "$size" > "$OUT/$name.size"
+            ;;
+    esac
+}
+
 collect() {
     for f in $(find bin/packages -type f \( "$@" \) 2>/dev/null); do
         name=$(basename "$f")
@@ -127,6 +158,7 @@ collect() {
             esac
         fi
         cp -f "$f" "$OUT/$name"
+        write_size_sidecar "$f" "$name"
         printf '    %s  %s\n' "$(du -h "$f" | cut -f1)" "$name"
         n=$((n + 1))
     done

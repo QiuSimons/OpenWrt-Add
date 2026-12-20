@@ -1153,34 +1153,6 @@ return view.extend({
 				]));
 			}
 
-			/* 规则库里仍有个别分组一个应用都没挂（自定义协议）。
-			 * 它们确实是规则库下发的、策略里可以按整组选的东西，
-			 * 完全藏掉等于骗用户说没有，收成一节折叠即可。 */
-			/* 空分组散落在树的各个层级，不能只看根的直系子节点 */
-			const emptyCats = Object.keys(cats).map(Number).filter(function(cid) {
-				return cid !== 0 && countOf(cid) === 0;
-			}).sort(function(x, y) { return x - y; });
-			if (emptyCats.length) {
-				root.appendChild(E('details', {
-					'class': 'appdpi-appcat',
-					'style': categoryNodeStyle(0)
-				}, [
-					E('summary', { 'style': CATEGORY_SUMMARY_STYLE }, [
-						_('Built-in groups (') + emptyCats.length + ' ' + _('currently unused)')
-					]),
-					E('div', { 'class': 'cbi-section' }, [
-						E('p', { 'class': 'cbi-section-descr' }, [
-							_('These groups ship with the signature library and have no applications assigned yet.')
-							+ ' ' + _('The Custom Protocol group is meant to be filled in by users themselves.')
-						]),
-						E('div', { 'style': 'display:flex; flex-wrap:wrap; gap:.4em 1.2em' },
-						  emptyCats.map(function(cid) {
-							return E('span', {}, [ labelOf(cid) ]);
-						  }))
-					])
-				]));
-			}
-
 		};
 
 		draw();

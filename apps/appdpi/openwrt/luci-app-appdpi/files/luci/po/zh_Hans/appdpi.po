@@ -189,9 +189,6 @@ msgstr "阻断"
 msgid "Build"
 msgstr "构建版本"
 
-msgid "Built-in groups ("
-msgstr "内置分组（"
-
 msgid "Built-in"
 msgstr "引擎内置"
 
@@ -1434,9 +1431,6 @@ msgstr "测试匹配"
 msgid "Test"
 msgstr "测试"
 
-msgid "The Custom Protocol group is meant to be filled in by users themselves."
-msgstr "「自定义协议」这一组留给用户自己填。"
-
 msgid "The LAN side address."
 msgstr "LAN 侧地址。"
 
@@ -1487,9 +1481,6 @@ msgstr "共"
 
 msgid "These fields must be non-negative integers:"
 msgstr "这些字段必须是非负整数："
-
-msgid "These groups ship with the signature library and have no applications assigned yet."
-msgstr "这些分组是规则库内置的，还没有分配应用。"
 
 msgid "This application has no active connections right now."
 msgstr "这个应用当前没有活跃连接。"
@@ -1680,9 +1671,6 @@ msgstr "个应用，其中"
 
 msgid "categories."
 msgstr "个分类。"
-
-msgid "currently unused)"
-msgstr "个，当前无应用）"
 
 msgid "days ago"
 msgstr "天前"
