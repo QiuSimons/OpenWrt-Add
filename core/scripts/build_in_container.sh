@@ -41,18 +41,16 @@ export CI=""
 export GITHUB_ACTIONS=""
 export UPSTREAM_URL="${UPSTREAM_URL:-https://downloads.openwrt.org}"
 
-# appdpi 默认会在容器里再拉一次上游 HEAD；改为直接使用 /feed 中已同步的源码快照。
+# appdpi 直接用 /feed 快照：版本固定为刷新日，zx 数据库已在同步时解好。
 if [ -d /feed/appdpi ]; then
     export APPDFI_SRC_DIR=/feed/appdpi
-fi
-# 数据包版本固定为快照的刷新日，不随每天的构建日期漂移。
-data_version="$(cat /feed/appdpi/openwrt/.data-refresh-date 2>/dev/null || true)"
-case "$data_version" in
-    [0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9]) export DATA_VERSION="$data_version" ;;
-esac
-# zxipv6wry 只发 7z；同步时已在 runner 上解出 ipv6wry.db，容器内直接用现成文件打包。
-if [ -f /feed/appdpi/openwrt/geoip-zxipv6wry/ipv6wry.db ]; then
-    export ZXIPV6WRY_PREBUILT=/feed/appdpi/openwrt/geoip-zxipv6wry/ipv6wry.db
+    data_version="$(cat /feed/appdpi/openwrt/.data-refresh-date 2>/dev/null || true)"
+    case "$data_version" in
+        [0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9]) export DATA_VERSION="$data_version" ;;
+    esac
+    if [ -f /feed/appdpi/openwrt/geoip-zxipv6wry/ipv6wry.db ]; then
+        export ZXIPV6WRY_PREBUILT=/feed/appdpi/openwrt/geoip-zxipv6wry/ipv6wry.db
+    fi
 fi
 
 cat << 'WGETRC_EOF' > ~/.wgetrc

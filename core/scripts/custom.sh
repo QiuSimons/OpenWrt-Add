@@ -220,23 +220,21 @@ sync_appdpi() {
     if clone_repo "https://github.com/appdpi/appdpi" "$src" "main"; then
         local openwrt="$src/openwrt"
         local data="$tmp_dir/data"
-        local old="$REPO_ROOT/$target"
-        local data_date=""
-        local data_ok=0
+        local deployed="$REPO_ROOT/$target"
+        local data_date="" data_ok=0 pkg
+        local data_pkgs=(appdpi-cdn geoip-ip2region-v4 geoip-ip2region-v6 geoip-qqwry geoip-zxipv6wry)
 
-        # 上游 .gitignore 会挡住待提交的 apps.json。
+        # 去掉上游 .gitignore，否则生成的 apps.json 会被忽略。
         rm -f "$src/.gitignore"
 
-        [ ! -f "$old/openwrt/.data-refresh-date" ] || read -r data_date < "$old/openwrt/.data-refresh-date"
-        # CDN 库、zxipv6wry 数据库和地理库版本只在每周刷新任务（或首次同步）时更新；
-        # 其余日期沿用已有数据，避免每天跟着源码同步和构建日重新打包。
+        [ ! -f "$deployed/openwrt/.data-refresh-date" ] || read -r data_date < "$deployed/openwrt/.data-refresh-date"
+        # 数据包只在每周刷新或首次同步时更新，其余日期沿用已发布的数据。
         if [ "${APPDI_REFRESH_DATA:-0}" != "1" ] && [ -n "$data_date" ] &&
-           [ -s "$old/openwrt/appdpi-cdn/files/cdn.txt" ] &&
-           [ -s "$old/openwrt/geoip-zxipv6wry/ipv6wry.db" ]; then
-            local pkg
-            for pkg in appdpi-cdn geoip-ip2region-v4 geoip-ip2region-v6 geoip-qqwry geoip-zxipv6wry; do
+           [ -s "$deployed/openwrt/appdpi-cdn/files/cdn.txt" ] &&
+           [ -s "$deployed/openwrt/geoip-zxipv6wry/ipv6wry.db" ]; then
+            for pkg in "${data_pkgs[@]}"; do
                 rm -rf "${openwrt:?}/$pkg"
-                cp -a "$old/openwrt/$pkg" "$openwrt/$pkg" || break
+                cp -a "$deployed/openwrt/$pkg" "$openwrt/$pkg" || break
             done
             if [ -s "$openwrt/geoip-zxipv6wry/ipv6wry.db" ]; then
                 printf '%s\n' "$data_date" > "$openwrt/.data-refresh-date"
@@ -257,18 +255,16 @@ sync_appdpi() {
         if [ "$data_ok" -eq 1 ] &&
            python3 "$src/tools/export_apps.py" --rulepack "$src/rules/appdpi.rulepack" \
                 --out "$openwrt/luci-app-appdpi/files/apps.json" --strip-orphans; then
-            # 引擎源码、规则库等位于包目录之外；把快照摘要写进各包目录，供增量缓存判断失效。
-            # 数据包单独按刷新日打标，不跟随源码摘要每天失效。
+            # 包目录外的源码用快照摘要失效；数据包按刷新日单独打标。
             local tree_hash=""
             tree_hash="$(cd "$src" && find Makefile src scripts rules tools openwrt -type f \
                 ! -path 'openwrt/geoip-*' ! -path 'openwrt/appdpi-cdn/*' ! -path 'openwrt/.data-refresh-date' -print0 |
                 LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)" || tree_hash=""
             if [ -n "$tree_hash" ]; then
-                local pkg
                 for pkg in appdpi appdpi-rulepack appdpi-urlpack luci-app-appdpi luci-i18n-appdpi-zh-cn; do
                     printf '%s\n' "$tree_hash" > "$openwrt/$pkg/.upstream-source-hash"
                 done
-                for pkg in appdpi-cdn geoip-ip2region-v4 geoip-ip2region-v6 geoip-qqwry geoip-zxipv6wry; do
+                for pkg in "${data_pkgs[@]}"; do
                     printf 'data-%s\n' "$data_date" > "$openwrt/$pkg/.upstream-source-hash"
                 done
                 deploy_dir "$src" "$REPO_ROOT/$target"

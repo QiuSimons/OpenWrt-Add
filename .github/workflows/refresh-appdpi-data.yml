@@ -2,13 +2,17 @@ name: Refresh appdpi data packages
 
 on:
   schedule:
-    # 周一 02:37 Asia/Shanghai = 周日 18:37 UTC
+    # 周一 02:37 Asia/Shanghai
     - cron: '37 18 * * 0'
   workflow_dispatch:
 
 permissions:
   contents: write
   actions: write
+
+concurrency:
+  group: refresh-appdpi-data
+  cancel-in-progress: false
 
 jobs:
   refresh:
@@ -24,40 +28,58 @@ jobs:
       - name: Sync appdpi with fresh data
         env:
           APPDI_REFRESH_DATA: '1'
-        run: bash core/scripts/update.sh --only appdpi
+        shell: bash
+        run: |
+          set -euo pipefail
+          today="$(TZ=Asia/Shanghai date +%Y.%m.%d)"
+          for attempt in 1 2 3; do
+            rc=0
+            bash core/scripts/update.sh --only appdpi || rc=$?
+            stamp="$(cat apps/appdpi/openwrt/.data-refresh-date 2>/dev/null || true)"
+            [ "$rc" -eq 0 ] && [ "$stamp" = "$today" ] && exit 0
+            echo "::warning::第 $attempt 次刷新未完成（rc=$rc，快照日期 ${stamp:-none}）"
+            sleep $((attempt * 10))
+          done
+          echo "::error::appdpi 数据刷新失败，快照仍为 ${stamp:-none}"
+          exit 1
 
       - name: Commit and push
         id: commit
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           if [ -z "$(git status --porcelain -- apps/appdpi)" ]; then
-            echo "数据未变化，无需提交"
             echo changed=false >> "$GITHUB_OUTPUT"
             exit 0
           fi
-
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- apps/appdpi
           version="$(cat apps/appdpi/openwrt/.data-refresh-date)"
-          git commit -m "chore(appdpi): refresh data packages ${version}"
+          git add -- apps/appdpi
+          git commit -q -m "chore(appdpi): refresh data packages ${version}"
           echo changed=true >> "$GITHUB_OUTPUT"
 
           for i in 1 2 3; do
-            if git push "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" HEAD:master; then
-              exit 0
-            fi
-            echo "push 失败（第 $i 次），先 rebase 再试"
+            git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:master && exit 0
+            echo "push 失败（第 $i 次），rebase 后重试"
             git fetch -q origin master
-            git rebase -q origin/master || { echo "::error::rebase 冲突，需人工处理"; exit 1; }
+            git rebase -q origin/master || { echo "::error::rebase 冲突"; exit 1; }
           done
           echo "::error::push 连续 3 次失败"
           exit 1
 
-      # GITHUB_TOKEN 的 push 不会触发 build-feed
+      # GITHUB_TOKEN 的 push 不触发其他 workflow，需要显式派发
       - name: Trigger feed build
         if: steps.commit.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh workflow run "Build APK Feed & ImageBuilder Bundle" --ref master
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            gh workflow run build-feed.yml --ref master && exit 0
+            echo "::warning::派发构建失败（第 $attempt 次）"
+            sleep $((attempt * 5))
+          done
+          exit 1
