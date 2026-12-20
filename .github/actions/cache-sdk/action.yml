@@ -1,5 +1,5 @@
 name: Cache initialized OpenWrt SDK
-description: Cache the verified SDK after setup.sh downloads and extracts it.
+description: Cache an initialized SDK image, using the official tarball when the upstream image is missing.
 inputs:
   arch:
     description: OpenWrt package architecture
@@ -11,6 +11,9 @@ outputs:
   image:
     description: Local SDK image tag
     value: ${{ steps.resolve.outputs.image }}
+  source:
+    description: "Image source: upstream or official-tarball"
+    value: ${{ steps.resolve.outputs.source }}
 runs:
   using: composite
   steps:
@@ -26,20 +29,26 @@ runs:
         [[ "$SDK_VERSION" =~ ^[a-zA-Z0-9._-]+$ ]]
         source_image="docker.io/openwrt/sdk:${SDK_ARCH}-${SDK_VERSION}"
         image="openwrt-sdk-ready:${SDK_ARCH}-${SDK_VERSION}"
+        archive="$RUNNER_TEMP/sdk-images/${SDK_ARCH}-${SDK_VERSION}/image.tar"
+        dockerfile="$RUNNER_TEMP/sdk-initialize.Dockerfile"
+        helper="${GITHUB_ACTION_PATH}/../sdk-failsafe/build-official-sdk-image.sh"
         digest=""
         for attempt in 1 2 3; do
-          if digest=$(docker buildx imagetools inspect "$source_image" --format '{{.Manifest.Digest}}'); then
+          if digest=$(docker buildx imagetools inspect "$source_image" --format '{{.Manifest.Digest}}' 2>/dev/null) &&
+             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
             break
           fi
-          if [ "$attempt" -eq 3 ]; then exit 1; fi
+          digest=""
+          [ "$attempt" -eq 3 ] || sleep 3
         done
-        [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
         echo "image=$image" >> "$GITHUB_OUTPUT"
-        echo "digest=$digest" >> "$GITHUB_OUTPUT"
-        echo "archive=$RUNNER_TEMP/sdk-images/${SDK_ARCH}-${SDK_VERSION}/image.tar" >> "$GITHUB_OUTPUT"
-        # Add only the SDK initialization layer to the upstream image.
-        dockerfile="$RUNNER_TEMP/sdk-initialize.Dockerfile"
-        cat > "$dockerfile" <<'DOCKERFILE'
+        echo "archive=$archive" >> "$GITHUB_OUTPUT"
+        if [ -n "$digest" ]; then
+          echo "source=upstream" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "dockerfile=$dockerfile" >> "$GITHUB_OUTPUT"
+          # Add only the SDK initialization layer to the upstream image.
+          cat > "$dockerfile" <<'DOCKERFILE'
         ARG SDK_BASE
         FROM ${SDK_BASE}
         USER buildbot
@@ -53,9 +62,18 @@ runs:
             rm -f setup.sh
         LABEL org.openwrt.sdk.initialized="1"
         DOCKERFILE
-        echo "dockerfile=$dockerfile" >> "$GITHUB_OUTPUT"
-        init_hash=$(sha256sum "$dockerfile" | cut -d ' ' -f 1)
-        echo "key=sdk-ready-v2-${RUNNER_OS}-${RUNNER_ARCH}-${SDK_ARCH}-${SDK_VERSION}-${digest#sha256:}-${init_hash}" >> "$GITHUB_OUTPUT"
+          init_hash=$(sha256sum "$dockerfile" | cut -d ' ' -f 1)
+          key="sdk-ready-v2-${RUNNER_OS}-${RUNNER_ARCH}-${SDK_ARCH}-${SDK_VERSION}-${digest#sha256:}-${init_hash}"
+        else
+          echo "::warning::SDK image ${source_image} is not published; building ${SDK_VERSION} from the official tarball."
+          [ -f "$helper" ] || { echo "Missing SDK failsafe helper: $helper" >&2; exit 1; }
+          echo "source=official-tarball" >> "$GITHUB_OUTPUT"
+          # Keep the sdk-ready-v2-<family>-<hash>-<hash> shape expected by prune_actions_cache.py.
+          builder_hash=$(sha256sum "$helper" | cut -d ' ' -f 1)
+          source_hash=$(printf 'official-tarball\n' | sha256sum | cut -d ' ' -f 1)
+          key="sdk-ready-v2-${RUNNER_OS}-${RUNNER_ARCH}-${SDK_ARCH}-${SDK_VERSION}-${source_hash}-${builder_hash}"
+        fi
+        echo "key=$key" >> "$GITHUB_OUTPUT"
 
     - name: Restore SDK image archive
       id: cache
@@ -69,6 +87,9 @@ runs:
       id: load
       shell: bash
       env:
+        SDK_SOURCE: ${{ steps.resolve.outputs.source }}
+        SDK_ARCH: ${{ inputs.arch }}
+        SDK_VERSION: ${{ inputs.sdk }}
         SDK_IMAGE: ${{ steps.resolve.outputs.image }}
         SDK_DIGEST: ${{ steps.resolve.outputs.digest }}
         SDK_ARCHIVE: ${{ steps.resolve.outputs.archive }}
@@ -85,9 +106,14 @@ runs:
           fi
           echo "::warning::Initialized SDK archive could not be loaded; rebuilding"
         fi
-        docker build --platform linux/amd64 --progress=plain \
-          --build-arg "SDK_BASE=docker.io/openwrt/sdk@$SDK_DIGEST" \
-          --tag "$SDK_IMAGE" - < "$SDK_DOCKERFILE"
+        if [ "$SDK_SOURCE" = "upstream" ]; then
+          docker build --platform linux/amd64 --progress=plain \
+            --build-arg "SDK_BASE=docker.io/openwrt/sdk@$SDK_DIGEST" \
+            --tag "$SDK_IMAGE" - < "$SDK_DOCKERFILE"
+        else
+          helper="${GITHUB_ACTION_PATH}/../sdk-failsafe/build-official-sdk-image.sh"
+          bash "$helper" "$SDK_ARCH" "$SDK_VERSION" "$SDK_IMAGE"
+        fi
         echo "SDK initialized in $((SECONDS - started))s"
         mkdir -p "$(dirname "$SDK_ARCHIVE")"
         if docker save --output "$SDK_ARCHIVE" "$SDK_IMAGE"; then
