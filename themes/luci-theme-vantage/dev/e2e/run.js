@@ -1058,6 +1058,8 @@ async function runSuite(driver, baseUrl) {
 		} finally { await page.close(); }
 	});
 
+	await run('Pages: installer choices, login card and wired demo under the project prefix', () => require('./site')(driver));
+
 	return results;
 }
 

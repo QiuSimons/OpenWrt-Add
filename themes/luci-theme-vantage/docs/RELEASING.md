@@ -48,8 +48,14 @@ follow the [contribution guide](../CONTRIBUTING.md).
 
 ## Updating the site between releases
 
-To publish changes to `dev/build/repo-index.html`, `docs/screenshots/` or
-the video, choose **Actions → CI → Run workflow** on `main` and tick
+The release deploys the landing page and browser demo alongside both
+signed feeds. Preview them locally with `node dev/site/serve.js --port 8141`.
+Open <http://127.0.0.1:8141/>. Restart the preview or run
+`node dev/site/build.js` after edits. The build renders the login card from
+the theme template and uses synthetic data. It requires no router or recording.
+
+To publish changes to `dev/site/`, screenshots or the video between releases,
+choose **Actions → CI → Run workflow** on `main` and tick
 **Publish the site page, screenshots and video again**, or run
 
 ```sh

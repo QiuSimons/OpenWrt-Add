@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<meta name="description" content="A LuCI theme and live dashboard for OpenWrt. Try four simulated networks in your browser, or install Vantage on OpenWrt 25.12 or 24.10.">
+<meta property="og:title" content="Vantage — LuCI theme and dashboard for OpenWrt">
+<meta property="og:description" content="Explore the network path, inspect Wi-Fi clients and follow firewall rules in a live LuCI demo.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://anothadev.github.io/luci-theme-vantage/">
+<meta property="og:image" content="https://anothadev.github.io/luci-theme-vantage/screenshots/dashboard-dark.png">
+<meta name="twitter:card" content="summary_large_image">
+<title>Vantage — LuCI theme and dashboard for OpenWrt</title>
+<link rel="icon" href="demo/luci-static/vantage/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="site.css">
+<noscript><style>.os-tabs,.addons-picker,#copy-cmd-btn,.translation,#install-i18n-note,.tabs,#video-h,.enlarge,.views,#site-theme-toggle,#nav-toggle{display:none}</style></noscript>
+<script src="demo/appearance.js"></script>
+<script defer src="site.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<svg class="library" width="0" height="0" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+	<defs>
+		<symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+		<symbol id="moon" viewBox="0 0 24 24"><path d="M20.5 14A9 9 0 0 1 10 3.5 8.8 8.8 0 1 0 20.5 14Z"/></symbol>
+		<symbol id="out" viewBox="0 0 24 24"><path d="M5 19 18 6M6 6h12v12"/></symbol>
+		<symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+		<symbol id="play" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path fill="currentColor" stroke="none" d="m10 7.5 7 4.5-7 4.5z"/></symbol>
+		<symbol id="dashboard" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="10" rx="1.5"/><rect x="14" y="3" width="7" height="6" rx="1.5"/><rect x="3" y="17" width="7" height="4" rx="1.4"/><rect x="14" y="13" width="7" height="8" rx="1.5"/></symbol>
+		<symbol id="clients" viewBox="0 0 24 24"><rect x="2" y="4" width="15" height="11" rx="1.8"/><path d="M5 19h6m-2-4v4"/><rect x="14" y="9" width="8" height="12" rx="1.5" fill="var(--bg)"/><path d="M17 18h2"/></symbol>
+		<symbol id="shield" viewBox="0 0 24 24"><path d="m12 2 8 3v6c0 5-4 9-8 11-4-2-8-6-8-11V5zM8.5 11.5l2.5 2.6 4.7-5"/></symbol>
+		<symbol id="rail" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><path d="M9 4v16M5.5 8h.6m-.6 4h.6"/></symbol>
+		<symbol id="pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
+		<symbol id="expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/></symbol>
+		<symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+		<symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/></symbol>
+		<symbol id="menu" viewBox="0 0 24 24"><path d="M3 7h18M3 12h18M3 17h18"/></symbol>
+		<symbol id="router" viewBox="0 0 24 24"><rect x="2" y="14" width="20" height="6" rx="2"/><path d="M5 17h1m2 0h1m7 0h3M5 14V9m14 5V9M9 9q3-3 6 0M6 6q6-6 12 0"/></symbol>
+		<symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></symbol>
+		<symbol id="wifi" viewBox="0 0 24 24"><path d="M2 8a15 15 0 0 1 20 0M5 11.5a10.5 10.5 0 0 1 14 0M8.5 15a5.5 5.5 0 0 1 7 0M12 19h.01" stroke-linecap="round"/></symbol>
+		<symbol id="phone" viewBox="0 0 24 24"><rect x="5.5" y="2" width="13" height="20" rx="2.5"/><path d="M11 18.5h2"/></symbol>
+		<symbol id="desktop" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
+		<symbol id="lan" viewBox="0 0 24 24"><path d="M4 18V6h16v12h-5v2H9v-2zM8 6v4m4-4v4m4-4v4"/></symbol>
+		<symbol id="branch" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="6" rx="1.5"/><rect x="2" y="16" width="7" height="6" rx="1.5"/><rect x="15" y="16" width="7" height="6" rx="1.5"/><path d="M12 8v4M5.5 16v-4h13v4"/></symbol>
+	</defs>
+</svg>
+<header class="top">
+	<div class="wrap top-in">
+		<a class="brand" href="./"><img src="demo/luci-static/vantage/logo.svg" width="35" height="35" alt="">Vantage</a>
+		<nav id="main-nav" aria-label="Primary">
+			<a href="#showcase">Explore</a>
+			<a href="#scenarios">Demo networks</a>
+			<a href="#install">Install</a>
+			<a href="https://github.com/anothaDev/luci-theme-vantage/blob/main/docs/INSTALL.md">Docs <svg><use href="#out"/></svg></a>
+		</nav>
+		<div class="tools">
+			<a class="github" href="https://github.com/anothaDev/luci-theme-vantage" aria-label="Vantage on GitHub">
+				<svg viewBox="0 0 16 16" fill="currentColor" stroke="none" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.65 7.65 0 0 1 8 3.86c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>GitHub
+			</a>
+			<button class="icon" type="button" id="site-theme-toggle" data-switch-theme aria-label="Switch colour theme"><svg class="sun"><use href="#sun"/></svg><svg class="moon"><use href="#moon"/></svg></button>
+			<button class="icon" type="button" id="nav-toggle" aria-label="Menu" aria-expanded="false" aria-controls="main-nav"><svg><use href="#menu"/></svg></button>
+		</div>
+	</div>
+</header>
+
+<main id="main">
+	<div class="hero">
+		<div class="network-art" aria-hidden="true">
+			<svg class="connections west" viewBox="0 0 450 370">
+				<path class="trace" d="M-30 70H78Q96 70 96 88V118Q96 136 114 136H202Q220 136 220 154V210Q220 228 238 228H302Q320 228 320 246V386"/>
+				<path class="trace" d="M-20 305H33Q51 305 51 287V246Q51 228 69 228H167Q185 228 185 246V280Q185 298 203 298H222Q240 298 240 316V385"/>
+				<path class="trace quiet" d="M-10 166H20Q38 166 38 184V210Q38 228 56 228H81M96 0V52Q96 70 114 70H172M185 260V189Q185 171 167 171H120M220 189H275Q293 189 293 171V102M320 260H374Q392 260 392 278V370"/>
+				<path class="packets" d="M-30 70H78Q96 70 96 88V118Q96 136 114 136H202Q220 136 220 154V210Q220 228 238 228H302Q320 228 320 246V386"/>
+				<path class="packets alt" d="M-20 305H33Q51 305 51 287V246Q51 228 69 228H167Q185 228 185 246V280Q185 298 203 298H222Q240 298 240 316V385"/>
+				<g class="node" transform="translate(137 136)"><rect x="-24" y="-24" width="48" height="48" rx="12"/><use href="#globe" x="-12" y="-12" width="24" height="24"/></g>
+				<g class="node" transform="translate(79 228)"><rect x="-20" y="-20" width="40" height="40" rx="10"/><use href="#lan" x="-10" y="-10" width="20" height="20"/></g>
+				<g class="node featured" transform="translate(265 228)"><rect x="-27" y="-27" width="54" height="54" rx="13"/><use href="#router" x="-14" y="-14" width="28" height="28"/></g>
+				<circle cx="185" cy="260" r="3"/><circle cx="220" cy="189" r="3"/><circle cx="96" cy="70" r="3"/>
+			</svg>
+			<svg class="connections east" viewBox="0 0 450 370">
+				<path class="trace" d="M128 385V253Q128 235 146 235H202Q220 235 220 217V139Q220 121 238 121H305Q323 121 323 103V65Q323 47 341 47H480"/>
+				<path class="trace" d="M195 390V315Q195 297 213 297H267Q285 297 285 279V232Q285 214 303 214H480"/>
+				<path class="trace quiet" d="M220 173H367Q385 173 385 191V260Q385 278 403 278H475M128 274H87Q69 274 69 292V370M323 95H395Q413 95 413 77V0M285 250H241M204 235V256"/>
+				<path class="packets" d="M128 385V253Q128 235 146 235H202Q220 235 220 217V139Q220 121 238 121H305Q323 121 323 103V65Q323 47 341 47H480"/>
+				<path class="packets alt" d="M195 390V315Q195 297 213 297H267Q285 297 285 279V232Q285 214 303 214H480"/>
+				<g class="node featured" transform="translate(220 184)"><rect x="-27" y="-27" width="54" height="54" rx="13"/><use href="#wifi" x="-14" y="-14" width="28" height="28"/></g>
+				<g class="node" transform="translate(370 214)"><rect x="-21" y="-21" width="42" height="42" rx="10"/><use href="#phone" x="-11" y="-11" width="22" height="22"/></g>
+				<g class="node" transform="translate(286 297)"><rect x="-23" y="-23" width="46" height="46" rx="11"/><use href="#desktop" x="-11" y="-11" width="22" height="22"/></g>
+				<circle cx="128" cy="274" r="3"/><circle cx="323" cy="95" r="3"/><circle cx="385" cy="259" r="3"/>
+			</svg>
+		</div>
+		<h1>Vantage for OpenWrt</h1>
+		<p>A LuCI theme and live dashboard. See who’s connected, follow traffic across access points and spot weak Wi-Fi links.</p>
+		<div class="actions">
+			<a class="btn primary" href="demo/">Try the live demo <svg><use href="#out"/></svg></a>
+			<a class="btn" href="#install"><svg><use href="#download"/></svg> Install Vantage</a>
+		</div>
+	</div>
+
+	<section id="showcase" aria-label="Explore Vantage" class="wrap">
+		<div class="gallery-head" id="features">
+			<div class="tabs" role="tablist" aria-label="Feature previews">
+				<button type="button" role="tab" id="tab-path" aria-selected="true" aria-controls="panel-path"><svg><use href="#dashboard"/></svg> Dashboard</button>
+				<button type="button" role="tab" id="tab-clients" aria-selected="false" aria-controls="panel-clients" tabindex="-1"><svg><use href="#clients"/></svg> Clients</button>
+				<button type="button" role="tab" id="tab-fw" aria-selected="false" aria-controls="panel-fw" tabindex="-1"><svg><use href="#shield"/></svg> Firewall</button>
+				<button type="button" role="tab" id="tab-shell" aria-selected="false" aria-controls="panel-shell" tabindex="-1"><svg><use href="#rail"/></svg> Navigation</button>
+				<button type="button" role="tab" id="tab-luci" aria-selected="false" aria-controls="panel-luci" tabindex="-1"><svg><use href="#pulse"/></svg> Status</button>
+			</div>
+			<button type="button" id="video-h" aria-haspopup="dialog"><svg><use href="#play"/></svg> Watch tour <span>0:27</span></button>
+			<noscript><a href="screenshots/vantage-promo.mp4">Watch tour</a></noscript>
+		</div>
+		<div class="panel" role="tabpanel" id="panel-path" aria-labelledby="tab-path">
+			<div class="frame">
+				<a class="preview" title="Open in the demo" href="demo/?scenario=home" aria-label="Open dashboard in the demo">
+					<img src="screenshots/dashboard-dark.png" width="2000" height="1255" alt="Vantage dashboard with live traffic, system health and Wi-Fi radios" fetchpriority="high" id="hero-preview-img">
+					<img src="screenshots/network-path.png" width="1920" height="1770" alt="Router and paired access points, their clients and traffic" loading="lazy" decoding="async" hidden>
+					<img src="screenshots/compact-path.png" width="1920" height="1335" alt="Condensed lines for a busy multi-AP network" loading="lazy" decoding="async" hidden>
+				</a>
+				<button type="button" class="icon enlarge" aria-label="Enlarge screenshot" title="Enlarge screenshot" aria-haspopup="dialog"><svg><use href="#expand"/></svg></button>
+			</div>
+			<div class="caption">
+				<div><h2>Follow the network path</h2><p>Trace a connection from the uplink through a switch port or radio to the devices on it. Use Customize to hide or resize tiles, switch to a compact path and choose up to three provider tiles.</p></div>
+				<div class="views" role="group" aria-label="Screenshots">
+					<button type="button" aria-pressed="true">Overview</button>
+					<button type="button" aria-pressed="false">Network path</button>
+					<button type="button" aria-pressed="false">Compact path</button>
+				</div>
+			</div>
+		</div>
+		<div class="panel" role="tabpanel" id="panel-clients" aria-labelledby="tab-clients" hidden>
+			<div class="frame">
+				<a class="preview" title="Open in the demo" href="demo/?scenario=home#client=00:00:5e:00:53:02" aria-label="Inspect the porch camera in the demo">
+					<img src="screenshots/client-drawer.png" width="2000" height="1255" alt="Device details alongside the client list" loading="lazy" decoding="async">
+					<img src="screenshots/clients-all.png" data-demo="demo/?scenario=home" width="1233" height="720" alt="Wired and wireless devices grouped by connection" loading="lazy" decoding="async" hidden>
+					<img src="screenshots/wireguard-ports.png" data-demo="demo/?scenario=home" width="1920" height="866" alt="Switch ports and WireGuard peers" loading="lazy" decoding="async" hidden>
+				</a>
+				<button type="button" class="icon enlarge" aria-label="Enlarge screenshot" title="Enlarge screenshot" aria-haspopup="dialog"><svg><use href="#expand"/></svg></button>
+			</div>
+			<div class="caption">
+				<div><h2>Find a weak connection</h2><p>Open a client to see its signal, link rates and recent traffic. Give it a name and an icon, or filter the list by network, access point or VLAN.</p></div>
+				<div class="views" role="group" aria-label="Screenshots">
+					<button type="button" aria-pressed="true">Client details</button>
+					<button type="button" aria-pressed="false">Device list</button>
+					<button type="button" aria-pressed="false">Ports and VPN</button>
+				</div>
+			</div>
+		</div>
+		<div class="panel" role="tabpanel" id="panel-fw" aria-labelledby="tab-fw" hidden>
+			<div class="frame">
+				<a class="preview" title="Open in the demo" href="demo/?page=network/firewall/overview" aria-label="Inspect firewall in the demo">
+					<img src="screenshots/firewall-overview.png" width="1820" height="1222" alt="Firewall services, port forwards and zone matrix" loading="lazy" decoding="async">
+					<img src="screenshots/firewall-flow.png" data-demo="demo/?page=status/nftables" width="1820" height="1495" alt="Packet paths through nftables hooks" loading="lazy" decoding="async" hidden>
+				</a>
+				<button type="button" class="icon enlarge" aria-label="Enlarge screenshot" title="Enlarge screenshot" aria-haspopup="dialog"><svg><use href="#expand"/></svg></button>
+			</div>
+			<div class="caption">
+				<div><h2>Check what’s reachable</h2><p>Review port forwards and which services accept connections from the internet. Follow a packet through nftables chains, or switch back to LuCI’s rules table.</p></div>
+				<div class="views" role="group" aria-label="Screenshots">
+					<button type="button" aria-pressed="true">Overview</button>
+					<button type="button" aria-pressed="false">Packet flow</button>
+				</div>
+			</div>
+		</div>
+		<div class="panel" role="tabpanel" id="panel-shell" aria-labelledby="tab-shell" hidden>
+			<div class="frame">
+				<a class="preview" title="Open in the demo" href="demo/?scenario=home&amp;show=search" aria-label="Try search in the demo">
+					<img src="screenshots/navigation.png" width="1820" height="1196" alt="Expanded sidebar with pinned pages" loading="lazy" decoding="async">
+					<img src="screenshots/palette.png" width="2000" height="1255" alt="Search palette showing matching pages and devices" loading="lazy" decoding="async" hidden>
+					<img src="screenshots/appearance.png" data-demo="demo/?scenario=home&amp;show=appearance" width="480" height="662" alt="Colour, text and dashboard preferences" loading="lazy" decoding="async" hidden>
+				</a>
+				<button type="button" class="icon enlarge" aria-label="Enlarge screenshot" title="Enlarge screenshot" aria-haspopup="dialog"><svg><use href="#expand"/></svg></button>
+			</div>
+			<div class="caption">
+				<div><h2>Go straight to a device</h2><p>Pin frequent pages to the sidebar. Press <kbd>Ctrl K</kbd> to find a page, client or wireless network. In Appearance, adjust text size, switch colour themes or turn on Low-power router.</p></div>
+				<div class="views" role="group" aria-label="Screenshots">
+					<button type="button" aria-pressed="true">Sidebar</button>
+					<button type="button" aria-pressed="false">Search</button>
+					<button type="button" aria-pressed="false">Appearance</button>
+				</div>
+			</div>
+		</div>
+		<div class="panel" role="tabpanel" id="panel-luci" aria-labelledby="tab-luci" hidden>
+			<div class="frame">
+				<a class="preview" title="Open in the demo" href="demo/?page=status/overview" aria-label="Open status in the demo">
+					<img src="screenshots/status-overview.png" width="1920" height="1449" alt="LuCI status with memory, storage and radio details" loading="lazy" decoding="async">
+					<img src="screenshots/channel-analysis.png" width="1920" height="1920" alt="Wi-Fi channel analysis with overlapping networks" loading="lazy" decoding="async" hidden>
+					<img src="screenshots/mobile.png" data-demo="demo/" width="780" height="1688" alt="Vantage dashboard on a narrow phone screen" loading="lazy" decoding="async" hidden>
+					<img src="screenshots/login.png" data-demo="demo/login.html?bg=grid" width="1920" height="1000" alt="The Vantage login page with its packet grid" loading="lazy" decoding="async" hidden>
+				</a>
+				<button type="button" class="icon enlarge" aria-label="Enlarge screenshot" title="Enlarge screenshot" aria-haspopup="dialog"><svg><use href="#expand"/></svg></button>
+			</div>
+			<div class="caption">
+				<div><h2>Keep the LuCI tools you use</h2><p>Read memory and storage together, compare nearby Wi-Fi networks and check the same pages on a phone. Choose a grid, a starfield or a plain background for the login screen.</p></div>
+				<div class="views" role="group" aria-label="Screenshots">
+					<button type="button" aria-pressed="true">Status</button>
+					<button type="button" aria-pressed="false">Channels</button>
+					<button type="button" aria-pressed="false">Phone</button>
+					<button type="button" aria-pressed="false">Login</button>
+				</div>
+			</div>
+		</div>
+	</section>
+	<dialog id="media" aria-label="Vantage preview">
+		<div class="media-tools">
+			<span id="media-title"></span>
+			<form method="dialog"><button class="icon" aria-label="Close preview" autofocus><svg><use href="#close"/></svg></button></form>
+		</div>
+		<img alt="" hidden>
+		<video playsinline controls preload="none" poster="screenshots/vantage-promo-poster.png" width="1920" height="1080" aria-label="Vantage dashboard tour" hidden>
+			<source src="screenshots/vantage-promo.mp4" type="video/mp4">
+		</video>
+	</dialog>
+
+	<section id="scenarios" class="wrap split" aria-labelledby="scenarios-h">
+		<div class="intro">
+			<h2 id="scenarios-h">Try a demo network</h2>
+			<p>Pick a setup and explore the dashboard with simulated traffic. Rename a device or move a tile. Changes stay in your browser.</p>
+			<div class="deep-links">
+				<a href="demo/?page=status/nftables">nftables flow <svg><use href="#out"/></svg></a>
+				<a href="demo/?page=status/overview">LuCI status <svg><use href="#out"/></svg></a>
+				<a href="demo/login.html?bg=grid">Login grid <svg><use href="#out"/></svg></a>
+				<a href="demo/login.html?bg=stars">Starfield <svg><use href="#out"/></svg></a>
+			</div>
+		</div>
+		<div class="networks">
+			<a href="demo/?scenario=home">
+				<svg><use href="#wifi"/></svg>
+				<div><h3>Home Wi-Fi</h3><p>Find the camera with a weak signal on a Wi-Fi 7 network with two access points.</p></div>
+				<svg><use href="#out"/></svg>
+			</a>
+			<a href="demo/?scenario=multiwan">
+				<svg><use href="#branch"/></svg>
+				<div><h3>Dual WAN</h3><p>Compare two internet links with a 2:1 route weight.</p></div>
+				<svg><use href="#out"/></svg>
+			</a>
+			<a href="demo/?scenario=wired">
+				<svg><use href="#lan"/></svg>
+				<div><h3>Wired gateway</h3><p>Trace the switch ports to three access points and find the one that’s offline.</p></div>
+				<svg><use href="#out"/></svg>
+			</a>
+			<a href="demo/?page=network/firewall/overview&amp;scenario=siderouter">
+				<svg><use href="#shield"/></svg>
+				<div><h3>Side router</h3><p>Inspect firewall rules on a router with a single LAN connection.</p></div>
+				<svg><use href="#out"/></svg>
+			</a>
+		</div>
+	</section>
+
+	<section id="install" class="wrap split" aria-labelledby="install-h">
+		<div class="intro">
+			<h2 id="install-h">Install Vantage</h2>
+			<p>Choose your OpenWrt release, then run the commands once over SSH on your router. Log out of LuCI and back in to open the dashboard.</p>
+			<a class="guide" href="https://github.com/anothaDev/luci-theme-vantage/blob/main/docs/INSTALL.md">Installation guide <svg><use href="#out"/></svg></a>
+			<div id="packages">
+				<h3>Included packages</h3>
+				<dl>
+					<dt><code>luci-theme-vantage</code></dt>
+					<dd>LuCI navigation, search and appearance.</dd>
+					<dt><code>luci-app-vantage</code></dt>
+					<dd>Live dashboard and firewall overview. Also works with the Bootstrap theme.</dd>
+				</dl>
+			</div>
+		</div>
+		<div class="installer">
+			<fieldset class="os-tabs">
+				<legend>OpenWrt release</legend>
+				<label><input name="release" type="radio" value="apk" id="os-apk" checked><span>25.12 <small>apk</small></span></label>
+				<label><input name="release" type="radio" value="opkg" id="os-opkg"><span>24.10 <small>opkg</small></span></label>
+			</fieldset>
+			<fieldset class="addons-picker">
+				<legend>Optional add-ons</legend>
+				<label><input type="checkbox" value="luci-app-vantage-aps"><span>Access points<small>Pair other OpenWrt access points over SSH.</small></span></label>
+				<label><input type="checkbox" value="luci-app-vantage-traffic"><span>Device traffic <em>Experimental</em><small>See which devices use the most bandwidth.</small></span></label>
+				<label><input type="checkbox" value="luci-app-vantage-tailscale"><span>Tailscale<small>Check peers and direct or relayed connections.</small></span></label>
+				<label><input type="checkbox" value="luci-app-vantage-updater"><span>Updater<small>Update installed Vantage packages from LuCI.</small></span></label>
+			</fieldset>
+			<p class="warning"><svg><use href="#shield"/></svg><span><strong>Verify the signing key first.</strong> Check the SHA-256 hash against the <a href="https://github.com/anothaDev/luci-theme-vantage/blob/main/docs/INSTALL.md#signed-repository">guide on GitHub</a>. A compromised page could replace both the key and the hash below.</span></p>
+			<div class="command" id="apk">
+				<div class="cmd-head"><span id="cmd-label">OpenWrt 25.12</span><button type="button" id="copy-cmd-btn"><svg><use href="#copy"/></svg>Copy commands</button></div>
+				<pre id="install-cmd" tabindex="0" role="region" aria-label="OpenWrt setup commands">key=$(mktemp) &amp;&amp;
+wget -O "$key" https://anothadev.github.io/luci-theme-vantage/vantage-signing.pem &amp;&amp;
+echo "c8a6c83eeb49ca2407932fb5e95785776128cef87db75ebaea0fe4171eee2157  $key" | sha256sum -c - &amp;&amp;
+cp "$key" /etc/apk/keys/vantage-signing.pem &amp;&amp;
+echo 'https://anothadev.github.io/luci-theme-vantage/25.12/packages.adb' &gt;&gt; /etc/apk/repositories.d/customfeeds.list &amp;&amp;
+apk update &amp;&amp;
+apk add luci-theme-vantage luci-app-vantage</pre>
+			</div>
+			<div class="command" id="opkg">
+				<div class="cmd-head">OpenWrt 24.10</div>
+				<pre id="opkg-command" tabindex="0" role="region" aria-label="OpenWrt 24.10 setup commands">key=$(mktemp) &amp;&amp;
+wget -O "$key" https://anothadev.github.io/luci-theme-vantage/vantage-24.10.usign.pub &amp;&amp;
+echo "427da4a0b83a258f831f18b5408fd91101b8ac8d34a7d7a4011670d3b8c6d5ba  $key" | sha256sum -c - &amp;&amp;
+opkg-key add "$key" &amp;&amp;
+echo 'src/gz vantage https://anothadev.github.io/luci-theme-vantage/24.10' &gt;&gt; /etc/opkg/customfeeds.conf &amp;&amp;
+opkg update &amp;&amp;
+opkg install luci-theme-vantage luci-app-vantage</pre>
+			</div>
+			<p id="copy-cmd-status" role="status"></p>
+			<p class="translation">Translations are separate packages. Replace &lt;lang&gt; with your language code, such as de or zh-cn.</p>
+			<code id="install-i18n-note">apk add luci-i18n-vantage-&lt;lang&gt; luci-i18n-vantage-theme-&lt;lang&gt;</code>
+		</div>
+	</section>
+
+	<section class="wrap split" id="trust" aria-labelledby="trust-h">
+		<div class="intro"><h2 id="trust-h">Under the hood</h2></div>
+		<div>
+			<p>The theme and dashboard run locally. LuCI access rules separate dashboard reads, name changes and administrative tools. Vantage checks templates, DOM output and permissions in CI.</p>
+			<p>Release builds use pinned OpenWrt SDKs. The signed feeds let your package manager verify the index and package hashes.</p>
+			<div class="deep-links">
+				<a href="https://github.com/anothaDev/luci-theme-vantage/blob/main/docs/INSTALL.md#security-notes">Security notes <svg><use href="#out"/></svg></a>
+				<a href="https://github.com/anothaDev/luci-theme-vantage/blob/main/SECURITY.md">Report a security issue <svg><use href="#out"/></svg></a>
+			</div>
+		</div>
+	</section>
+</main>
+<footer>
+	<div class="wrap foot">
+		<a class="brand" href="#main"><img src="demo/luci-static/vantage/logo.svg" width="27" height="27" alt="">Vantage</a>
+		<a href="https://github.com/anothaDev/luci-theme-vantage/blob/main/LICENSE">GPL-3.0-or-later</a>
+		<nav aria-label="Project">
+			<a href="https://github.com/anothaDev/luci-theme-vantage/blob/main/CHANGELOG.md">Changelog</a>
+			<a href="https://github.com/anothaDev/luci-theme-vantage/releases">Releases</a>
+			<a href="https://github.com/anothaDev/luci-theme-vantage/discussions">Discussions</a>
+			<a href="https://github.com/anothaDev/luci-theme-vantage/blob/main/CONTRIBUTING.md">Contribute</a>
+		</nav>
+	</div>
+</footer>
+</body>
+</html>

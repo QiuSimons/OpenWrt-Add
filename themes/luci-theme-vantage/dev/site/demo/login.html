@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en" data-darkmode="true" data-vt-look-theme="" data-vt-look-login="grid" data-vt-look-power="normal" data-vt-look-unfocused="still" data-vt-look-text="100">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#0d0e10">
+<meta name="robots" content="noindex">
+<meta http-equiv="Content-Security-Policy" content="form-action 'none'">
+<title>Log in · Vantage demo</title>
+<script src="./appearance.js"></script>
+<script>
+(function (r) {
+	'use strict';
+	var bg = new URLSearchParams(location.search).get('bg');
+	var valid = [ 'grid', 'stars', 'none' ];
+	try {
+		if (!valid.includes(bg)) bg = localStorage.getItem('vantage.login');
+		if (valid.includes(bg)) {
+			localStorage.removeItem('vantage.login.own');
+			localStorage.setItem('vantage.login', bg);
+		}
+		var text = localStorage.getItem('vantage.text');
+		if ([ '100', '125', '150', '200' ].includes(text)) r.setAttribute('data-vt-text', text);
+	} catch (e) {}
+	r.setAttribute('data-vt-look-login', valid.includes(bg) ? bg : 'grid');
+})(document.documentElement);
+</script>
+<link rel="stylesheet" href="./luci-static/vantage/vantage.css">
+<script src="./luci-static/vantage/text.js"></script>
+<link rel="icon" href="./luci-static/vantage/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="./controls.css">
+</head>
+<body class="vt-login-page" data-page="">
+<!-- login-card -->
+<details class="vt-demo-bar">
+	<summary class="vt-demo-toggle">
+		<span class="vt-demo-dot" aria-hidden="true"></span>
+		Demo
+		<span id="demo-note">No password needed</span>
+	</summary>
+	<div class="vt-demo-body">
+		<div class="vt-demo-login-bar" role="group" aria-label="Login background">
+			<button type="button" data-bg="grid">Grid</button>
+			<button type="button" data-bg="stars">Starfield</button>
+			<button type="button" data-bg="none">None</button>
+		</div>
+		<div class="vt-demo-links">
+			<button type="button" id="vt-demo-theme-btn" data-switch-theme>Switch theme</button>
+			<a href="./" id="skip-login">Skip to dashboard</a>
+			<a href="../">Back to site</a>
+		</div>
+	</div>
+</details>
+<script src="./luci-static/vantage/login.js"></script>
+<script>
+(function () {
+	'use strict';
+	var query = new URLSearchParams(location.search);
+	var scenario = query.get('scenario') || 'home';
+	var dashboard = './?scenario=' + encodeURIComponent(scenario);
+	document.getElementById('skip-login').href = dashboard;
+	var current = document.documentElement.getAttribute('data-vt-look-login');
+	document.querySelectorAll('[data-bg]').forEach(function(btn) {
+		btn.setAttribute('aria-pressed', String(btn.dataset.bg === current));
+		btn.addEventListener('click', function() {
+			if (btn.dataset.bg === current) return;
+			query.set('bg', btn.dataset.bg);
+			location.replace('./login.html?' + query.toString());
+		});
+	});
+	var controls = document.querySelector('.vt-demo-bar');
+	document.addEventListener('click', function(ev) {
+		if (!controls.contains(ev.target)) controls.open = false;
+	});
+	document.addEventListener('keydown', function(ev) {
+		if (controls.open && ev.key === 'Escape') {
+			controls.open = false;
+			controls.querySelector('summary').focus();
+		}
+	});
+
+	var form = document.querySelector('.vt-login-form');
+	var password = form.querySelector('#luci_password');
+	password.focus();
+	password.addEventListener('keydown', function(ev) {
+		if (ev.key === 'Enter') {
+			ev.preventDefault();
+			form.requestSubmit();
+		}
+	});
+	form.addEventListener('submit', function(ev) {
+		ev.preventDefault();
+		var button = form.querySelector('button');
+		button.disabled = true;
+		button.textContent = 'Opening dashboard…';
+		window.setTimeout(function() {
+			location.href = dashboard;
+		}, matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 450);
+	});
+	window.addEventListener('pageshow', function() {
+		var button = form.querySelector('button');
+		button.disabled = false;
+		button.textContent = 'Log in';
+	});
+})();
+</script>
+</body>
+</html>

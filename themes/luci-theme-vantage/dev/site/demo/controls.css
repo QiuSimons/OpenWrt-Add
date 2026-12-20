@@ -1,0 +1,87 @@
+/* Only the controls around the simulated router. */
+.vt-demo-bar {
+	font: 500 14px/1.45 var(--font);
+	color: var(--text-2);
+	position: fixed;
+	z-index: 160;
+	right: max(16px, env(safe-area-inset-right));
+	bottom: max(16px, env(safe-area-inset-bottom));
+}
+.vt-demo-toggle, .vt-demo-body {
+	background: var(--s2);
+	border: 1px solid var(--line-2);
+	border-radius: 10px;
+	box-shadow: 0 3px 16px #0002;
+}
+.vt-demo-toggle {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	min-height: 42px;
+	padding: 0 16px;
+	font: inherit;
+	color: var(--text);
+	cursor: pointer;
+}
+.vt-demo-toggle:hover, .vt-demo-toggle[aria-expanded="true"] { border-color: var(--accent-line); }
+.vt-demo-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent-text); }
+.vt-demo-current { font-size: 13px; color: var(--text-2); padding-left: 10px; border-left: 1px solid var(--line-2); }
+.vt-demo-toggle::after {
+	content: "";
+	width: 6px;
+	height: 6px;
+	margin: 4px 0 0 5px;
+	border: solid var(--text-2);
+	border-width: 1.5px 1.5px 0 0;
+	transform: rotate(-45deg);
+}
+.vt-demo-toggle[aria-expanded="true"]::after, details[open] .vt-demo-toggle::after { transform: rotate(135deg); margin-top: -3px; }
+.vt-demo-body {
+	position: absolute;
+	bottom: calc(100% + 8px);
+	right: 0;
+	width: min(292px, 100vw - 32px);
+	max-height: calc(100dvh - 106px - var(--bar-h, 0px) - env(safe-area-inset-bottom) - env(safe-area-inset-top));
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	padding: 10px;
+}
+.vt-demo-group { display: grid; margin: 4px 5px 12px; gap: 7px; font-size: 13px; }
+.vt-demo-group .vt-demo-select { font-size: 15px; color: var(--text); background: var(--s1); border-radius: 6px; border: 1px solid var(--line-2); padding: 6px 10px; width: 100%; min-height: 38px; }
+.vt-demo-links a, .vt-demo-actions > *, .vt-demo-login-bar > *, .vt-demo-links button {
+	color: inherit;
+	background: transparent;
+	border: 0;
+	cursor: pointer;
+	font: inherit;
+	padding: 8px 10px;
+	text-decoration: none;
+	border-radius: 6px;
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	min-height: 38px;
+}
+.vt-demo-links a:hover, .vt-demo-actions > :hover, .vt-demo-login-bar > :hover, .vt-demo-links button:hover { color: var(--text); background: var(--s3); text-decoration: none; }
+.vt-demo-links [aria-current="page"], .vt-demo-login-bar [aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.vt-demo-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--line); margin-top: 7px; padding-top: 7px; }
+.vt-demo-actions button { font-size: 13px; }
+
+/* Keep the preview card in the exact position and colours of sysauth.ut. */
+.vt-login-form input[readonly] { opacity: 1; }
+.vt-login-page .vt-demo-bar { bottom: max(16px, env(safe-area-inset-bottom)); }
+.vt-demo-toggle::-webkit-details-marker { display: none; }
+.vt-demo-login-bar { display: flex; padding-bottom: 8px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
+.vt-demo-login-bar button { flex: 1; justify-content: center; }
+.vt-demo-links button { width: 100%; }
+#demo-note { color: var(--text-2); font-weight: 400; font-size: 13px; }
+@media (max-width: 720px) {
+	.vt-demo-bar { bottom: calc(var(--bar-h) + 10px + env(safe-area-inset-bottom)); right: 12px; }
+	.vt-demo-toggle { min-height: 44px; padding: 0 13px; }
+	.vt-demo-current { display: none; }
+	.vt-demo-group .vt-demo-select { font-size: 16px; }
+	.vt-demo-links > *, .vt-demo-actions > *, .vt-demo-login-bar button { min-height: 44px; }
+}
+@media (max-height: 460px) {
+	#demo-note { display: none; }
+}

@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en" data-demo-version="@VANTAGE_VERSION@" data-darkmode="true" data-vt-look-theme="" data-vt-look-login="grid" data-vt-look-backdrop="grid" data-vt-look-power="normal" data-vt-look-unfocused="still" data-vt-look-units="bits" data-vt-look-rates="5" data-vt-look-text="100" data-vt-look-brand="hostname" data-vt-look-chart="" data-vt-look-path="" data-vt-look-providers="" data-vt-look-layout="" data-vt-look-save="yes">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#0d0e10">
+<meta name="description" content="Interactive browser demo of Vantage for OpenWrt LuCI — live synthetic dashboard, network path, firewall overview, nftables flow chart, and theme controls.">
+<title>Dashboard · Vantage Live Demo</title>
+<script>
+(function (r) {
+	function look(name, own, before, ok) {
+		var v = [ null, r.getAttribute('data-vt-look-' + name), null ], i;
+		try { v[0] = r.getAttribute('data-vt-look-save') === 'yes' ? null : localStorage.getItem(own); v[2] = localStorage.getItem(before); } catch (e) {}
+		for (i = 0; i < 3; i++) if (ok.indexOf(v[i]) >= 0) return v[i];
+		return ok[0];
+	}
+	var p = look('theme', 'vantage.theme.own', 'vantage.theme', [ 'auto', 'light', 'dark' ]), rail = '';
+	try { rail = localStorage.getItem('vantage.rail') || ''; } catch (e) {}
+	var dark = (p === 'dark') || (p !== 'light' && !!(window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches));
+	r.setAttribute('data-darkmode', dark ? 'true' : 'false');
+	r.setAttribute('data-theme', p);
+	var m = document.querySelector('meta[name="theme-color"]');
+	if (m) m.setAttribute('content', dark ? '#0d0e10' : '#e9ecef');
+	r.setAttribute('data-vt-backdrop', look('backdrop', 'vantage.backdrop.own', 'vantage.backdrop.v1', [ 'grid', 'stars', 'none' ]));
+	r.setAttribute('data-vt-power', look('power', 'vantage.power.own', 'vantage.power', [ 'normal', 'low' ]));
+	r.setAttribute('data-vt-unfocused', look('unfocused', 'vantage.unfocused.own', 'vantage.unfocused', [ 'still', 'moving' ]));
+	r.setAttribute('data-vt-units', look('units', 'vantage.units.own', 'vantage.units', [ 'bits', 'bytes' ]));
+	r.setAttribute('data-vt-rates', look('rates', 'vantage.rates.own', 'vantage.rates', [ '5', '2' ]));
+	r.setAttribute('data-vt-text', look('text', 'vantage.text.own', 'vantage.text', [ '100', '125', '150', '200' ]));
+	if (rail === 'pinned') r.setAttribute('data-rail', 'pinned');
+})(document.documentElement);
+</script>
+<link rel="stylesheet" href="./luci-static/vantage/vantage.css">
+<link rel="stylesheet" href="./luci-static/vantage/icons.css">
+<script src="./luci-static/vantage/text.js"></script>
+<link rel="icon" href="./luci-static/vantage/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="./controls.css">
+</head>
+<body class="lang_en vt-auth" data-page="admin-dashboard">
+<a class="vt-skip" href="#maincontent">Skip to content</a>
+<div class="vt-shell">
+	<nav class="vt-rail" id="vt-rail" aria-label="Main navigation">
+		<a class="vt-brand" href="./" aria-label="Home">
+			<svg class="vt-svg" viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="7" class="vt-brand-tile"/><path d="M9 10.5 16 22" class="vt-brand-l"/><path d="M16 22 23 10.5" class="vt-brand-r"/><circle cx="23" cy="10.5" r="1.9" class="vt-brand-dot"/></svg>
+			<span class="vt-brand-name" id="vt-brand-name" hidden></span>
+		</a>
+		<ul class="vt-rail-list" id="vt-rail-list"></ul>
+		<div class="vt-rail-foot">
+			<button type="button" class="vt-rail-pin" id="vt-rail-pin" aria-pressed="false" aria-label="Expand navigation" title="Expand navigation">
+				<svg class="vt-svg" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 5v14M9 12h11M15 7l5 5-5 5"/></svg>
+			</button>
+		</div>
+	</nav>
+	<div class="vt-flyout" id="vt-flyout" hidden></div>
+	<div class="vt-scrim" id="vt-scrim" hidden></div>
+	<div class="vt-frame">
+		<header class="vt-topbar">
+			<span class="vt-top-name" id="vt-top-name" hidden></span>
+			<nav class="vt-crumbs" id="vt-crumbs" aria-label="Breadcrumb"><span class="vt-crumb vt-crumb-current">Dashboard</span></nav>
+			<div class="vt-top-actions">
+				<div id="indicators" class="vt-indicators" aria-live="polite"></div>
+				<a class="vt-host" id="vt-host" href="./?page=status/overview" hidden></a>
+				<button type="button" class="vt-search" id="vt-search-btn" aria-haspopup="dialog" aria-keyshortcuts="Control+K /" aria-label="Search">
+					<svg class="vt-svg" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+					<span class="vt-search-label">Search</span>
+					<kbd class="vt-kbd">Ctrl K</kbd>
+				</button>
+				<button type="button" class="vt-icon-btn" id="vt-theme" aria-label="Colour theme" title="Colour theme">
+					<svg class="vt-svg" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" class="vt-fill"/></svg>
+				</button>
+				<button type="button" class="vt-icon-btn" id="vt-look" aria-haspopup="dialog" aria-expanded="false" aria-label="Appearance" title="Appearance">
+					<svg class="vt-svg" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M10.26 5.01L10.51 2.62A9.5 9.5 0 0 1 13.49 2.62L13.74 5.01A7.2 7.2 0 0 1 15.71 5.83L17.58 4.31A9.5 9.5 0 0 1 19.69 6.42L18.17 8.29A7.2 7.2 0 0 1 18.99 10.26L21.38 10.51A9.5 9.5 0 0 1 21.38 13.49L18.99 13.74A7.2 7.2 0 0 1 18.17 15.71L19.69 17.58A9.5 9.5 0 0 1 17.58 19.69L15.71 18.17A7.2 7.2 0 0 1 13.74 18.99L13.49 21.38A9.5 9.5 0 0 1 10.51 21.38L10.26 18.99A7.2 7.2 0 0 1 8.29 18.17L6.42 19.69A9.5 9.5 0 0 1 4.31 17.58L5.83 15.71A7.2 7.2 0 0 1 5.01 13.74L2.62 13.49A9.5 9.5 0 0 1 2.62 10.51L5.01 10.26A7.2 7.2 0 0 1 5.83 8.29L4.31 6.42A9.5 9.5 0 0 1 6.42 4.31L8.29 5.83A7.2 7.2 0 0 1 10.26 5.01Z"/><circle cx="12" cy="12" r="3"/></svg>
+				</button>
+				<a class="vt-icon-btn" href="./login.html" aria-label="Log out" title="Log out">
+					<svg class="vt-svg" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M14 4h4.5A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5H14"/><path d="M10 8l-4 4 4 4M6 12h10"/></svg>
+				</a>
+			</div>
+		</header>
+		<nav class="vt-tabs" id="vt-tabs" aria-label="Page tabs" hidden></nav>
+		<main id="maincontent" class="vt-main">
+			<div id="view"></div>
+			<div class="vt-view-loading" role="status"><span class="spinning" aria-hidden="true"></span>Loading</div>
+			<div class="vt-skeleton vt-skeleton-dashboard" aria-hidden="true">
+				<div class="vt-sk-heading"><span></span></div>
+				<div class="vt-sk-metrics">
+					<div class="vt-sk-card"><span></span></div>
+					<div class="vt-sk-card"><span></span></div>
+					<div class="vt-sk-card"><span></span></div>
+					<div class="vt-sk-card"><span></span></div>
+					<div class="vt-sk-card"><span></span></div>
+					<div class="vt-sk-card"><span></span></div>
+				</div>
+				<div class="vt-sk-card vt-sk-map"><div class="vt-sk-title"></div><div class="vt-sk-path"><span></span><span></span><span></span></div></div>
+			</div>
+		</main>
+		<footer class="vt-foot">
+			<span>OpenWrt 25.12.6</span>
+			<span class="vt-foot-sep" aria-hidden="true">·</span>
+			<span>LuCI 26.124</span>
+			<span class="vt-foot-sep" aria-hidden="true">·</span>
+			<span>Live Demo (synthetic data)</span>
+		</footer>
+	</div>
+</div>
+<script src="./demo-data.js"></script>
+<script src="./demo-luci.js"></script>
+</body>
+</html>

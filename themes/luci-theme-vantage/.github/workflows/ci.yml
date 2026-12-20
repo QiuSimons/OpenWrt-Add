@@ -23,10 +23,10 @@ name: CI
 # signing job"), so a release is never that job's first run. Write tokens
 # go only to the release and Pages jobs.
 #
-# The site's page, screenshots and video change between releases too: a
+# The site and its demo change between releases too: a
 # manual run on main with "site" ticked publishes them again, around the
 # package repositories exactly as they are live (the job "Republish the
-# site page"). It builds and signs nothing and has no secret.
+# site page"). It builds and signs no packages and has no secret.
 
 on:
   push:
@@ -127,6 +127,19 @@ jobs:
 
       - name: Private address check
         run: node security-tests/check_private_addresses.js
+
+      # Render the demo on this read-only runner. Pages receives static files only.
+      - name: Build the static site
+        run: node dev/site/build.js --out "$RUNNER_TEMP/website"
+
+      - name: Upload the static site
+        if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.site && github.ref == 'refs/heads/main')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-content
+          path: ${{ runner.temp }}/website
+          if-no-files-found: error
+          overwrite: true
 
   e2e:
     name: Browser E2E checks
@@ -529,6 +542,13 @@ jobs:
           pattern: signed-*
           path: release
 
+      - name: Download the static site
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: site-content
+          merge-multiple: true
+          path: website
+
       - name: Assemble the site
         run: |
           set -euo pipefail
@@ -539,8 +559,8 @@ jobs:
           cp "$a"/*.apk "$a"/packages.adb "$a"/SHA256SUMS "site/${SDK_APK%.*}/"
           cp "$i"/*.ipk "$i"/Packages "$i"/Packages.gz "$i"/Packages.sig "$i"/SHA256SUMS "site/${SDK_IPK%.*}/"
           cp keys/vantage-signing.pem keys/vantage-24.10.usign.pub site/
-          cp dev/build/repo-index.html site/index.html
-          mkdir -p site/screenshots && cp docs/screenshots/*.png docs/screenshots/*.mp4 site/screenshots/
+          cp website/index.html website/site.css website/site.js site/
+          cp -R website/screenshots website/demo site/
           find site -type f | sort
 
       - name: Upload site
@@ -570,9 +590,9 @@ jobs:
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
   site:
-    # by hand, on main: the page, its screenshots and the video as they are
+    # by hand, on main: the site and demo as they are
     # on main, around the package repositories as they are live. Those are
-    # fetched from the site and must be the latest release's; nothing is
+    # fetched from the site and must be the latest release's; no package is
     # built or signed, and the job has no secret
     name: Republish the site page
     needs: checks
@@ -630,12 +650,19 @@ jobs:
             cmp "release/$k" "keys/$k"
           done
 
+      - name: Download the static site
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: site-content
+          merge-multiple: true
+          path: website
+
       - name: Assemble the site
         run: |
           set -euo pipefail
           cp keys/vantage-signing.pem keys/vantage-24.10.usign.pub site/
-          cp dev/build/repo-index.html site/index.html
-          mkdir -p site/screenshots && cp docs/screenshots/*.png docs/screenshots/*.mp4 site/screenshots/
+          cp website/index.html website/site.css website/site.js site/
+          cp -R website/screenshots website/demo site/
           find site -type f | sort
 
       - name: Upload site

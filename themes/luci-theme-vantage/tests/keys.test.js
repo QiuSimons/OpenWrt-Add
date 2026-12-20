@@ -21,7 +21,7 @@ test('keys/: only the public signing keys, and the apk key is a P-256 public key
 
 test('keys/: the fingerprint in the docs matches the key file', () => {
 	const sum = crypto.createHash('sha256').update(fs.readFileSync(path.join(DIR, 'vantage-signing.pem'))).digest('hex');
-	for (const doc of [ 'README.md', 'docs/INSTALL.md', 'dev/build/repo-index.html' ])
+	for (const doc of [ 'README.md', 'docs/INSTALL.md', 'dev/site/index.html' ])
 		assert.match(fs.readFileSync(path.join(__dirname, '..', doc), 'utf8'), new RegExp(sum), doc);
 });
 
@@ -42,16 +42,25 @@ test('keys/: the 24.10 key is a usign public key, and the docs give its number a
 	const fp = usignFingerprint();
 	const sum = crypto.createHash('sha256').update(fs.readFileSync(path.join(DIR, 'vantage-24.10.usign.pub'))).digest('hex');
 	assert.match(fs.readFileSync(path.join(__dirname, '..', 'docs/INSTALL.md'), 'utf8'), new RegExp(fp), 'the file name it gets on the router');
-	for (const doc of [ 'docs/INSTALL.md', 'dev/build/repo-index.html' ])
+	for (const doc of [ 'docs/INSTALL.md', 'dev/site/index.html' ])
 		assert.match(fs.readFileSync(path.join(__dirname, '..', doc), 'utf8'), new RegExp(sum), doc);
 });
 
 /* the setup commands as a reader copies them */
-const SETUP_DOCS = [ 'README.md', 'docs/INSTALL.md', 'dev/build/repo-index.html' ];
+const SETUP_DOCS = [ 'README.md', 'docs/INSTALL.md', 'dev/site/index.html' ];
 const setupBlocks = doc => {
 	const text = fs.readFileSync(path.join(__dirname, '..', doc), 'utf8').replace(/&amp;/g, '&').replace(/&gt;/g, '>');
 	return text.split(/(?=key=\$\(mktemp\))/).slice(1).map(b => b.split(/\n(?=```|<\/pre>)|<\/pre>/)[0].trim().split('\n'));
 };
+
+test('install commands: the site offers both signed setups exactly as documented', () => {
+	const blocks = setupBlocks('dev/site/index.html');
+	assert.strictEqual(blocks.length, 2);
+	assert.deepStrictEqual(blocks, setupBlocks('README.md'));
+	/* The guide repeats the apk block in its signed repository section. */
+	const distinct = rows => new Set(rows.map(lines => lines.join('\n')));
+	assert.deepStrictEqual(distinct(blocks), distinct(setupBlocks('docs/INSTALL.md')));
+});
 
 test('install commands: a failed key check stops them before the key is trusted', () => {
 	for (const doc of SETUP_DOCS) {

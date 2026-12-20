@@ -3,6 +3,7 @@
 /security-tests/                           @anothaDev
 /keys/                                     @anothaDev
 /dev/build/                                @anothaDev
+/dev/site/                                 @anothaDev
 /.release-manifests/                       @anothaDev
 /luci-app-vantage/root/usr/share/rpcd/     @anothaDev
 /luci-app-vantage/root/usr/libexec/        @anothaDev

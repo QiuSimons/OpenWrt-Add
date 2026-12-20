@@ -436,7 +436,7 @@ test('ci: the site job runs by hand on main only, with no secret, and publishes 
 
 	const list = steps(site);
 	assert.deepEqual(list.map(s => s.slice(14, s.indexOf('\n'))), [ 'Checkout (public key and site page)', 'Fetch the live package repositories',
-		'Assemble the site', 'Upload site', 'Check both feeds against the latest release', 'Deploy to GitHub Pages', 'Wait before deploying again', 'Deploy to GitHub Pages (second try)' ]);
+		'Download the static site', 'Assemble the site', 'Upload site', 'Check both feeds against the latest release', 'Deploy to GitHub Pages', 'Wait before deploying again', 'Deploy to GitHub Pages (second try)' ]);
 
 	/* the lines that make what it publishes the latest release's: each
 	   whole, not commented out, and in this order (a checksum list is
@@ -480,6 +480,28 @@ test('ci: the site job runs by hand on main only, with no secret, and publishes 
 	assert.equal(before, '      - name: Assemble the site\n        run: |\n          set -euo pipefail');
 	assert.equal(files, assemble(job('repository'))[1]);
 	assert.equal(files.split('\n').length, 5);
+	assert.deepEqual(files.split('\n').slice(1), [
+		'          cp keys/vantage-signing.pem keys/vantage-24.10.usign.pub site/',
+		'          cp website/index.html website/site.css website/site.js site/',
+		'          cp -R website/screenshots website/demo site/',
+		'          find site -type f | sort'
+	]);
+});
+
+test('ci: build the demo with read-only checks and download it separately from both feeds', () => {
+	const checks = job('checks');
+	assert.doesNotMatch(checks, /permissions:|secrets\.|environment:/);
+	assert.match(checks, /run: node dev\/site\/build\.js --out "\$RUNNER_TEMP\/website"\n/);
+	const uploads = uses(steps(checks), 'actions/upload-artifact');
+	assert.equal(uploads.length, 1);
+	assert.ok(uploads[0].includes("if: (" + TAG_PUSH + ") || (github.event_name == 'workflow_dispatch' && inputs.site && github.ref == 'refs/heads/main')\n"));
+	assert.ok(uploads[0].includes('name: site-content\n          path: ${{ runner.temp }}/website\n          if-no-files-found: error\n'));
+	for (const name of PAGES) {
+		const list = steps(job(name));
+		const assemble = list.findIndex(s => s.startsWith('      - name: Assemble the site\n'));
+		assert.match(list[assemble - 1], /uses: actions\/download-artifact@[^\n]+\n        with:\n          pattern: site-content\n          merge-multiple: true\n          path: website\n/);
+		assert.doesNotMatch(job(name), /node dev\/site/);
+	}
 });
 
 /* The release job's own script, run here against a stand-in for gh: the
