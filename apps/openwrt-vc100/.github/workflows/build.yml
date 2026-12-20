@@ -14,6 +14,7 @@ on:
   push:
     branches: [main, master]
     paths:
+      - ".github/actions/**"
       - "vc100/**"
       - "luci-app-vc100/**"
       - "scripts/**"
@@ -96,7 +97,20 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.x"
+      - name: Prepare SDK image
+        id: sdk
+        uses: ./.github/actions/sdk-failsafe
+        with:
+          arch: ${{ matrix.arch }}
+          sdk: ${{ matrix.sdk }}
+      - name: Cache initialized SDK in the Docker image
+        if: steps.sdk.outputs.source == 'upstream'
+        shell: bash
+        run: |
+          python3 scripts/prepare_sdk_cache.py \
+            "${RUNNER_WORKSPACE}/../_actions/openwrt/gh-action-sdk/f5813d30eeef3534b58ac7e79c5d8842b6035434"
       - name: Build packages
+        if: steps.sdk.outputs.source == 'upstream'
         uses: openwrt/gh-action-sdk@f5813d30eeef3534b58ac7e79c5d8842b6035434 # main
         env:
           CONTAINER: docker.io/openwrt/sdk
@@ -105,6 +119,16 @@ jobs:
           PACKAGES: vc100 luci-app-vc100
           NO_REFRESH_CHECK: true
           NO_SHFMT_CHECK: true
+      - name: Build packages (failsafe)
+        if: steps.sdk.outputs.source != 'upstream'
+        shell: bash
+        env:
+          SDK_IMAGE: ${{ steps.sdk.outputs.image }}
+          FEEDNAME: packages_ci
+          PACKAGES: vc100 luci-app-vc100
+          NO_REFRESH_CHECK: true
+          NO_SHFMT_CHECK: true
+        run: bash .github/actions/sdk-failsafe/run-upstream-entrypoint.sh
       - name: Name release assets
         env:
           SDK: ${{ matrix.sdk }}

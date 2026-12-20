@@ -12,6 +12,7 @@ on:
     branches:
       - master
     paths:
+      - '.github/actions/**'
       - 'openwrt/**'
       - 'crates/flowcone-daemon/**'
 
@@ -172,8 +173,23 @@ jobs:
           chmod +x openwrt/flowcone/files/flowcone.bin
           cp LICENSE openwrt/flowcone/files/LICENSE
 
+      - name: Prepare SDK image
+        id: sdk
+        uses: ./.github/actions/sdk-failsafe
+        with:
+          arch: ${{ matrix.arch }}
+          sdk: ${{ matrix.sdk }}
+
+      - name: Cache initialized SDK in the Docker image
+        if: steps.sdk.outputs.source == 'upstream'
+        shell: bash
+        run: |
+          python3 scripts/prepare_sdk_cache.py \
+            "${RUNNER_WORKSPACE}/../_actions/openwrt/gh-action-sdk/f5813d30eeef3534b58ac7e79c5d8842b6035434"
+
       - name: Build packages
-        uses: openwrt/gh-action-sdk@main
+        if: steps.sdk.outputs.source == 'upstream'
+        uses: openwrt/gh-action-sdk@f5813d30eeef3534b58ac7e79c5d8842b6035434 # main
         env:
           CONTAINER: docker.io/openwrt/sdk
           ARCH: ${{ matrix.arch }}-${{ matrix.sdk }}
@@ -181,6 +197,17 @@ jobs:
           PACKAGES: flowcone luci-app-flowcone nat6
           NO_REFRESH_CHECK: true
           NO_SHFMT_CHECK: true
+
+      - name: Build packages (failsafe)
+        if: steps.sdk.outputs.source != 'upstream'
+        shell: bash
+        env:
+          SDK_IMAGE: ${{ steps.sdk.outputs.image }}
+          FEEDNAME: packages_ci
+          PACKAGES: flowcone luci-app-flowcone nat6
+          NO_REFRESH_CHECK: true
+          NO_SHFMT_CHECK: true
+        run: bash .github/actions/sdk-failsafe/run-upstream-entrypoint.sh
 
       - name: Show built files
         shell: bash

@@ -12,6 +12,7 @@ on:
     branches:
       - master
     paths:
+      - '.github/actions/**'
       - 'honk/**'
       - 'dae/**'
       - 'luci-app-daeuniverse/**'
@@ -247,13 +248,22 @@ jobs:
         run: |
           sed -i '/depends on KERNEL_DEBUG_INFO_BTF/d' honk/Makefile dae/Makefile
 
+      - name: Prepare SDK image
+        id: sdk
+        uses: ./.github/actions/sdk-failsafe
+        with:
+          arch: ${{ matrix.arch }}
+          sdk: ${{ matrix.sdk }}
+
       - name: Cache initialized SDK in the Docker image
+        if: steps.sdk.outputs.source == 'upstream'
         shell: bash
         run: |
           python3 scripts/prepare_sdk_cache.py \
             "${RUNNER_WORKSPACE}/../_actions/openwrt/gh-action-sdk/f5813d30eeef3534b58ac7e79c5d8842b6035434"
 
       - name: Build packages
+        if: steps.sdk.outputs.source == 'upstream'
         uses: openwrt/gh-action-sdk@f5813d30eeef3534b58ac7e79c5d8842b6035434 # main
         env:
           CONTAINER: docker.io/openwrt/sdk
@@ -262,6 +272,17 @@ jobs:
           PACKAGES: honk dae ${{ matrix.arch == 'x86_64' && 'luci-app-daeuniverse' || '' }}
           NO_REFRESH_CHECK: true
           NO_SHFMT_CHECK: true
+
+      - name: Build packages (failsafe)
+        if: steps.sdk.outputs.source != 'upstream'
+        shell: bash
+        env:
+          SDK_IMAGE: ${{ steps.sdk.outputs.image }}
+          FEEDNAME: packages_ci
+          PACKAGES: honk dae ${{ matrix.arch == 'x86_64' && 'luci-app-daeuniverse' || '' }}
+          NO_REFRESH_CHECK: true
+          NO_SHFMT_CHECK: true
+        run: bash .github/actions/sdk-failsafe/run-upstream-entrypoint.sh
 
       - name: Prepare renamed artifacts
         shell: bash
