@@ -109,6 +109,13 @@ apps/luci-app-demo | https://github.com/example/luci-app-demo
 
 - Go / Rust 组件（sing-box、mihomo-meta、mihomo-alpha、frp、mosdns、einat-ebpf、flowcone、dae、honk）在 runner 上交叉编译，
   apply_prebuilt.sh 只改写对应 Makefile 的 Build/Compile，DEPENDS、conffiles、install 等元数据仍以仓库内 Makefile 为准。
+- appdpi 由 custom.sh 的 sync_appdpi 同步到 apps/appdpi：每天跟随上游源码并用其规则重生成面板清单 apps.json；
+  CDN 库、zxipv6wry 数据库和四个地理库的版本只在每周刷新工作流（refresh-appdpi-data.yml，可手动触发）或首次同步时更新，
+  其余日期沿用上次数据。数据包版本固定为快照刷新日（.data-refresh-date），不随每天的构建日期漂移，也不因引擎等源码变动而重编。
+  容器内通过 APPDFI_SRC_DIR=/feed/appdpi 直接编译这份快照，不再二次拉取上游 HEAD。
+  发布 appdpi、luci-app-appdpi、luci-i18n-appdpi-zh-cn、appdpi-rulepack、appdpi-urlpack、appdpi-cdn，
+  以及按需安装的四个地理库 appdpi-geoip-ip2region-v4、appdpi-geoip-ip2region-v6、appdpi-geoip-qqwry、appdpi-geoip-zxipv6wry；
+  不装地理库不影响引擎运行。其中 ip2region v4/v6、qqwry 的数据在 SDK 编译时从上游下载，zxipv6wry 使用刷新时解好的 ipv6wry.db。
 - 其余包（含依赖目标内核 BTF 的 vmlinux-btf）在 OpenWrt SDK 容器内正常编译。
 - 单个插件编译不过只告警、不阻塞：该插件在增量缓存里有上一版 apk 时直接顶替（feed 不掉包），
   其它插件照常编译并更新；确认无法在某 SDK 内构建的包可登记到 core/assets/build-allow-missing.conf。

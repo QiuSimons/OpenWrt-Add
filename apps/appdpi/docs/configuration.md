@@ -1,0 +1,158 @@
+# 配置说明
+
+## 配置文件
+
+OpenWrt 下引擎由 `/etc/config/appdpi` 配置，修改后执行：
+
+```sh
+/etc/init.d/appdpi restart
+```
+
+配置分为 `main`、`log`、`persist`、`block`、`geoip`、`cdn` 与 `qos` 等节。
+
+### main
+
+| 选项 | 默认值 | 说明 |
+|---|---|---|
+| `enabled` | `1` | 服务总开关 |
+| `iface` | `auto` | 采集网卡；`auto` 自动探测 LAN 接口 |
+| `rulepack` | `/etc/appdpi/appdpi.rulepack` | 规则库路径 |
+| `userpack` | `/etc/appdpi/user.rulepack` | 用户自定义应用包 |
+| `urlpack` | `/etc/appdpi/appdpi.urlpack` | 域名库路径 |
+| `url_lib` | `1` | 是否启用域名库补判 |
+| `traffic_max` | `20000` | 流量日志条数上限，`0` 不限 |
+| `async_ctl` | `1` | 控制面在独立线程执行报告与下发 |
+| `idle` | `0` | 流空闲老化秒数；`0` 按协议默认值（TCP 1200 / UDP 200） |
+| `output` | `/var/run/appdpi/status.json` | 状态快照路径 |
+| `top` | `100` | 应用/域名/对端/连接榜单行数 |
+| `report` | `5` | 状态快照刷新间隔（秒） |
+| `max_flows` | `0` | 流表容量上限；`0` 自动按内存计算 |
+| `panel_rows` | `10` | 面板表格默认展示行数 |
+| `snaplen` | `2048` | 抓包截断长度（字节） |
+| `linklocal` | `0` | 是否显示 `fe80::` 链路本地地址 |
+
+### log
+
+日志外发开关与间隔分开设置；间隔为 `0` 时按类别使用默认节奏，`-1` 表示关闭该类别。
+
+| 选项 | 说明 |
+|---|---|
+| `ip_enabled` / `ip` | IP 快照外发 |
+| `app_enabled` / `app` | 按设备应用使用外发 |
+| `domain_enabled` / `domain` | 域名排行外发 |
+| `peer_enabled` / `peer` | 对端概况外发 |
+| `flow_enabled` / `flow` | 连接结束记录外发 |
+| `dns_enabled` / `dns` | DNS 记录外发 |
+| `syslog` | syslog 目标，如 `10.0.0.5:514`；留空不发送 |
+| `dir` | 额外 JSON Lines 落盘目录；留空只走 syslog |
+| `http` | HTTP 批量投递地址 `host[:port][/path]` |
+| `spool` | HTTP 投递本地队列目录 |
+| `token` | HTTP Bearer 令牌 |
+| `gzip` | HTTP 投递是否压缩 |
+| `spool_max_mb` | spool 磁盘上限（MB） |
+| `spool_merge_mb` | 积压时按类别合并的单个文件上限（MB） |
+
+### persist
+
+| 选项 | 默认值 | 说明 |
+|---|---|---|
+| `dir` | `/etc/appdpi/state` | 持久化根目录 |
+| `series_dir` | 空 | 趋势数据目录，空则用 `<dir>/series` |
+| `traffic_dir` | 空 | 流量日志目录，空则用 `<dir>/traffic` |
+| `traffic_keep` | `7` | 流量日志保留天数 |
+| `series_keep` | `5` | 趋势数据保留天数 |
+| `series_interval` | `60` | 趋势采样间隔（秒），最小 60 |
+
+### block
+
+| 选项 | 默认值 | 说明 |
+|---|---|---|
+| `mode` | `none` | `none` 只判定；`nft` 下发真实丢包规则 |
+| `timeout` | `60` | 阻断元素在 nft 集合中的保持时间（秒） |
+| `table` | `appdpi` | nft 表名 |
+
+### geoip
+
+| 选项 | 说明 |
+|---|---|
+| `enabled` | 是否附加地理位置 |
+| `db` | 地理库路径，可空格分隔多个；顺序即查询优先级 |
+| `override` | 覆盖表路径，可留空 |
+
+示例：
+
+```sh
+uci set appdpi.geoip.enabled=1
+uci set appdpi.geoip.db='/etc/appdpi/geoip/qqwry.dat /etc/appdpi/geoip/ip2region_v4.xdb'
+uci commit appdpi
+/etc/init.d/appdpi restart
+```
+
+地理库可通过脚本查看和更新：
+
+```sh
+/usr/lib/appdpi/update-geoip.sh -l
+/usr/lib/appdpi/update-geoip.sh -d /etc/appdpi/geoip
+```
+
+### cdn
+
+| 选项 | 默认值 | 说明 |
+|---|---|---|
+| `file` | `/etc/appdpi/cdn.txt` | CDN 服务商库文件 |
+
+### qos
+
+| 选项 | 说明 |
+|---|---|
+| `enabled` | 保存限速策略后是否自动下发 |
+| `lan_iface` | 下行限速接口；留空跟随采集接口 |
+| `link_mbps` | 该接口线路总带宽（Mbps）；`0` 表示不自动下发 |
+| `wan_iface` | 可选上行接口 |
+| `wan_mbps` | 上行接口带宽（Mbps） |
+
+## 命令行常用选项
+
+运行 `./appdpi` 或 `./appdpi capture` 可查看完整选项。常用参数：
+
+```text
+--rulepack <路径>      规则库（appdpi-rulepack v3）
+--userpack <路径>      用户自定义应用包
+--urlpack <路径>       域名库
+--pcap <文件>          离线回放 pcap
+--iface <网卡>         在线抓包
+--persist <目录>       持久化目录
+--out <文件>           输出状态快照 JSON
+--json                 输出 JSON Lines
+--geoip <文件>         地理库
+--cdn <文件>           CDN 服务商库
+--log-dir <目录>       日志落盘目录
+--log-http <地址>      HTTP 批量外发
+```
+
+日志外发到 applog 的完整配置见 [applog.md](applog.md)。
+
+## 自定义应用包
+
+自定义应用由 `appdpi custom` 命令或 LuCI 面板维护，默认写入 `/etc/appdpi/user.rulepack`。该文件独立于规则库，升级规则库不会覆盖用户定义。
+
+```sh
+appdpi custom list
+appdpi custom add --name 我的应用 --cat 其它
+appdpi custom rm --id 3000
+```
+
+修改后需要重启引擎：
+
+```sh
+/etc/init.d/appdpi restart
+```
+
+## 状态与持久化文件
+
+- `/var/run/appdpi/status.json`：引擎周期输出的状态快照，采用原子替换写入。
+- `/etc/appdpi/state/`：策略、通道、对象组、时段与运行期日志。
+- `<persist>/series/`：按天存储的趋势采样点。
+- `<persist>/traffic/`：按天存储的流量日志 JSON Lines。
+
+设备重启后 `/var/run` 下的内容会清空；需要跨重启保留的数据应放在 `/etc/appdpi/state/`。

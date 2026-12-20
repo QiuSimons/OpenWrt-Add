@@ -1,0 +1,92 @@
+# appdpi
+
+`appdpi` 是一个面向 Linux 与 OpenWrt 的应用识别与流量统计引擎。核心采用纯 C 实现，提供命令行工具、OpenWrt 软件包、LuCI 管理面板以及文本格式的规则库和域名库。
+
+- 应用识别：域名、TLS SNI、HTTP Host、URL、User-Agent、Referer、TLS 证书、JA3/JA3S、QUIC、载荷特征、IP/端口、协议特征与自定义规则
+- 流量统计：按设备、应用、域名、对端聚合，支持历史趋势与流量日志
+- 策略与限速：策略规则、时段、对象组、带宽通道与 tc/HTB 限速
+- 控制能力：nftables 阻断、eBPF/tc 分类器、DNS/连接日志外发（syslog、JSON Lines、HTTP 批量投递）
+- 数据增强：可选 CDN 服务商库与地理库（ip2region、纯真库、IPv6 库等）
+- 管理界面：LuCI 只读面板，展示流量概况、应用、域名、设备、策略与日志
+
+## 快速开始
+
+### 本地编译
+
+依赖：C 编译器、`make`、`libpcap` 开发包与 `zlib` 开发包。
+
+```sh
+make
+./appdpi version
+```
+
+产物为当前目录下的 `./appdpi`。
+
+用仓库自带的规则库离线回放一个 pcap：
+
+```sh
+./appdpi capture --pcap capture.pcap --rulepack rules/appdpi.rulepack
+```
+
+在线抓包：
+
+```sh
+./appdpi capture --iface eth0 --rulepack rules/appdpi.rulepack \
+    --persist /tmp/appdpi-state --json
+```
+
+## OpenWrt 安装
+
+本节分为三个部分，详细步骤见对应的 `docs/` 文档。
+
+### 1. 在 GitHub Action 里手动编译
+
+通过 GitHub Actions 手动触发工作流，选择目标平台、SDK 版本以及是否发布 Release，构建引擎、LuCI 面板、规则库和可选数据包。详见 [docs/openwrt-action.md](docs/openwrt-action.md)。
+
+### 2. 软件包与依赖
+
+列出核心软件包、硬依赖与可选增强包，并说明依赖安装、批量或逐个安装、安装后验证以及 OpenWrt 24.10 与 25.12 的差异。详见 [docs/openwrt-packages.md](docs/openwrt-packages.md)。
+
+### 3. 编译进 OpenWrt 固件
+
+介绍如何将本仓库作为本地软件包接入 OpenWrt 源码树、生成 LuCI 应用清单、在 menuconfig 中选为内置软件包并编译固件。详见 [docs/openwrt-firmware.md](docs/openwrt-firmware.md)。
+
+## 数据外发至 applog
+
+`appdpi` 可以将设备、应用、域名、对端、连接与 DNS 等日志通过 HTTP 批量投递发送到自托管日志平台 [applog](https://github.com/appdpi/applog)。applog 的部署、入库令牌获取、appdpi LuCI 设置、spool 队列与验证方式见 [docs/applog.md](docs/applog.md)。
+
+## 仓库结构
+
+```text
+src/            引擎源代码（纯 C）
+openwrt/        OpenWrt 软件包与 LuCI 面板
+rules/          随仓库提供的规则库与域名库文本数据
+scripts/        构建、CI 数据准备与运行期数据更新脚本
+tools/          构建辅助脚本（应用清单导出、CDN 数据转换、应用裁剪）
+docs/            面向用户与开发者的文档
+.github/        GitHub Actions 工作流
+```
+
+## 文档
+
+- [文档索引](docs/README.md)
+- [项目概览](docs/overview.md)
+- [安装与打包](docs/install.md)
+- [在 GitHub Action 里手动编译](docs/openwrt-action.md)
+- [软件包与依赖](docs/openwrt-packages.md)
+- [编译进 OpenWrt 固件](docs/openwrt-firmware.md)
+- [配置说明](docs/configuration.md)
+- [使用指南](docs/usage.md)
+- [规则库与域名库格式](docs/rulepack.md)
+- [架构说明](docs/architecture.md)
+- [开发说明](docs/development.md)
+- [数据外发至 applog](docs/applog.md)
+
+## 许可
+
+本仓库代码与文档采用 [MIT](LICENSE)。
+
+### 规则数据许可
+
+- `rules/appdpi.rulepack`：由互联网公开信息收集、提取、汇总而来，其许可协议保留原协议。
+- `rules/appdpi.urlpack`：由 [v2fly/domain-list-community](https://github.com/v2fly/domain-list-community) 的公开信息汇总而来，其协议为 MIT。

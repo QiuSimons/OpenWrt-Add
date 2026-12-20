@@ -208,6 +208,82 @@ sync_openwrt_bandix() {
 }
 
 # ------------------------------------------------------------------------------
+# appdpi (引擎、LuCI 面板、数据包与可选地理库)
+# ------------------------------------------------------------------------------
+sync_appdpi() {
+    local target="apps/appdpi"
+    log_info "正在同步: $target (appdpi/appdpi)..."
+    local tmp_dir
+    tmp_dir="$(mktemp -d)"
+    local src="$tmp_dir/appdpi"
+
+    if clone_repo "https://github.com/appdpi/appdpi" "$src" "main"; then
+        local openwrt="$src/openwrt"
+        local data="$tmp_dir/data"
+        local old="$REPO_ROOT/$target"
+        local data_date=""
+        local data_ok=0
+
+        # 上游 .gitignore 会挡住待提交的 apps.json。
+        rm -f "$src/.gitignore"
+
+        [ ! -f "$old/openwrt/.data-refresh-date" ] || read -r data_date < "$old/openwrt/.data-refresh-date"
+        # CDN 库、zxipv6wry 数据库和地理库版本只在每周刷新任务（或首次同步）时更新；
+        # 其余日期沿用已有数据，避免每天跟着源码同步和构建日重新打包。
+        if [ "${APPDI_REFRESH_DATA:-0}" != "1" ] && [ -n "$data_date" ] &&
+           [ -s "$old/openwrt/appdpi-cdn/files/cdn.txt" ] &&
+           [ -s "$old/openwrt/geoip-zxipv6wry/ipv6wry.db" ]; then
+            local pkg
+            for pkg in appdpi-cdn geoip-ip2region-v4 geoip-ip2region-v6 geoip-qqwry geoip-zxipv6wry; do
+                rm -rf "${openwrt:?}/$pkg"
+                cp -a "$old/openwrt/$pkg" "$openwrt/$pkg" || break
+            done
+            if [ -s "$openwrt/geoip-zxipv6wry/ipv6wry.db" ]; then
+                printf '%s\n' "$data_date" > "$openwrt/.data-refresh-date"
+                data_ok=1
+            fi
+        fi
+        if [ "$data_ok" -ne 1 ]; then
+            data_date="$(TZ=Asia/Shanghai date +%Y.%m.%d)"
+            if sh "$src/scripts/prepare-ci-data.sh" "$data" &&
+               mkdir -p "$openwrt/appdpi-cdn/files" &&
+               cp "$data/cdn.txt" "$openwrt/appdpi-cdn/files/cdn.txt" &&
+               cp "$data/ipv6wry.db" "$openwrt/geoip-zxipv6wry/ipv6wry.db" &&
+               printf '%s\n' "$data_date" > "$openwrt/.data-refresh-date"; then
+                data_ok=1
+            fi
+        fi
+
+        if [ "$data_ok" -eq 1 ] &&
+           python3 "$src/tools/export_apps.py" --rulepack "$src/rules/appdpi.rulepack" \
+                --out "$openwrt/luci-app-appdpi/files/apps.json" --strip-orphans; then
+            # 引擎源码、规则库等位于包目录之外；把快照摘要写进各包目录，供增量缓存判断失效。
+            # 数据包单独按刷新日打标，不跟随源码摘要每天失效。
+            local tree_hash=""
+            tree_hash="$(cd "$src" && find Makefile src scripts rules tools openwrt -type f \
+                ! -path 'openwrt/geoip-*' ! -path 'openwrt/appdpi-cdn/*' ! -path 'openwrt/.data-refresh-date' -print0 |
+                LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)" || tree_hash=""
+            if [ -n "$tree_hash" ]; then
+                local pkg
+                for pkg in appdpi appdpi-rulepack appdpi-urlpack luci-app-appdpi luci-i18n-appdpi-zh-cn; do
+                    printf '%s\n' "$tree_hash" > "$openwrt/$pkg/.upstream-source-hash"
+                done
+                for pkg in appdpi-cdn geoip-ip2region-v4 geoip-ip2region-v6 geoip-qqwry geoip-zxipv6wry; do
+                    printf 'data-%s\n' "$data_date" > "$openwrt/$pkg/.upstream-source-hash"
+                done
+                deploy_dir "$src" "$REPO_ROOT/$target"
+                rm -rf "$tmp_dir"
+                return 0
+            fi
+        fi
+        log_warn "appdpi 数据准备失败，保留旧版本"
+    fi
+    record_failure "$REPO_ROOT/$target"
+    rm -rf "$tmp_dir"
+    return 1
+}
+
+# ------------------------------------------------------------------------------
 # luci-theme-argon
 # ------------------------------------------------------------------------------
 sync_argon_theme() {
@@ -544,6 +620,7 @@ run_all_custom_sync() {
         sync_einat_ebpf
         sync_luci_einat
         sync_openwrt_bandix
+        sync_appdpi
         sync_argon_theme
         sync_unblockmusic
         sync_taskplan

@@ -1,0 +1,1350 @@
+/*
+ * appdpi 面板样式。
+ *
+ * 只解决 LuCI 默认样式在密集数据页上的几个具体问题，不做整体换肤——
+ * 换肤会让这个插件和 LuCI 的其它页面看起来不是同一套东西，用户切来切去
+ * 反而更累。每条规则后面写清它修的是什么现象。
+ */
+
+/* 顶部标签。
+ * 默认 a 的左右内边距只有 6px、标签高度 25px，十来个标签排在一起时每个
+ * 都像一段纯文字，看不出可以点。加到 14px 并放大字号后，边界清楚得多。 */
+.cbi-tabmenu > li {
+	height: 30px;
+	margin: 4px 3px 0;
+}
+
+.cbi-tabmenu > li > a {
+	padding: 6px 14px;
+	font-size: 13px;
+	line-height: 28px;
+}
+
+/* 当前页加粗。默认只靠背景色区分，在浅色主题下几乎看不出来 */
+.cbi-tabmenu > li:not(.cbi-tab-disabled) > a {
+	font-weight: 600;
+}
+
+/* 悬停给一点反馈，否则鼠标划过去没有任何变化 */
+.cbi-tabmenu > .cbi-tab-disabled > a:hover {
+	color: var(--primary-color-medium);
+}
+
+/* 表格。
+ * 列多的时候（在线用户页有 10 列）单元格文字会挤成两行，行高忽高忽低。
+ * 统一顶对齐并给最小内边距，至少看起来是整齐的。 */
+:is(.appdpi-page, .appdpi-modal) .table .td,
+:is(.appdpi-page, .appdpi-modal) .table .th {
+	/* 左右各 8px：在线用户页有 9 列，10px 时整张表 998 px，比内容区
+	 * （940 px）宽 42 px，页面底部就多一条横向滚动条。表格数据是短词，
+	 * 少这 2 px 读起来没差别，多出来的一条滚动条却每次都要挪。 */
+	padding: 6px 8px;
+	vertical-align: top;
+}
+
+/* 数字列右对齐，位数不同时也容易比较大小 */
+.appdpi-page .table .td.num {
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
+/* 短内容格子不换行。
+ *
+ * 表格加上「最近活动」列之后列数变多，没有 table-layout 的表会把非首列压到
+ * 最小内容宽度，于是 `11.4 MB` 被断成「11.4」/「MB」两行，`4.23 KB`、
+ * `1h 12m`、`50000 → 443` 都一样。数字断行不是"挤一点"的问题：上一行剩下
+ * 半截、下一行接着，扫一眼分不清那一格是 114 还是 11.4。
+ *
+ * 只给短内容格子挂这个类：计数、流量、上下行、速率、包量、端口、在线时长、
+ * 最近活动。域名、地址、设备名、位置、应用名这些长文本**不挂**——它们本来
+ * 就该折行，一刀切 nowrap 会把 253 字符的 FQDN 顶出屏幕（见上面域名那条）。 */
+/* 数字列的表头跟着右对齐。
+ *
+ * 数据格挂 .appdpi-num 时是 text-align:right（一列数字右对齐才好比大小），
+ * 但表头默认靠左——于是「连接」「流量」这些表头文字贴在格子左边、下面的
+ * 数字贴在右边，看起来像表头与列错位。单元格边界其实是对齐的，错的是格内
+ * 文字的对齐方式。类由 fillTable 按第一行数据自动加。 */
+:is(.appdpi-page, .appdpi-modal) .table .th.appdpi-num-head {
+	text-align: right;
+}
+
+:is(.appdpi-page, .appdpi-modal) .table .td.appdpi-num {
+	white-space: nowrap;
+	/* 数值右对齐：一列数字的左边缘参差不齐时，读者要逐位对齐才能比大小；
+	 * 右对齐后个位、十位、百位各自成列，扫一眼就能看出量级差。
+	 * 配合上面的 tabular-nums（等宽数字），小数点与千位也落在同一竖线上。 */
+	text-align: right;
+}
+
+/* 一格里有几段数字、段与段之间可以断行时用：每段各自 nowrap，
+ * 断点只落在分隔符上。设备详情的选择表里「握手时延」就是这样一格
+ * （`31.9 ms + 2.0 ms · MSS 1446 · 重传 47`），整格 nowrap 会把它顶成
+ * 277 px 宽，把表宽推过视口，页面多出一条横向滚动条。 */
+.appdpi-page .table .td .appdpi-nowrap {
+	white-space: nowrap;
+}
+
+/* 表头不换行，行内格子顶对齐。
+ *
+ * 主题让表头与格子都居中、都允许换行，列一多「连接数」这种三字标签被压成
+ * 三行，整行高度翻倍；同一行里没有折行的格子被垂直居中，看上去像是往下掉了
+ * 半格。表头是短标签，一律 nowrap；格子顶对齐，折行的那格从第一行开始排。 */
+.appdpi-page .table th {
+	white-space: nowrap;
+}
+
+.appdpi-page .table td,
+.appdpi-page .table th {
+	vertical-align: top;
+}
+
+/* 表头行比内容行矮一截：主题把表头字号调小（Footstrap 12px / Bootstrap 13px），
+ * 行高跟着缩水，一排看过去表头那条明显更扁。两边给同一个最小行高，表头与内容
+ * 行的格子高度就一致了；折行的内容行仍然按内容撑高。
+ *
+ * 窄屏下主题会把表格改成堆叠布局（.fs-stacked / .fs-u：格子变块、标签用
+ * ::before 写在上面），那时给格子写死高度会让同一格里的几行内容叠在一起，
+ * 所以这两条只对正常表格生效。 */
+.appdpi-page .table:not(.fs-stacked):not(.fs-u) th,
+.appdpi-page .table:not(.fs-stacked):not(.fs-u) td {
+	height: 33px;
+}
+
+/* Bootstrap 给表头留的上下内边距不相等（上 9px、下 6px），表头行比格子还高
+ * 1px。统一成与格子相同的内边距。要压过主题的 `.table .tr:first-child .th`
+ * （三个类，且在本文件之后加载），这里得用四个类的选择器。 */
+.appdpi-page .table .tr.table-titles > .th {
+	padding: 6px 8px;
+}
+
+/* 域名列：长域名在列内换行，不撑宽整张表。
+ * 列宽由表头定死（2/3），所以这里只要允许断行。浏览器本来会在 `-` 处
+ * 断（自然断点），`.` 不是默认断点，用 overflow-wrap:anywhere 兜底：
+ * 整词放得下时仍然是一行完整域名，放不下才在任意处断。不要写 nowrap
+ * ——一个 FQDN 上限 253 字符，会把表格推出屏幕。 */
+.appdpi-page .table .td.appdpi-domain {
+	overflow-wrap: anywhere;
+	word-break: normal;
+}
+
+/* 地址单行显示，宁可占宽也不拆行。
+ * 地址是冒号分隔的，从中间断开之后两行拼不回去，读的人分不清是哪个
+ * 地址；真机上一条 IPv6 断成两三行比表格变宽更难用，所以这里明确
+ * 不换行。 */
+.appdpi-addr-v6 {
+	white-space: nowrap;
+}
+
+/* 地址格里的每一行都要有足够的行高。
+ *
+ * bootstrap 主题给 body 的是**固定像素**行高（line-height: 18px），会
+ * 继承到所有元素。地址格里的 div 是 .92em（约 12px）字号，行高却仍是
+ * 18px——多行地址在 table-cell 里被压扁，字的上下被拦腰砍掉（真机截图
+ * 确认：IPv6 只露出中间一截）。
+ *
+ * 用无单位行高而不是像素值：它按当前元素的 font-size 折算，字号变了行高
+ * 跟着变，不会出现"字号 12px、行高 18px"这种错配。1.5 是正文的常规比例。 */
+.appdpi-page .appdpi-addr-v6,
+.appdpi-page .appdpi-addr-v6 a,
+.appdpi-page .appdpi-addr-v6 span {
+	line-height: 1.5;
+}
+
+/* 地址格本身也放开行高：格子里可能有 v4 与 v6 两行，行高被主题钉死时
+ * 两行会叠在一起。 */
+.appdpi-page .table .td {
+	line-height: 1.5;
+}
+
+/* 自定义应用弹窗的标签列收窄。
+ *
+ * theme 给 .cbi-value-title 的是固定 180px（flex-basis），标签右对齐到这一列的
+ * 右边缘，输入框于是从弹窗中线偏右处才开始，整张表看着往右歪。收到 8.5em：
+ * 最长的一个标签（「协议与端口」「URL 关键字」）仍放得下、不换行，输入框跟着
+ * 往左挪并变宽。只作用于这一张表单，别的弹窗照旧。 */
+.modal .appdpi-cu-row > .cbi-value-title {
+	flex: 0 0 8.5em;
+	width: auto;
+	min-width: 0;
+}
+
+/* 自定义应用弹窗的域名行：方式下拉要窄，剩下的宽度留给域名框。
+ *
+ * 宽度不能只写在 select 上：Footstrap 把带 data-fs-select 的原生 select 换成一个
+ * 生成的 .cbi-dropdown 层，原生那个被 display:none 掉，宽度设置落在一个看不见的
+ * 元素上，屏幕上仍是按内容撑到两百多像素。Bootstrap 不做这层替换，所以两条都写：
+ * select 管原生，.cbi-dropdown 管替换出来的那个。
+ *
+ * 选择器带 #appdpi-cu-domains：弹窗挂在 #modal_overlay 下，不在 .appdpi-page 里。 */
+#appdpi-cu-domains .appdpi-domrow > select,
+#appdpi-cu-domains .appdpi-domrow > .cbi-dropdown {
+	flex: 0 0 auto;
+	width: 7em;
+	/* min-width 必须显式写 0：flex 项的自动最小尺寸按内容算，主题那条下拉
+	 * 的 min-content 有两百多像素，只写 width 会被它顶回去 */
+	min-width: 0;
+	max-width: 7em;
+	box-sizing: border-box;
+}
+
+/* 「IP 地理库」那张表的横向滚动容器。
+ *
+ * 路径列不折行，窄屏上靠横向滚动看全，所以外面套一层滚动容器。Footstrap 在
+ * 「顶栏」布局与窄屏下给表头加了 position: sticky 与 top: 51px（顶栏高度）：
+ * 容器自己就是最近的可滚动祖先，表头于是被钉在容器顶边下方 51px 处，压住第
+ * 一行数据。Bootstrap 系主题不给表头吸顶，所以这个问题只在 Footstrap 上看得
+ * 到——同一张表换个主题就好了，很容易被当成"Footstrap 自己的 bug"。
+ *
+ * 这张表最多四行，吸顶没有意义，容器里直接关掉。主题那条选择器前面的 :where()
+ * 不贡献特异性，剩下的 .table.fs-b:not(...).tr.table-titles .th 是六个类，光
+ * 靠类名拼不过；这里带 #view，id 高于任意多个类。 */
+.appdpi-scroll-x {
+	overflow-x: auto;
+}
+
+/* 窄屏上所有数据表都可以左右滑动。
+ *
+ * 地址列是 white-space:nowrap（IPv6 从中间断开就拼不回去了），表格因此
+ * 比视口宽。没有滚动容器时超出部分被直接裁掉——真机截图里 IPv6 只剩
+ * 前半截，读者拿不到完整地址。
+ *
+ * 用 :has() 而不是给每张表包一层 div：表格是各页面自己建的，逐个改要动
+ * 十几处调用点，而 :has() 能在样式层一次覆盖。老浏览器不支持 :has() 时
+ * 这条规则整条失效，退化成现在的样子，不会更糟。
+ *
+ * 只在窄屏生效：宽屏上表格本来就放得下，加 overflow 会让表头的 sticky
+ * 定位失效（overflow 容器会成为新的滚动上下文）。 */
+@media screen and (max-width: 768px) {
+	/* 窄屏上表格可以左右滑动。
+	 *
+	 * 不能给 <table> 自己设 overflow：table 的 display 是 table，overflow
+	 * 对它不生效。正确做法是外层包一个滚动容器，表格保持 display:table。
+	 * 容器由 ui.js 的 scrollX() 套上，宽屏不套（宽屏加 overflow 会让表头
+	 * 的 sticky 定位失效）。 */
+	.appdpi-page .appdpi-scroll-x {
+		overflow-x: auto;
+		-webkit-overflow-scrolling: touch;
+	}
+
+	/* 把表格从主题的「卡片化」布局里拉回来。
+	 *
+	 * bootstrap 主题的 mobile.css 在窄屏把 .table 改成 display:flex、
+	 * .th/.td 改成 flex:1 1 50% + overflow:hidden + text-overflow:ellipsis
+	 * ——它想把每行变成两列的键值卡片。但我们的数据表有 8~9 列，flex 项
+	 * 被压到 50% 宽后 overflow:hidden 直接把内容裁掉：真机截图里 IPv6
+	 * 只剩中间一截、主机名只剩 "archlinu"、MAC 只剩 "60:be:b"。
+	 *
+	 * 恢复成真正的表格布局，让列按内容分配宽度，再由外层容器横向滚动。
+	 * 用 !important 是因为主题那条规则的选择器是 .table（一个类），
+	 * 我们的 .appdpi-page .table 特异性更高，但主题的 mobile.css 在
+	 * 加载顺序上靠后，且部分规则带 !important，这里一并压住。 */
+	.appdpi-page .table {
+		display: table !important;
+		width: 100% !important;
+	}
+	.appdpi-page .table .tr {
+		display: table-row !important;
+	}
+	/* 主题给 .tr 挂了一个 ::before 伪元素（display:inline-block +
+	 * flex:1 1 50%），是它「每行两列卡片」布局的一部分。把 .tr 强制成
+	 * table-row 之后，这个伪元素变成表格里多出来的一格，整行被往右推
+	 * 一格——表头与数据列就对不上了（概览的应用分布表最明显）。
+	 *
+	 * 表格布局里不需要它，直接去掉。 */
+	.appdpi-page .table .tr::before {
+		content: none !important;
+		display: none !important;
+	}
+	.appdpi-page .table .th,
+	.appdpi-page .table .td {
+		display: table-cell !important;
+		flex: none !important;
+		overflow: visible !important;
+		text-overflow: clip !important;
+		white-space: normal;
+	}
+	/* 地址列例外：不换行，靠外层容器横滑 */
+	.appdpi-page .table .td .appdpi-addr-v6,
+	.appdpi-page .table .td .appdpi-addr-v6 a {
+		white-space: nowrap;
+	}
+}
+
+#view .appdpi-page .appdpi-scroll-x .table .tr.table-titles > .th {
+	position: static;
+}
+
+/* 页面内的次要说明。默认的 cbi-section-descr 字号偏小、颜色偏浅，
+ * 在 4K 屏上几乎看不见；这里只提一档，保持主次关系。 */
+.appdpi-page .cbi-section-descr {
+	font-size: 92%;
+	line-height: 1.5;
+}
+
+/* 配置项下面的长说明要折行。
+ *
+ * 真机上中文说明不换行、右侧被容器裁掉：「抓包截断长度」那条的末尾
+ * 「否则报文被截断，无法识别。」整句看不见。主题给说明文字的那一层
+ * （cbi-value-description）默认没有折行策略，中文又没有空格可断，于是整段
+ * 挤成一行往右溢出。
+ *
+ * white-space:normal 是显式声明"允许换行"，挡住主题可能下的 nowrap；
+ * overflow-wrap:anywhere 让断点落在任意字符处——中文没有词边界，光靠空格
+ * 断行等于不断。不写 word-break:break-all：那会把英文参数名也从中间劈开，
+ * 读的人还得自己把 `/var/run/appdpi/status.json` 拼回去。 */
+.appdpi-page .cbi-value-description {
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+/* 表单的标签列。LuCI 默认 180px，配置项多的时候标签离输入框太远，
+ * 眼睛要跨过一大段空白才能对上；收到 130px 仍然放得下最长的标签。 */
+.appdpi-page .cbi-value-title {
+	flex: 0 0 130px;
+}
+
+/* 输入框统一宽度，避免同一页里几个框长短不一 */
+.appdpi-page .cbi-value-field .cbi-input-text {
+	max-width: 32em;
+}
+
+/* 密集表单。地理库、日志外发这类页面每条配置都带一行说明，
+ * 默认 18px 的下外边距会把它们拉得很散。 */
+.appdpi-page .cbi-value {
+	margin-bottom: 12px;
+}
+
+/* 状态卡片与统计数字之间保持统一的间隙，避免各页自己调 */
+.appdpi-page .appdpi-cards {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin: 10px 0;
+}
+
+/* 表格里的路径（IP 地理库那几行）：与「名称」列同一套字号与字体，只多一条不换行。
+ * 字体跟着正文走——一列路径全用等宽时，中文（库名、描述）与其它列混排会显得
+ * 突兀，而路径本身在比例字体里一样读得出来。字号也不再压到 .88em：同一行里
+ * 两列字号不同，读起来像路径那列被单独降了一级，而它并不比库名次要。 */
+.appdpi-page .appdpi-path {
+	white-space: nowrap;
+}
+
+/* 代码片段（命令行示例）用等宽字体并加浅底，否则和正文混在一起看不出是命令 */
+/* 面板整体只用一种字体。
+ *
+ * 主题把**带 id 的表**整张指到等宽字体（`.cbi-section .table:is([id], .fs-b) .td`
+ * → var(--U)），而面板里的表几乎都带 id（脚本与视图测试靠它定位），于是整页
+ * 一片等宽：数字对齐是好了，中文和链接却散了、行宽也不齐。这里把表头、格子、
+ * 表格里的链接、说明文字都收回正文字体，数字靠 tabular-nums 对齐；等宽只留给
+ * 真正该等宽的地方——代码片段（code/pre）与路径（.appdpi-mono）。
+ *
+ * 选择器要带 #view：主题那条是三个类，`.appdpi-page .table .td` 压不住。 */
+.appdpi-page {
+	/* 主题的字体 token 在打包时会被 mangle（--fs-font-sans → --I 之类），插件这边
+	 * 引用不到，只能自己写一份；与 footstrap 的 --fs-font-sans 保持一致。 */
+	--appdpi-sans: Arial, "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC",
+		"Hiragino Sans GB", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
+	--appdpi-mono: "SF Mono", Menlo, Consolas, "Liberation Mono", "Courier New",
+		"Microsoft YaHei", monospace;
+}
+
+/* 不能写 `font-family: inherit`：主题把 .cbi-value-field 设成了等宽，它下面的
+ * 说明文字 inherit 到的就是等宽。这里显式给正文栈。 */
+#view .appdpi-page .table .td,
+#view .appdpi-page .table .th,
+#view .appdpi-page .table a,
+#view .appdpi-page .cbi-section-descr,
+#view .appdpi-page .cbi-value-title,
+#view .appdpi-page .cbi-value-field,
+#view .appdpi-page .cbi-value-field span {
+	font-family: var(--appdpi-sans);
+}
+
+#view .appdpi-page .appdpi-num {
+	font-family: var(--appdpi-sans);
+	font-variant-numeric: tabular-nums;
+}
+
+.appdpi-page code,
+.appdpi-page pre {
+	font-family: var(--appdpi-mono);
+}
+
+.appdpi-page code {
+	font-size: 90%;
+	padding: 1px 4px;
+	border-radius: 3px;
+	background: rgba(128, 128, 128, .14);
+}
+
+/* pre 块（库状态、查询结果）限制最大高度，避免长输出把页面撑得无限长 */
+.appdpi-page pre {
+	max-height: 22em;
+	overflow: auto;
+}
+
+/* 设备详情页的概览卡片。
+ * 默认由 ifacebox 的宽度决定，标签长短不同就宽窄不一，值一长还会把那一格
+ * 撑成两行，整排高度跟着变。统一最小宽度并让标签与值分开排。 */
+.appdpi-page .ifacebox-grid {
+	/* 等宽网格：flex 布局下每个磁贴按内容取宽，一行里 7 个卡片宽窄不一，
+	 * 值一长（`3345.6 ms`、`2408:8226:5704:cd60:8c25:...`）那一格就把
+	 * 整排推歪。网格让同排磁贴同宽，换行也对齐。 */
+	display: grid;
+	/* 内容宽度 1280（#view = 1224、卡片内 1192）时正好 7 列：7×150 + 6×6 = 1086，
+	 * 每格分到约 165px——MAC（17 字符）与 IPv4 能整串放下，概览 7 个磁贴一行
+	 * 排满、IP 详情 14 个正好两行。磁贴自身的外边距在外边归零，格子宽度就是
+	 * 看得见的宽度。 */
+	grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+	gap: 6px;
+	align-items: stretch;
+}
+
+/* 磁贴：主题给的是"标签一行 + 数值一行"，撑出来只有 45px，一排看过去又扁又
+ * 散；而主题还给每个磁贴左右各 12px 外边距，宽高各占掉一截。这里把外边距归零
+ * （间距交给网格的 gap）、给一个最小高度，并让标签带与数值区各占一半——不然
+ * 灰带只有 19px，磁贴抬高之后像一条细边浮在中间。 */
+.appdpi-page .ifacebox {
+	min-width: 0;
+	min-height: 64px;
+	margin-inline: 0;
+}
+
+/* 标签带：灰底那条。内容垂直居中，行高不靠 padding 撑 */
+.appdpi-page .ifacebox-head {
+	min-height: 32px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+
+/* 数值区：用 line-height 做垂直居中而不是 flex，否则 overflow:hidden 配
+ * text-overflow:ellipsis 会失效（IPv6 地址就要靠省略号截断） */
+.appdpi-page .ifacebox-body {
+	min-height: 32px;
+	line-height: 32px;
+}
+
+.appdpi-page .ifacebox-head {
+	font-size: 85%;
+	opacity: .7;
+}
+
+.appdpi-page .ifacebox-body {
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+/* 「返回概览」这类页内跳转做成按钮形状，纯文字链接在一堆控件里看不出来 */
+.appdpi-page .appdpi-backlink {
+	display: inline-block;
+	padding: 3px 12px;
+	margin-right: .4em;
+	border: 1px solid var(--border-color-high);
+	border-radius: 4px;
+	text-decoration: none;
+	line-height: 1.8em;
+}
+
+.appdpi-page .appdpi-backlink:hover {
+	background: var(--background-color-low);
+}
+
+/* 图表标题行：标题与图例各占一个盒子，标题在左、图例占右边剩下的宽度。
+ *
+ * 为什么要分成两个盒子：「流量构成」的图例有十来个分类，一行放不下就要
+ * 折行。两个盒子本来是同一个行内流里的兄弟，折行时第二行从 h3 的左边缘
+ * 起排，第一个图例一下子跳到图表最左边，而第一行第一个图例在标题右边，
+ * 两行差出一大截，看着不像同一组。
+ *
+ * 分开之后折行的边界就是图例容器自己：每一行都从容器左边缘起排，第二行
+ * 第一个图例与第一行第一个图例天然对齐。**不**按标题宽度写死像素补第二行
+ * ——换个语言、换个字号、窗口一缩放就失效。
+ *
+ * 单行时外观不变：图例项仍是行内盒子（.appdpi-chart-key 保持 inline-flex
+ * + vertical-align: middle），位置与老实现逐像素一致，也没有用到
+ * grid 的固定列宽（固定列宽会把单行里短标签的间距撑开）。 */
+.appdpi-page h3.appdpi-chart-head {
+	display: flex;
+	/* 顶对齐：图例折成几行时标题仍停在自己那一行，不跟着往下居中，
+	 * 否则折行图里的标题会浮到整块图例的垂直中间。 */
+	align-items: flex-start;
+}
+
+/* 标题按自己的内容宽度占位，不被图例的宽度挤压（挤压后窄屏上标题会先
+ * 折成两行）。min-width: 0 只在标题本身比整行还长时放行，让它自己折行，
+ * 而不是把图例挤没。 */
+.appdpi-page h3.appdpi-chart-head .appdpi-chart-title {
+	flex: 0 1 auto;
+	min-width: 0;
+}
+
+/* 图例容器：0 基准 + 撑满 = 拿到标题右边的全部剩余宽度。min-width: 0 让
+ * 它在窄屏上能收缩到比内容更窄（默认的 auto 最小值会顶住不折行）。 */
+.appdpi-page h3.appdpi-chart-head .appdpi-chart-legend {
+	flex: 1 1 0;
+	min-width: 0;
+}
+
+/* 标题右边带弱提示时的布局：左边是标题（可点），右边一句灰字。
+ * 提示挪到这儿是为了不让表格下面多出一整行解释——标题本身就是入口。 */
+.appdpi-page h3.appdpi-h3-split {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 1em;
+}
+
+.appdpi-page h3 .appdpi-hint {
+	font-size: .72em;
+	font-weight: normal;
+	color: #8a94a6;
+	white-space: nowrap;
+}
+
+/* 刷新条里的控件比同一行文字大一圈：主题给表单控件 14px 字号与约 40px 的
+ * min-height，而这条刷新条整体是 .88em（12.3px），控件高出一头。压到 12px /
+ * 30px——min-height 必须显式归零，只写 height 会被主题的 min-height 顶回去
+ * （实测仍为 39.9px）。 */
+.appdpi-page .appdpi-refresh select,
+.appdpi-page .appdpi-refresh button {
+	font-size: 12px;
+	height: 30px;
+	min-height: 0;
+	box-sizing: border-box;
+}
+
+/* 主题把下拉箭头画在距右边缘 11~17px 的位置，右边只留 4px 内边距时箭头正好
+ * 压在文字尾巴上。右侧让出 20px 给箭头，左侧 6px。 */
+.appdpi-page .appdpi-refresh select {
+	/* 宽度原来是 auto：最长选项「1 分钟」文字 35px + 内边距 26px = 61px，
+	 * 只剩 2px 余量，箭头（距右边缘 11~17px）稍一挤就压到字上。给一个下限
+	 * 并把右侧让到 22px，长文案也留出十几像素的空。 */
+	padding: 1px 22px 1px 6px;
+	min-width: 6em;
+}
+
+.appdpi-page .appdpi-refresh button {
+	padding: 4px 10px;
+}
+
+/* 页头：标题与刷新条同一行。刷新条自带的上/下外边距在这里归零，
+ * 否则它会把自己的行高撑得比标题还高。
+ *
+ * min-height 是为了让「带刷新条的页」和「不带刷新条的页」标题落在同一个
+ * 高度上：Footstrap 的刷新条那一行有 44px，没有它的页面标题只有 25px，
+ * 于是历史趋势之后的几页标题整体比概览那几页高 9px。3.15em 在 Footstrap
+ * 下正好 44px（与刷新条同高），在 Bootstrap 下 41px，比它自己的刷新条略高
+ * 一点——两边都是「所有页一致」，差异不再是页与页之间的。 */
+.appdpi-page .appdpi-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 1em;
+	flex-wrap: wrap;
+	min-height: 3.15em;
+}
+
+/* 标题字号与字重交给主题：两个主题各自的那套是设计过的（Footstrap 21px、
+ * Bootstrap 24px），写死会把这个主题的标题改小。这一批要统一的是「同一主题
+ * 内页与页之间的一致」，不是把两个主题做成一样。 */
+.appdpi-page .appdpi-head h2 {
+	margin: 0;
+}
+
+.appdpi-page .appdpi-head-ctl .appdpi-refresh {
+	margin: 0;
+}
+
+/* 节标题 + 说明。新建入口不在这里，它在表格下方左侧（见 .appdpi-sec-foot） */
+.appdpi-page .appdpi-sec-head {
+	margin: 1.1em 0 .4em;
+}
+
+.appdpi-page .appdpi-sec-head h3,
+.appdpi-page .appdpi-sec-head h4 {
+	margin: 0;
+}
+
+/* 流量日志的「查看详情」：绿色描边。主题的 cbi-button-add 在 Footstrap 下是
+ * 中性灰（浅色底 + 深字），看不出这是"看"这个动作；删除那侧本来就是红的，
+ * 两个按钮放一起要有区分。深色模式换一档更亮的绿。 */
+.appdpi-page .appdpi-btn-view {
+	color: #15803d;
+	border-color: #16a34a;
+}
+
+.appdpi-page .appdpi-btn-view:hover,
+.appdpi-page .appdpi-btn-view:focus {
+	color: #166534;
+	border-color: #15803d;
+}
+
+html[data-darkmode="true"] .appdpi-page .appdpi-btn-view {
+	color: #4ade80;
+	border-color: #22c55e;
+}
+
+/* 流量日志时间范围行里的「删除所有」：外观沿用原来的浅粉复位配色。
+ *
+ * 它原先包在 .cbi-page-actions 里，靠主题对 `.cbi-page-actions
+ * .cbi-button-reset` 的后代规则上色；那个容器会把整条动作栏变成右对齐的
+ * 灰底条，放在时间范围按钮后面不合适，所以容器去掉、配色在这里补一份。 */
+.appdpi-page .cbi-button-reset.appdpi-log-delall {
+	background: var(--bp);
+	border: 1px solid var(--aD);
+	color: var(--b);
+}
+
+.appdpi-page .cbi-button-reset.appdpi-log-delall:hover {
+	background: var(--at);
+	border-color: var(--aU);
+}
+
+/* 表格下方一行：左边新建（与 LuCI 挂载点页的「添加」同一套 class），
+ * 右边是作用于整张表的动作（例如「应用限速规则」），用负向色区分 */
+.appdpi-page .appdpi-sec-foot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 1em;
+	flex-wrap: wrap;
+	/* 与 .appdpi-add-row 同一套上下间距 */
+	margin: 1em 0 1.6em;
+}
+
+.appdpi-page .appdpi-sec-foot .appdpi-add-row {
+	margin: 0;
+}
+
+/* 表格下方的新建入口：左对齐、无底色。
+ *
+ * 没有复用 .cbi-page-actions：主题给它的是一整条浅灰底、顶边框和右对齐，
+ * 铺在表格下面比按钮本身显眼得多。这里只要一个贴着左边缘的按钮 */
+.appdpi-page .appdpi-add-row {
+	/* 按钮属于上一张表，但不要贴着它：表与按钮之间留出一行的高度（以前是
+	 * 负上边距去"贴住"表格，进卡片之后还会压到表格边框上），与下面内容之间
+	 * 留得更宽一些 */
+	margin: 1em 0 1.6em;
+	padding: 0;
+	background: none;
+	border: 0;
+	text-align: left;
+}
+
+/* 表格下方动作栏里的 .cbi-page-actions：只借它让主题给按钮上色（Footstrap 的
+ * 复位/保存配色只写在 .cbi-page-actions 里），容器本身在 Bootstrap 下会带一条
+ * 灰底与顶边框，在卡片内部很突兀，这里清掉。 */
+.appdpi-page .appdpi-sec-foot .cbi-page-actions {
+	background: none;
+	border: 0;
+	border-radius: 0;
+	padding: 0;
+	margin: 0;
+}
+
+/* 趋势页顶部的统计卡片：下方紧跟图表，留出比默认更大的间距 */
+/* 只写上下的间距：左右留给 .ifacebox-grid 的负外边距，否则磁贴左边缘会被
+ * 推回去。上间距比原来松一点——范围按钮和磁贴挨着 9px 太挤。 */
+/* 流量详情与应用库顶部那排子标签自己也包在 .cbi-section 里，但原来写的是
+ * padding:.5em 0——左右内边距为 0，按钮于是比下面的表头、表格往左探出一个
+ * 卡片内边距（实测 404 vs 421）。
+ *
+ * 只覆盖上下，横向沿用主题给 .cbi-section 的卡片内边距：主题的 token 名在打包时
+ * 会被 mangle（--fs-card-pad → --k），next 一版可能换成别的名字，插件这边不能
+ * 依赖它；不写横向就等于跟着主题走，Bootstrap 的卡片本来没有内边距，那边仍是 0。 */
+.appdpi-page .appdpi-tabs {
+	padding-block: .5em;
+}
+
+.appdpi-page .appdpi-trend-cards {
+	margin-top: 1.2em;
+	margin-bottom: 1.6em;
+}
+
+/* 磁贴的外边距已在 .ifacebox 上归零，网格不再需要负外边距去抵它（那条
+ * -.5em 当初就是为了抵主题的 12px，抵不准还差 5px）。零边距、零负边距，
+ * 磁贴左边缘自然与卡片内容左边缘（表头、表格）对齐。 */
+.appdpi-page .ifacebox-grid {
+	margin-inline: 0;
+}
+
+/* 表格上方的搜索框（应用库 / 设备详情 / 在线用户三页共用）。
+ *
+ * 桌面端靠右、固定 22em：它不是主内容，只是过滤下面那张表的手段，占满
+ * 整行会把表格挤下去。移动端反过来——22em 在 400px 的屏上比容器还宽，
+ * 靠右对齐后左右各留一截空隙，看着像没对齐。所以窄屏改成占满宽度，
+ * 与表格左右边缘齐平。 */
+.appdpi-page .appdpi-search-row {
+	width: 100%;
+	text-align: right;
+	margin: .4em 0 1.2em;
+}
+
+.appdpi-page .appdpi-search {
+	width: 22em;
+	max-width: 100%;
+}
+
+@media screen and (max-width: 768px) {
+	.appdpi-page .appdpi-search-row {
+		margin: .2em 0 .6em;
+	}
+	.appdpi-page .appdpi-search {
+		width: 100%;
+		/* 占位文字「按 IP、主机名或 MAC 筛选」在 400px 屏上贴着输入框
+		 * 左右边缘，字号又和正文一样大，看着像一行正文而不是提示。缩到
+		 * .9em 并居中，与输入框的圆角留出余量。 */
+		font-size: .9em;
+		text-align: center;
+	}
+	/* 输入文字本身仍靠左：居中只针对占位提示，真输入内容居中会让人
+	 * 找不到光标在哪。 */
+	.appdpi-page .appdpi-search:not(:placeholder-shown) {
+		text-align: left;
+	}
+}
+
+/* 应用库的树：分类节点自己是一张带边框的小卡，展开后里面先列子分类、再列
+ * 本层的应用表。三处要收拾：
+ *
+ * 1) 本层的表原来贴着节点内容区左边缘（433），而子分类在 449——缩进 1.1em
+ *    之后表比子分类往左多出一截，看着像没对齐。让表也缩进同样的距离；
+ *    没有子分类的分组同样缩进，免得同一层里有的齐、有的不齐。
+ * 2) 父节点与第一个子分类之间原来是 0 间距（子分类之间的间距是 .4em），
+ *    第一个子分类像是顶进父行里。给内容区补上同样的上间距，行距才一致。
+ * 3) 表是纯白底，而节点底色是 6% 的灰——在亮色主题里那块白比周围亮一档。
+ *    把表底压到比节点再深一点点，表头再深一档，整块看起来是一个整体。 */
+.appdpi-page .appdpi-appcat > .cbi-section {
+	padding-top: .4em;
+}
+
+/* 本层应用表（.appdpi-node-table 容器负责左缩进，缩进量按层级由 JS 给）：
+ * 宽度吃满容器，右边缘与子分类的右边缘重合；底色比节点深一档，表头再深一档。 */
+.appdpi-page .appdpi-appcat .table {
+	width: 100%;
+	background: rgba(128, 128, 128, .10);
+}
+
+.appdpi-page .appdpi-appcat .table > .tr.table-titles > .th {
+	background: rgba(128, 128, 128, .16);
+}
+
+/* 新建按钮不要底色。
+ *
+ * 主题给 .btn 铺了一层浅灰、cbi-button-add 又加一层浅绿，两块叠在一起
+ * 在表格下面看起来像一块补丁。这里只留绿色描边与绿色文字，背景透明，
+ * 视觉重量与「添加一行」这个动作相称 */
+.appdpi-page .appdpi-add,
+.appdpi-page .appdpi-add:hover,
+.appdpi-page .appdpi-add:focus,
+.appdpi-page .appdpi-add:active {
+	background: none;
+	box-shadow: none;
+}
+
+/* 空状态那一行居中。表格没有数据时读者先看到表头，再看这句提示，
+ * 比整块不显示更容易理解"这里本来有东西" */
+.appdpi-page table.table tr.appdpi-empty td {
+	text-align: center;
+	color: var(--text-color-medium, #777);
+}
+
+/* 概览页各区块之间的间距统一。
+ *
+ * 这段空白原来来自"每段最后一个元素自己的下边距"：表格 18px、说明文字
+ * 9px、图表 0——一屏里三四种间隔，读起来像排版没做完。改成区块自己负
+ * 责上间距，内部末尾不再留白，量出来都是 18px。 */
+.appdpi-overview > * {
+	margin-bottom: 0;
+}
+
+.appdpi-overview > .cbi-section {
+	margin-top: 18px;
+}
+
+.appdpi-overview > .cbi-section > *:last-child {
+	margin-bottom: 0;
+}
+
+/* 可点的分类标题：平时和普通标题一样是黑的、没有下划线，鼠标移上去才提示
+ * 可以点。做成蓝色链接的话，一屏里四个标题都在抢注意力，反而看不出重点。 */
+.appdpi-page h3 .appdpi-more {
+	color: inherit;
+	text-decoration: none;
+}
+
+.appdpi-page h3 .appdpi-more:hover {
+	color: #4a90d9;
+	text-decoration: underline;
+}
+
+/* 趋势图的悬停读数。浮层是图表容器里的绝对定位元素，不跟随页面滚动，
+ * 所以不挂到 body 上；pointer-events:none 让鼠标移动不会被它挡住。
+ *
+ * 前景与背景必须成对声明：只写 background 时内部的文字颜色继承主题正文，
+ * 深色主题下就是「浅灰字 + 纯白底」，对比度低到看不清（Vantage / Argon /
+ * footstrap 都是这个表现）。这里显式给出深色字，再把深色主题整套换掉。 */
+.appdpi-tip {
+	position: absolute;
+	z-index: 20;
+	min-width: 8em;
+	padding: .35em .55em;
+	border: 1px solid rgba(128,128,128,.35);
+	border-radius: 4px;
+	background: rgba(255,255,255,.96);
+	color: #0f172a;
+	box-shadow: 0 2px 8px rgba(0,0,0,.12);
+	font-size: .85em;
+	line-height: 1.5;
+	pointer-events: none;
+	white-space: nowrap;
+}
+
+/* 深色主题。属性的取值不带引号（footstrap：:root[data-darkmode=true]）
+ * 与带引号（Vantage/Argon：html[data-darkmode="true"]）两种写法在 HTML
+ * 里是同一个值，同一个选择器都能命中。 */
+html[data-darkmode="true"] .appdpi-tip {
+	background: rgba(30,41,59,.96);
+	border-color: rgba(255,255,255,.16);
+	color: #eef2f6;
+	box-shadow: 0 4px 12px rgba(0,0,0,.45);
+}
+.appdpi-tip-time {
+	font-weight: 600;
+	margin-bottom: .15em;
+	opacity: .8;
+}
+.appdpi-tip-row {
+	display: flex;
+	align-items: center;
+	gap: .35em;
+}
+.appdpi-tip-dot {
+	width: .6em;
+	height: .6em;
+	border-radius: 1px;
+	flex: 0 0 auto;
+}
+.appdpi-tip-name { opacity: .8; }
+.appdpi-tip-val { margin-left: auto; font-variant-numeric: tabular-nums; }
+
+/* 图表高度在 JS 里按屏宽决定（见 ui.js 的 areaChart）：viewBox 固定
+ * 1000×190、width:100%，在 400px 屏上缩放后只有 76px 高。CSS 给 svg 设
+ * height 没用——preserveAspectRatio 是默认的 xMidYMid meet，图形会等比
+ * 缩放到容器内、上下留白，容器高了图形本身不变高。所以窄屏把 viewBox
+ * 高度翻倍（380），缩放后是 152px。 */
+
+/* 每张图上方一个标题，和概览里的分类标题保持同一套观感 */
+.appdpi-chart-block { margin: 1em 0 .4em; }
+.appdpi-chart-block + .appdpi-chart-block { margin-top: 1.4em; }
+
+/* 图表标题右边的色标：不移动鼠标也能知道每条柱代表什么 */
+.appdpi-chart-key {
+	display: inline-flex;
+	align-items: center;
+	gap: .3em;
+	margin-left: .8em;
+	font-size: .62em;
+	font-weight: normal;
+	opacity: .8;
+	vertical-align: middle;
+}
+/* 图例可以点：点一下只留它，再点别的就一起看，双击还原全部。
+   点过的那些变淡，一眼能看出当前筛了哪几块 */
+.appdpi-chart-key.appdpi-key-toggle {
+	cursor: pointer;
+	user-select: none;
+}
+.appdpi-chart-key.appdpi-key-toggle:hover { opacity: 1; }
+.appdpi-chart-key.appdpi-key-dim { opacity: .32; }
+.appdpi-chart-dot {
+	width: .7em;
+	height: .7em;
+	border-radius: 1px;
+	display: inline-block;
+}
+
+/* 图表标题后的统计行（现在 / 峰值 / 平均）。比标题轻一档，
+   但又不能太淡——它承载的是"具体多少"这个信息。 */
+.appdpi-page h3 .appdpi-chart-stat {
+	font-size: .78em;
+	font-weight: normal;
+	opacity: .78;
+	margin-left: .6em;
+	white-space: nowrap;
+}
+
+/* 应用弹窗标题后的分类路径（「百度 #839  HTTP协议-常用网站」）。
+ *
+ * 弹窗挂在 body 级、标题是 h4，不在 .appdpi-page 作用域里，所以这条规则
+ * 不能像页面内的 .appdpi-hint 那样挂上层选择器——写成独立的类。
+ * 灰、小一号是为了让「百度 #839」仍是标题主体，路径只作补充说明；
+ * 不设 white-space:nowrap：分类路径可能有两三级，窄屏弹窗里允许折行，
+ * 撑出横向滚动条比折行更难读。 */
+.appdpi-cat-path {
+	font-size: .72em;
+	font-weight: normal;
+	color: #8a94a6;
+	margin-left: .7em;
+}
+
+/* 地址折叠的加减号：和普通链接一样的点击感，但不带下划线（它紧跟在
+ * 地址后面，下划线会让人以为地址的一部分） */
+.appdpi-page .appdpi-addr-toggle {
+	text-decoration: none;
+	font-weight: 600;
+}
+
+/* 健康横幅：服务没跑 / 数据太旧 / 两份快照错开 / 地理库没加载。
+ * 放在标题下面、内容上面——内容区多半是空的或全是 0，先说明原因再给表。 */
+.appdpi-page .appdpi-banners {
+	margin: .2em 0 .6em;
+}
+.appdpi-page .appdpi-banner {
+	margin: .3em 0;
+	padding: .5em .8em;
+	border-left: 3px solid #e67e22;
+	background: #fdf6ec;
+	color: #6b4a12;
+	font-size: .92em;
+}
+.appdpi-page .appdpi-banner-partial {
+	border-left-color: #3498db;
+	background: #eef6fc;
+	color: #1b4f72;
+}
+.appdpi-page .appdpi-banner-geo {
+	border-left-color: #95a5a6;
+	background: #f4f6f7;
+	color: #4d5656;
+}
+
+/* ---------- 表头排序 ---------- */
+
+/* 表头排序的样式同时作用于页面与弹窗。
+ *
+ * 原来只写了 `.appdpi-page`，而弹窗是挂在 <body> 下的（不在 .appdpi-page
+ * 里面），于是弹窗里的表头拿不到这些规则：两个箭头不再是竖排、也没有
+ * 弱化的灰色——直接继承表头的黑色、并排成一小团，和页面上那对灰箭头
+ * 完全不是一个样子。用 :is() 并上 `.appdpi-modal`（弹窗创建时加的那个类），
+ * 两处的箭头大小、颜色、三态着重就一致了。 */
+/* 可排序的表头：鼠标手型 + 箭头常驻。
+ * 箭头三态靠 .appdpi-sort-asc / .appdpi-sort-desc 切换着重，
+ * 默认态两个箭头都弱化——用户一眼能看出"这列能排"，又不喧宾夺主。 */
+:is(.appdpi-page, .appdpi-modal) .table .th.appdpi-sortable {
+	cursor: pointer;
+	user-select: none;
+	white-space: nowrap;
+}
+:is(.appdpi-page, .appdpi-modal) .table .th.appdpi-sortable:hover {
+	background: rgba(0, 0, 0, .04);
+}
+/* 箭头要够大、够开：原来 font-size .7em + line-height .55 挤成一小团，
+ * 鼠标很难点中（用户实测反馈）。放大到接近正文、上下拉开到能分别点中，
+ * 同时给整个表头留出足够的点击高度。 */
+:is(.appdpi-page, .appdpi-modal) .appdpi-sort-mark {
+	display: inline-flex;
+	flex-direction: column;
+	justify-content: center;
+	/* 间距归零：上下两个箭头之间的空隙由 gap 与各自的 padding 共同构成，
+	 * 只调 gap 时 padding 还在（.045em × 2 = .09em），看起来"没变"。
+	 * 这里两者一起归零，箭头紧贴。 */
+	gap: 0;
+	line-height: 1;
+	margin-left: .4em;
+	vertical-align: middle;
+	font-size: .86em;
+}
+/* 每个箭头单独给一块可点区域。上下 padding 归零（间距由 line-height 控制，
+ * 两者叠加时只调一个看不出变化）；左右保留，命中区仍比箭头宽 */
+:is(.appdpi-page, .appdpi-modal) .appdpi-sort-up,
+:is(.appdpi-page, .appdpi-modal) .appdpi-sort-down {
+	display: block;
+	/* 两个箭头各自可点：给独立手型光标与左右内边距，命中区比字符宽，
+	 * 小三角本身只有几像素，不加内边距很难点中 */
+	cursor: pointer;
+	padding: 0 .15em;
+	/* 小三角（U+25B4/U+25BE）的字面墨迹只有 .335em 高，两个箭头之间的
+	 * 空隙完全由行高决定，与字体无关（DejaVu / Liberation / Noto /
+	 * Roboto / system-ui / serif / mono 实测一致）。行高 .8 时空隙约
+	 * 4.7px，收到 .58 后约 2.2px，正好减半。
+	 * 再小会裁切字符顶部：.3 时两个字形墨迹并成一段，看不出是两个箭头。 */
+	line-height: .58;
+	color: #bbb;
+	transition: color .12s;
+}
+/* 行高收到 .58 后每个箭头的盒子也矮了 .22em，命中区跟着变小。把省下来的
+ * 高度补到两个箭头的外侧（上箭头顶部、下箭头底部），盒子高度回到原来的
+ * .8em，而两个箭头之间的空隙不受影响——空隙只由行高决定，外侧 padding
+ * 只把整组箭头撑高，不改变墨迹间距。 */
+:is(.appdpi-page, .appdpi-modal) .appdpi-sort-up {
+	padding-top: .22em;
+}
+:is(.appdpi-page, .appdpi-modal) .appdpi-sort-down {
+	padding-bottom: .22em;
+}
+/* 升序：上箭头着重，下箭头更弱 */
+:is(.appdpi-page, .appdpi-modal) .th.appdpi-sort-asc .appdpi-sort-up {
+	color: #2c3e50;
+}
+:is(.appdpi-page, .appdpi-modal) .th.appdpi-sort-asc .appdpi-sort-down {
+	color: #e8e8e8;
+}
+/* 降序：下箭头着重，上箭头更弱 */
+:is(.appdpi-page, .appdpi-modal) .th.appdpi-sort-desc .appdpi-sort-down {
+	color: #2c3e50;
+}
+:is(.appdpi-page, .appdpi-modal) .th.appdpi-sort-desc .appdpi-sort-up {
+	color: #e8e8e8;
+}
+
+/* 「引擎」卡片的两列排布。
+ *
+ * 10 项、每项的值都很短（1h 2m / 4321 pps / 20.0 MB），单列时右侧空掉
+ * 一大片。排成两列后左列是「运行状态」（运行时长、规则库、数据时间、
+ * 规则数、构建），右列是「处理量」（包数、速率、内存、网卡、执行层）。
+ *
+ * 用 div + flex 而不是 <table>：表格在窄屏上要靠主题的响应式规则才能用，
+ * 而 bootstrap 主题没有那套规则——多列表格在 400px 屏上每列被压到 40px，
+ * 内容溢出后整行错位。键值对本来就不是二维数据，flex 表达更直接，也不
+ * 依赖任何主题的表格规则。
+ *
+ * 宽屏两个容器并排、窄屏上下堆叠；每项一行，标签靠左、值靠右。 */
+.appdpi-page .appdpi-kv2-wrap {
+	display: flex;
+	gap: 1.2em;
+	align-items: flex-start;
+}
+
+.appdpi-page .appdpi-kv-list {
+	flex: 1 1 0;
+	min-width: 0;
+}
+
+/* 每项一行，不画分隔线。
+ *
+ * 原来每行一条下边框，但两个列表并排时只有左列表的末行（构建版本）有线、
+ * 右列表的末行（执行层）没有——同一水平线上一条线只画了一半，看着像漏了
+ * 一行。行距本身（padding .5em）已经足够区分各项，去掉线反而更干净。
+ *
+ * 左右各收 2.5em：标签原来贴着容器左边缘、值贴着右边缘，两边都被边缘切掉
+ * 一截。用 padding 而不是给标签加 margin-left、也不是把值改成居中——值靠右
+ * 是 margin-left:auto 撑出来的，动它会让所有行的右对齐基准一起漂移，个位、
+ * 十位不再成列；padding 只把内容区往里收，标签与值同时内移，行高与右对齐
+ * 基准都不变。 */
+.appdpi-page .appdpi-kv-row {
+	display: flex;
+	align-items: baseline;
+	gap: .8em;
+	padding: .5em 2.5em;
+}
+
+/* 标签靠左、值靠右：值列用 margin-left:auto 推到最右，右边缘落在行的
+ * 内容区右边界上（行有 2.5em 右内边距，所以不贴容器边缘）——所有行的值
+ * 右对齐，个位、十位各自成列。 */
+.appdpi-page .appdpi-kv-k {
+	flex: 0 1 auto;
+	min-width: 0;
+	color: var(--fs-text-secondary, #666);
+}
+
+.appdpi-page .appdpi-kv-v {
+	flex: 0 0 auto;
+	margin-left: auto;
+	text-align: right;
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+}
+
+/* 768px 以下：两个容器上下堆叠，10 项按「左列 5 项 → 右列 5 项」的顺序
+ * 排成一列。第一列的最后一项保留分隔线——两段之间要有一条线分开，否则
+ * 「构建版本」与「累计包数」看着像同一段漏了一行。 */
+@media screen and (max-width: 768px) {
+	.appdpi-page .appdpi-kv2-wrap {
+		flex-direction: column;
+		gap: 0;
+	}
+	.appdpi-page .appdpi-kv-list {
+		width: 100%;
+	}
+	/* 窄屏同样左右内收，但比宽屏窄一档：宽屏是 2.5em，这里 1.5em。
+	 *
+	 * 原来这里把左右内边距归零，理由是「两个列表改成上下堆叠、每行独占整行
+	 * 宽度，左右各 2.5em 会吃掉近 5em——400px 屏上标签与值之间只剩不到一半
+	 * 宽度，长标签先折行」。头半句不成立：窄屏上标签与值之间仍有富余，既不
+	 * 挤压也不折行；归零反而让标签贴着屏幕左边缘、值贴着右边缘，两头都被
+	 * 切掉一截，和宽屏的观感对不上。
+	 *
+	 * 仍用 1.5em 而不是跟着宽屏的 2.5em：400px 级屏上 2.5em 两边合计 5em，
+	 * 够放下四五个汉字，对这么窄的一列偏多，留给标签与值之间的空隙就紧了。
+	 * 1.5em 既能脱开边缘，又与值之间留足空档。 */
+	.appdpi-page .appdpi-kv-row {
+		padding-left: 1.5em;
+		padding-right: 1.5em;
+	}
+}
+
+/* 应用库的树：分类节点自己是一张带边框的小卡，展开后里面先列子分类、再列
+ * 本层的应用表。三处要收拾：
+ *
+ * 1) 本层的表原来贴着节点内容区左边缘（433），而子分类在 449——缩进 1.1em
+ *    之后表比子分类往左多出一截，看着像没对齐。让表也缩进同样的距离；
+ *    没有子分类的分组同样缩进，免得同一层里有的齐、有的不齐。
+ * 2) 父节点与第一个子分类之间原来是 0 间距（子分类之间的间距是 .4em），
+ *    第一个子分类像是顶进父行里。给内容区补上同样的上间距，行距才一致。
+ * 3) 表是纯白底，而节点底色是 6% 的灰——在亮色主题里那块白比周围亮一档。
+ *    把表底压到比节点再深一点点，表头再深一档，整块看起来是一个整体。 */
+.appdpi-page .appdpi-appcat > .cbi-section {
+	padding-top: .4em;
+}
+
+/* 本层应用表（.appdpi-node-table 容器负责左缩进，缩进量按层级由 JS 给）：
+ * 宽度吃满容器，右边缘与子分类的右边缘重合；底色比节点深一档，表头再深一档。 */
+.appdpi-page .appdpi-appcat .table {
+	width: 100%;
+	background: rgba(128, 128, 128, .10);
+}
+
+.appdpi-page .appdpi-appcat .table > .tr.table-titles > .th {
+	background: rgba(128, 128, 128, .16);
+}
+
+/* 新建按钮不要底色。
+ *
+ * 主题给 .btn 铺了一层浅灰、cbi-button-add 又加一层浅绿，两块叠在一起
+ * 在表格下面看起来像一块补丁。这里只留绿色描边与绿色文字，背景透明，
+ * 视觉重量与「添加一行」这个动作相称 */
+.appdpi-page .appdpi-add,
+.appdpi-page .appdpi-add:hover,
+.appdpi-page .appdpi-add:focus,
+.appdpi-page .appdpi-add:active {
+	background: none;
+	box-shadow: none;
+}
+
+/* 空状态那一行居中。表格没有数据时读者先看到表头，再看这句提示，
+ * 比整块不显示更容易理解"这里本来有东西" */
+.appdpi-page table.table tr.appdpi-empty td {
+	text-align: center;
+	color: var(--text-color-medium, #777);
+}
+
+/* 概览页各区块之间的间距统一。
+ *
+ * 这段空白原来来自"每段最后一个元素自己的下边距"：表格 18px、说明文字
+ * 9px、图表 0——一屏里三四种间隔，读起来像排版没做完。改成区块自己负
+ * 责上间距，内部末尾不再留白，量出来都是 18px。 */
+.appdpi-overview > * {
+	margin-bottom: 0;
+}
+
+.appdpi-overview > .cbi-section {
+	margin-top: 18px;
+}
+
+.appdpi-overview > .cbi-section > *:last-child {
+	margin-bottom: 0;
+}
+
+/* 可点的分类标题：平时和普通标题一样是黑的、没有下划线，鼠标移上去才提示
+ * 可以点。做成蓝色链接的话，一屏里四个标题都在抢注意力，反而看不出重点。 */
+.appdpi-page h3 .appdpi-more {
+	color: inherit;
+	text-decoration: none;
+}
+
+.appdpi-page h3 .appdpi-more:hover {
+	color: #4a90d9;
+	text-decoration: underline;
+}
+
+/* 趋势图的悬停读数。浮层是图表容器里的绝对定位元素，不跟随页面滚动，
+ * 所以不挂到 body 上；pointer-events:none 让鼠标移动不会被它挡住。
+ *
+ * 前景与背景必须成对声明：只写 background 时内部的文字颜色继承主题正文，
+ * 深色主题下就是「浅灰字 + 纯白底」，对比度低到看不清（Vantage / Argon /
+ * footstrap 都是这个表现）。这里显式给出深色字，再把深色主题整套换掉。 */
+.appdpi-tip {
+	position: absolute;
+	z-index: 20;
+	min-width: 8em;
+	padding: .35em .55em;
+	border: 1px solid rgba(128,128,128,.35);
+	border-radius: 4px;
+	background: rgba(255,255,255,.96);
+	color: #0f172a;
+	box-shadow: 0 2px 8px rgba(0,0,0,.12);
+	font-size: .85em;
+	line-height: 1.5;
+	pointer-events: none;
+	white-space: nowrap;
+}
+
+/* 深色主题。属性的取值不带引号（footstrap：:root[data-darkmode=true]）
+ * 与带引号（Vantage/Argon：html[data-darkmode="true"]）两种写法在 HTML
+ * 里是同一个值，同一个选择器都能命中。 */
+html[data-darkmode="true"] .appdpi-tip {
+	background: rgba(30,41,59,.96);
+	border-color: rgba(255,255,255,.16);
+	color: #eef2f6;
+	box-shadow: 0 4px 12px rgba(0,0,0,.45);
+}
+.appdpi-tip-time {
+	font-weight: 600;
+	margin-bottom: .15em;
+	opacity: .8;
+}
+.appdpi-tip-row {
+	display: flex;
+	align-items: center;
+	gap: .35em;
+}
+.appdpi-tip-dot {
+	width: .6em;
+	height: .6em;
+	border-radius: 1px;
+	flex: 0 0 auto;
+}
+.appdpi-tip-name { opacity: .8; }
+.appdpi-tip-val { margin-left: auto; font-variant-numeric: tabular-nums; }
+
+/* 每张图上方一个标题，和概览里的分类标题保持同一套观感 */
+.appdpi-chart-block { margin: 1em 0 .4em; }
+.appdpi-chart-block + .appdpi-chart-block { margin-top: 1.4em; }
+
+/* 图表标题右边的色标：不移动鼠标也能知道每条柱代表什么 */
+.appdpi-chart-key {
+	display: inline-flex;
+	align-items: center;
+	gap: .3em;
+	margin-left: .8em;
+	font-size: .62em;
+	font-weight: normal;
+	opacity: .8;
+	vertical-align: middle;
+}
+/* 图例可以点：点一下只留它，再点别的就一起看，双击还原全部。
+   点过的那些变淡，一眼能看出当前筛了哪几块 */
+.appdpi-chart-key.appdpi-key-toggle {
+	cursor: pointer;
+	user-select: none;
+}
+.appdpi-chart-key.appdpi-key-toggle:hover { opacity: 1; }
+.appdpi-chart-key.appdpi-key-dim { opacity: .32; }
+.appdpi-chart-dot {
+	width: .7em;
+	height: .7em;
+	border-radius: 1px;
+	display: inline-block;
+}
+
+/* 图表标题后的统计行（现在 / 峰值 / 平均）。比标题轻一档，
+   但又不能太淡——它承载的是"具体多少"这个信息。 */
+.appdpi-page h3 .appdpi-chart-stat {
+	font-size: .78em;
+	font-weight: normal;
+	opacity: .78;
+	margin-left: .6em;
+	white-space: nowrap;
+}
+
+/* 应用弹窗标题后的分类路径（「百度 #839  HTTP协议-常用网站」）。
+ *
+ * 弹窗挂在 body 级、标题是 h4，不在 .appdpi-page 作用域里，所以这条规则
+ * 不能像页面内的 .appdpi-hint 那样挂上层选择器——写成独立的类。
+ * 灰、小一号是为了让「百度 #839」仍是标题主体，路径只作补充说明；
+ * 不设 white-space:nowrap：分类路径可能有两三级，窄屏弹窗里允许折行，
+ * 撑出横向滚动条比折行更难读。 */
+.appdpi-cat-path {
+	font-size: .72em;
+	font-weight: normal;
+	color: #8a94a6;
+	margin-left: .7em;
+}
+
+/* 地址折叠的加减号：和普通链接一样的点击感，但不带下划线（它紧跟在
+ * 地址后面，下划线会让人以为地址的一部分） */
+.appdpi-page .appdpi-addr-toggle {
+	text-decoration: none;
+	font-weight: 600;
+}
+
+/* 健康横幅：服务没跑 / 数据太旧 / 两份快照错开 / 地理库没加载。
+ * 放在标题下面、内容上面——内容区多半是空的或全是 0，先说明原因再给表。 */
+.appdpi-page .appdpi-banners {
+	margin: .2em 0 .6em;
+}
+.appdpi-page .appdpi-banner {
+	margin: .3em 0;
+	padding: .5em .8em;
+	border-left: 3px solid #e67e22;
+	background: #fdf6ec;
+	color: #6b4a12;
+	font-size: .92em;
+}
+.appdpi-page .appdpi-banner-partial {
+	border-left-color: #3498db;
+	background: #eef6fc;
+	color: #1b4f72;
+}
+.appdpi-page .appdpi-banner-geo {
+	border-left-color: #95a5a6;
+	background: #f4f6f7;
+	color: #4d5656;
+}
+
+/* 弹窗表单的标签列。
+ *
+ * LuCI 默认给 .cbi-value-title 固定 180px 且右对齐：标签本身只有 2~5 个字
+ * （实测自然宽度 26~65px），右边对齐到 180px 的末尾，于是「时段」这种两个
+ * 字的标签离弹窗左边缘有一百多像素，整张表单看着被推向右半边，而输入框只剩
+ * 350px 宽。收到 6em（84px）刚好容下最长的「排除该国家」，标签仍右对齐、
+ * 各行输入框依旧对齐成一列，但左边不留死白，输入框也多出近百像素。
+ *
+ * 只作用于我们自己的弹窗（showModal 第三参数加的类），不动 LuCI 全局样式：
+ * 别的管理页弹窗还是原样。 */
+/* 用 flex-basis 而不是 width：.cbi-value 是 flex 容器，LuCI 给它
+ * flex: 0 0 180px，宽度由 basis 决定，只写 width 会被 basis 压回去
+ * （实测设了 width 仍是 180px）。 */
+.appdpi-modal .cbi-value-title {
+	flex: 0 0 6em;
+}
+
+/* 窄屏 LuCI 会让 .cbi-value 上下堆叠、标签独占一行，此时固定宽度会把标签
+ * 挤成两行，恢复成占满整行、左对齐。 */
+@media (max-width: 768px) {
+	.appdpi-modal .cbi-value-title {
+		flex: 1 1 100%;
+		text-align: left;
+	}
+}
+
+/* 流量日志的时间范围行：整行从卡片左边缘起排，标签、日期框与按钮同一行。
+ * 不用 cbi-value 的「标签列 + 右对齐字段」布局——按钮会被推到右侧，
+ * 与下面同样靠左的说明行接不上。 */
+.appdpi-page .appdpi-log-range-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: flex-start;
+	gap: .4em;
+	margin: .2em 0 .3em;
+}
+
+/* 表格列对齐统一：第一列（表头与内容）左对齐，最后一列右对齐。
+ * 放在 .appdpi-num 之后并用 :is() 提高一级优先级：编号列落在第一列时也按
+ * 这条走左对齐，操作按钮列在最后一列时靠右。空态提示那种 colspan 整行
+ * 单元格自带 inline 居中，不受影响。 */
+:is(.appdpi-page, .appdpi-modal) .table .td:first-child:not([colspan]),
+:is(.appdpi-page, .appdpi-modal) .table .th:first-child:not([colspan]) {
+	text-align: left;
+}
+
+:is(.appdpi-page, .appdpi-modal) .table .td:last-child:not([colspan]),
+:is(.appdpi-page, .appdpi-modal) .table .th:last-child:not([colspan]) {
+	text-align: right;
+}

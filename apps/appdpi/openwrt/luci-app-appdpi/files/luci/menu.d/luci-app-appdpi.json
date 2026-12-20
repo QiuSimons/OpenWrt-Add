@@ -1,0 +1,146 @@
+{
+	"admin/status/appdpi/overview": {
+		"title": "概览",
+		"order": 5,
+		"action": {
+			"type": "view",
+			"path": "appdpi/overview"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-appdpi"
+			]
+		}
+	},
+	"admin/status/appdpi/device": {
+		"title": "设备详情",
+		"order": 11,
+		"action": {
+			"type": "view",
+			"path": "appdpi/device"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-appdpi"
+			]
+		}
+	},
+	"admin/status/appdpi/users": {
+		"title": "在线用户",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "appdpi/users"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-appdpi"
+			]
+		}
+	},
+	"admin/status/appdpi/top": {
+		"title": "流量详情",
+		"order": 12,
+		"action": {
+			"type": "view",
+			"path": "appdpi/top"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-appdpi"
+			]
+		}
+	},
+	"admin/status/appdpi/trend": {
+		"title": "历史趋势",
+		"order": 13,
+		"action": {
+			"type": "view",
+			"path": "appdpi/trend"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-appdpi"
+			]
+		}
+	},
+	"admin/status/appdpi/apps": {
+		"title": "规则库",
+		"order": 15,
+		"action": {
+			"type": "view",
+			"path": "appdpi/apps"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-appdpi"
+			]
+		}
+	},
+	"admin/status/appdpi/settings": {
+		"title": "设置",
+		"order": 90,
+		"action": {
+			"type": "view",
+			"path": "appdpi/settings"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-appdpi"
+			]
+		}
+	},
+	"admin/status/appdpi/policy": {
+		"title": "策略与通道",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "appdpi/policy"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-appdpi"
+			]
+		}
+	},
+	"admin/status/appdpi/trafficlog": {
+		"title": "流量日志",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "appdpi/trafficlog"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-appdpi",
+				"luci-app-appdpi-trafficlog"
+			]
+		}
+	},
+	"admin/status/appdpi/logexport": {
+		"title": "日志外发",
+		"order": 45,
+		"action": {
+			"type": "view",
+			"path": "appdpi/logexport"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-appdpi"
+			]
+		}
+	},
+	"admin/status/appdpi": {
+		"title": "应用识别",
+		"order": 60,
+		"action": {
+			"type": "view",
+			"path": "appdpi/overview"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-appdpi"
+			]
+		}
+	}
+}

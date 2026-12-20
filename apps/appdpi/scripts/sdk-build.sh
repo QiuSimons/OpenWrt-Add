@@ -1,0 +1,154 @@
+#!/bin/sh
+# 在 OpenWrt 官方 SDK 容器里编译插件包。**这个脚本只在 SDK 容器内运行**，
+# 由 .github/workflows/build-packages.yml 调用；本地请用 scripts/build-plugin.sh。
+#
+# 用法：sdk-build.sh <源码根> <产物目录> [common|core|all] [目标架构]
+#   源码根  必须已经挂进容器，且路径与宿主一致（APPDFI_SRC_DIR 要用它）
+#   产物目录 也必须在挂载范围内，编出来的 .ipk/.apk 会集中拷到这里
+#   mode    common=通用包（x86 SDK）；core=核心包（目标平台 SDK）；
+#           all=两种都编（本地调试用，CI 分开调用）
+#
+# 为什么不用 openwrt-gh-action-sdk：它的 PACKAGES 分支只对**当前仓库这个 feed**
+# 执行 `feeds install -p <feed> -f <pkg>`，默认 feed 一个都不装。本项目的二进制
+# 依赖 libpcap 与 zlib 的头文件，不装这两个源码包就编不过（不是依赖字段写错，
+# 是 staging_dir 里没有 pcap.h / zlib.h）。所以这里自己按
+# scripts/build-plugin.sh 的顺序来：feeds update → install → 选包 → 编译。
+set -eu
+
+SRC="${1:?用法: $0 <源码根> <产物目录> [common|core|all]}"
+OUT="${2:?用法: $0 <源码根> <产物目录> [common|core|all]}"
+MODE="${3:-all}"
+# 可选：目标架构（如 riscv64_generic）。25.12 的 apk 文件名可能不带架构；
+# 核心包必须保留平台区分，否则 release 聚合时同名文件会互相覆盖。
+TARGET_ARCH="${4:-}"
+
+case "$MODE" in
+common|core|all) ;;
+*) echo "未知模式：$MODE（可选 common、core、all）" >&2; exit 2 ;;
+esac
+
+[ -d "$SRC/openwrt" ] || { echo "源码根下没有 openwrt/：$SRC" >&2; exit 1; }
+[ -f ./scripts/feeds ] || { echo "当前目录不是 SDK 根（找不到 ./scripts/feeds）" >&2; exit 1; }
+
+echo "==> 拉取 feeds（$MODE）"
+if [ "$MODE" != core ]; then
+    ./scripts/feeds update base packages luci
+    ./scripts/feeds install luci-base
+fi
+if [ "$MODE" != common ]; then
+    # 核心包只需要 C 编译依赖；不拉 luci-base，core 每个平台少一次 feed/克隆。
+    [ "$MODE" = all ] || ./scripts/feeds update base packages
+    ./scripts/feeds install libpcap zlib
+fi
+
+echo "==> 挂载包定义"
+rm -rf package/appdpi
+ln -sfn "$SRC/openwrt" package/appdpi
+
+# 显式选上编译期需要的基础库。先判再写：重复追加会让 .config 越滚越长，
+# 多次构建时看不出差别。
+if [ "$MODE" != common ]; then
+    grep -qx 'CONFIG_PACKAGE_libpcap=y' .config 2>/dev/null || \
+        echo 'CONFIG_PACKAGE_libpcap=y' >> .config
+    grep -qx 'CONFIG_PACKAGE_zlib=y' .config 2>/dev/null || \
+        echo 'CONFIG_PACKAGE_zlib=y' >> .config
+fi
+if [ "$MODE" != core ]; then
+    grep -qx 'CONFIG_PACKAGE_luci-base=y' .config 2>/dev/null || \
+        echo 'CONFIG_PACKAGE_luci-base=y' >> .config
+fi
+make defconfig >/dev/null
+
+build_common() {
+    echo "==> 编译通用包（x86 SDK）"
+    # LuCI 的 Build/Compile 只生成 .lmo，需要 luci-base 的 host 工具 po2lmo。
+    # 单独装并编译 luci-base，不把 appdpi 引擎作为它的依赖带出来。
+    make package/feeds/luci/luci-base/compile -j"$(nproc)" || exit 1
+
+    # 数据包都是 PKGARCH:=all；各自独立，不编核心包。
+    for p in appdpi-rulepack appdpi-urlpack appdpi-cdn \
+             geoip-ip2region-v4 geoip-ip2region-v6 geoip-qqwry geoip-zxipv6wry; do
+        echo "    $p"
+        make "package/appdpi/$p/clean" >/dev/null 2>&1 || true
+        make "package/appdpi/$p/compile" -j"$(nproc)" NO_DEPS=1 APPDFI_SRC_DIR="$SRC" \
+            RULEPACK_PREBUILT="$SRC/rules/appdpi.rulepack" \
+            URLPACK_PREBUILT="$SRC/rules/appdpi.urlpack" \
+            CDN_PREBUILT="${CDN_PREBUILT:-}" \
+            ZXIPV6WRY_PREBUILT="${ZXIPV6WRY_PREBUILT:-}" \
+            SOURCE="package/appdpi/$p" || exit 1
+    done
+
+    # 面板与中文语言包共用同一个 PKG_BUILD_DIR，.lmo 在前者 Build/Compile 里
+    # 生成；只清一次，不能清第二个包时把刚生成的 .lmo 一起删掉。
+    # 依赖字段保留 +appdpi +luci-base，但 NO_DEPS=1 避免通用 runner 把
+    # 每个平台的 appdpi 核心重新编一遍。
+    make package/appdpi/luci-app-appdpi/clean >/dev/null 2>&1 || true
+    for p in luci-app-appdpi luci-i18n-appdpi-zh-cn; do
+        echo "    $p"
+        make "package/appdpi/$p/compile" -j"$(nproc)" NO_DEPS=1 APPDFI_SRC_DIR="$SRC" \
+            SOURCE="package/appdpi/$p" || exit 1
+    done
+}
+
+build_core() {
+    echo "==> 编译核心包（目标平台 SDK）"
+    # 核心目标只编 appdpi；libpcap/zlib 显式预编译，NO_DEPS=1 防止把
+    # appdpi-rulepack（通用包）和内核模块依赖再走一遍。
+    make package/feeds/base/libpcap/compile -j"$(nproc)" || exit 1
+    make package/feeds/base/zlib/compile -j"$(nproc)" || exit 1
+    make package/appdpi/appdpi/clean >/dev/null 2>&1 || true
+    make package/appdpi/appdpi/compile -j"$(nproc)" NO_DEPS=1 APPDFI_SRC_DIR="$SRC" \
+        SOURCE=package/appdpi/appdpi || exit 1
+}
+
+if [ "$MODE" = all ]; then
+    build_core
+    build_common
+elif [ "$MODE" = common ]; then
+    build_common
+else
+    build_core
+fi
+
+echo "==> 收集产物"
+mkdir -p "$OUT"
+n=0
+collect() {
+    for f in $(find bin/packages -type f \( "$@" \) 2>/dev/null); do
+        name=$(basename "$f")
+        if [ "$MODE" = core ] && [ -n "$TARGET_ARCH" ]; then
+            case "$name" in
+                appdpi-*.apk)
+                    case "$name" in
+                        *-"$TARGET_ARCH"*.apk) ;;
+                        *) name="${name%.apk}-${TARGET_ARCH}.apk" ;;
+                    esac
+                    ;;
+            esac
+        fi
+        cp -f "$f" "$OUT/$name"
+        printf '    %s  %s\n' "$(du -h "$f" | cut -f1)" "$name"
+        n=$((n + 1))
+    done
+}
+
+if [ "$MODE" = common ]; then
+    # 通用包必须以 _all 结尾；明确排除 appdpi_ 核心包。
+    collect -name 'appdpi-rulepack*.ipk' -o -name 'appdpi-rulepack*.apk' \
+        -o -name 'appdpi-urlpack*.ipk' -o -name 'appdpi-urlpack*.apk' \
+        -o -name 'appdpi-cdn*.ipk' -o -name 'appdpi-cdn*.apk' \
+        -o -name 'appdpi-geoip-*.ipk' -o -name 'appdpi-geoip-*.apk' \
+        -o -name 'luci-app-appdpi*.ipk' -o -name 'luci-app-appdpi*.apk' \
+        -o -name 'luci-i18n-appdpi*.ipk' -o -name 'luci-i18n-appdpi*.apk'
+elif [ "$MODE" = core ]; then
+    # 24.10 (ipk) 与 25.12 (apk) 的核心包文件名不同：apk 用连字符，
+    # 且版本号以数字开头；不要用 appdpi-* 以免把通用包也算进来。
+    collect -name 'appdpi_*.ipk' -o -name 'appdpi-[0-9]*.apk'
+else
+    collect -name 'appdpi*.ipk' -o -name 'appdpi*.apk' \
+        -o -name 'luci-app-appdpi*.ipk' -o -name 'luci-app-appdpi*.apk' \
+        -o -name 'luci-i18n-appdpi*.ipk' -o -name 'luci-i18n-appdpi*.apk'
+fi
+
+[ "$n" -gt 0 ] || { echo "没有产出任何包" >&2; exit 1; }
+echo "    共 $n 个包"

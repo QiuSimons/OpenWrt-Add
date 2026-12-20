@@ -1,0 +1,328 @@
+# appdpi CDN 服务商库
+# 由 tools/cdn_convert.py 从 nali 的 cdn.yml（4ft35t/cdn）转换而来，勿手改。
+# 格式：s<TAB>引擎<TAB>域名后缀 / r<TAB>引擎<TAB>正则
+s	腾正安全加速（原 15CDN）	15cdn.com
+s	腾正安全加速（原 15CDN）	tzcdn.cn
+s	Cedexis GSLB	cedexis.net
+s	Cedexis GSLB (For China)	cdxcn.cn
+s	360 云 CDN (由奇安信运营)	qhcdn.com
+s	360 云 CDN (由奇虎 360 运营)	qh-cdn.com
+s	360 云 CDN (由奇虎 360 运营)	qihucdn.com
+s	360 云 CDN (由奇虎 360 运营)	360cdn.com
+s	奇安信网站卫士	360cloudwaf.com
+s	奇安信网站卫士	360anyu.com
+s	奇安信网站卫士	360safedns.com
+s	奇安信网站卫士	360wzws.com
+s	奇安信网站卫士	qaxwzws.com
+s	奇安信网神防火墙	qaxcloudwaf.com
+s	Akamai CDN	akamai.net
+s	Akamai CDN	akamaiedge.net
+s	Akamai CDN	ytcdn.net
+s	Akamai CDN	edgesuite.net
+s	Akamai CDN	akamaitech.net
+s	Akamai CDN	akamaitechnologies.com
+s	Akamai CDN	edgekey.net
+s	易通锐进（Akamai 中国）由网宿承接	tl88.net
+s	AWS CloudFront	cloudfront.net
+s	CDN.NET	worldcdn.net
+s	CDN.NET / CDNSUN / ONAPP	worldssl.net
+s	CDN77	cdn77.org
+s	CDNetworks	panthercdn.com
+s	CDNetworks	cdnga.net
+s	CDNetworks	cdngc.net
+s	CDNetworks	gccdn.net
+s	CDNetworks	gccdn.cn
+s	Akamai CDN	akamaized.net
+s	网易云 CDN	126.net
+s	网易云 CDN	163jiasu.com
+s	AWS Cloud	amazonaws.com
+s	CDN77	cdn77.net
+s	CDNIFY	cdnify.io
+s	CDNSUN	cdnsun.net
+s	百度云 CDN	bdydns.com
+s	百度云 CDN	jomodns.com
+s	蓝汛 CDN	ccgslb.com.cn
+s	蓝汛 CDN	ccgslb.net
+s	蓝汛 CDN	ccgslb.com
+s	蓝汛 CDN	ccgslb.cn
+s	蓝汛 CDN	c3cache.net
+s	蓝汛 CDN	c3dns.net
+s	蓝汛 CDN	chinacache.net
+s	网宿 CDN	wswebcdn.com
+s	网宿 CDN	lxdns.com
+s	网宿 CDN	wswebpic.com
+s	Cloudflare	cloudflare.net
+s	Akamai CDN	akadns.net
+s	网宿 CDN	chinanetcenter.com
+s	网宿 CDN	customcdn.com.cn
+s	网宿 CDN	customcdn.cn
+s	网宿 CDN	51cdn.com
+s	网宿 CDN	wscdns.com
+s	网宿 CDN	cdn20.com
+s	网宿 CDN	wsdvs.com
+s	网宿 CDN	wsglb0.com
+s	网宿 CDN	speedcdns.com
+s	网宿 CDN	wtxcdn.com
+s	网宿 WAF CDN	wsssec.com
+s	网宿 WAF CDN	wcdnga.com
+s	Fastly	fastly.net
+s	Fastly	fastlylb.net
+s	Stackpath (原 Highwinds)	hwcdn.net
+s	Incapsula CDN	incapdns.net
+s	KeyCDN	kxcdn.com.
+s	LeaseWeb CDN	lswcdn.net
+s	QUANTIL (网宿)	mwcloudcdn.com
+s	QUANTIL (网宿)	mwcname.com
+s	Microsoft Azure CDN	azureedge.net
+s	Microsoft Azure CDN	msecnd.net
+s	Microsoft Azure CDN	mschcdn.com
+s	Microsoft Azure CDN	v0cdn.net
+s	Microsoft Azure CDN	t-msedge.net
+s	Microsoft Azure App Service	azurewebsites.net
+s	Microsoft Azure App Service	azurewebsites.windows.net
+s	Microsoft Azure Traffic Manager	trafficmanager.net
+s	Microsoft Azure	cloudapp.net
+s	Microsoft Azure Front Door CDN	azurefd.net
+s	Microsoft Azure Front Door CDN	tm-azurefd.net
+s	世纪互联旗下上海蓝云（承载 Azure 中国）	chinacloudsites.cn
+s	云端智度融合 CDN	spdydns.com
+s	知道创宇云安全加速乐CDN	jiashule.com
+s	知道创宇云安全加速乐CDN	jiasule.org
+s	知道创宇云安全创宇盾（政务专用）	365cyd.cn
+s	华为云WAF高防云盾	huaweicloud.com
+s	华为云 CDN	cdnhwc1.com
+s	华为云 CDN	cdnhwc2.com
+s	华为云 CDN	cdnhwc3.com
+s	华为云 CDN	cdnhwcajk17.com
+s	华为云 CDN	cdnhwcaoc115.cn
+s	帝联科技	dnion.com
+s	帝联科技	ewcache.com
+s	帝联科技	globalcdn.cn
+s	帝联科技	tlgslb.com
+s	帝联科技	fastcdn.com
+s	帝联科技	flxdns.com
+s	帝联科技	dlgslb.cn
+s	牛盾云安全	newdefend.cn
+s	CloudXNS	ffdns.net
+s	可靠云 CDN (贴图库)	aocdn.com
+s	白山云 CDN	bsgslb.cn
+s	白山云 CDN	qingcdn.com
+s	白山云 CDN	bsclink.cn
+s	白山云 CDN	trpcdn.net
+s	白山云 CDN	bsccdn.net
+s	牛盾云安全	anquan.io
+s	快网 CDN	cloudglb.com
+s	快网 CDN	fastweb.com
+s	快网 CDN	fastwebcdn.com
+s	快网 CDN	cloudcdn.net
+s	快网 CDN	fwcdn.com
+s	快网 CDN	fwdns.net
+s	快网 CDN	hadns.net
+s	快网 CDN	hacdn.net
+s	快网 CDN	cachecn.com
+s	青云 CDN	qingcache.com
+s	青云 CDN	qingcloud.com
+s	青云 CDN	frontwize.com
+s	美团云 CDN	msscdn.com
+s	西部数码	800cdn.com
+s	阿里云 CDN	tbcache.com
+s	阿里云 CDN	aliyun-inc.com
+s	阿里云 CDN	aliyuncs.com
+s	阿里云 CDN	alikunlun.net
+s	阿里云 CDN	alikunlun.com
+s	阿里云 CDN	alicdn.com
+s	阿里云盾高防	aligaofang.com
+s	阿里云盾高防	yundunddos.com
+r	阿里云 CDN	kunlun[^.]+.com
+s	阿里云 CDN	cdngslb.com
+r	阿里云全局流量管理	gtm-a[1-7]b[1-9].com
+r	阿里云 WAF	yundunwaf[1-5].com
+s	阿里云边缘安全加速 ESA	initzz.com
+s	阿里云边缘安全加速 ESA	inittt.com
+s	百度云加速	yunjiasu-cdn.net
+s	魔门云 CDN	momentcdn.com
+s	又拍云	aicdn.com
+s	七牛云	qbox.me
+s	七牛云	qiniu.com
+s	七牛云	qiniudns.com
+s	七牛云	clouddn.com
+s	七牛云	qiniucdn.com
+s	七牛云	qiniudn.com
+s	七牛云	qnssl.com
+s	七牛云	qnydns.com
+s	京东云 CDN	jcloudcs.com
+s	京东云 CDN	jdcdn.com
+s	京东云 CDN	qianxun.com
+s	京东云 CDN	jcloudlb.com
+s	京东云 CDN	jcloud-cdn.com
+s	猫云融合 CDN	maoyun.tv
+s	猫云融合 CDN	maoyundns.com
+s	WebLuker (蓝汛)	xgslb.net
+s	UCloud CDN	ucloud.cn
+s	UCloud CDN	ucloud.com.cn
+s	UCloud CDN	cdndo.com
+s	Zenlayer CDN	zenlogic.net
+s	Zenlayer CDN	ogslb.com
+s	Zenlayer CDN	uxengine.net
+s	TAN14 CDN	tan14.net
+s	VeryCloud 云分发	verycloud.cn
+s	VeryCloud 云分发	verycdn.net
+s	VeryCloud 云分发	verygslb.com
+s	SpeedyCloud CDN	xundayun.cn
+s	SpeedyCloud CDN	xundayun.com
+s	SpeedyCloud CDN	speedycloud.cc
+s	Verizon CDN (Edgecast)	mucdn.net
+s	Verizon CDN (Edgecast)	nucdn.net
+s	Verizon CDN (Edgecast)	alphacdn.net
+s	Verizon CDN (Edgecast)	systemcdn.net
+s	Verizon CDN (Edgecast)	edgecastcdn.net
+s	Verizon CDN (Edgecast)	zetacdn.net
+s	Coding Pages	coding.io
+s	Coding Pages	coding.me
+s	GitLab Pages	gitlab.io
+s	GitHub Pages	github.io
+s	Heroku SaaS	herokuapp.com
+s	Google Cloud Storage	googleapis.com
+s	Stackpath (原 MaxCDN)	netdna.com
+s	Stackpath (原 MaxCDN)	netdna-cdn.com
+s	Stackpath (原 MaxCDN)	netdna-ssl.com
+s	腾讯云 CDN	cdntip.com
+s	腾讯云 CDN	dnsv1.com
+s	腾讯云 CDN	dnsv1.com.cn
+s	腾讯云 CDN	tencdns.net
+s	腾讯云大禹 BGP 高防	dayugslb.com
+s	腾讯云视频 CDN	tcdnvod.com
+r	腾讯云 CDN	tdnsv[1-9].com
+r	腾讯云 CDN	tdnsv1[0-5].com
+r	腾讯云 CDN	tdnsstic[1-4].cn.com
+s	腾讯云 CDN	cdn-go.cn
+r	腾讯云 CDN	dnse[0-5].com
+s	腾讯云直播 CDN	tcdnlive.com
+s	腾讯云对象存储	myqcloud.com
+s	腾讯云全球应用加速	gaapqcloud.com
+s	腾讯云全球应用加速	gaapqcloud.com.cn
+s	腾讯云 DDoS 防护	gsadds.com
+s	腾讯云 API 网关	tencentcs.com
+s	金山云 CDN	ksyuncdn.com
+s	金山云 CDN	ks-cdn.com
+s	金山云 CDN	ksyuncdn-k1.com
+s	Netlify	netlify.com
+s	ZEIT Now Smart CDN	zeit.co
+s	ZEIT Now Smart CDN	zeit-cdn.net
+s	Bunny CDN	b-cdn.net
+s	蓝视云 CDN	lsycdn.com
+s	逸云科技云加速 CDN	scsdns.com
+s	QUIC.Cloud	quic.cloud
+s	FlexBalancer - Smart Traffic Routing	flexbalancer.net
+s	G - Core Labs	gcdn.co
+s	深信服 AD 系列应用交付产品  单边加速解决方案	sangfordns.com
+s	StatusPage.io	stspg-customer.com
+s	TurboBytes Multi-CDN	turbobytes.net
+s	TurboBytes Multi-CDN	turbobytes-cdn.com
+s	AT&T Content Delivery Network	att-dsa.net
+s	Azion Tech | Edge Computing PLatform	azioncdn.net
+s	BelugaCDN	belugacdn.com
+s	CacheFly CDN	cachefly.net
+s	Instart CDN	inscname.net
+s	Instart CDN	insnw.net
+s	Internap CDN	internapcdn.net
+s	CenturyLink CDN (原 Level 3)	footprint.net
+s	Limelight Network	llnwi.net
+s	Limelight Network	llnwd.net
+s	Limelight Network	unud.net
+s	Limelight Network	lldns.net
+s	Stackpath CDN	stackpathdns.com
+s	Stackpath CDN	stackpathcdn.com
+s	Medianova	mncdn.com
+s	Relected Networks	rncdn1.com
+s	Relected Networks	simplecdn.net
+s	Conversant - SwiftServe CDN	swiftserve.com
+s	Tata communications CDN	bitgravity.com
+s	Oracle Dyn Web Application Security suite (原 Zenedge CDN)	zenedge.net
+s	Bilibili 业务 GSLB	biliapi.com
+s	Bilibili 高可用负载均衡	hdslb.net
+s	Bilibili 高可用地域负载均衡	hdslb.com
+s	极御云安全（浙江壹云云计算有限公司）	xwaf.cn
+s	百度旗下业务地域负载均衡系统	shifen.com
+s	新浪静态域名	sinajs.cn
+s	腾讯旗下业务地域负载均衡系统	tencent-cloud.net
+s	饿了么静态域名与地域负载均衡	elemecdn.com
+s	新浪科技融合CDN负载均衡	sinaedge.com
+s	新浪科技融合CDN负载均衡	sina.com.cn
+s	新浪云 CDN	sinacdn.com
+s	新浪云 CDN	sinasws.com
+s	新浪云 SAE 云引擎	saebbs.com
+s	美橙互联旗下建站之星	websitecname.cn
+s	美橙互联CDN	cdncenter.cn
+s	西部数码虚拟主机	vhostgo.com
+s	西部数码虚拟主机	gotoip55.com
+s	上海云盾YUNDUN	jsd.cc
+s	动力在线CDN	powercdn.cn
+s	世纪互联云快线业务	21vokglb.cn
+s	世纪互联云快线业务	21vianet.com.cn
+s	世纪互联云快线业务	21okglb.cn
+s	世纪互联云快线业务	21speedcdn.com
+s	世纪互联云快线业务	21cvcdn.com
+s	世纪互联云快线业务	okcdn.com
+s	世纪互联云快线业务	okglb.com
+s	北京同兴万点网络技术	cdnetworks.net
+s	北京同兴万点网络技术	txnetworks.cn
+s	北京同兴万点网络技术	cdnnetworks.com
+s	北京同兴万点网络技术	txcdn.cn
+s	宝腾互联旗下上海万根网络（CDN 联盟）	cdnunion.net
+s	宝腾互联旗下上海万根网络（CDN 联盟）	cdnunion.com
+s	宝腾互联旗下上海万根网络（YaoCDN）	mygslb.com
+s	宝腾互联旗下上海万根网络（YaoCDN）	cdnudns.com
+s	宝腾互联旗下上海万根网络（YaoCDN）	sprycdn.com
+s	创世云融合 CDN	chuangcdn.com
+s	创世云融合 CDN	aocde.com
+s	中国电信天翼云CDN	ctxcdn.cn
+s	中国电信天翼云CDN	ctdns.cn
+s	中国电信天翼云 OSS	ctyunapi.cn
+s	云帆加速CDN	yfcdn.net
+s	蛮蛮云 CDN（中联利信）	mmycdn.cn
+s	蛮蛮云 CDN（中联利信）	chinamaincloud.com
+s	中联数据（中联利信）	cnispgroup.com
+s	新乐视云联（原乐视云）CDN	cdnle.com
+s	高升控股CDN技术	gosuncdn.com
+s	mmTrix性能魔方（高升控股旗下）	mmtrixopt.com
+s	蓝盾云CDN	cloudfence.cn
+s	新流云（新流万联）	ngaagslb.cn
+s	星域云P2P CDN	p2cdn.com
+s	星域云P2P CDN	00cdn.com
+s	美团云（三快科技）负载均衡	sankuai.com
+s	领智云 CDN（杭州领智云画）	lccdn.org
+s	绿盟云 WAF	nscloudwaf.com
+s	网堤安全	2cname.com
+s	UCloud 罗马 Rome 全球网络加速	ucloudgda.com
+s	Google Web 业务	google.com
+s	Google Web 业务	1e100.net
+s	NodeCache	ncname.com
+s	蚂蚁金服旗下业务地域负载均衡系统	alipaydns.com
+s	全速云（网宿）CloudEdge 云加速	wscloudcdn.com
+s	网宿 CDN	cdngtm.com
+s	网宿 CDN	cdngtm.cn
+s	方能 CDN	funnull.org
+r	方能 CDN	funnullv[89].com
+r	方能 CDN	funnullv[1-2][0-9].com
+r	方能 CDN	funnull3[135].com
+r	方能 CDN	funnull0[12].vip
+r	方能 CDN	fn0[1-3].vip
+s	方能 CDN	fnvip100.com
+s	锐速云 CDN	pcwaf.com
+s	锐速云 CDN	nbwaf.com
+s	亿速云 CDN	yisuddoscdn.com
+s	上海云盾	yunduns.com
+s	上海云盾	hwwsdns.cn
+s	上海云盾	yunduncdn.com
+s	知道创宇云安全 CDN	aqyun.com
+s	极速盾	jsdun.info
+s	字节跳动旗下火山引擎	vedcdnlb.com
+r	字节跳动旗下火山引擎	volcmcdn[12].com
+s	字节跳动旗下火山引擎	volcgslb.com
+s	字节跳动旗下火山引擎	volcgtm.com
+s	字节跳动旗下火山引擎	cdnbuild.net
+s	安恒云 WAF	saaswaf.com
+s	上海云盾 (YUNDUN)	hcnamedns.com
+s	91盾 CDN	wafsudun.com
+s	91盾 CDN	dun222.com

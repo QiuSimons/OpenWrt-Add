@@ -1,0 +1,32 @@
+# 在 GitHub Action 里手动编译
+
+软件包由 GitHub Actions 手动触发构建。产物会上传到该次运行的 **Artifacts**；触发时也可以选择是否在编译完成后同步发布 Release。
+
+1. 打开仓库的 **Actions** 页 → 左侧选 **「编译插件包」**
+2. 点 **Run workflow**，三个下拉框决定这一次编什么：
+
+| 下拉框 | 可选值 | 说明 |
+|---|---|---|
+| `arch` | `all` 或任一目标平台（见下拉框） | 目标平台；`all` 为各 SDK 支持的全部平台 |
+| `sdk` | `all` / `openwrt-24.10` / `openwrt-25.12` | SDK 版本，**决定包格式** |
+| `release` | `false` / `true` | 是否在编译完成后创建或更新 GitHub Release；默认 `false` 只保留 Actions 产物 |
+
+工作流把构建拆成两类 runner：
+
+- **common**：固定使用 x86_64 SDK，每个选中的 SDK 版本跑一次，编译 `geoip-*`、`rulepack`、`urlpack`、`cdn`、`luci-app`、`luci-i18n` 等 `PKGARCH=all` 的通用包。
+- **core**：按选中的“平台 × SDK”各跑一次，只编译对应的 `appdpi` 核心包。
+
+默认 `all` 会为本次选中的 SDK 编出该 SDK 支持的全部平台，并额外编一份 common 通用包；如果只验一个平台/SDK，可以选择对应项，common 仍只跑一次。24.10 与 25.12 支持的平台集合略有差异，脚本会按 SDK 过滤。
+
+3. 跑完后在该次运行的 **Artifacts** 区下载：通用包在 `appdpi-common-<sdk>`，核心包在 `appdpi-core-<arch>-<sdk>`。24.10 的通用 ipk 后缀为 `_all`，25.12 的通用 apk 不带架构后缀（apk 的 all 架构包本身就不带目标架构）；核心包都会带目标平台名。格式为 `.ipk`（24.10）或 `.apk`（25.12）。
+   如果选择了 `release=true`，工作流末尾还会把全部矩阵产物发布到同一版本的 GitHub Release。
+
+**包格式由 SDK 决定**：24.10 分支用 `opkg`，产物是 `.ipk`；25.12 起用 `apk`，产物是 `.apk`。同一份包定义编两种格式。Release 资产直接是 `.ipk` / `.apk` 文件，不需要解压。
+
+本地也可以使用 SDK 脚本构建：
+
+```sh
+sh scripts/sdk-build.sh <源码根> <产物目录> [common|core|all]
+```
+
+本地构建与软件包安装说明见 [openwrt-packages.md](openwrt-packages.md)。

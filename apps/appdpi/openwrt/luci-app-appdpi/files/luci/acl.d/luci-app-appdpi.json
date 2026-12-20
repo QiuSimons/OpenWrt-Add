@@ -1,0 +1,223 @@
+{
+ "luci-app-appdpi": {
+  "description": "appdpi 状态读取与策略、通道、调度配置",
+  "read": {
+   "file": {
+    "/etc/appdpi/appdpi.rulepack": [
+     "read"
+    ],
+    "/etc/appdpi/state/channels.jsonl": [
+     "read"
+    ],
+    "/etc/appdpi/state/policy.jsonl": [
+     "read"
+    ],
+    "/tmp/appdpi/status.json": [
+     "read"
+    ],
+    "/tmp/run/appdpi/state/channels.jsonl": [
+     "read"
+    ],
+    "/tmp/run/appdpi/state/policy.jsonl": [
+     "read"
+    ],
+    "/tmp/run/appdpi/status.json": [
+     "read"
+    ],
+    "/usr/share/appdpi/apps.json": [
+     "read"
+    ],
+    "/var/run/appdpi/state/channels.jsonl": [
+     "read"
+    ],
+    "/var/run/appdpi/state/policy.jsonl": [
+     "read"
+    ],
+    "/var/run/appdpi/status.json": [
+     "read"
+    ],
+    "/etc/appdpi/geoip/*": [
+     "read"
+    ],
+    "/usr/bin/appdpi policy *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi channel *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi sched *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi object *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi rate *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi flow *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi custom add *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi urlpack *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi custom rm *": [
+     "exec"
+    ],
+    "/bin/sh /tmp/appdpi-channel.sh": [
+     "exec"
+    ],
+    "/etc/init.d/appdpi *": [
+     "exec"
+    ],
+    "/bin/sh /usr/lib/appdpi/update-geoip.sh *": [
+     "exec"
+    ],
+    "/bin/sh /usr/lib/appdpi/data-update.sh *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi rules *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi series *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi geoip *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi storage *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi custom list *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi custom show *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi trafficlog *": [
+     "exec"
+    ]
+   },
+   "ubus": {
+    "file": [
+     "list",
+     "stat",
+     "read"
+    ]
+   },
+   "uci": [
+    "appdpi"
+   ]
+  },
+  "write": {
+   "file": {
+    "/etc/appdpi/state/policy.jsonl": [
+     "write"
+    ],
+    "/etc/appdpi/state/channels.jsonl": [
+     "write"
+    ],
+    "/usr/bin/appdpi policy *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi channel *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi sched *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi object *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi rate *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi flow *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi custom add *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi custom rm *": [
+     "exec"
+    ],
+    "/tmp/appdpi-channel.sh": [
+     "write"
+    ],
+    "/bin/sh /tmp/appdpi-channel.sh": [
+     "exec"
+    ],
+    "/etc/init.d/appdpi *": [
+     "exec"
+    ],
+    "/bin/sh /usr/lib/appdpi/update-geoip.sh *": [
+     "exec"
+    ],
+    "/bin/sh /usr/lib/appdpi/data-update.sh *": [
+     "exec"
+    ],
+    "/etc/config/appdpi": [
+     "write"
+    ],
+    "/usr/bin/appdpi rules *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi series *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi geoip *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi storage *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi custom list *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi custom show *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi trafficlog *": [
+     "exec"
+    ]
+   },
+   "uci": [
+    "appdpi"
+   ]
+  }
+ },
+ "luci-app-appdpi-trafficlog": {
+  "description": "Read appdpi traffic log files",
+  "read": {
+   "file": {
+    "/etc/appdpi/state/block": [
+     "read"
+    ],
+    "/etc/appdpi/state/block/*": [
+     "read"
+    ],
+    "/var/run/appdpi/state/block": [
+     "read"
+    ],
+    "/var/run/appdpi/state/block/*": [
+     "read"
+    ],
+    "/tmp/run/appdpi/state/block": [
+     "read"
+    ],
+    "/tmp/run/appdpi/state/block/*": [
+     "read"
+    ]
+   },
+   "ubus": {
+    "file": [
+     "list",
+     "stat",
+     "read"
+    ]
+   }
+  }
+ }
+}

@@ -1,0 +1,443 @@
+#!/bin/sh /etc/rc.common
+# appdpi 的 procd 服务脚本
+
+START=95
+STOP=10
+USE_PROCD=1
+
+PROG=/usr/bin/appdpi
+RUN_DIR=/var/run/appdpi
+
+# LAN 设备的真实名字。面板上采集接口与限速接口都可以填 auto，由这里解析。
+#
+# 首选 ubus 报的 l3_device：网桥机器上是 br-lan，lan 直接绑在某个网口上的
+# x86 软路由上是 eth0，两种情况都覆盖。取不到再退到 uci 里的 network.lan，
+# 最后才试 br-lan / eth0 这两个常见名字。
+detect_lan_dev() {
+	local d
+	d=$(ubus call network.interface.lan status 2>/dev/null |
+		jsonfilter -e '@.l3_device' 2>/dev/null)
+	if [ -n "$d" ] && ip link show "$d" >/dev/null 2>&1; then
+		echo "$d"
+		return 0
+	fi
+	d=$(uci -q get network.lan.device || uci -q get network.lan.ifname)
+	# uci 里可能是 "eth0 eth1" 这种多口写法，取第一个
+	d=${d%% *}
+	if [ -n "$d" ] && ip link show "$d" >/dev/null 2>&1; then
+		echo "$d"
+		return 0
+	fi
+	for d in br-lan eth0; do
+		if ip link show "$d" >/dev/null 2>&1; then
+			echo "$d"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# 把配置里的接口值换成真实设备名。
+# auto 或留空 → 探测；显式填了但设备上不存在 → 也回退到探测值并记日志。
+# 不回退的话引擎会「激活网卡失败」退出，procd 当崩溃反复重启，装完插件
+# 看到的就是一条 crash loop。
+resolve_iface() {
+	local want="$1" what="$2" d
+	if [ -n "$want" ] && [ "$want" != "auto" ] &&
+	   ip link show "$want" >/dev/null 2>&1; then
+		echo "$want"
+		return 0
+	fi
+	d=$(detect_lan_dev) || {
+		logger -t appdpi "$what：拿不到 LAN 设备（配置值 $want）"
+		return 1
+	}
+	if [ -z "$want" ] || [ "$want" = "auto" ]; then
+		logger -t appdpi "$what：自动探测到 $d"
+	else
+		logger -t appdpi "$what：接口 $want 不存在，改用探测到的 $d"
+	fi
+	echo "$d"
+	return 0
+}
+
+start_service() {
+	local enabled iface rulepack userpack urlpack url_lib idle top report output snaplen max_flows
+	local geo_enabled geo_db geo_override
+	local pdir traffic_keep series_keep series_interval block_mode block_to block_table
+	local log_ip log_flow log_syslog log_dir log_keep log_arg
+	local linklocal linklocal_arg
+	local log_app log_domain log_peer log_dns
+	local log_ip_enabled log_flow_enabled log_app_enabled
+	local log_domain_enabled log_peer_enabled log_dns_enabled
+	local log_ip_val log_flow_val log_app_val log_domain_val log_peer_val log_dns_val
+	local lease_path lease_arg
+
+	config_load appdpi
+	# 总开关。关掉时 procd 不建实例，引擎完全不启动：不占内存、不跑识别、
+	# 也不写状态文档。面板概览页读 UCI 的这个值显示「已停用」横幅。
+	config_get_bool enabled main enabled 1
+	if [ "$enabled" != "1" ]; then
+		logger -t appdpi "服务已停用（main.enabled=0），不启动采集进程"
+		return 0
+	fi
+	# auto（默认）交给 resolve_iface 探测；指到具体网口时照用，设备上没有
+	# 那个网口才回退——见 resolve_iface 上面的注释。
+	config_get iface    main iface    'auto'
+	iface=$(resolve_iface "$iface" "采集接口") || return 1
+	config_get rulepack main rulepack '/etc/appdpi/appdpi.rulepack'
+	# 用户自定义应用包（面板「自定义应用」写的就是它）。与外部规则库是两个
+	# 文件：外部规则包升级时整份替换，用户包不受影响。文件不存在就不传参数。
+	config_get userpack main userpack '/etc/appdpi/user.rulepack'
+	# 域名库（可选数据包 appdpi-urlpack 装的就是它）。开关与文件缺一不可：
+	# 没装包时不传参数，引擎也不会去找；面板据文件是否存在决定显示与否。
+	config_get urlpack  main urlpack  '/etc/appdpi/appdpi.urlpack'
+	config_get_bool url_lib main url_lib 1
+	config_get idle     main idle     '120'
+	config_get top      main top      '50'
+	config_get report   main report   '5'
+	config_get output   main output   '/var/run/appdpi/status.json'
+	config_get snaplen  main snaplen  '2048'
+	# fe80:: 只是链路本地地址，不是设备的稳定身份：默认不显示，设备既没有
+	# ULA 也没有全局地址时才需要它顶上。开着不影响任何流量统计。
+	config_get_bool linklocal main linklocal 0
+	linklocal_arg=""
+	[ "$linklocal" = "1" ] && linklocal_arg="--linklocal"
+	# 流表容量：0 交给引擎按可用内存自动定（见 flow_auto_max）。不在 shell 里
+	# 另算一遍——内存口径只该有一个来源，两份实现必然漂移。
+	config_get max_flows main max_flows '0'
+	config_get pdir       persist dir        '/etc/appdpi/state'
+	config_get traffic_keep persist traffic_keep '7'
+	config_get series_keep persist series_keep '5'
+	# 趋势采样点与流量日志可以离开配置目录单独存放（面板「存储与数据」里
+	# 改）。留空表示仍在配置目录下，老安装不用动配置。
+	config_get series_dir  persist series_dir  ''
+	config_get traffic_dir persist traffic_dir ''
+
+	# 日志改名（阻断日志 → 流量日志）之后，UCI 键、目录名、文件名前缀都换了。
+	# 老安装升上来时把旧键与旧目录搬一次，之后就只认新名字——不做长期兼容。
+	local old_keep
+	config_get old_keep persist block_keep ''
+	if [ -n "$old_keep" ] && [ "$traffic_keep" = "7" ]; then
+		traffic_keep="$old_keep"
+		uci -q delete appdpi.persist.block_keep
+		uci -q set appdpi.persist.traffic_keep="$old_keep"
+		uci -q commit appdpi
+	fi
+	if [ -d "$pdir/block" ]; then
+		[ -d "$pdir/traffic" ] || mv "$pdir/block" "$pdir/traffic"
+		for f in "$pdir/traffic"/block-*.jsonl; do
+			[ -e "$f" ] || continue
+			mv "$f" "$(echo "$f" | sed 's|/block-|/traffic-|')"
+		done
+		[ -d "$pdir/block" ] && rmdir "$pdir/block" 2>/dev/null
+	fi
+	# rate 段以前只放「停服清理哪个接口」，现在清理跟采集接口走、面板也不再
+	# 给改，老安装上把它删掉——留着就是个不知从哪来的孤儿键。
+	if uci -q get appdpi.rate.lan_iface >/dev/null 2>&1; then
+		uci -q delete appdpi.rate
+		uci -q commit appdpi
+	fi
+	# 单独指定的目录要先建出来：引擎只在启动时 mkdir 自己那层，父目录
+	# 不存在会直接失败，服务起不来。挂在 /tmp 上的目录重启后本来就不存在。
+	local dir_arg=""
+	if [ -n "$series_dir" ]; then
+		mkdir -p "$series_dir" 2>/dev/null
+		dir_arg="$dir_arg --series-dir '$series_dir'"
+	fi
+	if [ -n "$traffic_dir" ]; then
+		mkdir -p "$traffic_dir" 2>/dev/null
+		dir_arg="$dir_arg --traffic-dir '$traffic_dir'"
+	fi
+
+	# 采样间隔留给用户调：想看更细的趋势就调小，但历史点的间隔不会跟着变
+	config_get series_interval persist series_interval '60'
+	# 阻断方式不再是面板上的开关：阻断是规则的动作，选阻断就该真的丢包。
+	# 默认值从 none 改成 nft，配置里没有这一项的老安装也按 nft 走
+	config_get block_mode block   mode       'nft'
+	# 老配置里可能还存着 none：面板已经没有这个开关，继续按 none 跑就等于
+	# 阻断规则全部失效、界面上还看不出来。统一按 nft 执行
+	if [ "$block_mode" != "nft" ]; then
+		logger -t appdpi "阻断方式 '$block_mode' 已废弃，按 nft 运行"
+		block_mode=nft
+	fi
+	# 控制面解耦：报告、执行下发、配置构建都在控制线程，采集线程不再
+	# 在收包间歇里写文档、fork nft、读盘。默认开；个别机型若有异常可
+	# 在 /etc/config/appdpi 里设 async_ctl 0 退回旧行为
+	config_get_bool async_ctl main async_ctl 1
+	# 流量日志条数上限（跨天滚动删除）。0 = 不限；超过上限时从最旧记录
+	# 开始删，先整份删旧文件，只剩最新一份还超就裁到最新 N 行
+	config_get traffic_max persist traffic_max '20000'
+	config_get block_to   block   timeout    '600'
+	config_get block_table block  table      'appdpi'
+	config_get log_ip     log ip     ''
+	config_get log_flow   log flow   ''
+	config_get log_syslog log syslog ''
+	config_get log_dir    log dir    ''
+	config_get log_keep   log keep   '7'
+	config_get log_app    log app    ''
+	config_get log_domain log domain ''
+	config_get log_peer   log peer   ''
+	config_get log_dns    log dns    ''
+	config_get log_http   log http   ''
+	config_get log_spool  log spool  ''
+	config_get log_token  log token  ''
+	config_get_bool log_gzip log gzip 1
+	config_get log_spool_max_mb log spool_max_mb '64'
+	config_get log_spool_merge_mb log spool_merge_mb '1'
+	# 启用开关与秒数分开存：0 秒现在有含义（flow/dns 即时，其余按默认 5 秒），
+	# 不能再靠秒数 0 表示关闭。旧配置没有 *_enabled 时按秒数是否非 0 迁移。
+	config_get_bool log_ip_enabled     log ip_enabled     "$([ -n "$log_ip" ] && [ "$log_ip" != "0" ] && echo 1 || echo 0)"
+	config_get_bool log_flow_enabled   log flow_enabled   "$([ -n "$log_flow" ] && [ "$log_flow" != "0" ] && echo 1 || echo 0)"
+	config_get_bool log_app_enabled    log app_enabled    "$([ -n "$log_app" ] && [ "$log_app" != "0" ] && echo 1 || echo 0)"
+	config_get_bool log_domain_enabled log domain_enabled "$([ -n "$log_domain" ] && [ "$log_domain" != "0" ] && echo 1 || echo 0)"
+	config_get_bool log_peer_enabled   log peer_enabled   "$([ -n "$log_peer" ] && [ "$log_peer" != "0" ] && echo 1 || echo 0)"
+	config_get_bool log_dns_enabled    log dns_enabled    "$([ -n "$log_dns" ] && [ "$log_dns" != "0" ] && echo 1 || echo 0)"
+	# 未配置时的默认值：快照 5 秒、事件类 1 秒；快照类填 0 也按 5 秒处理。
+	[ -n "$log_ip" ] || log_ip=5
+	[ -n "$log_flow" ] || log_flow=1
+	[ -n "$log_app" ] || log_app=5
+	[ -n "$log_domain" ] || log_domain=5
+	[ -n "$log_peer" ] || log_peer=5
+	[ -n "$log_dns" ] || log_dns=1
+	# 快照类填 0 与填默认值等价：在传给引擎前归一为 5 秒，旧配置里的 0 也不会落回 15 秒。
+	[ "$log_ip" = "0" ] && log_ip=5
+	[ "$log_app" = "0" ] && log_app=5
+	[ "$log_domain" = "0" ] && log_domain=5
+	[ "$log_peer" = "0" ] && log_peer=5
+	config_get_bool geo_enabled geoip enabled 0
+	config_get geo_db   geoip db           '/etc/appdpi/geoip/ip2region_v4.xdb'
+	config_get geo_override geoip override ''
+	config_get cdn_file  cdn   file '/etc/appdpi/cdn.txt'
+	# dnsmasq 的租约文件是 UCI dhcp 的 leasefile；OpenWrt 25 默认
+	# /etc/dhcp.leases，而引擎的缺省是 /tmp/dhcp.leases。这里把实际路径
+	# 显式传给引擎，否则主机名（尤其是 IPv4）永远读不到。
+	lease_path=$(uci -q get dhcp.@dnsmasq[0].leasefile)
+	[ -n "$lease_path" ] && lease_arg="--leases '$lease_path'"
+
+	[ -f "$rulepack" ] || {
+		logger -t appdpi "规则库不存在: $rulepack"
+		return 1
+	}
+
+	mkdir -p "$(dirname "$output")"
+
+	# 策略/通道/调度/阻断日志都在这个目录下。放在 /etc 才是持久的；
+	# 建不出来就让服务起来继续跑（内存态），但要在日志里说清，
+	# 否则使用者会以为配置丢了
+	case "$pdir" in
+	/var/*|/tmp/*)
+		logger -t appdpi "持久化目录在临时文件系统上，重启后策略与日志会丢失: $pdir" ;;
+	esac
+	if ! mkdir -p "$pdir" 2>/dev/null; then
+		logger -t appdpi "持久化目录建不出来，改用内存态: $pdir"
+		pdir=/var/run/appdpi/state
+		mkdir -p "$pdir"
+	fi
+
+	# 地理库是可选的。配置开了但文件还没下载时，跳过而不是让服务起不来。
+	# 覆盖表排在前面：先给的源优先命中。db 里可以写多个路径（空格分隔），
+	# 每个都转成一个 --geoip，顺序保持不变。
+	local geo_arg=""
+	if [ "$geo_enabled" = "1" ]; then
+		if [ -n "$geo_override" ] && [ -f "$geo_override" ]; then
+			geo_arg="--geoip '$geo_override'"
+		fi
+		for _f in $geo_db; do
+			if [ -f "$_f" ]; then
+				geo_arg="$geo_arg --geoip '$_f'"
+			else
+				logger -t appdpi "地理库不存在，先跳过: $_f"
+			fi
+		done
+	fi
+
+	# 用户包只在文件存在时传：绝大多数设备上没有自定义应用，传一个不存在的
+	# 路径会让引擎每次启动都打一条告警——那是噪声，不是错误。
+	local userpack_arg=""
+	if [ -n "$userpack" ] && [ -f "$userpack" ]; then
+		userpack_arg="--userpack '$userpack'"
+	fi
+
+	# 域名库：开关关掉与文件不存在都当作「没有这个功能」，不传参数、
+	# 不打告警——可选功能不该在别人的日志里刷存在感。
+	local urlpack_arg=""
+	if [ "$url_lib" = "1" ] && [ -n "$urlpack" ] && [ -f "$urlpack" ]; then
+		urlpack_arg="--urlpack '$urlpack'"
+	fi
+
+	# CDN 库同样是可选的：文件不在就不传参数，引擎不会为此报错，
+	# 输出里只是没有 cdn 字段。
+	# 还有一层 gating：CDN 归属只对"有地理位置"的域名有意义（面板把它放在
+	# 域名表的「位置」旁边一并读），没装地理库时开了也只是白读一遍库文件。
+	# 所以要求 geo_arg 非空——至少一个地理库文件存在且已启用。
+	local cdn_arg=""
+	if [ -n "$cdn_file" ] && [ -f "$cdn_file" ]; then
+		if [ -n "$geo_arg" ]; then
+			cdn_arg="--cdn '$cdn_file'"
+		else
+			logger -t appdpi "未启用地理库，先不加载 CDN 服务商库: $cdn_file"
+		fi
+	fi
+
+	# 日志外发参数。只有勾选启用才传；-1 明确表示关闭，0 在引擎里
+	# 对 flow/dns 是即时；快照类已在上面把 0 归一为 5 秒。
+	log_arg=""
+	if [ "$log_ip_enabled" = "1" ] || [ "$log_flow_enabled" = "1" ] || \
+	   [ "$log_app_enabled" = "1" ] || [ "$log_domain_enabled" = "1" ] || \
+	   [ "$log_peer_enabled" = "1" ] || [ "$log_dns_enabled" = "1" ]; then
+		log_ip_val="$log_ip"; [ "$log_ip_enabled" = "1" ] || log_ip_val=-1
+		log_flow_val="$log_flow"; [ "$log_flow_enabled" = "1" ] || log_flow_val=-1
+		log_app_val="$log_app"; [ "$log_app_enabled" = "1" ] || log_app_val=-1
+		log_domain_val="$log_domain"; [ "$log_domain_enabled" = "1" ] || log_domain_val=-1
+		log_peer_val="$log_peer"; [ "$log_peer_enabled" = "1" ] || log_peer_val=-1
+		log_dns_val="$log_dns"; [ "$log_dns_enabled" = "1" ] || log_dns_val=-1
+		log_arg="--log-ip '$log_ip_val' --log-flow '$log_flow_val' \
+			--log-app '$log_app_val' --log-domain '$log_domain_val' \
+			--log-peer '$log_peer_val' --log-dns '$log_dns_val'"
+		[ -n "$log_syslog" ] && log_arg="$log_arg --log-syslog '$log_syslog'"
+		# 保留天数无条件传：留给引擎的默认值一旦和这里不一致，面板上
+		# 那个「保留多少天」就会与实际行为对不上
+		log_arg="$log_arg --log-keep '$log_keep'"
+		[ -n "$log_dir" ] && log_arg="$log_arg --log-dir '$log_dir'"
+		[ -n "$log_http" ] && log_arg="$log_arg --log-http '$log_http'"
+		[ -n "$log_spool" ] && log_arg="$log_arg --log-spool '$log_spool'"
+		[ -n "$log_token" ] && log_arg="$log_arg --log-token '$log_token'"
+		log_arg="$log_arg --log-gzip '$log_gzip' \
+			--log-spool-max-mb '$log_spool_max_mb' \
+			--log-spool-merge-mb '$log_spool_merge_mb'"
+	fi
+
+
+	procd_open_instance
+	# 用 sh -c 包一层是为了把 JSON Lines 重定向到文件：procd 的 stdout
+	# 只会转给 logd，面板要读的是一个可轮询的普通文件。exec 让 sh 原地
+	# 变成 appdpi，procd 追踪的仍是真实的数据面进程。
+	# --out 由引擎自己原子写入（临时文件 + rename），面板读到的永远是完整文档。
+	# 不要把 stdout 重定向到同一个文件：日志会混进 JSON，面板解析必然失败。
+	procd_set_param command /bin/sh -c "exec $PROG capture \
+		--iface '$iface' \
+		--rulepack '$rulepack' \
+		--idle '$idle' \
+		--top '$top' \
+		--report '$report' \
+		--snaplen '$snaplen' \
+		--max-flows '$max_flows' \
+		--persist '$pdir' $dir_arg \
+		--traffic-keep '$traffic_keep' \
+		--traffic-max '$traffic_max' \
+		--series-keep '$series_keep' \
+		--series-interval '$series_interval' \
+		--async-ctl '$async_ctl' \
+		--block-mode '$block_mode' \
+		--block-timeout '$block_to' \
+		--nft-table '$block_table' \
+		--out '$output' $log_arg $geo_arg $cdn_arg $userpack_arg $urlpack_arg \
+		$lease_arg $linklocal_arg"
+	# 数据面程序：崩溃后立即重启，但不无限重启（60 秒内超过 5 次就停）
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_set_param limits nofile="4096 4096"
+	# 采集器把 JSON Lines 写到 stdout，由 procd 转到日志文件
+	# 用户包也算输入文件：改完不 restart 时 procd 的 file 校验能提示出来
+	# 域名库也参与 procd 的输入文件校验：换了库不重启时能提示出来
+	if [ -n "$userpack_arg" ] && [ -n "$urlpack_arg" ]; then
+		procd_set_param file "$rulepack" "$userpack" "$urlpack"
+	elif [ -n "$userpack_arg" ]; then
+		procd_set_param file "$rulepack" "$userpack"
+	elif [ -n "$urlpack_arg" ]; then
+		procd_set_param file "$rulepack" "$urlpack"
+	else
+		procd_set_param file "$rulepack"
+	fi
+	procd_close_instance
+
+	# 限速下发放在服务起来之后：接口可能还在等拨号/网桥就绪，先睡 1 秒
+	# 再试一次；失败不阻塞服务（限速没生效不影响识别与阻断）
+	( sleep 1; apply_qos ) >/dev/null 2>&1 &
+}
+
+service_triggers() {
+	procd_add_reload_trigger appdpi
+}
+
+# 限速下发：保存即生效与开机恢复都走同一个命令。
+#
+# 参数来自 UCI 的 qos 段（面板「设置 → 限速下发」）。接口留空表示跟随采集
+# 接口；链路速率为 0 表示还没配好，跳过而不是猜一个值。接口上已有别人的
+# 队列时命令返回 3，这里**不加 --force**：开机时没人看着，不能替用户把
+# SQM/CAKE 顶掉；面板上会提示并让人确认。
+apply_qos() {
+	config_load appdpi
+	config_get_bool qos_on qos enabled 1
+	[ "$qos_on" = "1" ] || return 0
+	config_get link qos link_mbps '0'
+	case "$link" in
+	''|*[!0-9.]*) return 0 ;;
+	esac
+	awk -v l="$link" 'BEGIN{exit !(l > 0)}' || return 0
+	config_get pdir persist dir '/etc/appdpi/state'
+	config_get qiface qos lan_iface ''
+	if [ -z "$qiface" ]; then
+		config_get qiface main iface 'auto'
+		qiface=$(resolve_iface "$qiface" "采集接口") || return 0
+	fi
+	[ -e "/sys/class/net/$qiface" ] || return 0
+	local kbps
+	kbps=$(awk -v l="$link" 'BEGIN{printf "%d", l * 1000 + 0.5}')
+	/usr/bin/appdpi channel apply --persist "$pdir" --dev "$qiface" \
+		--link "$kbps" --quiet || \
+		logger -t appdpi "限速下发未生效（接口 $qiface 可能有别的队列），请在面板确认"
+
+	config_get wan qos wan_iface ''
+	config_get wanlink qos wan_mbps '0'
+	[ -n "$wan" ] || return 0
+	case "$wanlink" in
+	''|*[!0-9.]*) return 0 ;;
+	esac
+	awk -v l="$wanlink" 'BEGIN{exit !(l > 0)}' || return 0
+	[ -e "/sys/class/net/$wan" ] || return 0
+	kbps=$(awk -v l="$wanlink" 'BEGIN{printf "%d", l * 1000 + 0.5}')
+	/usr/bin/appdpi channel apply --persist "$pdir" --dev "$wan" \
+		--link "$kbps" --quiet || true
+}
+
+# 配置改了重新读，不重启进程。
+#
+# 直接 restart 会清零统计与流表：改一条策略付这个代价不合理。SIGHUP 让主循环
+# 重新加载策略、对象库与通道，已下发的 tc 规则与 nft 表保持不动。
+#
+# 注意 SIGHUP 只重读配置，不改启动参数——改了接口、规则库路径这类
+# 启动参数要 restart。
+reload_service() {
+	procd_send_signal appdpi '*' HUP
+	# uci commit 之后（设置页保存）也走这里：接口/链路速率可能变了
+	apply_qos >/dev/null 2>&1 || true
+}
+
+stop_service() {
+	# 进程由 procd 负责停止；这里清掉采集接口上可能残留的 tc 规则。
+	# 单设备限速是"按需下发、不随服务启动"的，所以不能用某个开关来决定
+	# 要不要清——服务一停就该清，否则重启后旧规则还在，与文档承诺不符。
+	[ -x /usr/bin/appdpi ] || return 0
+	config_load appdpi
+	# 清理接口就是采集接口：限速树、通道树都是引擎按它建的，清自己的东西不
+	# 需要第二份配置。原来这里读 rate.lan_iface，和采集接口是两个真相来源，
+	# 面板上又摆成并列的两项「接口」，很容易让人以为改它能换限速落点。
+	#
+	# rate_clear 会先确认根队列是 htb 1: 才删；channel clear 只删固定 prio 10
+	# 的 bpf filter 和自己那棵树。同一个 clsact 上别人的 filter（dae 之类）不动。
+	config_get iface main iface 'auto'
+	iface=$(resolve_iface "$iface" "采集接口") || iface=""
+	if [ -n "$iface" ] && ip link show "$iface" >/dev/null 2>&1; then
+		/usr/bin/appdpi rate --clear --lan "$iface" 2>/dev/null || true
+		/usr/bin/appdpi channel clear --dev "$iface" 2>/dev/null || true
+	fi
+	# 上传方向可能单独下发在 WAN 口上，停服务时一并清掉
+	config_get qwan qos wan_iface ''
+	if [ -n "$qwan" ] && ip link show "$qwan" >/dev/null 2>&1; then
+		/usr/bin/appdpi channel clear --dev "$qwan" 2>/dev/null || true
+	fi
+}
+

@@ -1,0 +1,2439 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: zh_Hans\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "Application ID"
+msgstr "应用号"
+
+msgid "No features"
+msgstr "没有特征"
+
+msgid "One per line: 1.2.3.0/24 or 1.2.3.4/32:8080 for IPv4; 2001:db8::/32 or [2001:db8::]/32:443 for IPv6 (brackets are required when a port is given)."
+msgstr "每行一个：IPv4 写 1.2.3.0/24 或 1.2.3.4/32:8080；IPv6 写 2001:db8::/32 或 [2001:db8::]/32:443（带端口时地址要用方括号）。"
+
+msgid "URL Keyword"
+msgstr "URL 关键字"
+
+msgid "The command did not return normally"
+msgstr "命令没有正常返回"
+
+# ---- 自定义应用（应用库页） ----
+
+msgid "%d per page"
+msgstr "每页 %d 条"
+
+msgid "%s rule(s) match on country or province, but no geo database is loaded, so they never match. Enable one under GeoIP databases."
+msgstr "%s 条规则按国家或省份匹配，但当前没有加载地理库，这些规则不会命中。请在「地理库」里启用一个。"
+
+msgid "("
+msgstr "（"
+
+msgid "(used up)"
+msgstr "（已用完）"
+
+msgid "0 means any port. A single port or a range such as 80-8080 is also accepted."
+msgstr "0 表示不限端口，也可填单个端口或端口范围（如 80-8080）。"
+
+msgid "1 minute"
+msgstr "1 分钟"
+
+msgid "1-7 or 1-31"
+msgstr "1-7 或 1-31"
+
+msgid "24-Hour Traffic Trend"
+msgstr "流量趋势"
+
+msgid "3000-3999. Leave empty to assign the first free ID."
+msgstr "3000-3999。留空则自动分配第一个空号。"
+
+msgid "443 or 80-8080"
+msgstr "443 或 80-8080"
+
+msgid "A channel limits how fast a group of traffic may go. Set the total bandwidth to the real line rate, for example 500 Mbps as 500000. Rules with the Channel action pick one. A channel follows each connection by its source address and port: devices behind another NAT share one entry, so their traffic shares the channel bandwidth."
+msgstr "通道用来限制一类流量的速度。总带宽按实际线路填写，例如 500 Mbps 填 500000。动作选「带宽通道」的规则从这里挑一个。通道按源地址与端口跟踪每条连接：客户端自己再套一层 NAT 时，那台机器上的多条流共用一条记录，也就共用同一份通道带宽。"
+
+msgid "A leading @ID references an IP table; separate several entries with commas."
+msgstr "以 @编号 引用地址表；多项之间用逗号分隔。"
+
+msgid "A rule matches traffic by address, port or application, then permits it, blocks it or sends it to a bandwidth channel. Rules run in ascending ID order and stop at the first hit."
+msgstr "规则按地址、端口或应用匹配流量，然后放行、阻断或送进带宽通道。规则按编号从小到大执行，命中第一条就停止。"
+
+msgid "A schedule is a named time window. A rule picks one or more schedules and is active while any of them is inside its window. A rule without a schedule always applies."
+msgstr "时段是一个有名字的时间窗口。规则可以多选绑定时段，只要其中任一个在窗口内，规则就生效；不绑时段的规则全天生效。"
+
+msgid "A schedule is a named time window. Rules pick one or more schedules and are active only inside them."
+msgstr "时段是一个有名字的时间窗口。规则可以多选绑定，只有处在窗口内时才生效。"
+
+msgid "A single port or a range such as 1024-65535."
+msgstr "单个端口或端口范围，例如 1024-65535。"
+
+msgid "ACL Drop"
+msgstr "ACL 丢弃"
+
+msgid "Actions"
+msgstr "操作"
+
+msgid "Active Applications"
+msgstr "活跃应用"
+
+msgid "Active Connections"
+msgstr "活动连接"
+
+msgid "Add Custom Application"
+msgstr "新建自定义应用"
+
+msgid "Add"
+msgstr "添加"
+
+msgid "Address and Domain Tables"
+msgstr "地址表与域名表"
+
+msgid "All day"
+msgstr "全天"
+
+msgid "Already up to date. Nothing was written and the capture process was not restarted."
+msgstr "已是最新版本，没有写盘也没有重启采集进程。"
+
+msgid "Any matching feature attributes the traffic to this application. Features are OR-ed. Saving restarts the engine, so the change takes effect immediately."
+msgstr "任一特征命中就把流量归到这个应用，多个特征之间是「或」。保存后自动重启引擎，改动立即生效。"
+
+msgid "Any"
+msgstr "任意"
+
+msgid "Application Distribution"
+msgstr "应用分布"
+
+msgid "Application IDs, comma-separated"
+msgstr "应用 ID，可逗号分隔"
+
+msgid "Application Identification"
+msgstr "应用识别"
+
+msgid "Application Library"
+msgstr "应用库"
+
+msgid "Application Usage"
+msgstr "应用使用"
+
+msgid "Application"
+msgstr "应用"
+
+msgid "Applications with a rule count of - are identified by port, domain, or fingerprint rather than by rules."
+msgstr "规则数显示为 - 的应用，靠端口、域名或指纹识别，不靠规则。"
+
+msgid "Applications you define yourself. Fill in the features that identify them, and the engine attributes matching traffic to them. Stored separately from the signature library, so library updates never overwrite them."
+msgstr "自己定义的应用。填上识别它的特征，引擎就会把命中的流量归到这里。它们存在独立文件里，规则库升级不会覆盖。"
+
+msgid "Applications"
+msgstr "应用"
+
+msgid "Applications, categories and groups provided by the signature library. The library ships with the plugin and is not edited here."
+msgstr "规则库提供的应用、分类与应用组。规则库随插件发布，不在此处编辑。"
+
+msgid "Every device seen since the service started, ordered by total traffic. Click an address for its own applications, peers and connections."
+msgstr "列出本次运行出现过的全部设备，按累计流量从高到低排列。点击地址查看该地址自己的应用、对端与连接。"
+
+msgid "Applies only when Recurrence is Monthly."
+msgstr "仅在周期选择「按月」时生效。"
+
+msgid "Apply Rate Limiting Rules"
+msgstr "应用限速规则"
+
+msgid "Apply Rate Limiting"
+msgstr "下发限速"
+
+msgid "Apply"
+msgstr "应用"
+
+msgid "Auto refresh"
+msgstr "实时刷新"
+
+msgid "Auto update settings saved."
+msgstr "自动更新设置已保存。"
+
+msgid "Auto-assigned"
+msgstr "自动分配"
+
+msgid "Average Download"
+msgstr "均值下行"
+
+msgid "Average Packet Rate"
+msgstr "平均包率"
+
+msgid "Average Upload"
+msgstr "均值上行"
+
+msgid "Bandwidth Channel"
+msgstr "带宽通道"
+
+msgid "Bandwidth Channels"
+msgstr "带宽通道"
+
+msgid "Block Duration"
+msgstr "阻断时长"
+
+msgid "Block Timeout (seconds)"
+msgstr "阻断保持时间（秒）"
+
+msgid "Block"
+msgstr "阻断"
+
+msgid "Blocking is set per rule: choose Block as the action in a rule. Log entries come from the Log tick, not from the action. Only traffic that actually passes through this device can be blocked; flows taken over by a proxy or accelerator (dae, honk, kdae) never reach the classifier and are therefore out of scope. Rules that match on an application only affect traffic the engine could attribute to an application; traffic with no application attribution has to be matched by IP, port or address objects instead."
+msgstr "阻断按规则配置：在规则里把动作选成阻断。日志来自右侧的日志勾选，不是动作。只有真正经过本设备的流量才拦得住；被代理或加速模块（dae、honk、kdae）接管的流量不到识别器，不在生效范围内。按应用匹配的规则只对识别出应用的流量生效；没有应用归属的流量只能用地址、端口或地址对象去匹配。"
+
+msgid "Blocking"
+msgstr "阻断"
+
+msgid "Build"
+msgstr "构建版本"
+
+msgid "Built-in groups ("
+msgstr "内置分组（"
+
+msgid "Built-in"
+msgstr "引擎内置"
+
+msgid "CN / 中国"
+msgstr "CN / 中国"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Cannot read the status file yet; the engine may still be starting."
+msgstr "还读不到状态文档，引擎可能正在启动。"
+
+msgid "Cannot read the status snapshot yet. The capture process may not be running."
+msgstr "还读不到状态快照，采集进程可能没在运行。"
+
+msgid "Capture Interface"
+msgstr "采集接口"
+
+msgid "Capture Snap Length"
+msgstr "抓包截断长度"
+
+msgid "Channel Bandwidth"
+msgstr "通道带宽"
+
+msgid "Channel applied on a match when the action is Channel."
+msgstr "动作为「带宽通道」时，命中后使用的通道。"
+
+msgid "Clear"
+msgstr "清除"
+
+msgid "Cleared"
+msgstr "已清空"
+
+msgid "Client Delay"
+msgstr "客户端段时延"
+
+msgid "Client"
+msgstr "客户端"
+
+msgid "Close"
+msgstr "关闭"
+
+msgid "Code signature"
+msgstr "代码判据"
+
+msgid "Code signatures"
+msgstr "代码特征"
+
+msgid "Command failed"
+msgstr "命令失败了"
+
+msgid "Confirm Delete"
+msgstr "确认删除"
+
+msgid "Connection Details"
+msgstr "连接信息"
+
+msgid "Connection Limit"
+msgstr "连接数超限"
+
+msgid "Connection Trend"
+msgstr "连接趋势"
+
+msgid "Connection closed"
+msgstr "连接已断开"
+
+msgid "Connections"
+msgstr "连接"
+
+msgid "Contains"
+msgstr "包含"
+
+msgid "Could not read the custom application list. The service may be stopped, or the command is not permitted."
+msgstr "读不到自定义应用清单：采集服务可能没在跑，或这条命令没被授权。"
+
+msgid "Could not read the rule pack through the engine. The service may be stopped."
+msgstr "引擎读不到规则库。服务可能没在运行。"
+
+msgid "Could not start the download:"
+msgstr "没能启动下载："
+
+msgid "Country"
+msgstr "国家"
+
+msgid "Counts above cover connections currently tracked, not lifetime totals."
+msgstr "以上统计的是当前追踪中的连接，不是历史累计。"
+
+msgid "Counts above cover connections currently tracked; the application list shows lifetime totals, so the two numbers can differ."
+msgstr "以上统计的是当前追踪中的连接，应用列表里是历史累计，两个数字可能不同。"
+
+msgid "Create a channel with a bandwidth first."
+msgstr "先建一个带带宽的通道。"
+
+msgid "Criteria Source"
+msgstr "来源"
+
+msgid "Current Rate"
+msgstr "当前速率"
+
+msgid "Current connections:"
+msgstr "当前连接："
+
+msgid "Current traffic by application, domain, peer, region, ownership, port and session."
+msgstr "按应用、域名、对端、区域、归属、端口与会话展示当前流量。"
+
+msgid "Custom Applications"
+msgstr "自定义应用"
+
+msgid "DNS Drop"
+msgstr "DNS 丢弃"
+
+msgid "DNS Queries"
+msgstr "DNS 查询"
+
+msgid "Daily Quota"
+msgstr "当日限额"
+
+msgid "Data time"
+msgstr "数据时间"
+
+msgid "Data time:"
+msgstr "数据时间："
+
+msgid "Latest log record:"
+msgstr "最新一条日志记录："
+
+msgid "Data"
+msgstr "数据"
+
+msgid "Databases are queried in the order below; the first hit wins."
+msgstr "库按下面的顺序查询，命中即止。"
+
+msgid "Date Range"
+msgstr "日期范围"
+
+msgid "Delete %s? Its features are removed with it, and the traffic it matched falls back to the signature library."
+msgstr "要删除 %s 吗？它的特征会一起删掉，原本归到它的流量退回规则库判定。"
+
+msgid "Delete Custom Application"
+msgstr "删除自定义应用"
+
+msgid "Delete Data"
+msgstr "删除数据"
+
+msgid "Delete all files under %s? This cannot be undone; the files are removed, not archived."
+msgstr "要删除「%s」下的全部文件？删除后无法恢复：文件是真的删掉，不是归档。"
+
+msgid "Delete channel \""
+msgstr "删除通道「"
+
+msgid "Delete failed"
+msgstr "删除失败"
+
+msgid "Delete failed:"
+msgstr "删除失败："
+
+msgid "Delete rule"
+msgstr "删除规则"
+
+msgid "Delete schedule \""
+msgstr "删除时段「"
+
+msgid "Delete table \""
+msgstr "删除表 \""
+
+msgid "Delete"
+msgstr "删除"
+
+msgid "Deleted. The engine has been restarted, so the removed features no longer match."
+msgstr "已删除。引擎已自动重启，被删掉的特征不再命中。"
+
+msgid "Delivery"
+msgstr "投递"
+
+msgid "Description"
+msgstr "描述"
+
+msgid "Destination Address"
+msgstr "目标地址"
+
+msgid "Destination Port"
+msgstr "目的端口"
+
+msgid "Destination"
+msgstr "目标"
+
+msgid "Detected Applications"
+msgstr "识别应用"
+
+msgid "Device Details"
+msgstr "设备详情"
+
+msgid "Device"
+msgstr "设备"
+
+msgid "Devices in use"
+msgstr "在用的设备"
+
+msgid "Devices"
+msgstr "设备"
+
+msgid "Direction"
+msgstr "方向"
+
+msgid "Disable"
+msgstr "禁用"
+
+msgid "Disabled:"
+msgstr "已禁用："
+
+msgid "Disconnect this connection? The device will have to reconnect."
+msgstr "要断开这条连接吗？设备需要重新建立连接。"
+
+msgid "Disconnect"
+msgstr "断开连接"
+
+msgid "Disk Usage"
+msgstr "磁盘占用"
+
+msgid "Domain Distribution"
+msgstr "域名分布"
+
+msgid "Domain Ranking"
+msgstr "域名排行"
+
+msgid "Domain Table"
+msgstr "域名表"
+
+msgid "Domain"
+msgstr "域名"
+
+msgid "Domains"
+msgstr "域名"
+
+msgid "Download Rate"
+msgstr "下行速率"
+
+msgid "Download"
+msgstr "下载"
+
+msgid "Installed"
+msgstr "已安装"
+
+msgid "Downloading… waited"
+msgstr "正在下载…已等待"
+
+msgid "Downloading…"
+msgstr "正在下载…"
+
+msgid "Downstream Rate"
+msgstr "下行速率"
+
+msgid "Downstream"
+msgstr "下行"
+
+msgid "Drop connection"
+msgstr "断开"
+
+msgid "Duration"
+msgstr "时长"
+
+msgid "Edit Channel"
+msgstr "编辑通道"
+
+msgid "Edit Custom Application"
+msgstr "编辑自定义应用"
+
+msgid "Edit Rule"
+msgstr "编辑规则"
+
+msgid "Edit Schedule"
+msgstr "编辑时段"
+
+msgid "Edit"
+msgstr "编辑"
+
+msgid "Empty for any"
+msgstr "留空表示不限"
+
+msgid "Enable"
+msgstr "启用"
+
+msgid "Enabled"
+msgstr "已启用"
+
+msgid "Enabled:"
+msgstr "已启用："
+
+msgid "End Day"
+msgstr "结束日"
+
+msgid "End Time"
+msgstr "结束时间"
+
+msgid "Engine parameters, geolocation libraries, blocking, storage and disk usage. Saving the engine parameters restarts the capture process and clears the statistics collected so far."
+msgstr "引擎参数、地理库、阻断、存储与磁盘占用。保存引擎参数会重启采集进程，当前统计数据清零。"
+
+msgid "Engine"
+msgstr "引擎"
+
+msgid "English Name"
+msgstr "英文名"
+
+msgid "Enter an IP address first."
+msgstr "先填一个 IP。"
+
+msgid "Entries"
+msgstr "条目"
+
+msgid "Exact"
+msgstr "精确"
+
+msgid "Exclude Country"
+msgstr "排除该国家"
+
+msgid "External peers seen per device."
+msgstr "按设备统计的外部对端。"
+
+msgid "Failed to delete the custom application"
+msgstr "删除自定义应用失败"
+
+msgid "Failed to delete the custom application:"
+msgstr "删除自定义应用失败："
+
+msgid "Failed to read the application list. Check that the plugin package is complete:"
+msgstr "读取应用清单失败。确认插件包完整："
+
+msgid "Failed to read the history; the command did not return successfully."
+msgstr "读取历史趋势失败：命令没有正常返回。"
+
+msgid "Failed to read the status file. Check that the service is running:"
+msgstr "读取状态文件失败。确认服务已启动："
+
+msgid "Failed to read the status file. Make sure the service is running: /etc/init.d/appdpi status"
+msgstr "读取状态文件失败。确认服务已启动：/etc/init.d/appdpi status"
+
+msgid "Failed to read the status file. Verify that the service is running: /etc/init.d/appdpi status"
+msgstr "读取状态文件失败。确认服务已启动：/etc/init.d/appdpi status"
+
+msgid "Failed to read the time series; the command did not return successfully."
+msgstr "读取时间序列失败，命令没能正常返回。"
+
+msgid "Failed to restart the engine"
+msgstr "重启引擎失败"
+
+msgid "Failed to save the custom application"
+msgstr "保存自定义应用失败"
+
+msgid "Failed to save the custom application:"
+msgstr "保存自定义应用失败："
+
+msgid "Failed to save:"
+msgstr "保存失败："
+
+msgid "Features"
+msgstr "特征"
+
+msgid "File Path"
+msgstr "文件路径"
+
+msgid "Files"
+msgstr "文件"
+
+msgid "Fill in at least one matching feature, otherwise this application never matches anything."
+msgstr "至少填一条特征，否则这个应用永远命中不到流量。"
+
+msgid "Fill in the top fields, then preview."
+msgstr "先填上面的几项，再点预览。"
+
+msgid "Filter by IP, hostname or MAC"
+msgstr "按 IP、主机名或 MAC 筛选"
+
+msgid "Filter by name or ID"
+msgstr "按中英文名、编号筛"
+
+msgid "First byte"
+msgstr "首字节"
+
+msgid "First date column shows the oldest file still kept; compare it with the retention above to check the setting took effect."
+msgstr "日期范围从最早保留的那个文件算起，拿它和上面的保留天数对一下，就知道设置有没有生效。"
+
+msgid "First-byte tables"
+msgstr "首字节分派表"
+
+msgid "Flow Idle Timeout (seconds)"
+msgstr "流空闲老化时间（秒）"
+
+msgid "Flow offloading is on, and marking still goes through nft. Established connections bypass netfilter, so the rate limit silently does nothing. Install kmod-sched-bpf so the engine can mark in the qdisc path."
+msgstr "流量分载已开启，而打标还在走 nft：已建立的连接被卸载后不再经过 netfilter，限速会静默失效。装上 kmod-sched-bpf，让引擎在队列层打标。"
+
+msgid "Flows"
+msgstr "连接"
+
+msgid "For example: My Backend Console"
+msgstr "例如：我的后台"
+
+msgid "Found"
+msgstr "匹配"
+
+msgid "Geolocation database updated. The capture process was restarted, so the statistics start again from now on."
+msgstr "地理库已更新并重启采集进程，统计从现在重新开始。"
+
+msgid "Guaranteed Bandwidth"
+msgstr "保证带宽"
+
+msgid "Guaranteed bandwidth cannot exceed channel bandwidth."
+msgstr "保证带宽不能超过通道带宽"
+
+msgid "Guaranteed"
+msgstr "保证"
+
+msgid "Handshake RTT"
+msgstr "握手时延"
+
+msgid "Handshake Trend"
+msgstr "建连趋势"
+
+msgid "Historical Trends"
+msgstr "历史趋势"
+
+msgid "History Retention (days)"
+msgstr "历史趋势保留天数"
+
+msgid "History Sample Interval (seconds)"
+msgstr "历史采样间隔（秒）"
+
+msgid "Hits of rules that have Log ticked, newest first. A rule without the tick writes nothing, whatever its action. Entries are kept for the number of days set under Settings; use the command line for older ones."
+msgstr "勾了「记录日志」的规则每命中一次记一条，最新的在最前。没有勾选的规则不产生任何记录，与其动作无关。保留天数在设置页配置，更早的记录请用命令行查询。"
+
+msgid "Hits"
+msgstr "命中次数"
+
+msgid "Hostname / MAC"
+msgstr "主机名 / MAC"
+
+msgid "Hostname"
+msgstr "主机名"
+
+msgid "How long a blocked peer stays blocked, in seconds. Default 60."
+msgstr "同一对端被阻断后保持的时长，单位秒。默认 60。"
+
+msgid "How long an idle connection stays in the flow table, in seconds. Leave 0 (recommended) for per-protocol values: TCP 1200, UDP 200. A number here applies to both protocols."
+msgstr "空闲连接在流表中的保留时长，单位秒。推荐保留 0，按协议分别取值（TCP 1200、UDP 200）；填写数值后两种协议共用该值。"
+
+msgid "How often the engine updates its statistics, in seconds. Default 5. The pages show whatever was written last, so a larger value makes the numbers lag behind; a smaller value is more current but costs more CPU."
+msgstr "引擎每隔多少秒更新一次统计，单位秒。默认 5。页面显示的是上一次写下的数据，所以调大之后数字会慢一拍；调小更新更及时，但引擎要多算几遍，更吃 CPU。"
+
+msgid "ID"
+msgstr "编号"
+
+msgid "IP Address"
+msgstr "IP 地址"
+
+msgid "IP Geolocation"
+msgstr "IP 地理库"
+
+msgid "IP Table"
+msgstr "IP 表"
+
+msgid "IPv4"
+msgstr "IPv4"
+
+msgid "IPv6"
+msgstr "IPv6"
+
+msgid "IPv4 Clients"
+msgstr "IPv4 用户"
+
+msgid "IPv6 Clients"
+msgstr "IPv6 用户"
+
+msgid "In Kbps, comma-separated; the first value is level 0, for example 6000,3000. A rule picks the level with its priority. Leave empty to keep one tier."
+msgstr "单位 Kbps，逗号分隔，第一个数是 0 级，例如 6000,3000。规则按自己的优先级选择级别。留空表示不分级。"
+
+msgid "In Kbps. The ceiling this channel may burst to. Leave empty for no ceiling."
+msgstr "单位 Kbps，通道可以突发到的上限。留空表示不设上限。"
+
+msgid "In Kbps. Use the real line rate, for example 500000 for 500 Mbps."
+msgstr "单位 Kbps，按实际线路带宽填写，例如 500 Mbps 填 500000。"
+
+msgid "In MB; 0 means unlimited."
+msgstr "单位 MB，0 表示不限。"
+
+msgid "Inbound Interface"
+msgstr "入向接口"
+
+msgid "Individual DNS requests."
+msgstr "逐条 DNS 请求。"
+
+msgid "Interface"
+msgstr "接口"
+
+msgid "Invert the country/province condition: match everything except it."
+msgstr "反转国家/省份条件：除它以外的地址才命中。"
+
+msgid "LAN IP Snapshot"
+msgstr "内网 IP 快照"
+
+msgid "Last Activity"
+msgstr "最近活动"
+
+msgid "Leave empty for no separate limit"
+msgstr "留空表示不单独限制"
+
+msgid "Leave empty or 0 for no guarantee"
+msgstr "留空或 0 表示不保证"
+
+msgid "Leave empty or enter any to match every address."
+msgstr "留空或填 any 表示匹配所有地址。"
+
+msgid "Leave empty to apply all day. Picking several schedules means OR: the rule is active while any of them is inside its window."
+msgstr "一个都不勾表示全天生效。勾多个时段是「或」的关系：只要其中任一个在窗口内，这条规则就生效。"
+
+msgid "Leave empty to ignore the port."
+msgstr "留空表示不限制端口。"
+
+msgid "Leave empty to match every application. Picking here writes the IDs into the field above; IDs can also be typed directly."
+msgstr "留空表示匹配所有应用。在此选择会写入上方输入框，也可直接填写编号。"
+
+msgid "Level inside the channel, 0-15; 0 means no level. Takes effect only when a bandwidth channel is selected."
+msgstr "通道内的分级，取值 0-15，0 表示不分级。仅在选择了带宽通道时生效。"
+
+msgid "CDN Library File Path"
+msgstr "CDN 库文件路径"
+
+msgid "Link Rate (Kbps)"
+msgstr "链路速率（Kbps）"
+
+msgid "Live summary of online devices, active connections and detected applications. Data is re-read from the capture process every few seconds; click a device or an application for details."
+msgstr "在线设备、活跃连接与已识别应用的实时汇总。数据每隔数秒从采集进程重新读取；点击设备或应用可查看明细。"
+
+msgid "Loading…"
+msgstr "正在读取…"
+
+msgid "Local Directory"
+msgstr "落盘目录"
+
+msgid "Local Retention (days)"
+msgstr "本地保留天数"
+
+msgid "Location"
+msgstr "位置"
+
+msgid "Log Export"
+msgstr "日志外发"
+
+msgid "Log Only"
+msgstr "只记日志"
+
+msgid "Log server address, as host or host:port. Port 514 is used when omitted. Leave empty to send nothing over the network."
+msgstr "日志服务器地址，格式为主机或主机:端口，省略端口时使用 514。留空表示不进行网络外发。"
+
+msgid "Log"
+msgstr "日志"
+
+msgid "Lower IDs match first and matching stops at the first hit."
+msgstr "编号小的先匹配，命中后停止。"
+
+msgid "MAC"
+msgstr "MAC"
+
+msgid "MSS"
+msgstr "MSS（最大报文段）"
+
+msgid "Malicious Domain Drop"
+msgstr "恶意域名丢弃"
+
+msgid "Manage"
+msgstr "管理"
+
+msgid "Match criteria"
+msgstr "识别判据"
+
+msgid "Match rules"
+msgstr "匹配规则"
+
+msgid "Match the peer address country. Requires a geo database (--geoip); addresses the database does not know never match."
+msgstr "按对端地址所在国家匹配。需要地理库（--geoip）；库中查不到的地址不算命中。"
+
+msgid "Match the peer address province as reported by the geo database."
+msgstr "按地理库给出的省名匹配对端地址所在省份。"
+
+msgid "Match"
+msgstr "匹配"
+
+msgid "Matched rule"
+msgstr "命中的规则"
+
+msgid "Matching features cannot contain spaces:"
+msgstr "特征里不能有空格："
+
+msgid "Max Bandwidth"
+msgstr "最大带宽"
+
+msgid "Max Flows"
+msgstr "流表容量上限"
+
+msgid "Max"
+msgstr "最大"
+
+msgid "Maximum bytes read from each packet for inspection. The default 2048 fits almost every network. With jumbo frames (MTU 9000) raise it above 9000, otherwise packets are truncated and cannot be identified."
+msgstr "识别时每个报文最多读取的字节数。默认 2048，适用于绝大多数网络；使用巨型帧（MTU 9000）时须调到 9000 以上，否则报文被截断，无法识别。"
+
+msgid "Maximum number of connections tracked at once. Leave 0 (recommended) to size it from available memory, about 1/8 of RAM within 16384-262144. Raise it only if the flow-table eviction count on the overview page keeps growing."
+msgstr "同时跟踪的连接数上限。推荐保留 0，由程序按可用内存自动设定（约为内存的 1/8，范围 16384-262144）。仅当概览页的流表淘汰次数持续增长时才需要调大。"
+
+msgid "Mode"
+msgstr "模式"
+
+msgid "Month"
+msgstr "月份"
+
+msgid "Monthly"
+msgstr "按月份日期"
+
+msgid "Must not exceed the channel bandwidth; empty or 0 means no guarantee."
+msgstr "不得大于通道带宽；留空或填 0 表示不设保证带宽。"
+
+msgid "Name and channel bandwidth are required."
+msgstr "名称与通道带宽必填"
+
+msgid "Name is required."
+msgstr "名称不能为空"
+
+msgid "Name of the nft table holding drop rules. Default appdpi; change it to keep these rules apart, but firewall references must be updated as well."
+msgstr "存放丢包规则的 nft 表名。默认 appdpi；如需与其他规则隔离可修改，但防火墙侧的引用须同步调整。"
+
+msgid "Name"
+msgstr "名称"
+
+msgid "Network interface to capture on. auto (default) follows the router LAN interface: the LAN bridge on bridge setups, or the LAN port itself when the LAN is bound to a single port. It sees both directions and tells which device each flow belongs to; capturing only on the WAN side cannot attribute traffic to devices. Fill in an interface name only to capture one specific port."
+msgstr "采集流量的网卡。auto（默认）跟随路由器的 LAN 接口：网桥机器上是 br-lan，LAN 直接绑在单个网口上时就是那个网口。这样能同时看到上下行，也能区分每条流量属于哪台设备；只采集 WAN 侧时无法归属到内网设备。只有在想单独采集某个网口时才填具体接口名。"
+
+msgid "New Channel"
+msgstr "新建通道"
+
+msgid "New Domain Table"
+msgstr "新建域名表"
+
+msgid "New IP Table"
+msgstr "新建 IP 表"
+
+msgid "New Rule"
+msgstr "新建规则"
+
+msgid "New Schedule"
+msgstr "新建时段"
+
+msgid "Next"
+msgstr "下一页"
+
+msgid "No active connections yet."
+msgstr "还没有活动连接"
+
+msgid "No answer."
+msgstr "没有结果。"
+
+msgid "No application data"
+msgstr "暂无应用数据"
+
+msgid "No application statistics yet."
+msgstr "还没有应用统计"
+
+msgid "No domain tables yet. Create one with the button below."
+msgstr "现在还没有域名表，点击下方按钮新建。"
+
+msgid "No IP tables yet. Create one with the button below."
+msgstr "现在还没有 IP 表，点击下方按钮新建。"
+
+msgid "No applications"
+msgstr "没有应用"
+
+msgid "No channels yet. Create one with the button below."
+msgstr "现在没有带宽通道，点击下方按钮新建。"
+
+msgid "No clients matching \""
+msgstr "没有匹配「"
+
+msgid "No connections"
+msgstr "暂无连接"
+
+msgid "No custom application rules yet. Click the button below to create one."
+msgstr "现在还没有自建立自定义应用规则，请点击下方按钮新建。"
+
+msgid "No custom applications yet"
+msgstr "还没有自定义应用"
+
+msgid "No data for device:"
+msgstr "没有这台设备的数据："
+
+msgid "No data for this domain in the current snapshot."
+msgstr "当前快照里没有这个域名的数据。"
+
+msgid "No data for this peer in the current snapshot."
+msgstr "当前快照里还没有这个对端的数据。"
+
+msgid "No data for this port in the current snapshot."
+msgstr "当前快照里还没有这个端口的数据。"
+
+msgid "No data for this protocol in the current snapshot."
+msgstr "当前快照里没有这个协议的连接。"
+
+msgid "No data"
+msgstr "无数据"
+
+msgid "No data."
+msgstr "暂无数据"
+
+msgid "No device data yet."
+msgstr "还没有设备数据。"
+
+msgid "No devices"
+msgstr "暂无设备"
+
+msgid "No devices."
+msgstr "暂无设备"
+
+msgid "No domain data yet. Domain statistics come from DNS and TLS SNI,"
+msgstr "还没有域名数据。域名统计来自 DNS 与 TLS 的 SNI，"
+
+msgid "No domain data."
+msgstr "暂无域名数据"
+
+msgid "No entries yet. A rule referencing this table will never match."
+msgstr "还没有条目。引用这张表的规则永远不会命中。"
+
+msgid "No location data. Attach a geolocation database in the GeoIP page and restart the engine."
+msgstr "没有地理位置数据。在「IP 地理库」页挂上地理库后重启引擎即可。"
+
+msgid "No matching device."
+msgstr "没有匹配的设备。"
+
+msgid "No online clients right now. They will be listed here one by one once traffic passes the capture interface."
+msgstr "当前没有在线终端。有流量经过采集接口后，这里会逐台列出。"
+
+msgid "No online clients"
+msgstr "暂无在线终端"
+
+msgid "No peer data yet."
+msgstr "还没有对端数据"
+
+msgid "No peer data"
+msgstr "暂无对端数据"
+
+msgid "No peer data."
+msgstr "暂无对端数据"
+
+msgid "No persisted time-series directory found. Records are kept only when capture is started with --persist."
+msgstr "没有找到持久化的时间序列目录。启动采集时加 --persist 才会记录。"
+
+msgid "No records in this period. Right after capture starts the series may not have enough points yet; check again in a moment."
+msgstr "这段时间内没有记录。采集刚开始时序列还没攒够点，稍等一会儿再看。"
+
+msgid "No records in this period."
+msgstr "该时段没有记录。"
+
+msgid "No results"
+msgstr "没有结果"
+
+msgid "No rule matched. Traffic is allowed by default."
+msgstr "没有规则命中，流量默认放行。"
+
+msgid "No rules for this application in the loaded rule pack. It may be identified by a built-in matcher instead."
+msgstr "已加载的规则库里没有这个应用的规则，它可能是由引擎内置匹配器识别的。"
+
+msgid "No rules yet. Create one with the button below."
+msgstr "现在没有规则，点击下方按钮新建。"
+
+msgid "No samples yet for this metric; a new point appears once per sampling interval."
+msgstr "这个指标还没有采样点；每过一个采样间隔才会出现一个新点。"
+
+msgid "No schedules yet. Create one with the button below."
+msgstr "现在没有时段，点击下方按钮新建。"
+
+msgid "No schedules yet. The rule will apply all day."
+msgstr "还没有时段，这条规则会全天生效。"
+
+msgid "No status after two minutes. Check the system log."
+msgstr "等了两分钟没等到状态，去看系统日志。"
+
+msgid "No"
+msgstr "否"
+
+msgid "None"
+msgstr "无"
+
+msgid "Not installed"
+msgstr "未安装"
+
+msgid "Note"
+msgstr "备注"
+
+msgid "Off"
+msgstr "关"
+
+msgid "One domain per row. The dropdown on the left picks how it matches; suffix covers whole labels, so example.com also covers www.example.com. Use the buttons on the right to add or remove rows."
+msgstr "一行一个域名。左侧下拉框选匹配方式：后缀按标签边界匹配，example.com 也会覆盖 www.example.com。右侧按钮可以增加或删除行。"
+
+msgid "One per line, matched anywhere in the URL."
+msgstr "一行一个，在 URL 里任意位置匹配。"
+
+msgid "One per line, matched anywhere in the User-Agent."
+msgstr "一行一个，在 User-Agent 里任意位置匹配。"
+
+msgid "One per line: tcp:8080 or udp:5000-5010."
+msgstr "一行一个：tcp:8080 或 udp:5000-5010。"
+
+msgid "One record per connection."
+msgstr "每条连接一条记录。"
+
+msgid "Online Devices"
+msgstr "在线设备"
+
+msgid "Only devices that are online right now, ordered by current up/down rate from high to low. Click an address for that address own statistics."
+msgstr "只列当前在线的设备，按当前上下行速率从高到低排列。点击地址查看该地址自己的统计。"
+
+msgid "Online Time"
+msgstr "在线时长"
+
+msgid "Only a label. It shows up in the rule form and in the rule list."
+msgstr "只是个名字，会出现在规则表单与规则列表里。"
+
+msgid "Only the first 300 are listed. Narrow the keyword for more precise results."
+msgstr "只列出前 300 个，缩小关键词可以看更精确的结果。"
+
+msgid "IPv4 Total"
+msgstr "IPv4 累计"
+
+msgid "IPv6 Total"
+msgstr "IPv6 累计"
+
+msgid "Collecting…"
+msgstr "收集中…"
+
+msgid "No history data yet, collecting data…"
+msgstr "无历史数据，正在收集数据中..."
+
+msgid "CDN"
+msgstr "CDN"
+
+msgid "The capture service is not running. Enable it under Settings → Engine, or check the system log."
+msgstr "采集服务未运行。可在「设置 → 引擎」启用，或查看系统日志。"
+
+msgid "No data collected yet. Refresh in a moment; if it stays empty, check whether the service is running."
+msgstr "还没有采集数据，稍后再刷新；若一直如此，检查服务是否启动。"
+
+msgid "Status files come from different snapshots (one of them is being rewritten). Refresh to resync."
+msgstr "两份状态文件来自不同的快照（正在写新的一份），刷新即可恢复。"
+
+msgid "Some policy rules match on location, but no geo database is loaded, so they never match. Install and enable one under Settings."
+msgstr "策略里有按位置匹配的规则，但未加载地理库，这些规则不会命中。请在「设置」里安装并启用。"
+
+msgid "IP Details"
+msgstr "IP 详情"
+
+msgid "No rules for this IP yet. Create one with the button below."
+msgstr "这个 IP 还没有专属规则，点击下方按钮新建。"
+
+msgid "Historical IPv4"
+msgstr "历史 IPv4"
+
+msgid "Historical IPv6"
+msgstr "历史 IPv6"
+
+msgid "Live Download Rate"
+msgstr "实时下载速率"
+
+msgid "Live Upload Rate"
+msgstr "实时上传速率"
+
+msgid "Live Connections"
+msgstr "实时连接"
+
+msgid "Log entry"
+msgstr "日志详情"
+
+msgid "Raw record"
+msgstr "原始记录"
+
+msgid "District"
+msgstr "区县"
+
+msgid "All fields (raw JSON keys)"
+msgstr "全部字段（JSON 原始键）"
+
+msgid "Protocol"
+msgstr "协议"
+
+msgid "No log records for this date."
+msgstr "该日期没有日志记录。"
+
+msgid "No log records yet."
+msgstr "还没有日志记录。"
+
+msgid "Entries appear only after a rule with Log ticked matches traffic; tick it in the rule form under Policies."
+msgstr "只有勾选了「记录日志」的规则命中流量后才会出现在这里；在「策略与通道」的规则表单里勾选。"
+
+msgid "Collapse the hidden IP addresses"
+msgstr "收起隐藏的 IP 地址"
+
+msgid "Expand the hidden IP addresses"
+msgstr "展开隐藏的 IP 地址"
+
+msgid "Show fe80:: Addresses"
+msgstr "显示 fe80:: 地址"
+
+msgid "Show fe80:: addresses too. Off by default: a link-local address never leaves the local link, so it says little about which device this is. When on, they are listed after the device global and ULA addresses. It has no effect on traffic accounting."
+msgstr "一并显示 fe80:: 地址。默认关闭：链路本地地址出不了本链路，说明不了这台设备是谁。打开后排在该设备的公网与 ULA 地址之后。不影响流量统计。"
+
+msgid "Overview Rows per Section"
+msgstr "概览每类最多显示行数"
+
+msgid "Overview"
+msgstr "概览"
+
+msgid "Ownership"
+msgstr "归属"
+
+msgid "PPS Trend"
+msgstr "PPS 趋势"
+
+msgid "Packet Drop"
+msgstr "包丢弃"
+
+msgid "Packets Dropped"
+msgstr "已丢包"
+
+msgid "Packets Processed"
+msgstr "累计包数"
+
+msgid "Packets/s"
+msgstr "包/秒"
+
+msgid "Page %d of %d, %d entries in total"
+msgstr "第 %d / %d 页，共 %d 条"
+
+msgid "Paths must be absolute:"
+msgstr "路径必须是绝对路径："
+
+msgid "Peak Download"
+msgstr "峰值下行"
+
+msgid "Peak Packet Rate"
+msgstr "峰值包率"
+
+msgid "Peak Upload"
+msgstr "峰值上行"
+
+msgid "Peer Distribution"
+msgstr "对端分布"
+
+msgid "Peer Overview"
+msgstr "对端概况"
+
+msgid "Peer address"
+msgstr "对端"
+
+msgid "Peer"
+msgstr "对端"
+
+msgid "Peers and connections get a location attached when a database covers their address."
+msgstr "对端与连接在库覆盖其地址时会带上位置。"
+
+msgid "Peers"
+msgstr "对端"
+
+msgid "Per-device application traffic."
+msgstr "按设备统计的应用流量。"
+
+msgid "Per-device domain visits."
+msgstr "按设备统计的域名访问。"
+
+msgid "Per-level Guarantee"
+msgstr "各级保证带宽"
+
+msgid "Permit lets the traffic through and later rules still apply. Block drops it and stops matching. Bandwidth Channel puts it into the channel selected below."
+msgstr "放行：允许通过，后续规则继续匹配。阻断：丢弃该流量并停止匹配。带宽通道：把流量分配到下面选中的通道。"
+
+msgid "Permit"
+msgstr "放行"
+
+msgid "Permitted"
+msgstr "放行"
+
+msgid "Pick by Category"
+msgstr "按分类挑选"
+
+msgid "Policies define how traffic is handled; channels define rate limits. Rules reference an existing channel and are matched in ascending id order, stopping at the first match."
+msgstr "策略定义流量的处置方式，通道定义速率上限。规则需引用已建立的通道，按编号升序匹配，命中后不再继续。"
+
+msgid "Policy and Channels"
+msgstr "策略与通道"
+
+msgid "Policy"
+msgstr "策略"
+
+msgid "Port"
+msgstr "端口"
+
+msgid "Ports"
+msgstr "端口"
+
+msgid "Prefix"
+msgstr "前缀"
+
+msgid "Preview"
+msgstr "预览"
+
+msgid "Previous"
+msgstr "上一页"
+
+msgid "Priority"
+msgstr "优先级"
+
+msgid "Protocol and Port"
+msgstr "协议与端口"
+
+msgid "Protocol signatures"
+msgstr "协议特征"
+
+msgid "Province"
+msgstr "省份"
+
+msgid "Query failed:"
+msgstr "查询失败："
+
+msgid "Query first (higher priority)"
+msgstr "优先查询（提高优先级）"
+
+msgid "Query later (lower priority)"
+msgstr "靠后查询（降低优先级）"
+
+msgid "Query priority updated: the lists are now queried top to bottom."
+msgstr "查询顺序已更新：列表从上到下依次查询。"
+
+msgid "Query"
+msgstr "查询"
+
+msgid "Rate Limit Drop"
+msgstr "限速丢包"
+
+msgid "Rate limiting applied. It stays until you clear it or reboot."
+msgstr "限速已下发，会一直生效直到清除或重启。"
+
+msgid "Rate limiting cleared."
+msgstr "限速已清除。"
+
+msgid "Rate"
+msgstr "速率"
+
+msgid "Read failed."
+msgstr "读取失败。"
+
+msgid "Record Types and Intervals"
+msgstr "记录类型与间隔"
+
+msgid "Record log"
+msgstr "记录日志"
+
+msgid "Recurrence"
+msgstr "按什么排"
+
+msgid "Referenced rules"
+msgstr "引用规则数"
+
+msgid "Refresh"
+msgstr "刷新"
+
+msgid "Region"
+msgstr "区域"
+
+msgid "Regions"
+msgstr "区域"
+
+msgid "Resident Memory"
+msgstr "常驻内存"
+
+msgid "Restart Engine"
+msgstr "重启引擎"
+
+msgid "Restricts the rule to one direction; Any matches both."
+msgstr "限定规则只对某一方向生效，Any 表示双向。"
+
+msgid "Retention must be a non-negative integer."
+msgstr "保留天数必须是非负整数："
+
+msgid "Retransmissions"
+msgstr "重传"
+
+msgid "Rolled back to the previous file: the engine loaded no rules after the restart."
+msgstr "已还原成更新前的文件：重启后引擎没有载出任何规则。"
+
+msgid "Rule ID"
+msgstr "规则编号"
+
+msgid "Rule List"
+msgstr "规则"
+
+msgid "Rule %s does not exist any more."
+msgstr "规则 %s 已经不存在了。"
+
+msgid "Rule action"
+msgstr "动作"
+
+msgid "Rule removed."
+msgstr "规则已删除。"
+
+msgid "JA3 fingerprint"
+msgstr "JA3 指纹"
+
+msgid "Rule table"
+msgstr "规则表"
+
+msgid "Rulepack Path"
+msgstr "规则包路径"
+
+msgid "Rulepack Version"
+msgstr "规则库版本"
+
+msgid "Rules are matched in ascending ID order and stop at the first hit. A rule can permit, block or send traffic to a bandwidth channel, and optionally write a log record."
+msgstr "规则按编号从小到大匹配，命中第一条就停止。动作可以是放行、阻断或走带宽通道，还可以选择记录日志。"
+
+msgid "Rules reference these tables as @ID in the source or destination address. A table with no entries never matches, so check the entry count before relying on it."
+msgstr "规则用 @编号 引用这些表，写在源地址或目的地址里。表里没有条目时引用它的规则永远不会命中，用之前先确认条目数。"
+
+msgid "Rules"
+msgstr "规则数"
+
+msgid "Running the script failed:"
+msgstr "脚本执行失败："
+
+msgid "SYSLOG Target"
+msgstr "SYSLOG 目标"
+
+msgid "Samples"
+msgstr "采样点"
+
+msgid "Save failed:"
+msgstr "保存失败："
+
+msgid "Save the new path first; the update reads the saved configuration."
+msgstr "先保存新路径：更新读的是已保存的配置。"
+
+msgid "Save"
+msgstr "保存"
+
+msgid "Saved and the capture process restarted. Statistics accumulate again from now on."
+msgstr "已保存并重启采集进程。统计从此刻重新累积。"
+
+msgid "Saved, but restarting the capture process failed:"
+msgstr "保存成功，但重启采集进程失败："
+
+msgid "Saved. The engine has been restarted, so the new application takes effect from now on."
+msgstr "已保存。引擎已自动重启，新应用从现在起生效。"
+
+msgid "Saved. The overview page now shows at most"
+msgstr "已保存。概览页每类最多显示"
+
+msgid "Saving a channel only writes the configuration; the kernel still has no queue to put traffic in. This form turns the channels into tc rules and runs them on the interface. Run it again after changing any channel bandwidth."
+msgstr "保存通道只是写了配置，内核里还没有可以放流量的队列。这个表单把通道生成 tc 规则并在网卡上执行，改过通道带宽后需要重新执行一次。"
+
+msgid "Schedule name"
+msgstr "时段名称"
+
+msgid "Schedule"
+msgstr "时段"
+
+msgid "Schedules"
+msgstr "时段"
+
+msgid "Script execution was refused."
+msgstr "执行脚本被拒绝。"
+
+msgid "Search by Chinese or English name"
+msgstr "按中文名或英文名搜索"
+
+msgid "Send records collected by the engine to an external log server or to local files."
+msgstr "将引擎采集的记录发送到外部日志服务器，或写入本地文件。"
+
+msgid "Session Log"
+msgstr "会话日志"
+
+msgid "Settings"
+msgstr "设置"
+
+msgid "Since the capture process started, policy rules have matched %s time(s)."
+msgstr "采集进程启动以来，策略规则已命中 %s 次。"
+
+msgid "Size"
+msgstr "大小"
+
+msgid "Snapshot sorted by traffic, at most"
+msgstr "按流量排序的快照，每个列表最多"
+
+msgid "Source Address"
+msgstr "源地址"
+
+msgid "Source Port"
+msgstr "源端口"
+
+msgid "Source"
+msgstr "源地址"
+
+msgid "Start Day"
+msgstr "起始日"
+
+msgid "Start Time"
+msgstr "起始时间"
+
+msgid "State and logs are best kept on persistent storage. In a memory-backed temporary directory such as /tmp they are lost on reboot."
+msgstr "状态与日志建议存放在持久存储目录；放到 /tmp 这类基于内存的临时目录，重启后会丢失。"
+
+msgid "Statistics Update Interval (seconds)"
+msgstr "统计更新间隔（秒）"
+
+msgid "Status"
+msgstr "状态"
+
+msgid "Still running after half an hour. The network is most likely the bottleneck."
+msgstr "等了半小时还没结束，多半卡在网络上。"
+
+msgid "Storage and Data"
+msgstr "存储与数据"
+
+msgid "Sub-domain keys"
+msgstr "子域名键"
+
+msgid "Suffix"
+msgstr "后缀"
+
+msgid "TLS fingerprints"
+msgstr "TLS 指纹"
+
+msgid "Target address"
+msgstr "目的地址"
+
+msgid "Test Matching"
+msgstr "测试匹配"
+
+msgid "Test"
+msgstr "测试"
+
+msgid "The Custom Protocol group is meant to be filled in by users themselves."
+msgstr "「自定义协议」这一组留给用户自己填。"
+
+msgid "The LAN side address."
+msgstr "LAN 侧地址。"
+
+msgid "The application ID must be between 3000 and 3999, or left empty to assign one automatically."
+msgstr "应用号要在 3000-3999 之间；留空则由系统自动分配。"
+
+msgid "The application name cannot contain spaces."
+msgstr "应用名不能含空格。"
+
+msgid "The application name is required."
+msgstr "必须填应用名。"
+
+msgid "The change is saved but the engine restart failed, so it is not active yet:"
+msgstr "改动已保存，但引擎重启失败，目前还没有生效："
+
+msgid "The package is downloaded and installed in the background, and larger databases take longer. This page polls the progress on its own."
+msgstr "软件包在后台下载并安装，库越大越慢。这一页会自己轮询进度。"
+
+msgid "The download script failed without leaving a log."
+msgstr "下载脚本报错，但没有留下日志。"
+
+msgid "The package is downloaded, checked and installed in the background, then the capture process restarts to apply it. Restarting clears the statistics collected so far. This page polls the progress on its own."
+msgstr "软件包在后台下载、校验并安装，随后重启采集进程才生效；重启会清零已累积的统计。本页会自动轮询进度。"
+
+msgid "The interface traffic leaves from, usually the LAN bridge, for example br-lan."
+msgstr "流量出去的网卡，通常是 LAN 网桥，例如 br-lan。"
+
+msgid "The local directory must be an absolute path."
+msgstr "落盘目录要写绝对路径。"
+
+msgid "The rulepack did not load, so nothing will be identified. Check the rulepack path above."
+msgstr "规则包没有加载成功，什么都不会被识别。检查上面的规则库路径。"
+
+msgid "The script refused to run."
+msgstr "脚本拒绝执行。"
+
+msgid "The six record types are independent; you can enable only some of them."
+msgstr "六类记录各自独立，可以只开其中几类。"
+
+msgid "The target address contains unsupported characters. Use host or host:port, for example 192.168.1.10:514."
+msgstr "目标地址含有不支持的字符。写 host 或 host:port，例如 192.168.1.10:514。"
+
+msgid "The time-series output could not be parsed."
+msgstr "时间序列的输出无法解析。"
+
+msgid "There are"
+msgstr "共"
+
+msgid "These fields must be non-negative integers:"
+msgstr "这些字段必须是非负整数："
+
+msgid "These groups ship with the signature library and have no applications assigned yet."
+msgstr "这些分组是规则库内置的，还没有分配应用。"
+
+msgid "This application has no active connections right now."
+msgstr "这个应用当前没有活跃连接。"
+
+msgid "Time series are taken from the persistent records of the capture process and stored one file per day."
+msgstr "时间序列取自采集进程的持久化记录，按天分文件保存。"
+
+msgid "Time"
+msgstr "时间"
+
+msgid "Top Application"
+msgstr "主要应用"
+
+msgid "Top N only"
+msgstr "仅前 N 条"
+
+msgid "Total Download / Upload"
+msgstr "累计下行 / 上行"
+
+msgid "Total Download"
+msgstr "累计下行"
+
+msgid "Total Downstream"
+msgstr "累计下行"
+
+msgid "Total Upload"
+msgstr "累计上行"
+
+msgid "Total Upstream"
+msgstr "累计上行"
+
+msgid "Total bandwidth of that interface. HTB needs it for the root class, so use the real line rate; too low caps everything."
+msgstr "这块网卡的总带宽。HTB 的根队列需要它，按实际线路填写；填小了会把所有流量一起限住。"
+
+msgid "Total"
+msgstr "合计"
+
+msgid "Traffic Composition"
+msgstr "流量构成"
+
+msgid "Detail Data Entries"
+msgstr "详情数据项目数"
+
+msgid "Traffic Details"
+msgstr "流量详情"
+
+msgid "Traffic Log Retention (days)"
+msgstr "流量日志保留天数"
+
+msgid "Traffic Log"
+msgstr "流量日志"
+
+msgid "Traffic Overview"
+msgstr "流量概况"
+
+msgid "Traffic Trend"
+msgstr "流量趋势"
+
+msgid "Traffic summary per device."
+msgstr "按设备汇总的流量。"
+
+msgid "Traffic"
+msgstr "流量"
+
+msgid "Trend"
+msgstr "趋势"
+
+msgid "Type"
+msgstr "类型"
+
+msgid "URL Deny"
+msgstr "URL 拒绝"
+
+msgid "URL Library Block"
+msgstr "URL 库拦截"
+
+msgid "URL suffix"
+msgstr "URL 后缀"
+
+msgid "URL suffixes"
+msgstr "URL 后缀"
+
+msgid "Uncategorized"
+msgstr "未分类"
+
+msgid "Unchecking keeps the rule but stops it from matching."
+msgstr "取消勾选后规则保留，但不再参与匹配。"
+
+msgid "Unidentified"
+msgstr "未识别"
+
+msgid "Unknown traffic"
+msgstr "未知流量"
+
+msgid "Unknown"
+msgstr "未知"
+
+msgid "Update Data Files"
+msgstr "更新数据文件"
+
+msgid "Update Geolocation Database"
+msgstr "更新地理库"
+
+msgid "Update enabled databases daily at"
+msgstr "每天更新已启用的库，时间"
+
+msgid "Update failed:"
+msgstr "更新失败："
+
+msgid "Update"
+msgstr "更新"
+
+msgid "Updated. The capture process restarted, so the statistics start again from now on."
+msgstr "已更新，采集进程已重启，统计从现在重新累积。"
+
+msgid "Upload Rate"
+msgstr "上行速率"
+
+msgid "Upstream Rate"
+msgstr "上行速率"
+
+# LuCI 把各语言包合并进 window.TR，后加载的覆盖先加载的；Upstream
+
+# 这个词在别的包里也有，appdpi 按字母序最先加载，于是显示成「上游」。
+
+# 换成独有的 msgid，译文才由我们自己说了算。
+
+# 注意：注释用 #，不要用 /* */ —— po2lmo 不认 C 风格注释，会把里面的
+
+# 引号串当成上一条 msgstr 的续行拼进去。
+
+msgid "Upstream Traffic"
+msgstr "上行"
+
+msgid "Uptime"
+msgstr "运行时间"
+
+msgid "User-Agent Keyword"
+msgstr "UA 关键字"
+
+msgid "Users Online"
+msgstr "在线用户"
+
+msgid "Users Trend"
+msgstr "用户趋势"
+
+msgid "WAN side, for download limiting. Needs kmod-ifb. Leave empty to limit upload only."
+msgstr "用于限制下载的 WAN 侧网卡，需要 kmod-ifb。留空表示只限制上传。"
+
+msgid "Weekly"
+msgstr "每星期"
+
+msgid "Weekly: enter 1-7 for start and end day, Monday being 1. Monthly: enter the day of the month, 1-31."
+msgstr "按周：起止日填 1-7，周一为 1。按月：填当月日期 1-31。"
+
+msgid "Well-known ports"
+msgstr "知名端口"
+
+msgid "Write a record to the traffic log when this rule matches. Off by default; log entries are kept for 7 days."
+msgstr "勾选后，这条规则每命中一次就写一条记录到流量日志。默认不勾选；记录默认保留 7 天。"
+
+msgid "Yes"
+msgstr "是"
+
+msgid "\"."
+msgstr "」的终端。"
+
+msgid "\"? Rules referencing it will lose their channel."
+msgstr "」？引用它的规则会变成找不到通道。"
+
+msgid "\"? Rules using it will apply all day."
+msgstr "」？绑了它的规则会变成全天生效。"
+
+msgid "\"?"
+msgstr "」？"
+
+msgid "and only such traffic passing through this device appears here."
+msgstr "只有经过本机的这类流量才会出现。"
+
+msgid "any / 192.168.1.0/24 / @2"
+msgstr "任意 / 192.168.1.0/24 / @2"
+
+msgid "applications)"
+msgstr "个应用）"
+
+msgid "applications, of which"
+msgstr "个应用，其中"
+
+msgid "categories."
+msgstr "个分类。"
+
+msgid "currently unused)"
+msgstr "个，当前无应用）"
+
+msgid "days ago"
+msgstr "天前"
+
+msgid "device application records beyond capacity."
+msgstr "条设备应用记录超出容量。"
+
+msgid "devices beyond the device table capacity, so they are not counted."
+msgstr "台设备超出设备表容量，没有计入统计。"
+
+msgid "e.g., office, video"
+msgstr "例如：办公、视频"
+
+msgid "e.g., servers, blocked-domains"
+msgstr "例如 servers、blocked-domains"
+
+msgid "e.g., work hours, weekend"
+msgstr "例如：工作时段、周末"
+
+msgid "files"
+msgstr "个文件"
+
+msgid "have matching rules, spread across"
+msgstr "个带匹配规则，分布在"
+
+msgid "hours ago"
+msgstr "小时前"
+
+msgid "just now"
+msgstr "刚刚"
+
+msgid "leave empty for egress only"
+msgstr "留空只限出向"
+
+msgid "matching applications"
+msgstr "个应用"
+
+msgid "min ago"
+msgstr "分钟前"
+
+msgid "new flows dropped because the flow table was full; raise Max Flows."
+msgstr "条新流因为流表满被丢弃，调大「流表容量」。"
+
+msgid "nft Table"
+msgstr "nft 表名"
+
+msgid "rows per section."
+msgstr "行。"
+
+msgid "s"
+msgstr "秒"
+
+msgid "seconds"
+msgstr "秒"
+
+msgid "← Back"
+msgstr "← 返回"
+
+msgid "河北"
+msgstr "河北"
+
+# ---- 服务总开关（设置页 + 概览页横幅） ----
+
+msgid "Enable Service"
+msgstr "启用服务"
+
+msgid "Uncheck to stop the capture process: nothing is identified, blocked or counted, and the overview page shows the service as disabled. Enabling it again restarts the process and all counters start from zero."
+msgstr "取消勾选会停止采集进程：不识别、不阻断、不统计，概览页显示「已停用」。重新勾选后进程重启，所有计数从零开始。"
+
+msgid "Service Disabled"
+msgstr "服务已停用"
+
+msgid "The capture process is not running because the service is disabled, so nothing is identified, blocked or counted. Statistics start over once it is enabled again."
+msgstr "服务已停用，采集进程没有在跑：不识别、不阻断、不统计。重新启用后统计从零开始。"
+
+msgid "Enable it under Settings"
+msgstr "在「设置」里启用"
+
+msgid "All log records deleted."
+msgstr "全部日志已删除。"
+
+msgid "Delete All"
+msgstr "全部删除"
+
+msgid "Delete All Traffic Logs"
+msgstr "删除所有流量日志"
+
+msgid "Delete Log Entry"
+msgstr "删除日志记录"
+
+msgid "Delete every traffic log file, including earlier days? This cannot be undone."
+msgstr "删除全部流量日志文件（含更早日期的）？此操作不可恢复。"
+
+msgid "Delete this record from the log file? This cannot be undone."
+msgstr "从日志文件里删除这条记录？此操作不可恢复。"
+
+msgid "Record deleted."
+msgstr "记录已删除。"
+
+msgid "View details"
+msgstr "查看详情"
+
+msgid "Save and Apply"
+msgstr "保存并应用"
+
+msgid "No static signature"
+msgstr "无静态特征"
+
+msgid "This application has no static signature in the library. It may still be identified by the protocol stack (e.g. ARP, OSPF, GRE) or by behavioural patterns (e.g. games), which are not expressible as static rules."
+msgstr "该应用在规则库里没有静态判据。它仍可能由协议栈（如 ARP、OSPF、GRE）或行为特征（如游戏）识别，这类依据无法表达成静态规则。"
+
+msgid "Rows the engine keeps for applications, domains, peers and connections; the overview, pop-ups and detail pages share them. Default 100; anything beyond this count is truncated, and values above 200 are not recommended for the reason given above."
+msgstr "引擎为应用、域名、对端、连接各保留的行数，概览、弹窗与详情页共用。默认 100，超出此项目数的部分会被截断，但不建议设为超过 200 的值，原因同上。"
+
+msgid "Rows shown in each overview table. Default 10; a larger value shows more, but do not exceed 200: an oversized response makes the page render slower and can even make the data request be refused."
+msgstr "概览页每张表显示的行数。默认 10，调大后显示更完整，但不建议设为超过 200 的值，过大的数据返回会使页面渲染更慢，甚至导致数据拒绝返回。"
+
+msgid "Enforcement"
+msgstr "执行层"
+
+msgid "none"
+msgstr "无"
+
+msgid "Offline device"
+msgstr "离线设备"
+
+msgid "Configuration Directory"
+msgstr "配置目录"
+
+msgid "History Sample Directory"
+msgstr "历史趋势采样点目录"
+
+msgid "Traffic Log Directory"
+msgstr "流量日志目录"
+
+msgid "Status Snapshot Directory"
+msgstr "状态快照目录"
+
+msgid "Default: /etc/appdpi/state. Policies, bandwidth channels, the object library and schedules are all written here. It must be on persistent storage."
+msgstr "默认值：/etc/appdpi/state。策略、带宽通道、对象库与时段都写在这个目录。必须放在持久存储上。"
+
+msgid "Default: series under the configuration directory. Where the trend samples are stored. Move it to /tmp if the chart history does not need to survive a reboot: all trend charts then start from zero. Existing samples are moved when it is changed."
+msgstr "默认值：配置目录下的 series。趋势曲线的采样点存放位置。若无图表状态留存需求可以放到 /tmp，重启后所有趋势图会从零开始，修改时会迁移已有点。"
+
+msgid "Default: 5. How many days of history to keep, about 1.5 MB. Reduce it when storage is tight; the trend chart covers exactly what is kept."
+msgstr "默认值：5。保留多少天趋势。默认 5 天约 1.5 MB。存储紧张时调小，趋势图的范围与这里一致。"
+
+msgid "Default: 60. Sampling interval for history, in seconds, minimum 60. 60 s is about 290 KB per day, 120 s about 145 KB per day, 300 s about 60 KB per day. Existing points are kept as they are."
+msgstr "默认值：60。趋势采样的间隔，单位秒，最小 60。60 秒约 290 KB/天，120 秒约 145 KB/天，300 秒约 60 KB/天。已落盘的点不会被改写。"
+
+msgid "Default: traffic under the configuration directory. Where rule hits and blocking records are stored. Move it to /tmp if the logs do not need to survive a reboot: they are cleared on reboot. Existing files are moved when it is changed."
+msgstr "默认值：配置目录下的 traffic。规则命中与阻断记录的存放位置。若无日志留存需求可以放到 /tmp，重启后清空。修改时会迁移已有文件。"
+
+msgid "Default: 7. How many days of traffic log to keep. Older files are deleted."
+msgstr "默认值：7。保留多少天流量日志。超期删除。"
+
+msgid "Default: /var/run/appdpi. Directory of the statistics snapshot read by the panel. The default is on a memory-backed filesystem, so it is cleared on reboot. After a change the panel reads from the new location without a page refresh."
+msgstr "默认值：/var/run/appdpi。面板读取的统计快照位置。默认在内存文件系统上，重启即清空。改动后面板从新位置读取，不需要刷新页面。"
+
+msgid "Peers for this domain"
+msgstr "该域名的对端 IP"
+
+msgid "Devices that used this domain"
+msgstr "用过该域名的设备"
+
+msgid "No peers recorded for this domain yet."
+msgstr "还没有记录到这个域名的对端。"
+
+msgid "No devices recorded for this domain yet."
+msgstr "还没有记录到使用这个域名的设备。"
+
+msgid "These lists keep at most the 10 most recent peers and devices, so they can be a subset of the lifetime totals above."
+msgstr "这两张表最多保留最近 10 个对端与设备，因此可能只是上面累计总量的一部分。"
+
+msgid "Not saved:"
+msgstr "未保存："
+
+msgid "check failed"
+msgstr "检查失败"
+
+msgid "migration failed"
+msgstr "迁移失败"
+
+msgid "moved"
+msgstr "已迁移"
+
+msgid "skipped"
+msgstr "跳过"
+
+msgid "memory-backed, cleared on reboot"
+msgstr "内存文件系统，重启即清空"
+
+msgid "a memory-backed directory such as /tmp loses the configuration on reboot; choose a persistent path"
+msgstr "内存文件系统（如 /tmp）会在重启后丢失配置，请选择持久存储上的路径"
+
+msgid "entries per list. Raise the limit with \"Detail Data Entries\" under Settings → Engine."
+msgstr "条。可在「设置 → 引擎 → 详情数据项目数」中调整上限。"
+
+msgid "Seconds. Empty or 0 uses the global block timeout, 600 by default."
+msgstr "单位秒。留空或 0 表示沿用全局的阻断保持时间，默认 600。"
+
+msgid "Directory for local files. Leave empty to send over the network only, without writing anything to disk — that is the default. Files are appended continuously, so the directory needs enough free space."
+msgstr "本地文件目录。留空表示只走网络、不写磁盘——这也是默认行为。记录会持续追加，目录要有足够空间。"
+
+msgid "Days to keep local files; one file per day, older ones are deleted. Default 7, 0 keeps them forever. Only applies when a local directory is set."
+msgstr "本地文件保留天数：一天一个文件，超期删除。默认 7，填 0 表示永久保留。仅在设置了本地目录时有效。"
+
+msgid "The directory is not usable."
+msgstr "目录不可用。"
+
+msgid "Moving the existing files failed."
+msgstr "迁移已有文件失败。"
+
+msgid "Moved"
+msgstr "已迁移"
+
+msgid "files to the new directory"
+msgstr "个文件到新目录"
+
+msgid "(currently %s)"
+msgstr "（当前 %s 条）"
+
+msgid "Channel"
+msgstr "通道"
+
+msgid "City"
+msgstr "城市"
+
+msgid "Client RTT"
+msgstr "客户端段时延"
+
+msgid "Could not read the selected time range."
+msgstr "读不到所选时间范围。"
+
+msgid "Device MAC"
+msgstr "设备 MAC"
+
+msgid "End"
+msgstr "收尾"
+
+msgid "Existing logs:"
+msgstr "现有日志："
+
+msgid "Export CSV"
+msgstr "导出 CSV"
+
+msgid "Export JSONL"
+msgstr "导出 JSONL"
+
+msgid "Export Traffic Logs"
+msgstr "导出流量日志"
+
+msgid "Export failed:"
+msgstr "导出失败："
+
+msgid "First seen"
+msgstr "首次出现"
+
+msgid "Hit"
+msgstr "命中"
+
+msgid "Hits of rules that have Log ticked. One request writes two records: Hit at match time and End when the flow ages out with domain, bytes and latency filled in. A rule without the tick writes nothing, whatever its action."
+msgstr "勾选了「记录日志」的规则命中记录。一次请求写两条：命中瞬间的「命中」与流老化时的「收尾」，后者补全域名、字节数与握手时延。没勾日志的规则不写任何记录，与动作无关。"
+
+msgid "ISO"
+msgstr "ISO 码"
+
+msgid "ISP"
+msgstr "运营商"
+
+msgid "JA3 known"
+msgstr "JA3 已知"
+
+msgid "Last seen"
+msgstr "最后出现"
+
+msgid "Latest"
+msgstr "最新"
+
+msgid "Leave both empty to show the newest records. Exporting with an empty range exports every log record that still exists."
+msgstr "两个都留空即显示最新记录；范围留空时导出全部现存日志。"
+
+msgid "Matches in range: %s, showing the newest %s. Narrow the range to see older ones."
+msgstr "范围内共 %s 条，显示最新 %s 条；要看更早的请缩小时间范围。"
+
+msgid "No records in this time range."
+msgstr "这个时间范围内没有记录。"
+
+msgid "Packets"
+msgstr "包数"
+
+msgid "Phase"
+msgstr "阶段"
+
+msgid "Pick a start time first, or leave both empty to show the newest records."
+msgstr "请先选择开始时间；两个都留空则显示最新记录。"
+
+msgid "Records:"
+msgstr "记录数："
+
+msgid "Rule"
+msgstr "规则"
+
+msgid "Showing the newest %s records. Time-range view and export need a newer engine."
+msgstr "显示最新 %s 条。时间范围查看与导出需要更新引擎。"
+
+msgid "Size:"
+msgstr "大小："
+
+msgid "The file is ready. Download it now; it is removed the next time you export."
+msgstr "文件已生成，请现在下载；下次导出时会清掉它。"
+
+msgid "The start time must be earlier than the end time."
+msgstr "开始时间必须早于结束时间。"
+
+msgid "Time range"
+msgstr "时间范围"
+
+msgid "Upstream"
+msgstr "上行"
+
+msgid "View"
+msgstr "查看"
+
+msgid "empty"
+msgstr "无记录"
+
+msgid "file(s)"
+msgstr "个文件"
+
+msgid "no output from the engine"
+msgstr "引擎没有输出"
+
+msgid "online view shows at most %s"
+msgstr "在线最多显示 %s 条"
+
+msgid "Traffic Log Max Records"
+msgstr "流量日志最大条数"
+
+msgid "Traffic Log Page Rows"
+msgstr "一次输出条数"
+
+msgid "Default: 20000. Maximum number of traffic log records across all days; the oldest are deleted first. 0 means unlimited. Applies after the capture process restarts."
+msgstr "默认值：20000。所有天文件加起来最多保留多少条流量日志，超出时从最旧的记录开始删；0 表示不限。修改后需要重启采集进程生效。"
+
+msgid "Default: 500. How many records the traffic log page loads at once for online viewing (100-5000). Lower it on slow devices; it does not change what is kept on disk. Takes effect on the next page load."
+msgstr "默认值：500。流量日志页一次读取并显示多少条（100-5000）。低性能设备调小可以让页面更快，不影响磁盘上保留的记录。改完刷新页面即生效。"
+
+msgid "Clear Rate Limiting"
+msgstr "清除限速规则"
+
+msgid "Clear Now"
+msgstr "确定清除"
+
+msgid "Traffic on this interface will be unlimited again. Channels and rules are kept and can be applied again at any time."
+msgstr "清除后这个接口上的流量将恢复不限速；限速策略与规则都保留，随时可以重新应用。"
+
+msgid "Only the queue built by this plugin is removed. Other queues (SQM/CAKE) and the proxy tools' filters are left untouched, and blocking keeps working."
+msgstr "只删除本插件自己下发的队列：接口上别人的队列（SQM/CAKE）与代理工具的过滤器都不动，阻断功能也不受影响。"
+
+msgid "Note: if applying replaced SQM earlier, clearing does not restore it. Re-enable SQM on its own page."
+msgstr "注意：如果之前应用限速时顶掉过 SQM，清除不会自动恢复它，需要到 SQM 页面重新启用。"
+
+msgid "Clearing failed:"
+msgstr "清除失败："
+
+msgid "Rate limiting cleared. Traffic is unlimited again; channels and rules are kept."
+msgstr "已清除限速，流量恢复不限速；限速策略与规则仍保留。"
+
+msgid "Fill in the interface first."
+msgstr "请先填写接口。"
+
+msgid "Fill in the interface first: clearing only needs the interface, not the link rate."
+msgstr "请先填接口：清除只需要接口，不需要链路速率。"
+
+msgid "Saving a strategy only writes the configuration; the kernel still has no queue to put traffic in. This form turns the strategies into tc queues and runs them on the interface. Apply again after changing any bandwidth."
+msgstr "保存限速策略只是写了配置，路由器里还没有真正排队的队列。这里把它变成真正生效的限速；改过速率后需要重新应用一次。"
+
+msgid "The interface traffic leaves from. Use the LAN bridge (for example br-lan) to limit download; use the WAN interface to limit upload. Apply once per direction."
+msgstr "流量离开路由器的那块网卡。填 LAN 网桥（例如 br-lan）限制内网下载；填 WAN 口限制上传。两个方向都要限，就分别应用一次。"
+
+msgid "Total bandwidth of that line, using the real value; too low a value caps all traffic on the interface."
+msgstr "这条线路的总带宽，按实际值填；填小了会把该接口的所有流量一起限住。"
+
+msgid "Only for whole-interface download limiting: the WAN interface whose traffic is mirrored to ifb0 before queuing. Needs kmod-ifb. Leave empty for normal per-strategy limiting."
+msgstr "只在「整口下载限速」时需要：填 WAN 侧网卡，下载流量先镜像到 ifb0 再排队，需要 kmod-ifb。按策略限速时保持留空即可。"
+
+msgid "Rate Limit Strategies"
+msgstr "限速策略"
+
+msgid "New Strategy"
+msgstr "新建限速策略"
+
+msgid "Edit Rate Limit Strategy"
+msgstr "编辑限速策略"
+
+msgid "New Rate Limit Strategy"
+msgstr "新建限速策略"
+
+msgid "Max Bandwidth (Mbps)"
+msgstr "最高带宽（Mbps）"
+
+msgid "Guaranteed Bandwidth (Mbps)"
+msgstr "保底带宽（Mbps）"
+
+msgid "Daily Quota (GB)"
+msgstr "每日配额（GB）"
+
+msgid "Advanced: per-level guarantees"
+msgstr "高级：分级保证"
+
+msgid "Level 0 (no level)"
+msgstr "0 级（不分级）"
+
+msgid "Level %s"
+msgstr "第 %s 级"
+
+msgid "+ Add level"
+msgstr "+ 添加一级"
+
+msgid "Level %s is configured twice."
+msgstr "第 %s 级配置了两次。"
+
+msgid "Name and max bandwidth are required."
+msgstr "名称和最高带宽是必填项。"
+
+msgid "Guaranteed bandwidth cannot exceed max bandwidth."
+msgstr "保底带宽不能超过最高带宽。"
+
+msgid "The sum of level guarantees cannot exceed the max bandwidth."
+msgstr "各级保证带宽之和不能超过最高带宽。"
+
+msgid "Rate Limit Strategy"
+msgstr "限速策略"
+
+msgid "No level"
+msgstr "不分级"
+
+msgid "max %s"
+msgstr "最高 %s"
+
+msgid "guaranteed %s"
+msgstr "保底 %s"
+
+msgid "Level %s — guaranteed %s"
+msgstr "第 %s 级 — 保证 %s"
+
+msgid "Shared by %s rule(s); changing its rate affects all of them."
+msgstr "被 %s 条规则共用；改它的速率会影响这些规则。"
+
+msgid "No rate limit strategies yet. Create one with the button below."
+msgstr "还没有限速策略。点下面的按钮新建一个。"
+
+msgid "Delete strategy \""
+msgstr "删除限速策略「"
+
+msgid "\"? Rules using it will lose their rate limit."
+msgstr "」？引用它的规则会失去限速。"
+
+msgid "The hard ceiling of this pool. Everything using this strategy shares it; traffic that is not pointed at any strategy is not affected."
+msgstr "这个池子的硬上限：所有引用它的规则共用这个上限；没有被规则指到策略的流量不受影响。"
+
+msgid "What this pool is guaranteed to get when the line is busy. When it is idle, others may borrow the spare capacity. Empty means no guarantee."
+msgstr "线路拥挤时这个池子至少能拿到多少；空闲时别人可以借用。留空表示不保底。"
+
+msgid "Total traffic allowed per day; empty or 0 means unlimited. When used up, this strategy stops until the next day."
+msgstr "每天最多能用的流量，留空或 0 表示不限；用完后这个策略当天停止，第二天恢复。"
+
+msgid "Unchecking keeps the strategy and its rules but stops applying it."
+msgstr "取消勾选后策略与规则都保留，但不再生效。"
+
+msgid "Splits this pool into several sub-channels, each with its own guarantee. Useful when one pool carries traffic of different importance (for example calls and downloads). A rule picks a level with its Priority. Leave empty for one tier."
+msgstr "把同一个池子再分出几条有各自保底的子通道。适合一个池子里装着重要程度不同的流量（例如通话和下载）；规则用「优先级」选走哪一级。不填就是不分级。"
+
+msgid "Pick a strategy. Its rate is shown right in the dropdown, so there is no need to look it up elsewhere."
+msgstr "选一个限速策略。下拉里直接写着它的速率，不用去别处对照。"
+
+msgid "Only when the strategy defines per-level guarantees: which level this traffic uses. Leave at \"No level\" otherwise."
+msgstr "只有策略配了分级保证时才需要选：这类流量走第几级。没分级就保持「不分级」。"
+
+msgid "A strategy is a named bandwidth pool: how fast its traffic may go, and what it is guaranteed when the line is busy. Set Max Bandwidth to the real limit; traffic not pointed at any strategy is not affected. A strategy follows each connection by its source address and port: devices behind another NAT share one entry, so their traffic shares the same pool."
+msgstr "限速策略就是一个有名字的带宽池：最多能跑多快、拥挤时保底多少。最高带宽按实际值填；没有被规则指到策略的流量不受影响。策略按每条连接的源地址与端口跟踪：客户端自己再套一层 NAT 时，那台机器上的多条流共用一条记录，也就共用同一份带宽。"
+
+msgid "A rule matches traffic by address, port or application, then permits it, blocks it or limits it by a strategy. Rules run in ascending ID order and stop at the first hit."
+msgstr "规则按地址、端口或应用匹配流量，然后放行、阻断或按限速策略限速。规则按编号从小到大匹配，命中第一条就停止。"
+
+msgid "Permit lets the traffic through and later rules still apply. Block drops it and stops matching. Rate Limit puts it into the strategy selected below."
+msgstr "放行：流量通过，后面的规则可能继续匹配；阻断：直接丢弃并停止匹配；限速：把流量放进下面选的策略里。"
+
+msgid "Total bandwidth of that line in Mbps, for example 1000 for 1 Gbps. Too low a value caps all traffic on the interface."
+msgstr "这条线路的总带宽，单位 Mbps，例如 1 Gbps 填 1000。填小了会把该接口的所有流量一起限住。"
+
+msgid "Link Rate (Mbps)"
+msgstr "链路速率（Mbps）"
+
+msgid "Interface already has a queue"
+msgstr "接口上已有队列"
+
+msgid "The root queue on %s is \"%s\", not one of ours. Continuing replaces it, and its shaping rules stop working."
+msgstr "接口 %s 的根队列是「%s」，不是本插件建的。继续会替换它，它原有的限速规则随之失效。"
+
+msgid "unknown"
+msgstr "未知"
+
+msgid "Apply Anyway"
+msgstr "仍然下发"
+
+msgid "Rate limit applied to the configuration, but pushing it to the kernel failed:"
+msgstr "限速已写入配置，但下发到内核失败："
+
+msgid "e.g., 20"
+msgstr "例如 20"
+
+msgid "Leave empty for no guarantee"
+msgstr "留空表示不保障"
+
+msgid "Policies define how traffic is handled; rate limit strategies define rate limits. A rule picks a strategy by name, and its rate is shown right there. Rules are matched in ascending id order and stop at the first match."
+msgstr "策略定义流量的处理方式；限速策略定义带宽上限。规则按名称选用限速策略，速率直接显示在规则旁。规则按 id 升序匹配，命中第一条即停止。"
+
+msgid "Rules are matched in ascending ID order and stop at the first hit. A rule can permit, block or rate-limit traffic, and optionally write a log record."
+msgstr "规则按 ID 升序匹配，命中第一条即停止。规则可以放行、阻断或限速，并可选择写日志。"
+
+msgid "Automatic apply is off: saving only writes the configuration. Turn it on under Settings → Rate Limiting."
+msgstr "自动下发已关闭：保存只写配置。可在「设置 → 限速下发」中开启。"
+
+msgid "No interface configured for rate limiting (Settings → Rate Limiting)."
+msgstr "没有配置限速接口（见「设置 → 限速下发」）。"
+
+msgid "No link rate configured (Settings → Rate Limiting); saving will not push it to the kernel."
+msgstr "没有配置链路速率（见「设置 → 限速下发」）；保存不会下发到内核。"
+
+msgid "Applied state unknown (the interface may not exist yet)."
+msgstr "下发状态未知（接口可能还不存在）。"
+
+msgid "Rate limiting is not applied to the kernel yet."
+msgstr "限速尚未下发到内核。"
+
+msgid "The queue is gone from the kernel (reboot or interface re-created); apply it again."
+msgstr "内核里的队列已消失（重启或接口重建）；请重新下发。"
+
+msgid "Parameters changed since the last apply; apply again to make them effective."
+msgstr "参数在上次下发后有改动；重新下发后生效。"
+
+msgid "Rate limiting is applied: %s · %s · %s"
+msgstr "限速已下发：%s · %s · %s"
+
+msgid "Traffic on this interface will be unlimited again. Strategies and rules are kept and can be applied again at any time."
+msgstr "该接口的流量将恢复不限速。策略与规则都会保留，随时可以再次下发。"
+
+msgid "Re-apply"
+msgstr "重新下发"
+
+msgid "Rules Using"
+msgstr "引用规则数"
+
+msgid "Apply automatically when a strategy or rule is saved, and restore it on boot. When off, use the Apply Rate Limiting Rules button on the policy page."
+msgstr "保存策略或规则后自动下发，并在开机时恢复。关闭后请在策略页使用「应用限速规则」按钮。"
+
+msgid "Default: follow the capture interface (usually the LAN bridge). Traffic leaving this interface is shaped; on the LAN bridge that limits download."
+msgstr "默认跟随采集接口（通常是 LAN 网桥）。限速作用于从该接口发出的流量；在 LAN 网桥上即限制下载。"
+
+msgid "Default: 0 (not applied). Total bandwidth of that interface in Mbps, for example 1000 for 1 Gbps. Too low a value caps all traffic on the interface."
+msgstr "默认 0（不下发）。该接口的总带宽，单位 Mbps，例如 1000 表示 1 Gbps。填得过低会把接口上所有流量都压住。"
+
+msgid "Optional. WAN interface for the upload direction. Leave empty to limit download only."
+msgstr "可选。用于上传方向的 WAN 接口。留空则只限制下载。"
+
+msgid "Optional. Upload bandwidth of the WAN interface in Mbps. Only used when the WAN interface above is set."
+msgstr "可选。WAN 接口的上传带宽，单位 Mbps。仅在上方填写 WAN 接口时使用。"
+
+msgid "Apply Automatically"
+msgstr "保存后自动下发"
+
+msgid "LAN Interface"
+msgstr "LAN 接口"
+
+msgid "LAN Link Rate (Mbps)"
+msgstr "LAN 链路速率（Mbps）"
+
+msgid "WAN Interface (optional)"
+msgstr "WAN 接口（可选）"
+
+msgid "WAN Link Rate (Mbps)"
+msgstr "WAN 链路速率（Mbps）"
+
+msgid "Rate Limiting"
+msgstr "限速下发"
+
+msgid "Applies rate limit strategies to the kernel queue on one interface. Fill in the interface and the real line rate once; saving a strategy or rule then takes effect immediately, and it is restored on boot. Existing queues from other tools (SQM/CAKE) are never replaced without asking."
+msgstr "把限速策略下发到某个接口的内核队列。接口与真实链路速率只需填一次；之后保存策略或规则立即生效，并在开机时恢复。其他工具（SQM/CAKE）已有的队列不会被擅自替换。"
+
+msgid "Rate limit"
+msgstr "限速"
+
+msgid "Rate limit: %s"
+msgstr "限速：%s"
+
+msgid "Rate limit setting"
+msgstr "限速设置"
+
+msgid "Rename entry"
+msgstr "重命名"
+
+# ---- 规则库 / 域名库（应用库改名与新增标签） ----
+
+msgid "Signature Library"
+msgstr "规则库"
+
+msgid "Domain Library"
+msgstr "域名库"
+
+msgid "Custom Signatures"
+msgstr "自定义特征"
+
+msgid "The signature library holds the rules used to identify applications and domains. It comes from the library shipped with the plugin, which is read-only and updated with the package; custom applications you define yourself are added on top. Both take part in matching."
+msgstr "规则库保存用于识别应用与域名的规则：一部分随插件发布，只读、随软件包更新；另一部分是你自己定义的自定义应用，两者一起参与匹配。"
+
+msgid "Enable Domain Library"
+msgstr "启用域名库"
+
+msgid "When on, the domain library supplements the signature library when no application is identified, raising the recognition rate. Matching is by main-domain suffix, so accuracy is limited and traffic may be attributed incorrectly."
+msgstr "开启后，规则库判不出应用时用域名库补判，提升识别率。域名库按主域名做后缀匹配，准确度有限，可能把流量归到错误的应用上。"
+
+msgid "Domains from the domain library, grouped by name. Several domains under the same name are one entry. Traffic comes from the current snapshot; it shows - until the engine reports data."
+msgstr "域名库里的域名，按名称分组：同一个名称下的多个域名算一个条目。流量取自当前快照，引擎还没有上报数据时显示 -。"
+
+msgid "Domain Count"
+msgstr "域名数"
+
+msgid "Search by name or domain"
+msgstr "按名称或域名搜索"
+
+msgid "matching entries"
+msgstr "个条目"
+
+msgid "entries)"
+msgstr "个条目）"
+
+msgid "No matching entries"
+msgstr "没有匹配的条目"
+
+msgid "No domain library entries."
+msgstr "域名库没有条目。"
+
+msgid "The domain library is installed but disabled in Settings, so traffic is not attributed by domain. The entries below are only the library content."
+msgstr "域名库已安装但在设置里停用，流量不会按域名补判；下面只展示库内容。"
+
+msgid "Domain library version:"
+msgstr "域名库版本："
+
+msgid "Upstream Marking"
+msgstr "上行打标"
+
+msgid "Subkey Gating"
+msgstr "子键判定"
+
+msgid "Not attached"
+msgstr "未挂载"
+
+msgid "Attached"
+msgstr "已挂载"
+
+msgid "Degraded"
+msgstr "降级"
+
+msgid "Optional Bearer token"
+msgstr "可选 Bearer 令牌"
+
+msgid "HTTP Target"
+msgstr "HTTP 目标"
+
+msgid "Reliable HTTP batch delivery. Use http://host[:port][/path]; HTTPS/TLS is not supported in this build. Takes precedence over SYSLOG when set."
+msgstr "可靠 HTTP 批量投递。格式 http://主机[:端口][/路径]；本构建不支持 HTTPS/TLS。设置后优先于 SYSLOG。"
+
+msgid "Spool Directory"
+msgstr "Spool 队列目录"
+
+msgid "Local queue for HTTP delivery; must survive a reboot. Empty uses <Local Directory>/spool, or /tmp/appdpi-log-spool."
+msgstr "HTTP 投递的本地队列，必须能跨重启保留。留空用 <落盘目录>/spool，或 /tmp/appdpi-log-spool。"
+
+msgid "Spool Disk Limit (MB)"
+msgstr "Spool 磁盘上限（MB）"
+
+msgid "Oldest spool files are dropped when the queue exceeds this limit. 0 means unlimited."
+msgstr "队列超过上限时按最旧文件淘汰。0 表示不限。"
+
+msgid "Merged File Size Limit (MB)"
+msgstr "合并文件大小上限（MB）"
+
+msgid "When a record type has at least 256 spool files, adjacent files are merged up to this size; the merged files are then sent normally. 0 disables auto merge; maximum 16 MB."
+msgstr "某类 spool 文件达到 256 个时，相邻文件按此上限自动合并，随后恢复正常发送。0 表示关闭自动合并，最大 16 MB。"
+
+msgid "Bearer Token"
+msgstr "Bearer 令牌"
+
+msgid "Optional Authorization: Bearer token for the HTTP endpoint."
+msgstr "可选：HTTP 端点使用 Authorization: Bearer 令牌。"
+
+msgid "HTTP Compression"
+msgstr "HTTP 压缩"
+
+msgid "No compression"
+msgstr "不压缩"
+
+msgid "gzip reduces bandwidth; the receiver must support Content-Encoding: gzip."
+msgstr "gzip 可减少带宽；接收端必须支持 Content-Encoding: gzip。"
+
+msgid "HTTPS is not supported in this build. Use http:// or terminate TLS in front of applog."
+msgstr "本构建不支持 HTTPS。请使用 http://，或在 applog 前终止 TLS。"
+
+msgid "Use an HTTP URL such as http://192.168.1.10:8080/v1/ingest."
+msgstr "请使用形如 http://192.168.1.10:8080/v1/ingest 的 HTTP URL。"
+
+msgid "The spool directory must be an absolute path."
+msgstr "Spool 目录必须是绝对路径。"
+
+msgid "Merged file limit must be an integer between 0 and 16 (MB)."
+msgstr "合并文件上限必须是 0 到 16 之间的整数（MB）。"
+
+msgid "Spool limit must be a non-negative integer (MB)."
+msgstr "Spool 上限必须是非负整数（MB）。"
+
+msgid "Select Enable for each record type, then set its interval. For Session Log and DNS Queries, 0 sends immediately and N batches every N seconds without dropping records. For the other four types, 0 uses the default 5 seconds."
+msgstr "先为每种记录勾选「启用」，再填写间隔。会话日志和 DNS 查询填 0 表示即时外发，填 N 表示每 N 秒批量外发一次且不丢明细；其余四类填 0 表示使用默认 5 秒。"
+
+msgid "Events are still produced one by one; 0 sends immediately, N batches every N seconds without dropping records."
+msgstr "事件仍逐条产生；填 0 即时外发，填 N 表示每 N 秒批量外发一次且不丢明细。"
+
+msgid "0 uses the default 5 seconds."
+msgstr "填 0 使用默认 5 秒。"
+
+msgid "Immediate delivery may increase CPU usage and connection counts on both appdpi and the log receiver."
+msgstr "即时外发可能会增大 appdpi 和日志记录端的 CPU 占用和连接数。"
+
+msgid "Intervals must be integers greater than or equal to 0."
+msgstr "间隔必须为大于等于 0 的整数。"
+
+msgid "HTTP delivery only"
+msgstr "仅统计 HTTP 外发请求"
+
+msgid "Delivered"
+msgstr "已成功外发"
+
+msgid "requests"
+msgstr "次"
+
+msgid "Last success:"
+msgstr "上次成功"
+
+msgid "HTTP delivery statistics reset when the capture process restarts."
+msgstr "HTTP 外发统计在采集进程重启后清零。"
+
+msgid "HTTP POST batches only; numbers reset when the capture process restarts."
+msgstr "仅统计 HTTP 批量请求；采集进程重启后数字清零。"
