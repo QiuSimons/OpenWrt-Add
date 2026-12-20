@@ -64,6 +64,7 @@
    provider in tiles/ (vantage.tile.dns) and a modem stand-in, each granted
    by an ACL group of its own. Without it no session holds such a grant and
    the objects are absent, as on a device without a provider package.
+   --tiles=four answers four, one more than a page shows (#308).
 
    --traffic answers luci.vantage.traffic hosts, luci-app-vantage-traffic's
    per-device counters, for the wired hosts luci.vantage wired lists
@@ -122,6 +123,7 @@ function parseArgs(argv) {
 	for (let i = 0; i < argv.length; i++) {
 		const m = /^--(mirror|port|theme-dir|theme|templates|rootfs|app-dir|lang|fixtures)(?:=(.*))?$/.exec(argv[i]);
 		if (argv[i] === '--traffic') { o.traffic = true; continue; }
+		if (argv[i] === '--tiles=four') { o.tiles = 'four'; continue; }
 		if (argv[i] === '--dsa') { o.dsa = true; continue; }
 		if (!m) { if (argv[i] === '--keep-uniwrt') o.keepUniwrt = true; else if (argv[i] === '--synthetic') o.synthetic = true; else if (argv[i] === '--no-synthetic') o.synthetic = false; else if (argv[i] === '--demo') o.demo = true; else if (argv[i] === '--wired') o.wired = true; else if (argv[i] === '--routed') o.routed = true; else if (argv[i] === '--big') o.big = true; else if (argv[i] === '--multiwan') o.multiwan = true; else if (argv[i] === '--fullvpn') o.fullvpn = true; else if (argv[i] === '--aps') o.aps = true; else if (argv[i] === '--wg') o.wg = true; else if (argv[i] === '--upnp') o.upnp = true; else if (argv[i] === '--tiles') o.tiles = true; else if (argv[i] === '-h' || argv[i] === '--help') o.help = true; else o.bad = argv[i]; continue; }
 		const v = (m[2] !== undefined) ? m[2] : argv[++i];
@@ -132,7 +134,7 @@ function parseArgs(argv) {
 	return o;
 }
 
-const USAGE = 'usage: server.js --mirror <dir> [--port 8025] [--theme-dir <htdocs/luci-static/name>] [--theme <name>] [--templates <dir>] [--rootfs <dir>] [--app-dir <pkg>]... [--keep-uniwrt] [--no-synthetic] [--demo] [--wired | --routed | --big] [--dsa] [--multiwan] [--fullvpn] [--aps] [--wg] [--upnp] [--tiles] [--traffic] [--lang <lang>] [--fixtures <dir>]...';
+const USAGE = 'usage: server.js --mirror <dir> [--port 8025] [--theme-dir <htdocs/luci-static/name>] [--theme <name>] [--templates <dir>] [--rootfs <dir>] [--app-dir <pkg>]... [--keep-uniwrt] [--no-synthetic] [--demo] [--wired | --routed | --big] [--dsa] [--multiwan] [--fullvpn] [--aps] [--wg] [--upnp] [--tiles[=four]] [--traffic] [--lang <lang>] [--fixtures <dir>]...';
 const opts = parseArgs(process.argv.slice(2));
 if (opts.help || opts.bad || !opts.mirror) {
 	console.error(opts.bad ? `unknown argument ${opts.bad}\n${USAGE}` : USAGE);
@@ -535,7 +537,7 @@ for (const d of appDirs.concat(themeDir ? [ path.resolve(themeDir, '../../..') ]
 		grantGroups(acl);
 	}
 }
-if (opts.tiles) grantGroups(tiles.acl());
+if (opts.tiles) grantGroups(tiles.acl(opts.tiles === 'four'));
 if (opts.traffic) grantGroups(traffic.acl());
 
 /* ucode environment the templates see */
@@ -699,7 +701,7 @@ function ubusReply(msg) {
 	/* providers of dashboard tiles: a --fixtures plugin's, else with
 	   --tiles tiles.js's, else absent */
 	if (/^vantage\.tile\./.test(object) && !store.plugins.has(object))
-		return Object.assign(reply, opts.tiles ? tiles.transform(object, method, args) : { error: { code: -32000, message: 'Object not found' } });
+		return Object.assign(reply, opts.tiles ? tiles.transform(object, method, args, opts.tiles === 'four') : { error: { code: -32000, message: 'Object not found' } });
 	/* luci-app-vantage-traffic, its rpcd object and its ACL group: there
 	   with --traffic (traffic.js answers for the wired hosts this replay
 	   lists, as the other modes made them); else the group is not held

@@ -93,7 +93,8 @@
  *   only from the session's own ACL (rpcd's `session access` without an
  *   object, declared once in one exact form without parameters and
  *   called once), never another LuCI or OpenWrt object. Those ids are
- *   tileIds' (its text pinned), handed as they are to askTile, its one
+ *   tileIds' (its text pinned), narrowed at most by the viewer's pick
+ *   (tilesPicked, pinned too) and handed as they are to askTile, its one
  *   caller, which hands its id to the call unchanged. No group of the
  *   dashboard or the add-on mentions a `vantage.tile.` object or a
  *   `vantage-tile-` group: a provider's package ships its own;
@@ -363,9 +364,13 @@ const TILE_ASK = '\t\ts.call = tileCall(id).then(';
 const TILE_IDS = "function tileIds(acl) {\n\tvar ubus = acl && typeof acl === 'object' && !Array.isArray(acl) ? acl.ubus : null, out = [];\n" +
 	"\tif (!ubus || typeof ubus !== 'object' || Array.isArray(ubus)) return out;\n\tObject.keys(ubus).forEach(function(obj) {\n" +
 	"\t\tif (TILE_OBJ.test(obj) && Array.isArray(ubus[obj]) && ubus[obj].indexOf('status') >= 0) out.push(obj.slice(13));\n" +
-	"\t});\n\treturn out.sort().slice(0, layout.EXTRA_MAX);\n}\n";
-const TILE_IDS_TO_ASK = "\t\treturn this.tilesMay.then(function(ids) {\n\t\t\tself.tileIds = ids;\n" +
-	"\t\t\tvar now = Date.now(), asks = ids.map(function(id) { return self.askTile(id, now); }).filter(Boolean);\n";
+	"\t});\n\treturn out.sort();\n}\n";
+/* the pick under Customize (#308) only ever narrows them */
+const TILES_PICKED = "function tilesPicked(ids, pick) {\n" +
+	"\treturn (pick ? ids.filter(function(id) { return pick.indexOf(id) >= 0; }) : ids).slice(0, layout.EXTRA_MAX);\n}\n";
+const TILE_IDS_TO_ASK = "\t\treturn this.tilesMay.then(function(ids) {\n\t\t\tself.tileAll = self.tilesMay ? ids : null;\n" +
+	"\t\t\tself.tileIds = tilesPicked(ids, self.tilePick);\n" +
+	"\t\t\tvar now = Date.now(), asks = self.tileIds.map(function(id) { return self.askTile(id, now); }).filter(Boolean);\n";
 const TILE_ASK_DEF = '\taskTile: function(id, now) {';
 const TILE_ASK_HEAD = TILE_ASK_DEF + "\n\t\tvar self = this, ts = this.tileState || (this.tileState = Object.create(null));\n" +
 	"\t\tvar s = ts[id] || (ts[id] = { off: false, answered: false, last: null, failed: false, fails: 0, wait: null, call: null });\n" +
@@ -1247,8 +1252,8 @@ function tileProblems(srcs) {
 		   read's ids handed as they are to askTile, its one caller; the
 		   read itself (tilesMay) set and used there only; askTile's id
 		   handed to the call unchanged */
-		if (dash && text.includes(TILE_IDS)) idsWhole++;
-		for (const name of [ 'tileIds', 'tileCall' ]) {
+		if (dash && text.includes(TILE_IDS + '\n') && text.includes(TILES_PICKED)) idsWhole++;
+		for (const name of [ 'tileIds', 'tilesPicked', 'tileCall' ]) {
 			const defs = (text.match(new RegExp('\\bfunction\\s+' + name + '\\b', 'g')) || []).length;
 			if (defs !== (dash ? 1 : 0)) out.push(`${file}: ${defs} definitions of ${name}`);
 			for (const m of text.matchAll(new RegExp('(?:^|[^.\\w$])' + name + '\\s*=(?!=)', 'g'))) out.push(`${file}: ${name} assigned: ${m[0].trim()}`);
@@ -3452,18 +3457,19 @@ test('negative controls: ids from anywhere but the session\'s ACL, TILE_OBJ chan
 	const dash = () => sources.find(s => s.file.endsWith(DASH)).text;
 	const edit = (from, to) => mutate(DASH, t => { assert.ok(t.includes(from), from); return t.replace(from, to); });
 	const add = code => mutate(DASH, t => t + '\n' + code + '\n');
-	const MAP = 'asks = ids.map(function(id) { return self.askTile(id, now); })';
+	const MAP = 'asks = self.tileIds.map(function(id) { return self.askTile(id, now); })';
 	const IDS_UBUS = "!Array.isArray(acl) ? acl.ubus : null, out = [];";
 	/* 11: where the ids come from */
 	for (const [ what, mutant, why ] of [
-		[ 'ids from the saved layout\'s x entries', edit(MAP, "asks = ids.concat(Object.keys(self.layouts || {}).reduce(function(a, k) { return a.concat((self.layouts[k] || []).filter(function(e) { return layout.isExtra(e.id); }).map(function(e) { return e.id.slice(1); })); }, [])).map(function(id) { return self.askTile(id, now); })"), /not handed to askTile as they are/ ],
+		[ 'ids from the saved layout\'s x entries', edit(MAP, "asks = self.tileIds.concat(Object.keys(self.layouts || {}).reduce(function(a, k) { return a.concat((self.layouts[k] || []).filter(function(e) { return layout.isExtra(e.id); }).map(function(e) { return e.id.slice(1); })); }, [])).map(function(id) { return self.askTile(id, now); })"), /not handed to askTile as they are/ ],
 		[ 'tileIds reading the uci scope too', edit(IDS_UBUS, "!Array.isArray(acl) ? Object.assign({}, acl.uci, acl.ubus) : null, out = [];"), /0 tileIds in its pinned form/ ],
-		[ 'tileIds reading the access-group names', edit("\treturn out.sort().slice(0, layout.EXTRA_MAX);\n}\n", "\tObject.keys(acl['access-group'] || {}).forEach(function(g) { var m = /^vantage-tile-([a-z]{1,7})$/.exec(g); if (m) out.push(m[1]); });\n\treturn out.sort().slice(0, layout.EXTRA_MAX);\n}\n"), /0 tileIds in its pinned form/ ],
+		[ 'tileIds reading the access-group names', edit("\treturn out.sort();\n}\n", "\tObject.keys(acl['access-group'] || {}).forEach(function(g) { var m = /^vantage-tile-([a-z]{1,7})$/.exec(g); if (m) out.push(m[1]); });\n\treturn out.sort();\n}\n"), /0 tileIds in its pinned form/ ],
 		[ 'a second caller of askTile', add("function askOther(view) { return view.askTile('other', Date.now()); }"), /askTile in function askOther/ ],
-		[ 'ids from localStorage', edit(MAP, "asks = ids.concat(JSON.parse(window.localStorage.getItem('vantage.tiles') || '[]')).map(function(id) { return self.askTile(id, now); })"), /not handed to askTile as they are/ ],
-		[ 'a constant id', edit(MAP, "asks = ids.concat([ 'zzzzzzz' ]).map(function(id) { return self.askTile(id, now); })"), /not handed to askTile as they are/ ],
+		[ 'ids from localStorage', edit(MAP, "asks = self.tileIds.concat(JSON.parse(window.localStorage.getItem('vantage.tiles') || '[]')).map(function(id) { return self.askTile(id, now); })"), /not handed to askTile as they are/ ],
+		[ 'a constant id', edit(MAP, "asks = self.tileIds.concat([ 'zzzzzzz' ]).map(function(id) { return self.askTile(id, now); })"), /not handed to askTile as they are/ ],
 		[ 'id reassigned above the call', edit("\t\tvar asked = Date.now();\n\t\ts.call = tileCall(id).then(", "\t\tvar asked = Date.now();\n\t\tid = window.location.hash.slice(1) || id;\n\t\ts.call = tileCall(id).then("), /askTile does not hand its id/ ],
-		[ 'the ids replaced after the read', edit("\t\t\tself.tileIds = ids;\n", "\t\t\tids = [ 'dns', 'modem', 'sqm' ];\n\t\t\tself.tileIds = ids;\n"), /not handed to askTile as they are/ ],
+		[ 'the ids replaced after the read', edit("\t\t\tself.tileAll = self.tilesMay ? ids : null;\n", "\t\t\tids = [ 'dns', 'modem', 'sqm' ];\n\t\t\tself.tileAll = self.tilesMay ? ids : null;\n"), /not handed to askTile as they are/ ],
+		[ 'the pick asked as it is stored, not narrowing the ACL\'s ids', edit("\treturn (pick ? ids.filter(function(id) { return pick.indexOf(id) >= 0; }) : ids).slice(0, layout.EXTRA_MAX);\n", '\treturn (pick || ids).slice(0, layout.EXTRA_MAX);\n'), /0 tileIds in its pinned form/ ],
 		[ 'the read replaced elsewhere', add("function forge(view) { view.tilesMay = Promise.resolve([ 'dns' ]); }"), /tilesMay used/ ],
 		[ 'tileIds defined again below', add('function tileIds(acl) { return [ \'dns\' ]; }'), /2 definitions of tileIds/ ],
 		[ 'askTile defined again below', edit('\ttileHidden: function(id) {', '\taskTile: function(id, now) { return tileCall(\'dns\'); },\n\ttileHidden: function(id) {'), /askTile defined and called 3 times|tileCall/ ]

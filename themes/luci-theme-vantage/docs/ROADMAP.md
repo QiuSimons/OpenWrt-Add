@@ -53,8 +53,10 @@ for authors [`docs/TILES.md`](TILES.md), see also the spec, "Provider
 tiles"). Tailscale is the project's first provider. The contract is
 experimental and may change in any release. Measure the cost of the
 session ACL read on routers with many LuCI apps and see whether it can
-replace the dashboard's four group probes. Supporting more than three
-provider tiles or longer IDs would also require widening the stored
+replace the dashboard's four group probes. Customize picks which three
+show ([#308](https://github.com/anothaDev/luci-theme-vantage/issues/308)).
+Showing more than three
+provider tiles at once or longer IDs would require widening the stored
 layout format in both the theme script and template.
 
 ## Possible features

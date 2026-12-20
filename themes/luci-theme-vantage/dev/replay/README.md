@@ -8,7 +8,7 @@ Nothing is forwarded anywhere; there is no upstream.
         [--theme-dir <pkg>/htdocs/luci-static/<name>] [--theme <name>] \
         [--templates <pkg>/ucode/template] [--rootfs <device rootfs dump>] \
         [--app-dir <luci-app package dir>]... [--keep-uniwrt] [--no-synthetic] \
-        [--demo] [--wired | --routed | --big] [--dsa] [--multiwan] [--fullvpn] [--aps] [--wg] [--upnp] [--tiles] [--traffic] [--lang <lang>] [--fixtures <dir>]...
+        [--demo] [--wired | --routed | --big] [--dsa] [--multiwan] [--fullvpn] [--aps] [--wg] [--upnp] [--tiles[=four]] [--traffic] [--lang <lang>] [--fixtures <dir>]...
 
 Open <http://127.0.0.1:8025/>. Any username/password logs in; the session
 lasts until the replay restarts (log in again after a restart).
@@ -391,7 +391,9 @@ group for each, so the dashboard finds them in its ACL. Without `--tiles` no gro
 absent, as on a router without a provider package; a `--fixtures` plugin
 that answers a `vantage.tile.*` object answers it in either case (its
 grant comes from an `--app-dir`'s ACL file). Numbers and names are
-invented. Combine it with the other modes. The contract, and how to try
+invented. `--tiles=four` adds two more stand-ins, `sqm` and `ups`: one
+provider more than a page shows, to pick among them under Customize
+(#308). Combine it with the other modes. The contract, and how to try
 a provider of your own here: [`docs/TILES.md`](../../docs/TILES.md).
 
 ## Tailscale tile (`--fixtures dev/replay/fixtures/tailscale`)

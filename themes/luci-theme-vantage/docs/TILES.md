@@ -106,7 +106,10 @@ those characters.
 - Once a page it reads the login's ACL (again at the next slow poll
   only where the read failed). With no provider granted, that is the
   only thing it does: no other call, no tile.
-- At most three providers a page, the first three by id. A fourth is
+- At most three providers a page: the ones picked under Customize
+  ([#308](https://github.com/anothaDev/luci-theme-vantage/issues/308)),
+  or the first three by id until someone picks. Customize lists every
+  provider the login may ask, by id until it has answered. Another is
   not asked and has no tile, without a word.
 - It asks with the slow part of its poll (every 5 s; every 30 s on a
   Low-power router), never sooner than `every` after it last asked, in

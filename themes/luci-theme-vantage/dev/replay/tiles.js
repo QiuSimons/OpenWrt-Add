@@ -1,5 +1,5 @@
 'use strict';
-/* Provider tiles (--tiles): two providers of dashboard tiles another
+/* Provider tiles (--tiles, --tiles=four): two providers of dashboard tiles another
    package would install (#129), answered as their rpcd plugins would, to
    develop the dashboard's side of the hook. Without --tiles no session
    holds a grant for them and the objects are absent, as on a router
@@ -17,8 +17,12 @@
                                  hears as a list (#188): three rows of
                                  five
 
+   --tiles=four adds two more, for picking three of them under Customize
+   (#308): vantage.tile.sqm and vantage.tile.ups, SYNTHETIC, no plugin
+   behind them either.
+
    ACL: the groups the session holds with --tiles, as rpcd grants them to
-   root: the example's own file, and one for the modem in the same form.
+   root: the example's own file, and one for each other in the same form.
    Numbers and names are invented. */
 
 const fs = require('fs');
@@ -26,12 +30,13 @@ const path = require('path');
 
 const ACL_DIR = path.join(__dirname, 'tiles/root/usr/share/rpcd/acl.d');
 
-/* the example's ACL group from its file, and the modem's */
-function acl() {
+/* the example's ACL group from its file, and the others' */
+function acl(four) {
 	const out = {};
 	for (const f of fs.readdirSync(ACL_DIR).filter(f => /^[a-z0-9-]+\.json$/.test(f)))
 		Object.assign(out, JSON.parse(fs.readFileSync(path.join(ACL_DIR, f), 'utf8')));
-	out['vantage-tile-modem'] = { description: 'replay stand-in', read: { ubus: { 'vantage.tile.modem': [ 'status' ] } } };
+	for (const id of four ? [ 'modem', 'sqm', 'ups' ] : [ 'modem' ])
+		out['vantage-tile-' + id] = { description: 'replay stand-in', read: { ubus: { ['vantage.tile.' + id]: [ 'status' ] } } };
 	return out;
 }
 
@@ -86,12 +91,29 @@ function modemStatus(now) {
 	};
 }
 
+/* the other two of --tiles=four: a traffic shaper and a power supply */
+function sqmStatus(now) {
+	const t = now - T0;
+	return { v: 1, title: 'Queue', icon: 'pulse', state: 'ok', every: 5, items: [
+		{ label: 'Delay', value: Math.round(10 * (4 + 2 * Math.sin(t / 60))) / 10, unit: 'ms', trend: true },
+		{ label: 'Dropped', value: Math.round(t / 9), rate: true }
+	] };
+}
+function upsStatus(now) {
+	return { v: 1, title: 'Power supply', icon: 'cpu', state: 'ok', every: 30, note: 'On mains power', items: [
+		{ label: 'Battery', value: 100, unit: '%', max: 100 },
+		{ label: 'Load', value: Math.round(18 + 3 * Math.sin((now - T0) / 500)), unit: '%', max: 100 }
+	] };
+}
+
 /* reply for the replay's ubusReply: { result } or { error } */
-function transform(object, method, args) {
+function transform(object, method, args, four) {
 	const now = Date.now() / 1000;
 	if (method !== 'status') return { result: [ 3 ] };
 	if (object === 'vantage.tile.dns') return { result: [ 0, dnsStatus(metrics(now)) ] };
 	if (object === 'vantage.tile.modem') return { result: [ 0, modemStatus(now) ] };
+	if (four && object === 'vantage.tile.sqm') return { result: [ 0, sqmStatus(now) ] };
+	if (four && object === 'vantage.tile.ups') return { result: [ 0, upsStatus(now) ] };
 	return { error: { code: -32000, message: 'Object not found' } };
 }
 

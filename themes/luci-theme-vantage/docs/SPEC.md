@@ -171,16 +171,21 @@ everywhere: theme dir `vantage`, media URL `/luci-static/vantage`, uci
   browser. This browser's last pick (`vantage.theme`, `vantage.login`,
   `vantage.backdrop.v1`, what the dashboard reads under another theme)
   counts until the router has one. The dashboard's chart style, network
-  path form and layouts go the same way, in options `chart`, `path` and
-  `layout_<class>[_wired]`: Done
+  path form, provider tiles and layouts go the same way, in options
+  `chart`, `path`, `providers` and `layout_<class>[_wired]`: Done
   under Customize saves what it changed and the router doesn't have yet
   (`vantage.view.unsaved`, kept across a failed save or a reload; until
-  then this browser's copy stands), by handing it to the theme (`vantage:view-save`), which writes it once. If
-  that fails Customize stays open with a note: Done tries again, and Esc
-  or the Customize button leaves without saving.
+  then this browser's copy stands), by handing it to the theme
+  (`vantage:view-save`), which writes it once. Tabs share that pending
+  list. Done checks each value against the browser's copy before sending
+  it and again before clearing it, so an older tab leaves a newer edit
+  pending. If a save fails, Customize stays open with a note. Done
+  tries again, and Esc or the Customize button leaves without saving.
   The template passes them on as `data-vt-look-chart`,
-  `data-vt-look-path` and `data-vt-look-layout`, logged in only and in
-  their form only (`path`: `full` or `compact`), and
+  `data-vt-look-path`, `data-vt-look-providers` and
+  `data-vt-look-layout`, logged in only and in their form only (`path`:
+  `full` or `compact`; `providers`: one to three ids of 1-7 letters
+  with a space between, or `-` for none), and
   `vantage.layout` validates them again. The router's come first for a
   login that may save; any other keeps this browser's, and sees the
   router's where it has none. Without the theme they stay in the browser.
@@ -1864,13 +1869,29 @@ the contract. For provider authors: [`docs/TILES.md`](TILES.md).
   `rpc_session_dump_acls`), and grants the call to every session
   (`unauthenticated` group), as for the group probes. The view takes the
   `ubus` entries named exactly `vantage.tile.<id>` with `status` granted
-  by name, the first three by id, and reads nothing else of the answer;
+  by name, in id order, and reads nothing else of the answer;
   a grant by pattern names no provider. Without a provider package, or
   for a login without its group, that is the only call: no provider is
   asked and the page is as before (the dump rides the first poll's
   batch: one call more, no request more). A read that fails is made
   again at the next slow poll, and a provider found then gets its tile;
   an answer, with providers or without, is not read again on that page.
+- **The pick** (#308). At most three of them are asked and shown: those
+  picked under Customize, or before a pick the first three by id.
+  Customize lists every provider of the discovery by a checkbox, with
+  the title of one that has answered, and disables the rest at three. The
+  pick (`providers`, beside `chart` and `path`; `vantage.providers.v1`
+  in the browser) is one for every screen class and leaves the layouts'
+  form alone. It only narrows the ids of the session's ACL
+  (`tilesPicked`). An id picked that this login cannot ask (its package
+  removed, or its group not granted) is neither asked nor replaced by
+  another: Customize lists it as not available, it keeps its place among
+  the three, and only clearing its box takes it out, so another change
+  by such a login cannot drop it. A read of the ACL that failed shows no
+  list. A provider cleared is no longer asked; one picked is asked at
+  once, and its tile comes with its answer. If the first call reports
+  a missing object or denies access, Customize marks the provider
+  unavailable for this page and keeps its checkbox selected.
 - **The call.** One helper, `tileCall(id)`, makes the object from the
   fixed prefix and the id, checks it again against
   `^vantage\.tile\.[a-z]{1,7}$`, and declares only `status`, without
@@ -1935,7 +1956,8 @@ the contract. For provider authors: [`docs/TILES.md`](TILES.md).
   and in `TILE_OBJ.test(obj)`); the helper's declares its own; `tileCall`
   called once, in `askTile`, with an id; the ACL dump declared once
   without parameters and called once, where it feeds `tileIds`;
-  `tileIds`' exact text, defined once, its ids handed as they are to
+  `tileIds`' exact text, defined once, its ids narrowed at most by the
+  pick (`tilesPicked`, its exact text too) and handed as they are to
   `askTile`, its one caller, whose head hands its id to the call
   unchanged; no other declare naming `vantage.tile`, no other `session`
   method; the call granted by no group of the dashboard or the add-on,

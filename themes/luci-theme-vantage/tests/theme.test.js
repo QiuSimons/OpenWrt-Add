@@ -1018,11 +1018,17 @@ test('Customize: the theme, the template and the dashboard keep the same chart s
 	assert.match(app, /lookAttr\('data-vt-look-path'\)/, 'and read there');
 	/* the theme writes a form it knows and nothing else under that name */
 	const pick = name => { const at = src.indexOf('function ' + name + '('); return src.slice(at, src.indexOf('\n}\n', at) + 2); };
-	const viewValue = new Function([ /^const VIEW_CHARTS = .*$/m, /^const VIEW_PATHS = .*$/m, /^const VIEW_LAYOUT = .*$/m ].map(re => re.exec(src)[0]).join('\n') +
+	const viewValue = new Function([ /^const VIEW_CHARTS = .*$/m, /^const VIEW_PATHS = .*$/m, /^const VIEW_PROVIDERS = .*$/m, /^const VIEW_LAYOUT = .*$/m ].map(re => re.exec(src)[0]).join('\n') +
 		'\n' + pick('viewValue') + '\nreturn viewValue;')();
 	for (const v of paths) assert.ok(viewValue('path', v), v);
 	for (const v of [ 'Compact', ' compact', 'cards', 'overlay', '', null, [ 'compact' ] ]) assert.ok(!viewValue('path', v), JSON.stringify(v));
 	assert.ok(!viewValue('chart', 'compact') && viewValue('chart', 'log'), 'each option its own values');
+	/* the provider tiles picked (#308): one form in the theme, the template and the dashboard */
+	const ids = /const VIEW_PROVIDERS = (\/.*\/);/.exec(src)[1];
+	assert.ok(header.includes(`match(v, ${ids})`) && app.includes(`var PROVIDERS_FORM = ${ids};`), 'the same form in all three');
+	assert.ok(header.includes('data-vt-look-providers="{{ look_providers }}"'));
+	for (const v of [ 'dns', 'dns modem', 'dns modem tailnet', '-' ]) assert.ok(viewValue('providers', v), v);
+	for (const v of [ '', 'dns ', ' dns', 'dns  modem', 'a b c d', 'DNS', 'abcdefgh', '- dns', 'dns;x', null, [ 'dns' ] ]) assert.ok(!viewValue('providers', v), JSON.stringify(v));
 	const form = /const VIEW_LAYOUT = (\/.*\/);/.exec(src)[1];
 	assert.ok(header.includes(`const form = ${form};`) && header.includes('match(v, form)'), 'the template reads what the theme writes');
 	const re = new Function('return ' + form)();

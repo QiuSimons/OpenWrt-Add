@@ -8,6 +8,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const tiles = require('../replay/tiles');
 
 const ROOT = path.join(__dirname, '..', '..');
 const APP_STATIC = path.join(ROOT, 'luci-app-vantage', 'htdocs', 'luci-static');
@@ -363,6 +364,9 @@ function handleUbus(calls, state, opts) {
 		if (obj === 'session' && method === 'access') {
 			if (!args.object) res = { 'access-group': { 'luci-app-vantage': [ 'read' ] }, ubus: {} };
 			else res = { access: true };
+			/* four providers of tiles (#308), the replay's */
+			if (!args.object && opts.scenario === 'providers')
+				for (const g of Object.values(tiles.acl(true))) Object.assign(res.ubus, g.read.ubus);
 		} else if (obj === 'system' && method === 'board') res = fx.board;
 		else if (obj === 'system' && method === 'info') res = fx.info;
 		else if (obj === 'file' && method === 'read') res = { data: fx.stat };
@@ -398,6 +402,10 @@ function handleUbus(calls, state, opts) {
 		}
 		else if (obj === 'uci' && method === 'get') res = { values: {} };
 		else if (obj === 'umdns' && method === 'hosts') res = {};
+		else if (opts.scenario === 'providers' && obj && obj.startsWith('vantage.tile.')) {
+			const a = tiles.transform(obj, method, args, true);
+			return Object.assign({ jsonrpc: '2.0', id }, a);
+		}
 		else if (obj && obj.startsWith('hostapd.')) res = {};
 		else return { jsonrpc: '2.0', id, result: [ 4 ] };
 		return { jsonrpc: '2.0', id, result: [ 0, res ] };

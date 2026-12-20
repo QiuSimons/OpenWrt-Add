@@ -842,6 +842,43 @@ async function runSuite(driver, baseUrl) {
 		await hideDetails('scenario=router&theme=bootstrap', 'Bootstrap');
 	});
 
+	for (const theme of [ 'vantage', 'bootstrap' ]) await run(`provider tiles (?scenario=providers&theme=${theme}): three of four picked under Customize on a phone, kept across a reload (#308)`, async () => {
+		const page = await driver.newPage({ viewport: { width: 390, height: 844 } });
+		const open = async () => { await page.goto(baseUrl + '/?scenario=providers&theme=' + theme); await waitReady(page); };
+		const shown = () => page.evaluate(() => Array.from(document.querySelectorAll('.vt-ext-tile:not(.vt-cell-off) .vt-ext-src')).map(e => e.textContent).sort());
+		try {
+			await open();
+			assert.deepEqual(await shown(), [ 'dns', 'modem', 'sqm' ], 'the first three by id');
+			const r = await page.evaluate(async () => {
+				const v = window.__vantageView, boxes = () => Array.from(document.querySelectorAll('.vt-edit-provider input'));
+				const states = () => boxes().map(b => [ b.checked, b.disabled ]);
+				v.setEditing(true);
+				const before = states();
+				boxes()[1].focus();
+				boxes()[1].click();
+				const focus = document.activeElement === boxes()[1];
+				boxes()[3].click();
+				for (let i = 0; i < 50 && !v.st.ext.ups; i++) await new Promise(f => setTimeout(f, 20));
+				await new Promise(f => requestAnimationFrame(f));
+				const bar = document.querySelector('.vt-edit-providers');
+				return { before, after: states(), focus, names: Array.from(bar.querySelectorAll('label')).map(l => l.textContent),
+					fits: bar.clientWidth > 0 && bar.scrollWidth <= bar.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth };
+			});
+			assert.deepEqual(r, { before: [ [ true, false ], [ true, false ], [ true, false ], [ false, true ] ],
+				after: [ [ true, false ], [ false, true ], [ true, false ], [ true, false ] ], focus: true,
+				names: [ 'DNS (dns)', 'Mobile backup (modem)', 'Queue (sqm)', 'Power supply (ups)' ], fits: true });
+			assert.deepEqual(await shown(), [ 'dns', 'sqm', 'ups' ]);
+			await open();
+			assert.deepEqual(await shown(), [ 'dns', 'sqm', 'ups' ], 'after a reload');
+			/* the harness has no Bootstrap stylesheets to serve */
+			assert.deepEqual(page.consoleErrors.filter(e => theme !== 'bootstrap' || !/404/.test(e)), []);
+			assert.deepEqual(page.pageErrors, []);
+		} finally {
+			await page.evaluate(() => { try { localStorage.removeItem('vantage.providers.v1'); } catch (e) {} }).catch(() => {});
+			await page.close();
+		}
+	});
+
 	await run('device icons: the picker wraps on a phone and keeps the selected appliance across a poll', async () => {
 		const page = await driver.newPage({ viewport: { width: 320, height: 800 } });
 		try {
