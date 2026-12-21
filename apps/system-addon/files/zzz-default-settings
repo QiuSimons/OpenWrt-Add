@@ -96,25 +96,17 @@ done
 [ -f /etc/config/bandix ] && uci set bandix.general.log_level='error' && uci commit bandix
 
 #appdpi
-appdpi_is_default() {
-    local file=/etc/config/appdpi sum changes
+if [ "$(uci -q get appdpi.persist)" = 'persist' ]; then
+    series_dir=$(uci -q get appdpi.persist.series_dir)
+    traffic_dir=$(uci -q get appdpi.persist.traffic_dir)
 
-    [ -f "$file" ] || return 1
-    changes=$(uci -q changes appdpi) || return 1
-    [ -z "$changes" ] || return 1
+    [ "$series_dir" != '/tmp/appdpi/state/series' ] &&
+        [ "$traffic_dir" != '/tmp/appdpi/state/traffic' ] &&
+        [ "$(uci -q get appdpi.main.enabled)" = '1' ] &&
+        uci set appdpi.main.enabled='0'
 
-    if [ -f "/rom$file" ]; then
-        cmp -s "$file" "/rom$file"
-    else
-        sum=$(sha256sum "$file") || return 1
-        grep -qsx " *$file ${sum%% *}" /lib/apk/packages/appdpi.conffiles_static /usr/lib/opkg/status
-    fi
-}
-
-if appdpi_is_default; then
-    uci set appdpi.main.enabled='0'
-    uci set appdpi.persist.series_dir='/tmp/appdpi/state/series'
-    uci set appdpi.persist.traffic_dir='/tmp/appdpi/state/traffic'
+    [ -z "$series_dir" ] && uci set appdpi.persist.series_dir='/tmp/appdpi/state/series'
+    [ -z "$traffic_dir" ] && uci set appdpi.persist.traffic_dir='/tmp/appdpi/state/traffic'
 fi
 
 #软链接
