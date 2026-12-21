@@ -250,7 +250,7 @@ type engine struct {
 	system               health
 	started              int64
 	installed, restoring bool
-	lastStartup          int64
+	admission            time.Time
 	fenced               map[endpoint]int64
 }
 
@@ -258,6 +258,7 @@ func (e *engine) receive(pkt segment) {
 	pkt.owner.packet(pkt)
 	if a := e.awaiting; a != nil && !a.syn.at.IsZero() {
 		e.last = time.Now()
+		pkt.owner.lastLaunch = e.last
 		e.awaiting = nil
 	}
 }
@@ -471,22 +472,37 @@ func (e *engine) sync(now int64) error {
 	return nil
 }
 
+// Only initial readiness needs the faster rate. A later stock shortage
+// on an active target stays within the maintenance budget.
+func (e *engine) warming() bool {
+	for _, d := range e.targets {
+		if d.pause == "" && d.cfg.mode != "observe" && (d.waitingStart || d.cold && !d.active) {
+			return true
+		}
+	}
+	return false
+}
+
 // Start one target at a time. Measure the gap from the last actual
 // admission so a slowdown or pause never builds up launch credits.
-func (e *engine) startNext(now int64) {
+func (e *engine) startNext(clock time.Time) *daemon {
 	if e.parallel == 0 {
-		return
+		return nil
 	}
-	gap := int64(30)
-	if e.parallel == 2 {
-		gap = 58
+	gap := 30 * time.Second
+	switch e.parallel {
+	case 8:
+		gap = 15 * time.Second
+	case 2:
+		gap = 58 * time.Second
 	}
-	if e.lastStartup != 0 && now-e.lastStartup < gap {
-		return
+	if clock.Sub(e.admission) < gap {
+		return nil
 	}
+	now := clock.Unix()
 	var next *daemon
 	for _, d := range e.targets {
-		if !d.waitingStart || now < d.startup || now < d.retryAfter {
+		if !d.waitingStart || now < d.startup || now < d.retryAfter || d.pause != "" {
 			continue
 		}
 		if next == nil || d.priorDemand > next.priorDemand {
@@ -495,7 +511,16 @@ func (e *engine) startNext(now int64) {
 	}
 	if next != nil {
 		next.waitingStart = false
-		e.lastStartup = now
+		e.admission = clock
+	}
+	return next
+}
+
+// Only the first, already checked cold queue is released between 4 s ticks.
+func (e *engine) releaseDue(clock time.Time) {
+	if d := e.startNext(clock); d != nil && d.pause == "" && d.cold && d.initial == 0 {
+		spare, fresh := d.candidates(clock.Unix())
+		d.schedule(clock.Unix(), spare, fresh, len(spare)+d.available())
 	}
 }
 
@@ -504,9 +529,10 @@ func (e *engine) tick(now int64) error {
 		return err
 	}
 	now = time.Now().Unix()
+	e.system.warming = e.warming()
 	guard := e.system.read(e.captures)
-	e.limit(e.system.Reduced, guard)
-	e.startNext(now)
+	e.limit(e.system.rate(), guard)
+	e.startNext(time.Now())
 	ct, err := occupied(e.targets, now)
 	if err != nil {
 		return err
@@ -537,6 +563,9 @@ func (e *engine) tick(now int64) error {
 			return err
 		}
 	}
+	// Publish the lower limit in the same tick as the last activation.
+	e.system.warming = e.warming()
+	e.limit(e.system.rate(), guard)
 	e.history.advance(now, e.targets, false)
 	e.history.sample(now, e)
 	excluded := 0
@@ -549,8 +578,8 @@ func (e *engine) tick(now int64) error {
 		"panel_api":     panelAPI, "config_hash": e.configHash, "probe_rate": e.probeRate(now),
 		"storage": e.history.storage, "today": e.history.today(e.targets),
 		"inflight": e.inFlight, "peak_inflight": e.peak, "probe_starts": e.starts,
-		"excluded_preferred": excluded,
-		"probe_spacing_ms":   e.spacing().Milliseconds(), "probe_limit": e.parallel, "guard": guard, "targets": data, "system": e.system,
+		"excluded_preferred": excluded, "probe_warmup": e.system.warming,
+		"probe_spacing_ms": e.spacing().Milliseconds(), "probe_limit": e.parallel, "guard": guard, "targets": data, "system": e.system,
 	})
 	if err != nil {
 		return err
@@ -568,7 +597,7 @@ func run() (resultErr error) {
 		return err
 	}
 	e := engine{config: cfg, configHash: hash, started: time.Now().Unix(), captures: map[string]*observer{}, packets: make(chan segment, 512), failed: make(chan *observer, 4)}
-	e.results = make(chan result, 4)
+	e.results = make(chan result, 8)
 	if zone, err := command("", "date", "+%z"); err == nil {
 		if local, err := time.Parse("-0700", strings.TrimSpace(zone)); err == nil {
 			_, seconds := local.Zone()
@@ -667,13 +696,11 @@ func run() (resultErr error) {
 					return err
 				}
 			}
+			e.releaseDue(time.Now())
 			e.launch(e.targets, time.Now())
 			// Start the next wait from the last actual launch. Never catch
 			// up missed intervals after a reload or a resource pause.
-			wait := time.Until(e.last.Add(e.spacing()))
-			if wait <= 0 {
-				wait = 100 * time.Millisecond
-			}
+			wait := e.nextWait(e.targets, time.Now())
 			send.Reset(wait)
 		case <-tick.C:
 			if err = e.tick(time.Now().Unix()); err != nil {

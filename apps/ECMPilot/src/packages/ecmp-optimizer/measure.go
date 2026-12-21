@@ -36,6 +36,7 @@ type result struct {
 }
 
 type measurements struct {
+	lastLaunch                  time.Time
 	pending                     map[int]*attempt
 	probes                      map[int]int64
 	metered                     map[int]transferred
@@ -244,21 +245,43 @@ func (d *daemon) enqueue(b budget, spare, fresh []int) {
 // A small margin keeps four consecutive launch intervals above one second.
 const probeSpacing = 252 * time.Millisecond
 
-func (s *scheduler) limit(reduced bool, guard string) {
-	s.parallel = 4
-	if reduced {
-		s.parallel = 2
-	}
+func (s *scheduler) limit(rate int, guard string) {
+	s.parallel = rate
 	if guard != "" {
 		s.parallel = 0
 	}
 }
 
 func (s *scheduler) spacing() time.Duration {
-	if s.parallel == 2 {
+	switch s.parallel {
+	case 8:
+		return probeSpacing / 2
+	case 2:
 		return 505 * time.Millisecond
+	default:
+		return probeSpacing
 	}
-	return probeSpacing
+}
+
+func (d *daemon) canLaunch(now time.Time) bool {
+	return len(d.queue) > 0 && d.pause == "" && now.Unix() >= d.retryAfter && d.inflight < 2
+}
+
+func (s *scheduler) nextWait(ds []*daemon, now time.Time) time.Duration {
+	if s.parallel == 0 || s.inFlight >= s.parallel {
+		return 100 * time.Millisecond
+	}
+	next := 100 * time.Millisecond
+	for _, d := range ds {
+		if !d.canLaunch(now) {
+			continue
+		}
+		gap := max(s.spacing()-now.Sub(s.last), probeSpacing-now.Sub(d.lastLaunch))
+		if gap > 0 {
+			next = min(next, gap)
+		}
+	}
+	return next
 }
 
 type scheduler struct {
@@ -286,7 +309,7 @@ func (s *scheduler) launch(ds []*daemon, now time.Time) {
 	for i := 0; i < len(ds); i++ {
 		d := ds[s.next%len(ds)]
 		s.next = (s.next + 1) % len(ds)
-		if len(d.queue) == 0 || d.pause != "" || now.Unix() < d.retryAfter {
+		if !d.canLaunch(now) || now.Sub(d.lastLaunch) < probeSpacing {
 			continue
 		}
 		j := d.queue[0]
@@ -314,6 +337,7 @@ func (s *scheduler) launch(ds []*daemon, now time.Time) {
 		}
 		v.Count++
 		s.last = now
+		d.lastLaunch = now
 		d.totals[j.Kind].Attempted++
 		d.round[j.Kind].Attempted++
 		d.probes[j.Port] = now.Unix()

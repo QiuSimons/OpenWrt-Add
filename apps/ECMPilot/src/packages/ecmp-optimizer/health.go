@@ -11,8 +11,11 @@ import (
 )
 
 type health struct {
+	warming                                         bool
+	throttle                                        int
 	CPU, HelperCPU                                  float64
 	RSSKiB, PeakKiB, AvailableKiB, Conntrack, Limit int64
+	MemTotalKiB, MemoryWarnKiB, MemoryStopKiB       int64
 	SoftIRQ, CoreCPU                                []float64
 	RxMbps, TxMbps                                  float64
 	RxDrops, TxDrops                                int64
@@ -54,6 +57,41 @@ func (h *health) trafficDelta(current map[link]transferred) transferred {
 	return delta
 }
 
+// Round the kernel-visible total up to a device class. Keep the original
+// reserves for large devices, missing data and unsupported small systems.
+func (h *health) readMemory(info string) {
+	h.MemTotalKiB, h.AvailableKiB = 0, 0
+	for _, line := range strings.Split(info, "\n") {
+		if !strings.HasPrefix(line, "MemTotal:") && !strings.HasPrefix(line, "MemAvailable:") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 3 || fields[2] != "kB" {
+			continue
+		}
+		if fields[0] == "MemTotal:" {
+			h.MemTotalKiB = number(fields[1])
+		} else {
+			h.AvailableKiB = number(fields[1])
+		}
+	}
+	const mib = 1024
+	h.MemoryWarnKiB = 256 * mib
+	switch total := h.MemTotalKiB; {
+	case total <= 192*mib:
+		// Keep the original reserve.
+	case total <= 256*mib:
+		h.MemoryWarnKiB = 64 * mib
+	case total <= 384*mib:
+		h.MemoryWarnKiB = 96 * mib
+	case total <= 512*mib:
+		h.MemoryWarnKiB = 128 * mib
+	case total <= 768*mib:
+		h.MemoryWarnKiB = 192 * mib
+	}
+	h.MemoryStopKiB = h.MemoryWarnKiB / 2
+}
+
 func (h *health) read(devices map[string]*observer) string {
 	now := time.Now()
 	delta := now.Sub(h.at).Seconds()
@@ -71,12 +109,7 @@ func (h *health) read(devices map[string]*observer) string {
 		return "getrusage"
 	}
 	child := float64(u.Utime.Nano()+u.Stime.Nano()) / 1e9
-	h.AvailableKiB = 0
-	for _, line := range strings.Split(read("/proc/meminfo"), "\n") {
-		if strings.HasPrefix(line, "MemAvailable:") {
-			h.AvailableKiB = number(strings.Fields(line)[1])
-		}
-	}
+	h.readMemory(read("/proc/meminfo"))
 	for _, line := range strings.Split(read("/proc/self/status"), "\n") {
 		if strings.HasPrefix(line, "VmHWM:") {
 			h.PeakKiB = max(h.PeakKiB, number(strings.Fields(line)[1]))
@@ -161,10 +194,16 @@ func (h *health) pressure(hard bool) string {
 		peakSoftIRQ = max(peakSoftIRQ, v)
 	}
 	cpu, system, irq := 5.0, 75.0, 60.0
-	rss, available, ct := int64(24), int64(256), int64(60)
+	rss, available, ct := int64(24), h.MemoryWarnKiB, int64(60)
 	if hard {
 		cpu, system, irq = 10, 90, 80
-		rss, available, ct = 32, 128, 80
+		rss, available, ct = 32, h.MemoryStopKiB, 80
+	}
+	if available == 0 {
+		available = 256 * 1024
+		if hard {
+			available /= 2
+		}
 	}
 	switch {
 	case max(h.CPU+h.HelperCPU, h.ServiceCPU) >= cpu:
@@ -173,12 +212,25 @@ func (h *health) pressure(hard bool) string {
 		return "system_load"
 	case max(h.RSSKiB, h.ServiceRSSKiB) >= rss*1024:
 		return "rss"
-	case h.AvailableKiB < available*1024:
+	case h.AvailableKiB < available:
 		return "memory"
 	case h.Limit == 0 || h.Conntrack*100 >= h.Limit*ct:
 		return "conntrack"
 	}
 	return ""
+}
+
+// Record an absolute ceiling so switching out of warm-up cannot undo
+// an active slowdown or apply the same warning twice.
+func (h *health) rate() int {
+	rate := 4
+	if h.warming {
+		rate = 8
+	}
+	if h.throttle > 0 {
+		rate = min(rate, h.throttle)
+	}
+	return rate
 }
 
 // Three warning samples slow the scheduler. Each recovery step requires
@@ -191,7 +243,13 @@ func (h *health) trackPressure() {
 		if reason := h.pressure(true); reason != "" {
 			h.paused = reason
 		}
-		h.Reduced = h.Reduced || h.warnings >= 3 || h.paused != ""
+		if h.paused != "" {
+			h.throttle = 2
+		} else if h.warnings >= 3 {
+			h.throttle = max(2, h.rate()/2)
+			h.warnings = 0
+		}
+		h.Reduced = h.throttle != 0
 		return
 	}
 	h.warnings = 0
@@ -202,7 +260,14 @@ func (h *health) trackPressure() {
 		h.normalSince = h.at
 	}
 	if h.at.Sub(h.normalSince) >= 5*time.Minute {
-		h.Reduced = h.paused != ""
+		if h.paused == "" {
+			if h.throttle == 2 && h.warming {
+				h.throttle = 4
+			} else {
+				h.throttle = 0
+			}
+		}
+		h.Reduced = h.throttle != 0
 		h.paused = ""
 		h.normalSince = h.at
 	}

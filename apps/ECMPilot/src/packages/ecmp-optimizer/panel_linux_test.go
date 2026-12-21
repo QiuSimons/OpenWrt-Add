@@ -148,7 +148,7 @@ func TestPanelMaintenance(t *testing.T) {
 	if r := e.panelAction(q, now); r.Error != "protected" {
 		t.Fatal(r)
 	}
-	e.limit(false, "")
+	e.limit(4, "")
 	for i := 0; i < 3; i++ {
 		q.Port = lowPort + i
 		if r := e.panelAction(q, now); r.Error == "" || len(d.queue) != 0 {

@@ -8,10 +8,11 @@ const tr = (zh, en) => chinese ? zh : en;
 // fixed table entries, never user labels, domains or address fields.
 const policyLabels = {
 	普通端口: 'Ordinary ports', 优选端口: 'Preferred ports', 冷却时间: 'Cooldown', 自动库存: 'Pool sizes',
+	预热每秒: 'Warm-up per second', 预热并发: 'Warm-up concurrency', 常规每秒: 'Routine per second', 常规并发: 'Routine concurrency',
 	每秒上限: 'Per second', 并发上限: 'Concurrency', 首批探索: 'Initial search', 追加探索: 'Extra search',
 	冷启动上限: 'Cold-start cap', 常规周期: 'Interval', 提前复测: 'Retest at', 有效期: 'Lifetime', 单轮上限: 'Per round',
 	插件单核: 'Single core', 常驻内存: 'Service RSS', 系统负载: 'System load', 单核软中断: 'Per-core soft IRQ',
-	可用内存: 'Free memory', 连接跟踪: 'Conntrack', 降速条件: 'Throttle after', 恢复等待: 'Recovery',
+	可用内存: 'Available memory', 连接跟踪: 'Conntrack', 降速条件: 'Throttle after', 恢复等待: 'Recovery',
 	系统与业务: 'System and traffic', 分钟数据: 'Minute data', 分时汇总: 'Quarter-hour data', 每日和事件: 'Daily and events',
 	端口历史: 'Port history', 端口明细: 'Port records', 端口汇总: 'Port summary',
 	'连续 3 次预警': '3 consecutive warnings', '每级 5 分钟': '5 min per stage', '30 个自然日': '30 calendar days'

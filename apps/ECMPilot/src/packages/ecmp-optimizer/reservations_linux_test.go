@@ -372,7 +372,7 @@ func TestResourceLimits(t *testing.T) {
 			}
 		}
 		var gate scheduler
-		gate.limit(h.Reduced, h.guard())
+		gate.limit(h.rate(), h.guard())
 		if gate.parallel != 2 || gate.spacing() != 505*time.Millisecond {
 			t.Fatal("overload did not throttle")
 		}
@@ -381,7 +381,7 @@ func TestResourceLimits(t *testing.T) {
 		if h.guard() == "" {
 			t.Fatal("hard trigger missed", h)
 		}
-		gate.limit(h.Reduced, h.guard())
+		gate.limit(h.rate(), h.guard())
 		if gate.parallel != 0 {
 			t.Fatal("hard limit did not suspend")
 		}

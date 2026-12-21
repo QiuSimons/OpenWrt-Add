@@ -93,7 +93,7 @@ func run(args []string, input io.Reader) any {
 
 // The package manager and the running core must agree on the protocol.
 // Release builds inject the exact package revision into this binary.
-var expectedVersion = "1.0.0-r1"
+var expectedVersion = "1.0.1-r1"
 
 func installed() string {
 	for _, path := range []string{"/lib/apk/db/installed", "/usr/lib/opkg/status"} {
@@ -154,6 +154,7 @@ type live struct {
 	Targets          map[string]endpoint
 	State            string
 	Storage, Today   json.RawMessage
+	System           struct{ MemoryWarnKiB, MemoryStopKiB int64 }
 }
 
 func current() live {
