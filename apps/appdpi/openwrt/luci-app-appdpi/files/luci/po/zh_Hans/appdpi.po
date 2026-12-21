@@ -79,7 +79,10 @@ msgid "Active Applications"
 msgstr "活跃应用"
 
 msgid "Active Connections"
-msgstr "活动连接"
+msgstr "活跃连接数"
+
+msgid "Active Connection Count"
+msgstr "活跃连接数"
 
 msgid "Add Custom Application"
 msgstr "新建自定义应用"
@@ -782,6 +785,24 @@ msgstr "特征里不能有空格："
 
 msgid "Max Bandwidth"
 msgstr "最大带宽"
+
+msgid "Log Level"
+msgstr "日志级别"
+
+msgid "Console/syslog log level. 0 (recommended) records errors only; 1 adds warnings, 2 adds informational messages and 3 adds debug details. Raise it only while troubleshooting: higher levels write much more to syslog and cost some CPU."
+msgstr "控制台/syslog 日志级别。0（推荐）只记录错误；1 增加警告，2 增加信息，3 增加调试细节。只在排障时调高：级别越高，写入 syslog 的内容越多，也会占用一些 CPU。"
+
+msgid "0: Errors only"
+msgstr "0：仅错误"
+
+msgid "1: Warnings"
+msgstr "1：警告"
+
+msgid "2: Information"
+msgstr "2：信息"
+
+msgid "3: Debug"
+msgstr "3：调试"
 
 msgid "Max Flows"
 msgstr "流表容量上限"
@@ -1512,6 +1533,12 @@ msgstr "累计上行"
 msgid "Total Upstream"
 msgstr "累计上行"
 
+msgid "Total Downstream Traffic"
+msgstr "总下行"
+
+msgid "Total Upstream Traffic"
+msgstr "总上行"
+
 msgid "Total bandwidth of that interface. HTB needs it for the root class, so use the real line rate; too low caps everything."
 msgstr "这块网卡的总带宽。HTB 的根队列需要它，按实际线路填写；填小了会把所有流量一起限住。"
 
@@ -2193,14 +2220,14 @@ msgstr "策略定义流量的处理方式；限速策略定义带宽上限。规
 msgid "Rules are matched in ascending ID order and stop at the first hit. A rule can permit, block or rate-limit traffic, and optionally write a log record."
 msgstr "规则按 ID 升序匹配，命中第一条即停止。规则可以放行、阻断或限速，并可选择写日志。"
 
-msgid "Automatic apply is off: saving only writes the configuration. Turn it on under Settings → Rate Limiting."
-msgstr "自动下发已关闭：保存只写配置。可在「设置 → 限速下发」中开启。"
+msgid "Automatic apply is off: saving only writes the configuration. Turn it on under Settings → Rate Limiting and Blocking."
+msgstr "自动下发已关闭：保存只写配置。可在「设置 → 限速与阻断」中开启。"
 
-msgid "No interface configured for rate limiting (Settings → Rate Limiting)."
-msgstr "没有配置限速接口（见「设置 → 限速下发」）。"
+msgid "No interface configured for rate limiting (Settings → Rate Limiting and Blocking)."
+msgstr "没有配置限速接口（见「设置 → 限速与阻断」）。"
 
-msgid "No link rate configured (Settings → Rate Limiting); saving will not push it to the kernel."
-msgstr "没有配置链路速率（见「设置 → 限速下发」）；保存不会下发到内核。"
+msgid "No link rate configured (Settings → Rate Limiting and Blocking); saving will not push it to the kernel."
+msgstr "没有配置链路速率（见「设置 → 限速与阻断」）；保存不会下发到内核。"
 
 msgid "Applied state unknown (the interface may not exist yet)."
 msgstr "下发状态未知（接口可能还不存在）。"
@@ -2258,6 +2285,9 @@ msgstr "WAN 链路速率（Mbps）"
 
 msgid "Rate Limiting"
 msgstr "限速下发"
+
+msgid "Rate Limiting and Blocking"
+msgstr "限速与阻断"
 
 msgid "Applies rate limit strategies to the kernel queue on one interface. Fill in the interface and the real line rate once; saving a strategy or rule then takes effect immediately, and it is restored on boot. Existing queues from other tools (SQM/CAKE) are never replaced without asking."
 msgstr "把限速策略下发到某个接口的内核队列。接口与真实链路速率只需填一次；之后保存策略或规则立即生效，并在开机时恢复。其他工具（SQM/CAKE）已有的队列不会被擅自替换。"

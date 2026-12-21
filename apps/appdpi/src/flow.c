@@ -5,7 +5,7 @@
 #include <string.h>
 #include <arpa/inet.h>
 
-int appdpi_log_level = 2;
+int appdpi_log_level = 0;
 
 const char *domain_src_name(enum domain_src s)
 {

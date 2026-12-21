@@ -872,6 +872,9 @@ void stats_flow_settle(struct stats *s, const struct flow *f)
     uint16_t app = f->app_id;
     uint64_t bytes = flow_bytes(f);
     uint64_t pkts = flow_pkts(f);
+    /* 与 peer 表同一口径：下行=服务端→客户端，上行=客户端→服务端 */
+    uint64_t in_bytes = f->bytes_s2c;
+    uint64_t out_bytes = f->bytes_c2s;
     uint16_t dport = f->client_is_src ? f->key.dport : f->key.sport;
     const void *cli = f->client_is_src ? (const void *)f->key.src.v4
                                        : (const void *)f->key.dst.v4;
@@ -884,6 +887,8 @@ void stats_flow_settle(struct stats *s, const struct flow *f)
         struct port_stat *ps = &s->ports[dport];
         ps->flows++;
         ps->bytes += bytes;
+        ps->in_bytes += in_bytes;
+        ps->out_bytes += out_bytes;
         ps->last_seen = f->last_seen;
         if (app && bytes > ps->top_app_bytes) {
             ps->top_app_bytes = bytes;
@@ -895,6 +900,8 @@ void stats_flow_settle(struct stats *s, const struct flow *f)
         struct app_stat *a = app_get(s, app);
         if (a) {
             a->bytes += bytes;
+            a->in_bytes += in_bytes;
+            a->out_bytes += out_bytes;
             a->pkts += pkts;
             a->flows++;
             a->last_seen = f->last_seen;
@@ -904,6 +911,8 @@ void stats_flow_settle(struct stats *s, const struct flow *f)
         struct domain_stat *d = dom_get(s, f->domain);
         if (d) {
             d->bytes += bytes;
+            d->in_bytes += in_bytes;
+            d->out_bytes += out_bytes;
             d->hits++;
             d->last_seen = f->last_seen;
             /* 历史对端与历史客户端：与下面 devaddr 的口径一致，客户端是
@@ -936,6 +945,8 @@ void stats_flow_settle(struct stats *s, const struct flow *f)
                 }
                 if (d->url_idx) {
                     d->url_bytes += bytes;
+                    d->url_in_bytes += in_bytes;
+                    d->url_out_bytes += out_bytes;
                     d->url_hits++;
                 }
             }
@@ -1894,6 +1905,8 @@ void stats_dev_app_settle(struct stats *s, const struct flow *f)
         return;
     a->flows++;
     a->bytes += flow_bytes(f);
+    a->in_bytes += f->bytes_s2c;
+    a->out_bytes += f->bytes_c2s;
     a->pkts += flow_pkts(f);
 }
 

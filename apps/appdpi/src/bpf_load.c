@@ -1060,7 +1060,7 @@ static int obj_load_prog(struct obj *o, char *err, size_t cap)
 
         btf_fd = obj_btf_load(o, berr, sizeof(berr));
         if (btf_fd < 0)
-            fprintf(stderr, "W: %s：含 bpf_loop 回调的程序会因此加载失败\n", berr);
+            LOGW("%s：含 bpf_loop 回调的程序会因此加载失败", berr);
     }
 
     /* 尾调用目标先加载：主程序要把它填进 prog array。
@@ -1075,24 +1075,24 @@ static int obj_load_prog(struct obj *o, char *err, size_t cap)
         load_prog(o, o->prog3_sec, o->rel3_sec, "子键程序", btf_fd, &fd_sub,
                   werr, sizeof(werr)) < 0) {
         warn_one_line(werr);
-        fprintf(stderr, "W: 子键扫描程序加载失败（%s）：降级为不启用子键首包"
-                        "判定；打标、限速、主域名封堵不受影响\n", werr);
+        LOGW("子键扫描程序加载失败（%s）：降级为不启用子键首包"
+             "判定；打标、限速、主域名封堵不受影响", werr);
         fd_sub = -1;
     }
     if (o->prog5_sec &&
         load_prog(o, o->prog5_sec, o->rel5_sec, "子键候选收集程序", btf_fd,
                   &fd_col, werr, sizeof(werr)) < 0) {
         warn_one_line(werr);
-        fprintf(stderr, "W: 子键候选收集程序加载失败（%s）：降级为不启用子键"
-                        "首包判定\n", werr);
+        LOGW("子键候选收集程序加载失败（%s）：降级为不启用子键"
+             "首包判定", werr);
         fd_col = -1;
     }
     if (o->prog6_sec &&
         load_prog(o, o->prog6_sec, o->rel6_sec, "子键 contains 扫描程序",
                   btf_fd, &fd_cont, werr, sizeof(werr)) < 0) {
         warn_one_line(werr);
-        fprintf(stderr, "W: 子键 contains 扫描程序加载失败（%s）：降级为不启用"
-                        "子键首包判定\n", werr);
+        LOGW("子键 contains 扫描程序加载失败（%s）：降级为不启用"
+             "子键首包判定", werr);
         fd_cont = -1;
     }
     if (o->prog2_sec &&

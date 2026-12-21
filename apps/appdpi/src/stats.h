@@ -99,6 +99,8 @@ struct dev_app_stat {
     uint32_t flows;          /* 结算过的流数（累计） */
     uint32_t live;           /* 当前活跃连接数（按流表重算） */
     uint64_t bytes;
+    uint64_t in_bytes;       /* 下行 */
+    uint64_t out_bytes;      /* 上行 */
     uint64_t pkts;
     int64_t  last_seen;
 };
@@ -117,7 +119,9 @@ struct app_stat {
     uint16_t app_id;
     uint32_t flows;          /* 结算过的流数（累计） */
     uint32_t live;           /* 当前活跃连接数（按流表重算） */
-    uint64_t bytes;
+    uint64_t bytes;          /* 上下行合计 */
+    uint64_t in_bytes;       /* 下行：服务端→客户端（与 peer 同口径） */
+    uint64_t out_bytes;      /* 上行：客户端→服务端 */
     uint64_t pkts;
     /* 这个应用最后一次有流结算的时刻。面板上"最近活动"读的就是它 */
     int64_t  last_seen;
@@ -149,12 +153,16 @@ struct domain_stat {
     uint32_t live;           /* 当前活跃连接数（按流表重算） */
     uint32_t url_live;       /* 其中由域名库补判的那些（活跃） */
     uint64_t bytes;
+    uint64_t in_bytes;       /* 下行：服务端→客户端 */
+    uint64_t out_bytes;      /* 上行：客户端→服务端 */
     /* 域名库（appdpi.urlpack）归属：url_idx 是命中条目下标 + 1（0 = 没命中）。
      * url_bytes/url_hits 只累计「规则库没判出应用、由域名库补判」的那部分，
      * 与 bytes/hits 的全量口径分开——面板按 name 汇总时用的是这两个，
      * 否则同一份流量会既算进应用又算进域名库。 */
     uint32_t url_idx;
     uint64_t url_bytes;
+    uint64_t url_in_bytes;
+    uint64_t url_out_bytes;
     uint32_t url_hits;
     /* 这个域名最后一次有流结算的时刻。域名表是进程生命周期累计表，不随
      * 流老化回收，所以它记的是"最后一次结算"，不是"现在还有没有流量" */
@@ -174,6 +182,8 @@ struct port_stat {
     uint32_t flows;
     uint32_t devs;           /* 去重设备数（port+dev） */
     uint64_t bytes;
+    uint64_t in_bytes;       /* 下行 */
+    uint64_t out_bytes;      /* 上行 */
     uint64_t top_app_bytes;
     uint16_t top_app;
     int64_t  last_seen;

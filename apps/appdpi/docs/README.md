@@ -8,6 +8,7 @@
 | [install.md](install.md) | 安装与打包文档入口 |
 | [openwrt-action.md](openwrt-action.md) | 在 GitHub Actions 中手动编译与发布 Release |
 | [openwrt-packages.md](openwrt-packages.md) | 软件包、依赖、安装与验证 |
+| [feed.md](feed.md) | 把 GitHub Release 配置成 opkg / apk 签名软件源 |
 | [openwrt-firmware.md](openwrt-firmware.md) | 将 appdpi 编入 OpenWrt 固件 |
 | [configuration.md](configuration.md) | UCI 配置、命令行选项与日志外发 |
 | [usage.md](usage.md) | 命令行用法与 LuCI 面板说明 |
@@ -19,7 +20,7 @@
 ## 阅读顺序建议
 
 - 第一次接触项目：先读 [overview.md](overview.md)，再按需查看 [install.md](install.md)。
-- 准备部署到路由器：重点阅读 [openwrt-action.md](openwrt-action.md)、[openwrt-packages.md](openwrt-packages.md) 与 [configuration.md](configuration.md)。
+- 准备部署到路由器：重点阅读 [openwrt-action.md](openwrt-action.md)、[openwrt-packages.md](openwrt-packages.md)、[feed.md](feed.md) 与 [configuration.md](configuration.md)。
 - 需要将数据集中分析：阅读 [applog.md](applog.md)。
 - 需要编写自定义应用或规则：阅读 [rulepack.md](rulepack.md) 与 [usage.md](usage.md)。
 - 参与开发或排查性能问题：阅读 [architecture.md](architecture.md) 与 [development.md](development.md)。

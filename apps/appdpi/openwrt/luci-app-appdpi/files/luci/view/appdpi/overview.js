@@ -289,7 +289,7 @@ return view.extend({
 				 * 直接数 devs 会把早就离线的一起算进去。判据与在线用户页
 				 * 共用 aui.isOnline。 */
 				item(_('Online Devices'), String(aui.onlineDevices(doc).length)),
-				item(_('Active Connections'), String(conns)),
+				item(_('Active Connection Count'), String(conns)),
 				item(_('Detected Applications'), String(appCount)),
 				/* 速率紧跟应用数：前三项是"现在什么样"，后两项是"到现在
 				 * 一共用了多少"，中间插两个瞬时值才对得上读者的顺序 */
@@ -393,9 +393,9 @@ return view.extend({
 		const tbl = E('table', { 'class': 'table' }, [
 			E('tr', { 'class': 'tr table-titles' }, [
 				E('th', { 'class': 'th' }, [ _('Device') ]),
-				E('th', { 'class': 'th' }, [ _('Connections') ]),
-				E('th', { 'class': 'th' }, [ _('Downstream') ]),
-				E('th', { 'class': 'th' }, [ _('Upstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Active Connection Count') ]),
+				E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 				E('th', { 'class': 'th' }, [ _('Downstream Rate') ]),
 				E('th', { 'class': 'th' }, [ _('Upstream Rate') ]),
 				E('th', { 'class': 'th' }, [ _('Top Application') ]),
@@ -419,16 +419,16 @@ return view.extend({
 					if (!d.mac)
 						return E('span', {}, [ _('Offline device') ]);
 					return E('a', {
-						'href': L.url('admin/status/appdpi/device',
-							'?mac=' + encodeURIComponent(d.mac))
+						'href': aui.deviceUrl({ mac: d.mac })
 					}, [ _('Offline device') ]);
 				}
 				/* 与在线用户页一致：带 mac 与族进详情 */
 				return E('a', {
-					'href': L.url('admin/status/appdpi/device',
-						'?ip=' + encodeURIComponent(a) +
-						(d.mac ? '&mac=' + encodeURIComponent(d.mac) : '') +
-						'&fam=' + (a.indexOf(':') >= 0 ? '6' : '4'))
+					'href': aui.deviceUrl({
+						ip: a,
+						mac: d.mac,
+						fam: a.indexOf(':') >= 0 ? '6' : '4'
+					})
 				}, [ aui.addrEl(a) ]);
 			});
 
@@ -480,8 +480,9 @@ return view.extend({
 				 * 的应用可能只来自一台机器，另一个跑了 1 MB 的来自二十台。 */
 				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Devices') ]),
 				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Domains') ]),
-				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Connections') ]),
-				E('th', { 'class': 'th' }, [ _('Traffic') ]),
+				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Active Connection Count') ]),
+				E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 			])
 		]);
@@ -499,8 +500,9 @@ return view.extend({
 				cell(aui.urlAppCell(it.label, null, open)),
 				aui.num(String(it.devs)),
 				aui.num(String(it.domains)),
-				aui.num(String(it.conns != null ? it.conns : it.flows)),
-				aui.num(aui.fmtBytes(it.bytes), it.bytes),
+				aui.num(String(it.conns || 0)),
+				aui.num(aui.fmtBytes(it.down), it.down),
+				aui.num(aui.fmtBytes(it.up), it.up),
 				aui.num(aui.ago(it.last), it.last)
 			];
 		});
@@ -526,7 +528,8 @@ return view.extend({
 				 * 域名和一个只被一台机器刷了一万次的域名，处置方式不同。 */
 				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Devices') ]),
 				E('th', { 'class': 'th' }, [ _('Hits') ]),
-				E('th', { 'class': 'th' }, [ _('Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 			])
 		]);
@@ -542,7 +545,8 @@ return view.extend({
 					: aui.trafficAppCell(doc, aui.buildAppNames(doc), d.app_id)),
 				aui.num(String(d.devs || 0)),
 				aui.num(String(d.hits != null ? d.hits : 0)),
-				aui.num(aui.fmtBytes(d.bytes), d.bytes),
+				aui.num(aui.fmtBytes(d.down), d.down),
+				aui.num(aui.fmtBytes(d.up), d.up),
 				/* 域名表的 last 引擎还没输出（另一条分支在加）：没有就显示
 				 * '-'，不能因为字段缺失让整页渲染崩掉。aui.ago 对 0/缺失
 				 * 返回的正是 '-'，与其它表走同一条路 */
@@ -568,9 +572,9 @@ return view.extend({
 				E('th', { 'class': 'th' }, [ _('Device') ]),
 				E('th', { 'class': 'th' }, [ _('Peer') ]),
 				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Application') ]),
-				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Connections') ]),
-				E('th', { 'class': 'th' }, [ _('Downstream') ]),
-				E('th', { 'class': 'th' }, [ _('Upstream Traffic') ]),
+				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Active Connection Count') ]),
+				E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 				E('th', { 'class': 'th' }, [ _('Location') ]),
 				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 			])
@@ -584,7 +588,7 @@ return view.extend({
 				/* 窄列里"腾讯"会被拆成上下两行，应用列表头也会竖排 */
 				cell(E('span', { 'style': 'white-space:nowrap' }, [
 					aui.trafficAppCell(doc, names, p.app_id) ])),
-				aui.num(String(p.conns != null ? p.conns : (p.flows != null ? p.flows : 0))),
+				aui.num(String(p.conns || 0)),
 				aui.num(aui.fmtBytes(p.in_bytes), p.in_bytes),
 				aui.num(aui.fmtBytes(p.out_bytes), p.out_bytes),
 				cell(p.loc || '-'),

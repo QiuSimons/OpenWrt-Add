@@ -53,6 +53,7 @@ sh scripts/build-bpf.sh
 | `scripts/prepare-ci-data.sh` | 准备地理库与 CDN 数据 |
 | `scripts/gen-cdn-data.sh` | 生成 CDN 服务商库 |
 | `scripts/sdk-build.sh` | 在 OpenWrt SDK 中构建通用包或核心包 |
+| `scripts/build-feed.sh` | 从 Release 产物生成并校验 opkg / apk 签名软件源 |
 | `scripts/build-plugin.sh` | 本地 SDK 全量构建 |
 | `scripts/build-luci.sh` | 仅重建 LuCI 相关包 |
 | `scripts/build-bpf.sh` | 编译/校验 eBPF 分类器对象 |

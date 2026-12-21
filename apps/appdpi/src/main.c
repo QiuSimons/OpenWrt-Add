@@ -224,6 +224,8 @@ static void usage(const char *prog)
             "  --total-max <N>    流量详情总表最多显示 N 行（默认 200，范围 1..1000）\n"
             "  --memory-max <MB>  内存软上限（默认 0=关闭，范围 0..65536）。超过时回收\n"
             "                     GeoIP 文件页缓存与闲置重组块；也用于自动选取流表容量\n"
+            "  --log-level <0-3>  控制台/syslog 日志级别：0=仅错误（默认），1=警告，\n"
+            "                     2=信息，3=调试。排障时才调高，平时保持 0\n"
             "  --report <秒>      在线抓包时每 N 秒输出一次快照（默认 0=只在退出时输出）\n"
             "  --async-ctl <0|1>  1=周期报告与执行下发在控制线程里跑，采集线程只发布\n"
             "                     快照（默认 0，退回单线程；需要 --out 与 --report）\n"
@@ -361,6 +363,7 @@ static int parse_args(int argc, char **argv, struct collector_opts *o,
                           !strcmp(a, "--detail-max") ||
                           !strcmp(a, "--total-max") ||
                           !strcmp(a, "--memory-max") ||
+                          !strcmp(a, "--log-level") ||
                           !strcmp(a, "--devices") ||
                           !strcmp(a, "--report") || !strcmp(a, "--async-ctl") ||
                           !strcmp(a, "--show") ||
@@ -507,6 +510,14 @@ static int parse_args(int argc, char **argv, struct collector_opts *o,
             }
             g_memory_max_mb = n;
         }
+        else if (!strcmp(a, "--log-level")) {
+            int n = atoi(v);
+            if (n < 0 || n > 3) {
+                fprintf(stderr, "--log-level 取值范围 0..3（0=仅错误）\n");
+                return -1;
+            }
+            appdpi_log_level = n;
+        }
         else if (!strcmp(a, "--json")) {
             if (*out_path) {
                 fprintf(stderr, "--out 和 --json 不能同时用：前者写整份文档，"
@@ -637,6 +648,7 @@ struct dev_app_row {
     uint32_t app_id, flows;
     uint32_t conns;     /* 当前活跃连接数（实时） */
     uint64_t bytes;
+    uint64_t in_bytes, out_bytes;
     int64_t last_seen;
 };
 /* 输出上限。单机设备数乘应用数远小于此，纯粹是防止文档无限膨胀。 */
@@ -1035,7 +1047,7 @@ struct app_row {
     uint16_t app_id;
     uint32_t flows;    /* 结算过的流数（累计） */
     uint32_t conns;    /* 当前活跃连接数（实时） */
-    uint64_t bytes, pkts;
+    uint64_t bytes, in_bytes, out_bytes, pkts;
     int64_t last_seen;
 };
 static struct app_row *g_approws;
@@ -1047,6 +1059,8 @@ static void collect_app(const struct app_stat *a, void *arg)
     g_approws[*n].flows = a->flows;
     g_approws[*n].conns = a->live;
     g_approws[*n].bytes = a->bytes;
+    g_approws[*n].in_bytes = a->in_bytes;
+    g_approws[*n].out_bytes = a->out_bytes;
     g_approws[*n].pkts = a->pkts;
     g_approws[*n].last_seen = a->last_seen;
     (*n)++;
@@ -1229,6 +1243,8 @@ static void collect_dev_app_row(const struct dev_app_stat *a, void *arg)
     row.flows = a->flows;
     row.conns = a->live;
     row.bytes = a->bytes;
+    row.in_bytes = a->in_bytes;
+    row.out_bytes = a->out_bytes;
     row.last_seen = a->last_seen;
 
     if (g_dan < DEV_APPS_OUT_MAX) {
@@ -1277,6 +1293,7 @@ struct dom_row {
     uint32_t url_idx;
     uint32_t hits;
     uint64_t bytes;
+    uint64_t in_bytes, out_bytes;
     int64_t last_seen;
     uint32_t dev_count;
 };
@@ -1291,6 +1308,8 @@ static void collect_dom(const struct domain_stat *d, void *arg)
     g_domrows[*n].url_idx = d->url_idx;
     g_domrows[*n].hits = d->hits;
     g_domrows[*n].bytes = d->bytes;
+    g_domrows[*n].in_bytes = d->in_bytes;
+    g_domrows[*n].out_bytes = d->out_bytes;
     g_domrows[*n].last_seen = d->last_seen;
     g_domrows[*n].dev_count = d->dev_count;
     (*n)++;
@@ -1401,6 +1420,7 @@ struct grp_row {
     uint32_t ndev, capdev, npeer, cappe;
     uint32_t flows, conns;
     uint64_t bytes;
+    uint64_t in_bytes, out_bytes;
     int64_t last;
 };
 
@@ -1495,6 +1515,8 @@ static uint32_t grp_build(const struct peer_row *pr, uint32_t n, int isp,
         r->flows += pr[i].flows;
         r->conns += pr[i].conns;
         r->bytes += pr[i].in + pr[i].out;
+        r->in_bytes += pr[i].in;
+        r->out_bytes += pr[i].out;
         if (pr[i].last_seen > r->last)
             r->last = pr[i].last_seen;
         const char *dk = pr[i].mac[0] ? pr[i].mac : pr[i].dev;
@@ -1539,9 +1561,12 @@ static void emit_traffic_groups(FILE *f, const struct peer_row *pr, uint32_t n,
         fprintf(f, "%s{\"name\":", i ? "," : "");
         jsonq_puts(f, g[i].name);
         fprintf(f, ",\"devs\":%u,\"conns\":%u,\"peers\":%u,"
-                   "\"flows\":%u,\"bytes\":%llu,\"last\":%lld}",
+                   "\"flows\":%u,\"bytes\":%llu,"
+                   "\"in_bytes\":%llu,\"out_bytes\":%llu,\"last\":%lld}",
                 g[i].ndev, g[i].conns, g[i].npeer, g[i].flows,
                 (unsigned long long)g[i].bytes,
+                (unsigned long long)g[i].in_bytes,
+                (unsigned long long)g[i].out_bytes,
                 (long long)(g[i].last / 1000));
     }
     sec_close(f, ng, doc);
@@ -1555,6 +1580,7 @@ struct port_row {
     uint32_t conns;
     uint32_t devs;
     uint64_t bytes;
+    uint64_t in_bytes, out_bytes;
     int64_t last_seen;
 };
 
@@ -1600,7 +1626,7 @@ struct conn_row {
     char mac[24];
     uint16_t sport, dport, app;
     uint8_t proto;
-    uint64_t bytes;
+    uint64_t bytes, in_bytes, out_bytes;
     int64_t dur_ms;
     /* 这条连接最后一次有包的时刻（流结算时写入）。连接表是"已结算流的
      * 环形缓冲"，它不等于"现在还活着"，视图那一列叫「最近活动」正是为此 */
@@ -1624,6 +1650,8 @@ static void collect_conn(const struct conn_stat *c, void *arg)
     r->sport = c->sport; r->dport = c->dport; r->app = c->app_id;
     r->proto = c->proto;
     r->bytes = c->bytes_c2s + c->bytes_s2c;
+    r->in_bytes = c->bytes_s2c;
+    r->out_bytes = c->bytes_c2s;
     r->dur_ms = c->last_seen - c->first_seen;
     r->last_seen = c->last_seen;
     peer_loc(c->ipver, c->peer, r->loc, sizeof(r->loc), &r->loc_src,
@@ -2783,6 +2811,7 @@ struct url_cat_cnt {
 struct url_grp {
     const char *name;
     uint64_t bytes;
+    uint64_t in_bytes, out_bytes;
     uint32_t flows;
     uint32_t conns;      /* 当前活跃连接数（域名库补判的那部分） */
     int64_t  last;
@@ -2916,6 +2945,8 @@ static void emit_traffic_urls(FILE *f, struct stats *st, int *first, int doc)
             g->name = e->name;
         }
         g->bytes += d->url_bytes;
+        g->in_bytes += d->url_in_bytes;
+        g->out_bytes += d->url_out_bytes;
         g->flows += d->url_hits;
         g->conns += d->url_live;
         if (d->last_seen > g->last)
@@ -2945,19 +2976,26 @@ static void emit_traffic_urls(FILE *f, struct stats *st, int *first, int doc)
         jsonq_puts(f, g->name);
         fprintf(f, ",\"cat_id\":%u,\"cat\":", cat_id);
         jsonq_puts(f, cat);
-        fprintf(f, ",\"bytes\":%llu,\"flows\":%u,\"live\":%u,"
+        fprintf(f, ",\"bytes\":%llu,\"in_bytes\":%llu,\"out_bytes\":%llu,"
+                   "\"flows\":%u,\"live\":%u,"
                    "\"last\":%lld,\"devs\":%u,\"domain_count\":%u,"
                    "\"domains\":[",
-                (unsigned long long)g->bytes, g->flows, g->conns,
+                (unsigned long long)g->bytes,
+                (unsigned long long)g->in_bytes,
+                (unsigned long long)g->out_bytes,
+                g->flows, g->conns,
                 (long long)(g->last / 1000), g->dev_count, g->ndom_total);
         for (uint32_t k = 0; k < g->ndom; k++) {
             const struct domain_stat *d = g->doms[k];
 
             fprintf(f, "%s{\"domain\":", k ? "," : "");
             jsonq_puts(f, d->domain);
-            fprintf(f, ",\"bytes\":%llu,\"flows\":%u,\"live\":%u}",
-                    (unsigned long long)d->url_bytes, d->url_hits,
-                    d->url_live);
+            fprintf(f, ",\"bytes\":%llu,\"in_bytes\":%llu,"
+                       "\"out_bytes\":%llu,\"flows\":%u,\"live\":%u}",
+                    (unsigned long long)d->url_bytes,
+                    (unsigned long long)d->url_in_bytes,
+                    (unsigned long long)d->url_out_bytes,
+                    d->url_hits, d->url_live);
         }
         fputs("]}", f);
     }
@@ -3262,9 +3300,11 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                 if (g_darows[i].mac[0])
                     fprintf(f, ",\"mac\":\"%s\"", g_darows[i].mac);
                 fprintf(f, ",\"flows\":%u,\"conns\":%u,\"bytes\":%llu,"
-                       "\"last\":%lld}",
+                       "\"in_bytes\":%llu,\"out_bytes\":%llu,\"last\":%lld}",
                         g_darows[i].flows, g_darows[i].conns,
                         (unsigned long long)g_darows[i].bytes,
+                        (unsigned long long)g_darows[i].in_bytes,
+                        (unsigned long long)g_darows[i].out_bytes,
                         (long long)(g_darows[i].last_seen / 1000));
             }
             sec_close(f, nd, doc);
@@ -3300,9 +3340,12 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                             sorted[i].app_id);
                     jsonq_puts(f, nm);
                     fprintf(f, ",\"flows\":%u,\"live\":%u,\"bytes\":%llu,"
+                               "\"in_bytes\":%llu,\"out_bytes\":%llu,"
                                "\"last\":%lld",
                             sorted[i].flows, sorted[i].conns,
                             (unsigned long long)sorted[i].bytes,
+                            (unsigned long long)sorted[i].in_bytes,
+                            (unsigned long long)sorted[i].out_bytes,
                             (long long)(sorted[i].last_seen / 1000));
                     fprintf(f, ",\"devs\":%u,\"domains\":%u}",
                             devc ? devc[sorted[i].app_id] : 0,
@@ -3342,9 +3385,12 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                         jsonq_puts(f, d->domain);
                         fprintf(f, ",\"app_id\":%u,\"devs\":%u,"
                                    "\"hits\":%u,\"bytes\":%llu,"
+                                   "\"in_bytes\":%llu,\"out_bytes\":%llu,"
                                    "\"last\":%lld,\"live\":%u",
                                 d->app_id, d->dev_count, d->hits,
                                 (unsigned long long)d->bytes,
+                                (unsigned long long)d->in_bytes,
+                                (unsigned long long)d->out_bytes,
                                 (long long)(d->last_seen / 1000),
                                 stats_live_domain(st, d->domain));
                         if (g_url && d->url_idx) {
@@ -3440,6 +3486,8 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                 r->conns = live;
                 r->devs = ps->devs;
                 r->bytes = ps->bytes;
+                r->in_bytes = ps->in_bytes;
+                r->out_bytes = ps->out_bytes;
                 r->last_seen = ps->last_seen;
                 r->top_app = ps->top_app;
             }
@@ -3455,11 +3503,14 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                     nm = ap->name_zh[0] ? ap->name_zh
                                         : (ap->name[0] ? ap->name : NULL);
                 fprintf(f, "%s{\"port\":%u,\"flows\":%u,\"conns\":%u,"
-                           "\"devs\":%u,\"bytes\":%llu,\"last\":%lld,"
+                           "\"devs\":%u,\"bytes\":%llu,"
+                           "\"in_bytes\":%llu,\"out_bytes\":%llu,\"last\":%lld,"
                            "\"app_id\":%u,\"name\":",
                         i ? "," : "", rows[i].port, rows[i].flows,
                         rows[i].conns, rows[i].devs,
                         (unsigned long long)rows[i].bytes,
+                        (unsigned long long)rows[i].in_bytes,
+                        (unsigned long long)rows[i].out_bytes,
                         (long long)(rows[i].last_seen / 1000),
                         rows[i].top_app);
                 jsonq_puts(f, nm);
@@ -3505,9 +3556,12 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                             i ? "," : "", r->dev, r->peer, r->sport, r->dport,
                             r->proto, r->app);
                     jsonq_puts(f, r->domain);
-                    fprintf(f, ",\"bytes\":%llu,\"dur_ms\":%lld,"
+                    fprintf(f, ",\"bytes\":%llu,\"in_bytes\":%llu,"
+                               "\"out_bytes\":%llu,\"dur_ms\":%lld,"
                                "\"last\":%lld,\"loc\":",
                             (unsigned long long)r->bytes,
+                            (unsigned long long)r->in_bytes,
+                            (unsigned long long)r->out_bytes,
                             (long long)r->dur_ms,
                             (long long)(r->last_seen / 1000));
                     jsonq_puts(f, r->loc);
@@ -6668,7 +6722,7 @@ static int cmd_object(int argc, char **argv)
 
     struct obj_store *st = obj_load(dir);
     if (!st) {
-        fprintf(stderr, "内存不足\n");
+        LOGE("内存不足");
         return 1;
     }
 
@@ -7543,10 +7597,9 @@ static void memory_guard(void)
     if (after > limit_kb &&
         (!last_warn_ms || now - last_warn_ms >= 60000)) {
         last_warn_ms = now;
-        fprintf(stderr,
-                "W: 内存占用 %lu KB 超过上限 %d MB；回收后 %lu KB"
-                "（GeoIP %d 个库，重组块 %u 个）\n",
-                before, g_memory_max_mb, after, geo_dbs, blocks);
+        LOGW("内存占用 %lu KB 超过上限 %d MB；回收后 %lu KB"
+             "（GeoIP %d 个库，重组块 %u 个）",
+             before, g_memory_max_mb, after, geo_dbs, blocks);
     }
 }
 
@@ -7967,15 +8020,15 @@ static void reload_ensure_exec(void)
     g_block_enabled = g_want_block;
     if (g_exec && exec_is_active(g_exec)) {
         if (g_want_block)
-            fprintf(stderr, "阻断已启用：nft 表 inet %s，元素存活 %d 秒\n",
-                    g_nft_table ? g_nft_table : "appdpi", g_block_timeout_s);
+            LOGI("阻断已启用：nft 表 inet %s，元素存活 %d 秒",
+                 g_nft_table ? g_nft_table : "appdpi", g_block_timeout_s);
         else
-            fprintf(stderr, "通道限速已启用：nft 表 inet %s 负责打标，"
-                            "不丢包（--block-mode nft 才丢）\n",
-                    g_nft_table ? g_nft_table : "appdpi");
+            LOGI("通道限速已启用：nft 表 inet %s 负责打标，"
+                 "不丢包（--block-mode nft 才丢）",
+                 g_nft_table ? g_nft_table : "appdpi");
     } else if (g_want_block) {
-        fprintf(stderr, "阻断未启用：%s（继续以预演模式运行）\n",
-                exec_degraded_reason(g_exec));
+        LOGW("阻断未启用：%s（继续以预演模式运行）",
+             exec_degraded_reason(g_exec));
     }
 
     /* eBPF 分类器要真的挂到网卡上才算数。原来只有 channel script 生成的
@@ -8230,7 +8283,7 @@ static int reload_build(const char *dir, struct reload_result *out)
 
     struct pol_store *np = pol_load(dir);
     if (!np) {
-        fprintf(stderr, "配置重载失败：策略读不出来，继续用原配置\n");
+        LOGW("配置重载失败：策略读不出来，继续用原配置");
         return -1;
     }
     struct obj_store *no = obj_load(dir);
@@ -8272,13 +8325,12 @@ static void reload_apply(struct reload_result *r)
     obj_free(oo);
     chn_free(oc);
 
-    fprintf(stderr, "配置已重载：%d 条规则，%d 个时段，%d 个通道\n",
-            g_pol ? g_pol->n_rules : 0, g_pol ? g_pol->n_scheds : 0,
-            g_chn ? g_chn->n : 0);
+    LOGI("配置已重载：%d 条规则，%d 个时段，%d 个通道",
+         g_pol ? g_pol->n_rules : 0, g_pol ? g_pol->n_scheds : 0,
+         g_chn ? g_chn->n : 0);
     if (g_pol && pol_geo_rules(g_pol) > 0 && !g_geoip)
-        fprintf(stderr,
-                "W: %d 条规则带地理条件，但没加载地理库（--geoip），"
-                "这些规则不会命中\n", pol_geo_rules(g_pol));
+        LOGW("%d 条规则带地理条件，但没加载地理库（--geoip），"
+             "这些规则不会命中", pol_geo_rules(g_pol));
     reload_ensure_exec();
     /* 先把上一次下发的阻断清掉，再重判。
      *
@@ -8298,7 +8350,7 @@ static void reload_apply(struct reload_result *r)
      * 生效——面板上点了「下发」，下载中的连接却照样跑完，看着像没生效。
      * 重判是安全的：判据全在 g_pol 里，流上只重置 pol_done。 */
     reload_rejudge_flows();
-    fprintf(stderr, "已按新配置重判 %u 条活跃流\n", g_rejudged);
+    LOGI("已按新配置重判 %u 条活跃流", g_rejudged);
     /* 槽位用尽不是错误，但也不能静默：这只在配置真的溢出时打一行 */
     chn_warn_overflow(g_chn);
 }
@@ -8334,7 +8386,7 @@ static void reload_config(void *ud)
     if (g_ctl) {
         g_reload_dir = (const char *)ud;
         if (ctl_post_reload(g_ctl) != 0)
-            fprintf(stderr, "配置重载被跳过：上一次还没走完\n");
+            LOGW("配置重载被跳过：上一次还没走完");
         else
             ctl_wake(g_ctl);
         return;
@@ -10110,7 +10162,7 @@ int main(int argc, char **argv)
     if (g_cdn_path) {
         g_cdn = cdn_db_open(g_cdn_path);
         if (!g_cdn)
-            fprintf(stderr, "W: CDN 库加载失败，输出不带 cdn 字段：%s\n", g_cdn_path);
+            LOGW("CDN 库加载失败，输出不带 cdn 字段：%s", g_cdn_path);
         else
             LOGI("CDN 库：%s（%d 条）", g_cdn_path, cdn_db_count(g_cdn));
     }
@@ -10120,7 +10172,7 @@ int main(int argc, char **argv)
         char gerr[256];
         g_geoip = geoip_set_open(g_geoip_paths, n_geoip, gerr, sizeof(gerr));
         if (!g_geoip) {
-            fprintf(stderr, "W: 地理库加载失败，输出不带地理位置：%s\n", gerr);
+            LOGW("地理库加载失败，输出不带地理位置：%s", gerr);
         } else {
             for (int i = 0; i < geoip_set_count(g_geoip); i++) {
                 const struct geoip_db *db = geoip_set_at(g_geoip, i);
@@ -10136,8 +10188,8 @@ int main(int argc, char **argv)
         int lerr = rulepack_path ? rules_load_rulepack(rs, rulepack_path)
                                  : rules_load_file(rs, rules_path);
         if (!rs || lerr != 0) {
-            fprintf(stderr, "加载规则失败: %s\n",
-                    rulepack_path ? rulepack_path : rules_path);
+            LOGE("加载规则失败: %s",
+                 rulepack_path ? rulepack_path : rules_path);
             return 1;
         }
         /* 用户包在外部规则包之后合并，然后统一建一次索引（rules_finalize）。
@@ -10147,18 +10199,18 @@ int main(int argc, char **argv)
             char uerr[256] = "";
             int uerrs = rules_load_userpack(rs, userpack_path, uerr, sizeof(uerr));
             if (uerrs < 0) {
-                fprintf(stderr, "W: 用户包未加载: %s\n", uerr);
+                LOGW("用户包未加载: %s", uerr);
             } else if (uerrs > 0) {
-                fprintf(stderr, "W: 用户包 %s 未生效（%d 处错误）: %s\n",
-                        userpack_path, uerrs, uerr);
+                LOGW("用户包 %s 未生效（%d 处错误）: %s",
+                     userpack_path, uerrs, uerr);
             } else {
                 rules_finalize(rs);
-                fprintf(stderr, "已加载用户包: %s\n", userpack_path);
+                LOGI("已加载用户包: %s", userpack_path);
             }
         }
         struct rules_stats rstat;
         rules_get_stats(rs, &rstat);
-        fprintf(stderr, "已加载规则: %u 条, 应用: %u\n", rstat.n_rules, rstat.n_apps);
+        LOGI("已加载规则: %u 条, 应用: %u", rstat.n_rules, rstat.n_apps);
         g_meta.rules = rstat.n_rules;
         /* 规则库版本决定 app_id 到名字的映射。只存 id 的历史日志在换版后
          * 无法解读，系统状态页必须能把版本报出来。 */
@@ -10177,7 +10229,7 @@ int main(int argc, char **argv)
                  urlpack_count(g_url), urlpack_version(g_url));
         } else {
             g_url_status = 2;
-            fprintf(stderr, "W: 域名库未加载: %s\n", uerr);
+            LOGW("域名库未加载: %s", uerr);
         }
     }
     if (host) {
@@ -10202,7 +10254,7 @@ int main(int argc, char **argv)
     g_lease_path = lease_path;
     g_hi = hostinfo_new();
     if (!g_hi) {
-        fprintf(stderr, "E: 设备信息表初始化失败\n");
+        LOGE("设备信息表初始化失败");
         return 1;
     }
     g_meta.iface = o.iface;
@@ -10226,14 +10278,14 @@ int main(int argc, char **argv)
                                                 : SERIES_INTERVAL_DEF,
                             (int64_t)series_keep * 86400);
         if (!ser) {
-            fprintf(stderr, "无法创建历史目录: %s\n", sdir);
+            LOGE("无法创建历史目录: %s", sdir);
             return 1;
         }
         /* 上次退出到现在没有采样点，图上会把两点直接连起来，看着像一直
          * 有流量。按采样间隔把这段补成 0：没运行就是没流量。 */
         int filled = series_fill_gap(ser, (int64_t)time(NULL));
         if (filled > 0)
-            fprintf(stderr, "历史补点：停机期间补了 %d 个 0 点\n", filled);
+            LOGI("历史补点：停机期间补了 %d 个 0 点", filled);
         if (o.report_s < 1)
             o.report_s = 1;
     }
@@ -10272,8 +10324,7 @@ int main(int argc, char **argv)
         netseg_reload(NULL, NULL);
         g_netseg_ms = appdpi_mono_ms();
         if (netseg_count() == 0)
-            fprintf(stderr,
-                    "W: 路由表里没有可用的内网段，设备列表不做过滤（同旧版行为）\n");
+            LOGW("路由表里没有可用的内网段，设备列表不做过滤（同旧版行为）");
     }
     /* 本网设备判据：地址段之外再认本地邻居表。家宽 IPv6 的终端拿的是运营商
      * 全局地址，只按 fc00::/7 与 fe80::/10 判会把它们全当成外网对端。
@@ -10282,7 +10333,7 @@ int main(int argc, char **argv)
     g_logx_iface_name = o.iface;
     struct collector *c = collector_new(&o, st, rs);
     if (!c) {
-        fprintf(stderr, "初始化采集器失败\n");
+        LOGE("初始化采集器失败");
         return 1;
     }
 
@@ -10336,8 +10387,8 @@ int main(int argc, char **argv)
             if (logx_http_setup(g_logx, g_log_http, spool,
                                 g_log_token[0] ? g_log_token : NULL,
                                 g_log_gzip) != 0) {
-                fprintf(stderr, "HTTP 外发配置无效（https 不支持 TLS，"
-                                "spool 目录必须可写）\n");
+                LOGE("HTTP 外发配置无效（https 不支持 TLS，"
+                     "spool 目录必须可写）");
                 logx_free(g_logx);
                 g_logx = NULL;
             } else {
@@ -10348,8 +10399,8 @@ int main(int argc, char **argv)
             }
         }
         if (g_logx && !ldir[0] && !lhost[0] && !g_log_http[0]) {
-            fprintf(stderr, "W: 打开了日志外发类别，但既没有 --log-dir、"
-                            "--log-syslog 也没有 --log-http，不会有记录发出\n");
+            LOGW("打开了日志外发类别，但既没有 --log-dir、"
+                 "--log-syslog 也没有 --log-http，不会有记录发出");
             logx_free(g_logx);
             g_logx = NULL;
         }
@@ -10363,7 +10414,7 @@ int main(int argc, char **argv)
                 char cmd[512];
                 snprintf(cmd, sizeof(cmd), "mkdir -p '%s'", ldir);
                 if (system(cmd) != 0)
-                    fprintf(stderr, "外发目录建不出来，落到根目录: %s\n", ldir);
+                    LOGW("外发目录建不出来，落到根目录: %s", ldir);
             }
             int ok = 0;
             int ip_iv = log_ip_s == 0 ? 15 : log_ip_s;
@@ -10449,14 +10500,14 @@ int main(int argc, char **argv)
                     logx_emit(g_logx, LOGX_META, now_realtime_ms(), mb);
                     logx_flush(g_logx, 0);
                 }
-                fprintf(stderr, "日志外发已启用：%s%s%s\n",
-                        sink == LOGX_FILE ? "文件 " :
-                        (sink == LOGX_HTTP ? "HTTP " : "syslog "),
-                        sink == LOGX_FILE ? ldir :
-                        (sink == LOGX_HTTP ? g_log_http : lhost),
-                        sink == LOGX_HTTP ? (g_log_gzip ? " (gzip)" : "") : "");
+                LOGI("日志外发已启用：%s%s%s",
+                     sink == LOGX_FILE ? "文件 " :
+                     (sink == LOGX_HTTP ? "HTTP " : "syslog "),
+                     sink == LOGX_FILE ? ldir :
+                     (sink == LOGX_HTTP ? g_log_http : lhost),
+                     sink == LOGX_HTTP ? (g_log_gzip ? " (gzip)" : "") : "");
             } else {
-                fprintf(stderr, "日志外发没开起来：目标不可用\n");
+                LOGE("日志外发没开起来：目标不可用");
             }
             /* 流结算回调里要发 flow 事件，把投递器交给采集器 */
             collector_set_logx(c, g_logx);
@@ -10487,11 +10538,11 @@ int main(int argc, char **argv)
         };
         g_ctl = ctl_start(st, stats_dev_cap(st), &cops, &rctx);
         if (!g_ctl)
-            fprintf(stderr, "W: 控制线程起不来，报告退回采集线程\n");
+            LOGW("控制线程起不来，报告退回采集线程");
         else {
             collector_set_loop_cb(c, ctl_loop_cb, NULL);
-            fprintf(stderr, "控制面线程已启动：报告与配置构建在控制线程，"
-                            "采集线程只发布快照\n");
+            LOGI("控制面线程已启动：报告与配置构建在控制线程，"
+                 "采集线程只发布快照");
         }
     }
     /* 阻断元素的刷新节奏不能挂在 --report 上：它默认是 0，等于永不下发。
@@ -10513,9 +10564,8 @@ int main(int argc, char **argv)
          * 而界面上规则看起来完全正常——和当初 --inip 写错地址、--tos 下发
          * 不生效是同一类静默失效，必须在启动时说出来 */
         if (g_pol && pol_geo_rules(g_pol) > 0 && !g_geoip)
-            fprintf(stderr,
-                    "W: %d 条规则带地理条件，但没加载地理库（--geoip），"
-                    "这些规则不会命中\n", pol_geo_rules(g_pol));
+            LOGW("%d 条规则带地理条件，但没加载地理库（--geoip），"
+                 "这些规则不会命中", pol_geo_rules(g_pol));
         /* 策略里的 @id 要能展开成 IP 表的成员 */
         g_objs = obj_load(persist_path);
         if (g_pol)
@@ -10545,17 +10595,16 @@ int main(int argc, char **argv)
         g_collector = c;
         collector_set_reload_cb(c, reload_config, (void *)persist_path);
         if (g_pol && g_pol->n_rules > 0)
-            fprintf(stderr, "策略已加载：%d 条规则，%d 个时段\n", g_pol->n_rules,
-                    g_pol->n_scheds);
+            LOGI("策略已加载：%d 条规则，%d 个时段", g_pol->n_rules,
+                 g_pol->n_scheds);
         else
-            fprintf(stderr,
-                    "策略为空：%s 下没有规则，只做统计不判定\n", persist_path);
+            LOGW("策略为空：%s 下没有规则，只做统计不判定", persist_path);
 
         /* 执行层。block_mode=none 时只判定、只记账；nft 时才真的丢包，
          * 没权限时 exec_new 会自己降级并把原因留着，不用中断采集 */
         int want_block = !strcmp(block_mode, "nft");
         if (!want_block && strcmp(block_mode, "none")) {
-            fprintf(stderr, "--block-mode 只能是 none 或 nft\n");
+            LOGE("--block-mode 只能是 none 或 nft");
             return 2;
         }
         /* 通道限速要靠 nft 的 markchain 给连接打 mark，tc 的 fw 分类器
@@ -10577,8 +10626,8 @@ int main(int argc, char **argv)
              * 管理器）当场知道阻断没生效。exec_new 里再挡一次是给别的调用方
              * （测试工具）留的兜底。 */
             if (nft_table && strlen(nft_table) > EXEC_TABLE_MAX) {
-                fprintf(stderr, "nft 表名过长：%zu 字节，上限 %d 字节；拒绝启动\n",
-                        strlen(nft_table), EXEC_TABLE_MAX);
+                LOGE("nft 表名过长：%zu 字节，上限 %d 字节；拒绝启动",
+                     strlen(nft_table), EXEC_TABLE_MAX);
                 return 2;
             }
 
@@ -10601,21 +10650,19 @@ int main(int argc, char **argv)
             }
             if (g_exec && exec_is_active(g_exec)) {
                 if (want_block)
-                    fprintf(stderr, "阻断已启用：nft 表 inet %s，元素存活 %d 秒\n",
-                            nft_table ? nft_table : "appdpi", block_timeout);
+                    LOGI("阻断已启用：nft 表 inet %s，元素存活 %d 秒",
+                         nft_table ? nft_table : "appdpi", block_timeout);
                 else
-                    fprintf(stderr,
-                            "通道限速已启用：nft 表 inet %s 负责打标，"
-                            "不丢包（--block-mode nft 才丢）\n",
-                            nft_table ? nft_table : "appdpi");
+                    LOGI("通道限速已启用：nft 表 inet %s 负责打标，"
+                         "不丢包（--block-mode nft 才丢）",
+                         nft_table ? nft_table : "appdpi");
             } else if (want_block) {
-                fprintf(stderr, "阻断未启用：%s（继续以预演模式运行）\n",
-                        exec_degraded_reason(g_exec));
+                LOGW("阻断未启用：%s（继续以预演模式运行）",
+                     exec_degraded_reason(g_exec));
             } else {
-                fprintf(stderr,
-                        "通道限速未启用：%s（策略照常判定，但 mark 打不上，"
-                        "tc 分类器收不到包）\n",
-                        exec_degraded_reason(g_exec));
+                LOGW("通道限速未启用：%s（策略照常判定，但 mark 打不上，"
+                     "tc 分类器收不到包）",
+                     exec_degraded_reason(g_exec));
             }
         } else {
             /* 这次不启用执行层。上一次运行若建过表，它会带着 blkchain 的
@@ -10629,8 +10676,8 @@ int main(int argc, char **argv)
              * --persist 时才会清理，而 persist 恰恰是策略与通道的所在地，
              * 带上它才是常态。这是踩过的坑。 */
             if (exec_drop_table(nft_table) == 0)
-                fprintf(stderr, "已清理上次运行遗留的 nft 表 inet %s\n",
-                        nft_table ? nft_table : "appdpi");
+                LOGI("已清理上次运行遗留的 nft 表 inet %s",
+                     nft_table ? nft_table : "appdpi");
         }
 
         /* 策略与规则库都就位、数据面也起来了，才谈得上"首包判定"。
@@ -10643,16 +10690,14 @@ int main(int argc, char **argv)
      * （--show 配 --out、--pri、--quota 都会打 W:），这里补齐同类的三处。
      * 保留天数只在有持久目录时才有意义，日志外发也一样。 */
     if (!persist_path && (series_keep > 0 || keep_days > 0))
-        fprintf(stderr,
-                "W: --series-keep / --traffic-keep 需要 --persist，"
-                "没有持久目录时不起作用\n");
+        LOGW("--series-keep / --traffic-keep 需要 --persist，"
+             "没有持久目录时不起作用");
     if (!log_dir && log_keep > 0)
-        fprintf(stderr, "W: --log-keep 需要 --log-dir，没有落盘目录时不起作用\n");
+        LOGW("--log-keep 需要 --log-dir，没有落盘目录时不起作用");
     if (log_syslog && !log_ip_s && !log_flow && !log_app_s && !log_domain_s &&
         !log_peer_s && !log_dns)
-        fprintf(stderr,
-                "W: --log-syslog 指定了目标，但没有任何 --log-<类别> 打开，"
-                "不会有记录发出\n");
+        LOGW("--log-syslog 指定了目标，但没有任何 --log-<类别> 打开，"
+             "不会有记录发出");
 
     /* 主线程不改名：pthread_setname_np 作用在主线程上会连进程的 comm
      * 一起改掉（/proc/PID/comm 变成 appdpi-main），pgrep -x appdpi、
@@ -10670,8 +10715,8 @@ int main(int argc, char **argv)
         ctl_stop(g_ctl);
         g_ctl = NULL;
         if (g_ctl_skip)
-            fprintf(stderr, "控制线程落后：跳过了 %llu 次报告\n",
-                    (unsigned long long)g_ctl_skip);
+            LOGW("控制线程落后：跳过了 %llu 次报告",
+                 (unsigned long long)g_ctl_skip);
     }
     /* 离线回放没有周期回调，这里补一次快照与刷出，否则 --pcap 下
      * 日志全留在环里，格式与字段就验证不到 */
@@ -10694,11 +10739,11 @@ int main(int argc, char **argv)
 
     struct collect_counters cc;
     collector_counters(c, &cc);
-    fprintf(stderr, "\n采集完成: 包 %llu, 字节 %llu, 识别 %llu, 未识别 %llu, 解析失败 %llu, 补判 %llu\n",
+    LOGI("\n采集完成: 包 %llu, 字节 %llu, 识别 %llu, 未识别 %llu, 解析失败 %llu, 补判 %llu",
             (unsigned long long)cc.pkts, (unsigned long long)cc.bytes,
             (unsigned long long)cc.identified, (unsigned long long)cc.unknown,
             (unsigned long long)cc.parse_fail, (unsigned long long)cc.rejudged);
-    fprintf(stderr, "设备 %u, 应用 %u, 域名 %u\n", stats_device_count(st),
+    LOGI("设备 %u, 应用 %u, 域名 %u", stats_device_count(st),
             stats_app_count(st), stats_domain_count(st));
 
     /* 离线回放没有每秒回调，写一个代表整段的点：速率取整段平均，
@@ -10767,15 +10812,15 @@ int main(int argc, char **argv)
         if (ctl_publish_snapshot(g_ctl, st, &m, sizeof(m), &cc, sizeof(cc)) == 0) {
             ctl_wake(g_ctl);
             if (ctl_wait_idle(g_ctl, 5000) != 0)
-                fprintf(stderr, "W: 控制线程 5 秒内没写完收尾快照\n");
+                LOGW("控制线程 5 秒内没写完收尾快照");
             wrote_by_ctl = out_path != NULL;
         }
         else
-            fprintf(stderr, "W: 收尾快照发布失败，改由本线程写\n");
+            LOGW("收尾快照发布失败，改由本线程写");
         ctl_stop(g_ctl);
         g_ctl = NULL;
         if (wrote_by_ctl)
-            fprintf(stderr, "状态已由控制线程写入 %s\n", out_path);
+            LOGI("状态已由控制线程写入 %s", out_path);
     }
 
     /* --out 写整份文档；否则维持 JSON Lines 打到 stdout */
@@ -10789,7 +10834,7 @@ int main(int argc, char **argv)
         if (report_doc_write(out_path, st, topn) != 0)
             rc = rc ? rc : 1;
         else
-            fprintf(stderr, "状态已写入 %s\n", out_path);
+            LOGI("状态已写入 %s", out_path);
     } else if (!out_path) {
         /* JSON Lines 也要把"文档时刻"设成抓包时钟：不然 now_ref 退回墙钟，
          * 离线回放的地址全被判成过期，devices 段每个地址都被清空（修掉
@@ -10807,21 +10852,21 @@ int main(int argc, char **argv)
         int left = exec_queue_depth(g_exec);
         if (left > 0) {
             (void)exec_apply(g_exec, left);
-            fprintf(stderr, "收尾补发 %d 条执行请求\n", left);
+            LOGI("收尾补发 %d 条执行请求", left);
         }
         if (g_queue_fallback)
-            fprintf(stderr, "执行队列满、退化同步执行 %llu 次\n",
-                    (unsigned long long)g_queue_fallback);
+            LOGI("执行队列满、退化同步执行 %llu 次",
+                 (unsigned long long)g_queue_fallback);
         exec_flush(g_exec);
         if (exec_is_active(g_exec))
-            fprintf(stderr, "阻断已下发 %llu 条五元组到 nftables，失败 %llu 条\n",
-                    (unsigned long long)exec_blocked_total(g_exec),
-                    (unsigned long long)exec_failed_total(g_exec));
+            LOGI("阻断已下发 %llu 条五元组到 nftables，失败 %llu 条",
+                 (unsigned long long)exec_blocked_total(g_exec),
+                 (unsigned long long)exec_failed_total(g_exec));
     }
     if (g_pol_denied)
-        fprintf(stderr, "策略判定命中阻断 %llu 次（%s）\n",
-                (unsigned long long)g_pol_denied,
-                (g_exec && exec_is_active(g_exec)) ? "已丢包" : "预演，未丢包");
+        LOGI("策略判定命中阻断 %llu 次（%s）",
+             (unsigned long long)g_pol_denied,
+             (g_exec && exec_is_active(g_exec)) ? "已丢包" : "预演，未丢包");
     /* 上行打标器若用 TCX 挂，link 的生命周期由 bpffs 的 pin 撑着，
      * `tc filter del` 摘不掉它。进程退出前必须自己 unlink：否则从服务停到
      * 下一次启动之间，它还在按上一代程序打标；而设备的 pin 目录里留一条
@@ -10830,9 +10875,9 @@ int main(int argc, char **argv)
     if (g_bpf_up_ok) {
         char uerr[256] = "";
         if (bpf_detach_up(g_meta.iface, uerr, sizeof(uerr)) == 0)
-            fprintf(stderr, "上行打标器已摘除（不留 link/过滤器）\n");
+            LOGI("上行打标器已摘除（不留 link/过滤器）");
         else
-            fprintf(stderr, "W: 上行打标器摘除失败：%s\n", uerr);
+            LOGW("上行打标器摘除失败：%s", uerr);
         g_bpf_up_ok = 0;
     }
     exec_free(g_exec);

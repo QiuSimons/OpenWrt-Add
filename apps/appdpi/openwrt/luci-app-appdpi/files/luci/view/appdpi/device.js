@@ -25,16 +25,18 @@
  * 从他来的地方拽走，还得再点回去。history.back() 与浏览器后退键等价；
  * 没有上一页时（直接粘链接打开）退化成概览页。 */
 function backLink() {
+	/* 来源页由设备链接带过来（含 ?tab=...）。不用 history.back()：它可能
+	 * 恢复会话过期前缓存下的页面，旧的 LuCI session ID 会把「返回」变成
+	 * 会话过期提示；显式跳转会让页面重新加载，拿到当前会话。 */
+	let from = '';
+	try {
+		from = aui.safeSourceRoute(new URLSearchParams(
+			window.location.search || '').get('from'));
+	}
+	catch (e) { from = ''; }
 	return E('a', {
-		'href': 'javascript:void(0)',
-		'class': 'appdpi-backlink',
-		'click': function (ev) {
-			ev.preventDefault();
-			if (window.history.length > 1)
-				window.history.back();
-			else
-				window.location.href = L.url('admin/status/appdpi');
-		}
+		'href': from || L.url('admin/status/appdpi'),
+		'class': 'appdpi-backlink'
 	}, [ _('← Back') ]);
 }
 
@@ -307,8 +309,9 @@ return view.extend({
 		const tbl = E('table', { 'class': 'table' }, [
 			E('tr', { 'class': 'tr table-titles' }, [
 				E('th', { 'class': 'th' }, [ _('Application') ]),
-				E('th', { 'class': 'th' }, [ _('Connections') ]),
-				E('th', { 'class': 'th' }, [ _('Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Active Connection Count') ]),
+				E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 			])
 		]);
@@ -324,11 +327,15 @@ return view.extend({
 			const row = { app_id: a.app_id, name: nm, url_name: null,
 			              flows: a.flows != null ? a.flows : 0,
 			              conns: a.conns != null ? a.conns : 0,
-			              bytes: a.bytes || 0, last: a.last };
+			              bytes: a.bytes || 0,
+			              down: a.in_bytes || 0, up: a.out_bytes || 0,
+			              last: a.last };
 			if (nm && byName[nm]) {
 				byName[nm].flows += row.flows;
 				byName[nm].conns += row.conns;
 				byName[nm].bytes += row.bytes;
+				byName[nm].down += row.down;
+				byName[nm].up += row.up;
 				return;
 			}
 			if (nm)
@@ -343,23 +350,28 @@ return view.extend({
 				if (!f || !f.url_name || !rowMatches(this, f))
 					return;
 				const e = urlMap[f.url_name] || (urlMap[f.url_name] = {
-					flows: 0, conns: 0, bytes: 0, last: 0
+					flows: 0, conns: 0, bytes: 0, down: 0, up: 0, last: 0
 				});
 				e.flows++;
 				if (f.active)
 					e.conns++;
 				e.bytes += Number(f.bytes) || 0;
+				e.down += Number(f.down) || 0;
+				e.up += Number(f.up) || 0;
 				e.last = Math.max(e.last, Number(f.last) || 0);
 			}, this);
 			Object.keys(urlMap).forEach(function(name) {
 				const u = urlMap[name];
 				if (byName[name]) {
 					byName[name].bytes += u.bytes || 0;
+					byName[name].down += u.down || 0;
+					byName[name].up += u.up || 0;
 					return;
 				}
 				const row = { app_id: 0, name: name, url_name: name,
 				              flows: u.flows, conns: u.conns,
-				              bytes: u.bytes, last: u.last };
+				              bytes: u.bytes, down: u.down, up: u.up,
+				              last: u.last };
 				byName[name] = row;
 				list.push(row);
 			});
@@ -371,8 +383,9 @@ return view.extend({
 						return aui.trafficUrlDetailModal(doc, a.url_name);
 					})
 					: aui.appCell(doc, names || {}, a.app_id)),
-				aui.num(String(a.conns != null ? a.conns : (a.flows || 0))),
-				aui.num(aui.fmtBytes(a.bytes), a.bytes),
+				aui.num(String(a.conns || 0)),
+				aui.num(aui.fmtBytes(a.down), a.down),
+				aui.num(aui.fmtBytes(a.up), a.up),
 				aui.num(aui.ago(a.last), a.last)
 			];
 		});
@@ -390,9 +403,9 @@ return view.extend({
 			E('tr', { 'class': 'tr table-titles' }, [
 				E('th', { 'class': 'th' }, [ _('Peer') ]),
 				E('th', { 'class': 'th' }, [ _('Application') ]),
-				E('th', { 'class': 'th' }, [ _('Connections') ]),
-				E('th', { 'class': 'th' }, [ _('Downstream') ]),
-				E('th', { 'class': 'th' }, [ _('Upstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Active Connection Count') ]),
+				E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 				E('th', { 'class': 'th' }, [ _('Location') ]),
 				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 			])
@@ -404,7 +417,7 @@ return view.extend({
 			return [
 				cell(aui.trafficPeerCell(doc, p.peer)),
 				cell(aui.appCell(doc, names, p.app_id)),
-				aui.num(String(p.conns != null ? p.conns : (p.flows != null ? p.flows : 0))),
+				aui.num(String(p.conns || 0)),
 				aui.num(aui.fmtBytes(p.in_bytes), p.in_bytes),
 				aui.num(aui.fmtBytes(p.out_bytes), p.out_bytes),
 				cell(p.loc || '-'),
@@ -439,7 +452,8 @@ return view.extend({
 				E('th', { 'class': 'th' }, [ _('Application') ]),
 				E('th', { 'class': 'th' }, [ _('Domain') ]),
 				E('th', { 'class': 'th' }, [ _('CDN') ]),
-				E('th', { 'class': 'th' }, [ _('Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 				E('th', { 'class': 'th' }, [ _('Duration') ]),
 				E('th', { 'class': 'th' }, [ _('Rule action') ])
 			])
@@ -507,7 +521,8 @@ return view.extend({
 				cell(aui.domainCell(doc, f.domain)),
 				/* CDN 归属：没有 CDN 库、或这个域名不属于任何 CDN 时印 "-" */
 				cell(f.cdn || '-'),
-				aui.num(aui.fmtBytes(f.bytes), f.bytes),
+				aui.num(aui.fmtBytes(f.in_bytes), f.in_bytes),
+				aui.num(aui.fmtBytes(f.out_bytes), f.out_bytes),
 				aui.num(aui.fmtDuration(f.dur_ms), f.dur_ms),
 				/* 表里这一列窄，用「断开」两个字。不能直接复用 Disconnect 的
 				 * 译法：base 词库里它译成「断开连接」，四个字在 60px 宽的按钮里
@@ -603,10 +618,10 @@ return view.extend({
 				E('tr', { 'class': 'tr table-titles' }, [
 					E('th', { 'class': 'th' }, [ _('Device') ]),
 					E('th', { 'class': 'th' }, [ _('Hostname / MAC') ]),
-					E('th', { 'class': 'th' }, [ _('Connections') ]),
+					E('th', { 'class': 'th' }, [ _('Active Connection Count') ]),
 					E('th', { 'class': 'th' }, [ _('Handshake RTT') ]),
-					E('th', { 'class': 'th' }, [ _('Downstream') ]),
-					E('th', { 'class': 'th' }, [ _('Upstream Traffic') ]),
+					E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+					E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 					E('th', { 'class': 'th' }, [ _('Online Time') ]),
 					E('th', { 'class': 'th' }, [ _('Last Activity') ])
 				])
@@ -658,15 +673,15 @@ return view.extend({
 						if (!d.mac)
 							return E('span', {}, [ label || _('Offline device') ]);
 						return E('a', {
-							'href': L.url('admin/status/appdpi/device',
-								'?mac=' + encodeURIComponent(d.mac))
+							'href': aui.deviceUrl({ mac: d.mac })
 						}, [ label || _('Offline device') ]);
 					}
 					return E('a', {
-						'href': L.url('admin/status/appdpi/device',
-							'?ip=' + encodeURIComponent(a) +
-							(d.mac ? '&mac=' + encodeURIComponent(d.mac) : '') +
-							'&fam=' + (a.indexOf(':') >= 0 ? '6' : '4'))
+						'href': aui.deviceUrl({
+							ip: a,
+							mac: d.mac,
+							fam: a.indexOf(':') >= 0 ? '6' : '4'
+						})
 					}, [ aui.addrEl(a) ]);
 				};
 				/* 地址格统一由 aui.addrCell 画（每族默认一个，其余折叠在「 +」后） */

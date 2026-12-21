@@ -18,8 +18,9 @@ set -eu
 SRC="${1:?用法: $0 <源码根> <产物目录> [common|core|all]}"
 OUT="${2:?用法: $0 <源码根> <产物目录> [common|core|all]}"
 MODE="${3:-all}"
-# 可选：目标架构（如 riscv64_generic）。25.12 的 apk 文件名可能不带架构；
-# 核心包必须保留平台区分，否则 release 聚合时同名文件会互相覆盖。
+# 可选：目标架构（如 riscv64_generic）。核心包必须保留平台区分，否则 release
+# 聚合时同名文件会互相覆盖；APK 的最终文件名统一由包元数据里的 arch 决定，
+# 通用包必须落到 <name>-<version>-noarch.apk（如 appdpi-rulepack-<version>-noarch.apk）。
 TARGET_ARCH="${4:-}"
 
 case "$MODE" in
@@ -119,6 +120,45 @@ n=0
 # 避免 GitHub Release runner 没有 apk 工具时无法统计。
 APK_BIN=$(find staging_dir -type f -path '*/host/bin/apk' -perm -111 2>/dev/null | head -n 1 || true)
 
+apk_arch_of() {
+    info=$("$APK_BIN" adbdump "$1" 2>/dev/null) || return 1
+    printf '%s\n' "$info" | sed -n 's/^[[:space:]]*arch:[[:space:]]*//p' | head -n 1
+}
+
+# APK 的下载路径由 apk 元数据里的 name/version/arch 拼成；这里按实际 arch
+# 补文件名后缀，而不是假设“所有 appdpi- 开头的 apk 都是核心包”。这样通用包
+# 会得到 -noarch.apk，核心包会得到自己的平台后缀，已有正确后缀不会重复追加。
+normalize_apk_name() {
+    base=$(basename "$1")
+    case "$base" in
+        *.apk) ;;
+        *)
+            printf '%s\n' "$base"
+            return 0
+            ;;
+    esac
+    arch=$(apk_arch_of "$1") || {
+        echo "无法读取 APK 元数据：$1" >&2
+        exit 1
+    }
+    [ -n "$arch" ] || {
+        echo "APK 元数据缺少 arch：$1" >&2
+        exit 1
+    }
+    if [ "$MODE" = common ] && [ "$arch" != noarch ]; then
+        echo "通用包 APK 的架构应为 noarch，实际为 $arch：$1" >&2
+        exit 1
+    fi
+    if [ "$MODE" = core ] && [ -n "$TARGET_ARCH" ] && [ "$arch" != "$TARGET_ARCH" ]; then
+        echo "核心包 APK 的架构应为 $TARGET_ARCH，实际为 $arch：$1" >&2
+        exit 1
+    fi
+    case "$base" in
+        *-"$arch".apk) printf '%s\n' "$base" ;;
+        *) printf '%s\n' "${base%.apk}-${arch}.apk" ;;
+    esac
+}
+
 write_size_sidecar() {
     src=$1
     name=$2
@@ -146,17 +186,7 @@ write_size_sidecar() {
 
 collect() {
     for f in $(find bin/packages -type f \( "$@" \) 2>/dev/null); do
-        name=$(basename "$f")
-        if [ "$MODE" = core ] && [ -n "$TARGET_ARCH" ]; then
-            case "$name" in
-                appdpi-*.apk)
-                    case "$name" in
-                        *-"$TARGET_ARCH"*.apk) ;;
-                        *) name="${name%.apk}-${TARGET_ARCH}.apk" ;;
-                    esac
-                    ;;
-            esac
-        fi
+        name=$(normalize_apk_name "$f")
         cp -f "$f" "$OUT/$name"
         write_size_sidecar "$f" "$name"
         printf '    %s  %s\n' "$(du -h "$f" | cut -f1)" "$name"
@@ -165,7 +195,8 @@ collect() {
 }
 
 if [ "$MODE" = common ]; then
-    # 通用包必须以 _all 结尾；明确排除 appdpi_ 核心包。
+    # 通用包必须以 _all 结尾；明确排除 appdpi_ 核心包。APK 文件名由上面的
+    # normalize_apk_name() 按元数据补成 <name>-<version>-noarch.apk。
     collect -name 'appdpi-rulepack*.ipk' -o -name 'appdpi-rulepack*.apk' \
         -o -name 'appdpi-urlpack*.ipk' -o -name 'appdpi-urlpack*.apk' \
         -o -name 'appdpi-cdn*.ipk' -o -name 'appdpi-cdn*.apk' \

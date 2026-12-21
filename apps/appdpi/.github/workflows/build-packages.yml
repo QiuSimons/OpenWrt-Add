@@ -76,6 +76,21 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: 检查发布门禁
+        # releases/latest 的下载地址是固定的；一次发布必须同时覆盖全部平台和
+        # 两个包格式，否则部分设备会拿到指向新 Release 但缺少自己索引的软件源。
+        if: ${{ inputs.release == 'true' }}
+        shell: bash
+        env:
+          ARCH: ${{ inputs.arch }}
+          SDK: ${{ inputs.sdk }}
+        run: |
+          set -eu
+          if [ "$ARCH" != all ] || [ "$SDK" != all ]; then
+            echo "::error title=发布门禁::release=true 必须同时选择 arch=all 和 sdk=all，当前 arch=$ARCH sdk=$SDK"
+            exit 1
+          fi
+
       - name: 生成发布元数据
         id: meta
         if: ${{ inputs.release == 'true' }}
@@ -163,6 +178,17 @@ jobs:
               exit 1
             }
           done
+          if [ "${{ matrix.pkg_ext }}" = apk ]; then
+            for f in .ci-dist/*.apk; do
+              case "$f" in
+                *-noarch.apk) ;;
+                *)
+                  echo "通用 APK 必须带 -noarch 后缀：$f" >&2
+                  exit 1
+                  ;;
+              esac
+            done
+          fi
 
       - name: 上传通用产物
         uses: actions/upload-artifact@v4
@@ -242,13 +268,97 @@ jobs:
         run: |
           set -eu
           ls -lah release-dist
-          find release-dist -type f \( -name '*.ipk' -o -name '*.apk' \) | grep -q .
+          find release-dist -type f -name '*.ipk' | grep -q .
+          find release-dist -type f -name '*.apk' | grep -q .
+
+      - name: 准备签名密钥
+        id: signing
+        shell: bash
+        env:
+          IPK_KEY_B64: ${{ secrets.APPDPI_IPK_KEY_B64 }}
+          APK_KEY_B64: ${{ secrets.APPDPI_APK_KEY_B64 }}
+        run: |
+          set -eu
+          umask 077
+          keys_dir="$RUNNER_TEMP/appdpi-feed-keys"
+          rm -rf "$keys_dir"
+          if [ -z "$IPK_KEY_B64" ] || [ -z "$APK_KEY_B64" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=跳过签名软件源::Actions Secrets 中未同时配置 APPDPI_IPK_KEY_B64 与 APPDPI_APK_KEY_B64；本次仍发布 .ipk/.apk 包，但不生成或上传软件源索引与公钥。"
+            exit 0
+          fi
+          mkdir -p "$keys_dir"
+          printf '%s' "$IPK_KEY_B64" | base64 --decode > "$keys_dir/appdpi-ipk.sec"
+          printf '%s' "$APK_KEY_B64" | base64 --decode > "$keys_dir/appdpi-apk.key"
+          cp keys/appdpi-ipk.pub "$keys_dir/appdpi-ipk.pub"
+          cp keys/appdpi-apk.pem "$keys_dir/appdpi-apk.pem"
+          chmod 700 "$keys_dir"
+          chmod 600 "$keys_dir/appdpi-ipk.sec" "$keys_dir/appdpi-apk.key"
+          chmod 644 "$keys_dir/appdpi-ipk.pub" "$keys_dir/appdpi-apk.pem"
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+
+      - name: 在 SDK 容器里生成签名软件源
+        if: steps.signing.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          set -eu
+          keys_dir="$RUNNER_TEMP/appdpi-feed-keys"
+          docker run --rm \
+            --user 0:0 \
+            -e VERSION_PATH=releases/25.12.2 \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
+            -v "$keys_dir:$keys_dir:ro" \
+            -w /builder \
+            "ghcr.io/openwrt/sdk:x86_64-openwrt-25.12" \
+            /bin/sh -c "bash setup.sh && exec /bin/sh '$GITHUB_WORKSPACE/scripts/build-feed.sh' '$GITHUB_WORKSPACE/release-dist' '$keys_dir' '$GITHUB_WORKSPACE/release-dist'"
+
+      - name: 检查软件源产物
+        if: steps.signing.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          set -eu
+          for f in Packages.gz Packages.sig appdpi-ipk.pub appdpi-apk.pem; do
+            [ -s "release-dist/$f" ] || {
+              echo "缺少软件源文件：$f" >&2
+              exit 1
+            }
+          done
+          expected=$(python3 scripts/ci-matrix.py --mode core --arch all --sdk openwrt-25.12 --count)
+          actual=$(find release-dist -maxdepth 1 -type f -name 'packages-*.adb' | wc -l | tr -d ' ')
+          [ "$actual" -eq "$expected" ] || {
+            echo "APK 索引数量不符：期望 $expected，实际 $actual" >&2
+            exit 1
+          }
 
       - name: 生成 Release 说明
         shell: bash
         run: |
           set -eu
           python3 scripts/release-notes.py --dist release-dist --out release-notes.md
+
+      - name: 收集 Release 资产
+        id: assets
+        shell: bash
+        env:
+          SIGNING_ENABLED: ${{ steps.signing.outputs.enabled }}
+        run: |
+          set -eu
+          files="release-dist/*.ipk release-dist/*.apk"
+          if [ "$SIGNING_ENABLED" = "true" ]; then
+            files="$files release-dist/Packages.gz release-dist/Packages.sig release-dist/appdpi-ipk.pub release-dist/appdpi-apk.pem release-dist/packages-*.adb"
+          fi
+          {
+            echo "files<<EOF"
+            set -f
+            printf '%s\n' $files
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: 清理签名密钥
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/appdpi-feed-keys"
 
       - name: 创建或更新 GitHub Release
         uses: softprops/action-gh-release@v3
@@ -257,8 +367,6 @@ jobs:
           name: ${{ needs.prepare.outputs.release_name }}
           target_commitish: ${{ github.sha }}
           body_path: release-notes.md
-          files: |
-            release-dist/*.ipk
-            release-dist/*.apk
+          files: ${{ steps.assets.outputs.files }}
           generate_release_notes: true
           token: ${{ secrets.GITHUB_TOKEN }}

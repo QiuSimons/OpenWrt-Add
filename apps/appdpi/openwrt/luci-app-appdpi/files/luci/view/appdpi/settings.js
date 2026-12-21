@@ -14,12 +14,12 @@
  * 只写在配置文件注释里，面板上没有任何入口——系统状态页却写着「改配置请到
  * 策略与通道」，而策略与通道管的是策略、时段与带宽通道，两回事。
  *
- * 分三块：引擎（必须重启才生效）、阻断（可 reload）、存储与数据（多数重启
- * 生效）。底部的保存按钮一次性写完并重启采集进程，页面上明确说明这会清零
- * 已累积的统计——参数是启动参数，不 restart 就用不上新值。
+ * 分三块：引擎（必须重启才生效）、限速与阻断（可 reload）、存储与数据（多数
+ * 重启生效）。底部的保存按钮一次性写完并重启采集进程，页面上明确说明这会
+ * 清零已累积的统计——参数是启动参数，不 restart 就用不上新值。
  *
  * 地理库整块也在这里：库清单、下载、启用与查询原本单独占一页，页面上只用
- * 一次的两三个开关不值得多一个菜单项，搬进来按「引擎 → 地理库 → 阻断」排。
+ * 一次的两三个开关不值得多一个菜单项，搬进来按「引擎 → 地理库 → 限速与阻断」排。
  * 日志外发有独立页面（logexport.js），不重复。
  */
 
@@ -60,6 +60,13 @@ const callRevert = rpc.declare({
  * 帮助文字写三件事：这一项管什么、推荐怎么填、填错了会怎样。不写实现
  * 细节——调参数的人要知道的是"该不该动"，不是引擎内部怎么算的。建议值
  * 直接给在句子里，写完默认值用户就不用再猜。 */
+const LOG_LEVELS = [
+	[ '0', _('0: Errors only') ],
+	[ '1', _('1: Warnings') ],
+	[ '2', _('2: Information') ],
+	[ '3', _('3: Debug') ]
+];
+
 const ENGINE = [
 	/* 总开关放最前面：它决定这一节其余项有没有意义。关掉时引擎不启动，
 	 * 面板概览页显示「已停用」，识别、阻断与统计都不再产生。 */
@@ -71,6 +78,7 @@ const ENGINE = [
 	/* 域名库补判：只在库文件存在时才出现（渲染前按 fs.stat 过滤）。
 	 * 默认开着——装了域名库就是想用它补判，关掉是例外而不是常态。 */
 	[ 'main', 'url_lib', '1', _('When on, the domain library supplements the signature library when no application is identified, raising the recognition rate. Matching is by main-domain suffix, so accuracy is limited and traffic may be attributed incorrectly.'), false, null, 'bool' ],
+	[ 'main', 'log_level', '0', _('Console/syslog log level. 0 (recommended) records errors only; 1 adds warnings, 2 adds informational messages and 3 adds debug details. Raise it only while troubleshooting: higher levels write much more to syslog and cost some CPU.'), false, null, 'select' ],
 	[ 'main', 'iface', 'auto', _('Network interface to capture on. auto (default) follows the router LAN interface: the LAN bridge on bridge setups, or the LAN port itself when the LAN is bound to a single port. It sees both directions and tells which device each flow belongs to; capturing only on the WAN side cannot attribute traffic to devices. Fill in an interface name only to capture one specific port.'), false ],
 	[ 'main', 'snaplen', '2048', _('Maximum bytes read from each packet for inspection. The default 2048 fits almost every network. With jumbo frames (MTU 9000) raise it above 9000, otherwise packets are truncated and cannot be identified.'), true ],
 	[ 'main', 'max_flows', '0', _('Maximum number of connections tracked at once. Leave 0 (recommended) to size it from available memory, about 1/8 of RAM within 16384-262144. Raise it only if the flow-table eviction count on the overview page keeps growing.'), true ],
@@ -82,13 +90,7 @@ const ENGINE = [
 	[ 'main', 'report', '5', _('How often the engine updates its statistics, in seconds. Default 5. The pages show whatever was written last, so a larger value makes the numbers lag behind; a smaller value is more current but costs more CPU.'), true ],
 ];
 
-/* 阻断：mode 决定真丢包还是只判定 */
-const BLOCK = [
-	[ 'block', 'timeout', '60', _('How long a blocked peer stays blocked, in seconds. Default 60.'), true ],
-	[ 'block', 'table', 'appdpi', _('Name of the nft table holding drop rules. Default appdpi; change it to keep these rules apart, but firewall references must be updated as well.'), false ]
-];
-
-/* 限速下发。
+/* 限速与阻断。
  *
  * 保存限速策略只是写配置，要把配置变成内核队列得生成并执行 tc 脚本。
  * 这里填一次接口与线路速率，之后改策略/规则保存就自动下发，开机也会
@@ -99,7 +101,10 @@ const QOS = [
 	[ 'qos', 'lan_iface', '', _('Default: follow the capture interface (usually the LAN bridge). Traffic leaving this interface is shaped; on the LAN bridge that limits download.'), false ],
 	[ 'qos', 'link_mbps', '0', _('Default: 0 (not applied). Total bandwidth of that interface in Mbps, for example 1000 for 1 Gbps. Too low a value caps all traffic on the interface.'), true ],
 	[ 'qos', 'wan_iface', '', _('Optional. WAN interface for the upload direction. Leave empty to limit download only.'), false ],
-	[ 'qos', 'wan_mbps', '0', _('Optional. Upload bandwidth of the WAN interface in Mbps. Only used when the WAN interface above is set.'), true ]
+	[ 'qos', 'wan_mbps', '0', _('Optional. Upload bandwidth of the WAN interface in Mbps. Only used when the WAN interface above is set.'), true ],
+	/* 阻断保持时间原在「阻断」小节；nft 表名不面向普通用户，界面上隐藏，
+	 * 这项是用户仍需要调的阻断参数，移到这里并保留原标签。 */
+	[ 'block', 'timeout', '60', _('How long a blocked peer stays blocked, in seconds. Default 60.'), true ]
 ];
 
 /* 存储与数据。
@@ -395,6 +400,7 @@ return view.extend({
 				 * 仍是文本框。目前只有服务总开关用它——文本框里填 0/1
 				 * 也能改，但没人知道那是布尔值。 */
 				const isBool = it[6] === 'bool';
+				const isSelect = it[6] === 'select';
 				const el = isBool
 					? E('input', {
 						'type': 'checkbox',
@@ -405,6 +411,17 @@ return view.extend({
 						'name': 'appdpi-' + (it[0] === 'qos' && it[1] === 'enabled'
 							? 'qos-enabled' : it[1])
 					})
+					: isSelect
+					? E('select', {
+						'class': 'cbi-input-select',
+						'style': 'width:22em',
+						'name': 'appdpi-' + it[1]
+					}, LOG_LEVELS.map(function (lv) {
+						return E('option', {
+							'value': lv[0],
+							'selected': String(lv[0]) === cur ? '' : null
+						}, [ lv[1] ]);
+					}))
 					: E('input', {
 						'type': it[4] ? 'number' : 'text',
 						'class': 'cbi-input-text',
@@ -439,6 +456,7 @@ return view.extend({
 					: it[1] === 'traffic_panel_lines' ? _('Traffic Log Page Rows')
 					: it[1] === 'series_keep' ? _('History Retention (days)')
 					: it[1] === 'series_interval' ? _('History Sample Interval (seconds)')
+					: it[1] === 'log_level' ? _('Log Level')
 					: it[1] === 'max_flows' ? _('Max Flows')
 					: it[1] === 'snaplen' ? _('Capture Snap Length')
 					: it[1] === 'idle' ? _('Flow Idle Timeout (seconds)')
@@ -471,7 +489,11 @@ return view.extend({
 
 		/* 域名库不存在时这一项整项不渲染：禁用一个没装的库没有意义，
 		 * 而「文件在、开关关」是有意义的状态，那一种照常显示。 */
+		/* 只隐藏流表容量与空闲老化：两项已由内存自动策略接管，普通用户
+		 * 不需要再手调；配置与命令行仍保留它们。 */
 		const engineSpec = ENGINE.filter(function (it) {
+			if (it[1] === 'max_flows' || it[1] === 'idle')
+				return false;
 			return it[1] !== 'url_lib' || !!(data && data.urlLib);
 		});
 		const engSection = build(_('Engine'), null, engineSpec);
@@ -481,11 +503,9 @@ return view.extend({
 		if (data && data.geo)
 			out.push.apply(out, gdb.render(data.geo));
 
-		build(_('Blocking'),
-		      _('Blocking is set per rule: choose Block as the action in a rule. Log entries come from the Log tick, not from the action. Only traffic that actually passes through this device can be blocked; flows taken over by a proxy or accelerator (dae, honk, kdae) never reach the classifier and are therefore out of scope. Rules that match on an application only affect traffic the engine could attribute to an application; traffic with no application attribution has to be matched by IP, port or address objects instead.'),
-		      BLOCK);
-		build(_('Rate Limiting'),
-			_('Applies rate limit strategies to the kernel queue on one interface. Fill in the interface and the real line rate once; saving a strategy or rule then takes effect immediately, and it is restored on boot. Existing queues from other tools (SQM/CAKE) are never replaced without asking.'),
+		build(_('Rate Limiting and Blocking'),
+			_('Applies rate limit strategies to the kernel queue on one interface. Fill in the interface and the real line rate once; saving a strategy or rule then takes effect immediately, and it is restored on boot. Existing queues from other tools (SQM/CAKE) are never replaced without asking.') + ' ' +
+			_('Blocking is set per rule: choose Block as the action in a rule. Log entries come from the Log tick, not from the action. Only traffic that actually passes through this device can be blocked; flows taken over by a proxy or accelerator (dae, honk, kdae) never reach the classifier and are therefore out of scope. Rules that match on an application only affect traffic the engine could attribute to an application; traffic with no application attribution has to be matched by IP, port or address objects instead.'),
 			QOS);
 
 		build(_('Storage and Data'),

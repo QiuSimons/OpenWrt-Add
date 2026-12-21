@@ -1828,11 +1828,11 @@ return view.extend({
 		})();
 		const qosStatusText = function () {
 			if (!QOS.enabled)
-				return _('Automatic apply is off: saving only writes the configuration. Turn it on under Settings → Rate Limiting.');
+				return _('Automatic apply is off: saving only writes the configuration. Turn it on under Settings → Rate Limiting and Blocking.');
 			if (!QOS_DEV)
-				return _('No interface configured for rate limiting (Settings → Rate Limiting).');
+				return _('No interface configured for rate limiting (Settings → Rate Limiting and Blocking).');
 			if (!mbpsToKbps(QOS.link_mbps))
-				return _('No link rate configured (Settings → Rate Limiting); saving will not push it to the kernel.');
+				return _('No link rate configured (Settings → Rate Limiting and Blocking); saving will not push it to the kernel.');
 			if (!qosStat)
 				return _('Applied state unknown (the interface may not exist yet).');
 			if (!qosStat.applied && !qosStat.ours_htb)

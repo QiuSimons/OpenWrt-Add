@@ -72,6 +72,9 @@ cd /tmp && apk add --allow-untrusted ./*.apk
 
 包管理器会按依赖关系自动排序，**不需要手工指定顺序**。
 
+> 不想每次手工传包，也可以把本项目 Release 配置成签名软件源，让 `opkg` / `apk`
+> 直接发现和下载更新；配置方法见 [feed.md](feed.md)。
+
 > **25.12 的 `--allow-untrusted`**：自编译的包没有 apk 签名，不加这个参数会被拒。
 > 24.10 的 opkg 默认允许未签名包，不需要额外参数。
 
@@ -86,22 +89,23 @@ opkg install libpcap zlib libgcc1 tc-full kmod-sched-core ca-bundle uclient-fetc
 
 # 第 2 步：规则库（引擎的硬依赖，必须先装）
 opkg install appdpi-rulepack_*.ipk
-# 25.12: apk add --allow-untrusted appdpi-rulepack_*.apk
+# 25.12: apk add --allow-untrusted appdpi-rulepack-*-noarch.apk
 
 # 第 3 步：引擎本体
 opkg install appdpi_*.ipk
-# 25.12: apk add --allow-untrusted appdpi_*.apk
+# 25.12: apk add --allow-untrusted appdpi-[0-9]*-*.apk
 
 # 第 4 步：面板（依赖 luci-base + appdpi）
 opkg install luci-app-appdpi_*.ipk
-# 25.12: apk add --allow-untrusted luci-app-appdpi_*.apk
+# 25.12: apk add --allow-untrusted luci-app-appdpi-*-noarch.apk
 
 # 第 5 步：中文翻译（依赖 luci-app-appdpi）
 opkg install luci-i18n-appdpi-zh-cn_*.ipk
-# 25.12: apk add --allow-untrusted luci-i18n-appdpi-zh-cn_*.apk
+# 25.12: apk add --allow-untrusted luci-i18n-appdpi-zh-cn-*-noarch.apk
 
 # 可选：数据包（都依赖 appdpi，装完引擎后任意顺序）
 opkg install appdpi-urlpack_*.ipk appdpi-cdn_*.ipk appdpi-geoip-*.ipk
+# 25.12: apk add --allow-untrusted appdpi-urlpack-*-noarch.apk appdpi-cdn-*-noarch.apk appdpi-geoip-*-noarch.apk
 ```
 
 **顺序依据**：
@@ -143,4 +147,4 @@ appdpi capture --pcap /dev/null --rulepack /etc/appdpi/appdpi.rulepack 2>&1 | he
 | 更新索引 | `opkg update` | `apk update` |
 | 卸载 | `opkg remove appdpi` | `apk del appdpi` |
 | 已装列表 | `opkg list-installed` | `apk list --installed` |
-| 签名 | 默认允许未签名 | **必须** `--allow-untrusted` |
+| 签名 | 手工包默认允许未签名；软件源校验 `Packages.sig` | 手工包**必须** `--allow-untrusted`；软件源校验 `.adb` 签名 |

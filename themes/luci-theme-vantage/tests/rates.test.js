@@ -106,6 +106,188 @@ async function router(fn, o) {
 	}
 }
 
+/* One reset observed by the full poll and the faster samplers in either
+   order. B keeps counting throughout. */
+function overlappingRates(run) {
+	return router(async c => {
+		const v = c.self, st = v.st, start = c.t;
+		REPLIES['file read'] = async () => 'cpu  ' + c.t / 100 + ' 0 0 ' + c.t / 10 + ' 0 0 0 0\n';
+		global.window.setTimeout = () => 1;
+		v.paint = v.paintLive = v.paintFast = () => {};
+		function at(s, bytes) {
+			c.t = start + s * 1000;
+			c.bytes.eth0 = c.bytes[A] = c.bytes.lan1 = bytes;
+			c.bytes[B] = 2000 * s;
+		}
+		const read = () => [ st.uplinkRate?.rx, st.staRates[A]?.rx, st.devRates.lan1?.rx ];
+		const fast = () => Promise.all([ v.refreshFast(), v.refreshRates() ]);
+		const holdFull = async () => {
+			let release;
+			REPLIES['luci.vantage.ports counters'] = () => new Promise(resolve => { release = resolve; });
+			const pending = v.refresh();
+			await flush();
+			assert.equal(v.fetching, true);
+			return async () => { release(null); await pending; assert.ifError(st.lastErr); };
+		};
+		at(0, 10000);
+		await c.poll();
+		await fast();
+		at(2, 12000);
+		await fast();
+		assert.deepEqual(read(), [ 8000, 8000, 8000 ]);
+		await run({ at, read, fast, holdFull, st, poll: c.poll });
+	}, { wan: true });
+}
+
+test('the full poll cannot reset an already recovered uplink, station or port a second time', () => overlappingRates(async ({ at, fast, poll, read, st }) => {
+	at(4, 14000); await fast();
+	at(5, 15000); await poll();
+	at(6, 0); await fast();
+	assert.deepEqual(read(), [ undefined, undefined, undefined ]);
+	at(8, 2000); await fast();
+	assert.deepEqual(read(), [ 8000, 8000, 8000 ]);
+	at(10, 4000); await fast(); await poll();
+	assert.deepEqual(read(), [ 8000, 8000, 8000 ]);
+	assert.equal(st.staRates[B].rx, 16000);
+	at(12, 7000); await fast();
+	assert.deepEqual(read(), [ 12000, 12000, 12000 ]);
+	at(14, 0); await fast();
+	at(15, 500); await poll();
+	assert.deepEqual(read(), [ undefined, undefined, undefined ]);
+	at(16, 2000); await fast();
+	assert.deepEqual(read(), [ 8000, 8000, 8000 ]);
+}));
+
+test('a reset between full polls keeps a recovered rate even after the counter passes its old value', () => overlappingRates(async ({ at, fast, poll, read, st }) => {
+	at(4, 14000); await fast();
+	at(5, 15000); await poll();
+	at(6, 0); await fast();
+	at(8, 20000); await fast();
+	at(10, 40000); await poll();
+	assert.ok(Number.isNaN(st.clientHist[A].at(-1)[3]), 'no full-poll delta across the reset');
+	assert.deepEqual(read(), [ 80000, 80000, 80000 ]);
+}));
+
+test('a full poll still waiting on the switch cannot undo a newer fast reset', () => overlappingRates(async ({ at, read, fast, holdFull, st }) => {
+	at(4, 14000); await fast();
+	at(5, 15000);
+	const finish = await holdFull();
+	at(6, 0); await fast();
+	assert.deepEqual(read(), [ undefined, undefined, undefined ]);
+	at(6.1, 100); await finish();
+	assert.deepEqual(read(), [ undefined, undefined, undefined ]);
+	assert.equal(st.staRates[B].rx, 16000);
+	at(8, 2000); await fast();
+	assert.deepEqual(read(), [ 8000, 8000, 8000 ]);
+}));
+
+for (const order of [ 'fast first', 'full first' ]) test('late fast counters cannot override a reset or seed the next interval: ' + order, () =>
+	overlappingRates(async ({ at, read, fast, holdFull, st }) => {
+		let release;
+		const held = new Promise(resolve => { release = resolve; });
+		const device = REPLIES['network.device status'];
+		REPLIES['network.device status'] = name => {
+			const snapshot = device(name);
+			return name ? held.then(() => snapshot) : snapshot;
+		};
+		at(4, 14000);
+		const older = fast();
+		at(5, 0);
+		const finish = await holdFull();
+		if (order === 'full first') await finish();
+		at(5.1, 100); release(); await older;
+		if (order === 'fast first') await finish();
+		assert.deepEqual(read(), [ undefined, undefined, undefined ]);
+		assert.ok(!st.fastPrev?.eth0 && !st.ratesPrev?.[A] && !st.ratesPrev?.['dev lan1']);
+		assert.ok(st.staRates[B].rx > 0);
+	}));
+
+test('a full poll that sees a reset first cannot restore the old two-second rates', () => router(async c => {
+	const v = c.self, st = v.st;
+	REPLIES['file read'] = async () => 'cpu  ' + c.t / 100 + ' 0 0 ' + c.t / 10 + ' 0 0 0 0\n';
+	global.window.setTimeout = () => 1;
+	v.paintFast = () => {};
+	const read = () => [ st.uplinkRate?.rx, st.staRates[A]?.rx, st.devRates.lan1?.rx ];
+	const update = (ms, n) => {
+		c.t += ms;
+		c.bytes.eth0 = c.bytes[A] = c.bytes.lan1 = n;
+	};
+	update(0, 1000);
+	await c.poll();
+	for (const n of [ 3000, 5000 ]) {
+		update(2000, n);
+		await v.refreshFast(); await c.lane();
+	}
+	assert.deepEqual(read(), [ 8000, 8000, 8000 ]);
+	update(1000, 0);
+	await c.poll();
+	assert.deepEqual(read(), [ undefined, undefined, undefined ]);
+}, { wan: true }));
+
+test('a fast client reset clears station and port rates even when nobody else has a rate', async () => {
+	for (const mixed of [ false, true ]) await router(async c => {
+		await c.poll();
+		const st = c.self.st;
+		const step = async (ms, n) => {
+			c.t += ms;
+			c.bytes[A] = c.bytes.lan1 = n;
+			c.bytes[B] = mixed ? c.bytes[B] + 3000 : n;
+			await c.lane();
+			return [ st.staRates[A]?.rx, c.self.listRate(c.host(HOST))?.rx, st.staRates[B]?.rx ];
+		};
+		await step(2000, 100);
+		assert.deepEqual(await step(2000, 2100), [ 8000, 8000, mixed ? 12000 : 8000 ]);
+		assert.deepEqual(await step(2000, 0), [ undefined, undefined, mixed ? 12000 : undefined ]);
+		assert.deepEqual(c.painted, [ 'paintClients', 'paintTalkers' ]);
+		assert.deepEqual(await step(2000, 0), [ 0, 0, mixed ? 12000 : 0 ]);
+	});
+});
+
+test('a fast uplink reset clears the display without adding a chart point, including a subtracted VLAN', () => router(async c => {
+	const v = c.self, st = v.st;
+	await c.poll();
+	v.paintFast = () => { c.painted.push('uplink'); };
+	v.m.uplink.minus = [ 'eth0.1' ];
+	REPLIES['file read'] = async () => 'cpu  ' + c.t / 100 + ' 0 0 ' + c.t / 10 + ' 0 0 0 0\n';
+	global.window.setTimeout = () => 1;
+	async function sample(dt, dev, vlan) {
+		c.t += dt;
+		Object.assign(c.bytes, { eth0: dev, 'eth0.1': vlan });
+		await v.refreshFast();
+		return st.uplinkRate?.rx;
+	}
+	await sample(2000, 1000, 500);
+	assert.equal(await sample(2000, 4000, 1500), 8000);
+	assert.equal(await sample(0, 4000, 1500), 8000, 'duplicate');
+	c.painted = [];
+	assert.equal(await sample(2000, 7000, 0), undefined, 'VLAN reset');
+	assert.deepEqual(c.painted, [ 'uplink' ]);
+	assert.equal(st.hist.net['up:wan'].length, 1);
+	assert.equal(await sample(2000, 10000, 1000), 8000);
+	assert.equal(await sample(2000, 0, 1200), undefined, 'device reset');
+	assert.equal(st.hist.net['up:wan'].length, 2);
+	assert.equal(await sample(2000, 0, 1200), 0);
+}, { wan: true }));
+
+test('a reset of every device, station and tunnel clears the old rates until the next sample', () => router(async c => {
+	c.pick = '5';
+	const st = c.self.st;
+	const wg = require('../dev/e2e/harness').makeFixtures({ tick: 1 }, { scenario: 'router' }).wg;
+	async function sample(dt, bytes) {
+		c.t += dt;
+		for (const k in c.bytes) c.bytes[k] = bytes;
+		for (const peer of wg.wg0.peers) peer.transfer_rx = peer.transfer_tx = String(bytes);
+		const raw = await c.self.fetch();
+		c.self.ingest({ ...raw, wg: { at: c.t, reply: wg } });
+		return [ st.devRates.eth0, st.staRates[A], st.uplinkRate, ...Object.values(st.wgRates) ].map(v => v?.rx);
+	}
+	await sample(0, 100);
+	assert.deepEqual(await sample(5000, 5100), [ 8000, 8000, 8000, 8000 ]);
+	assert.deepEqual(await sample(0, 5100), [ 8000, 8000, 8000, 8000 ], 'duplicate');
+	assert.deepEqual(await sample(5000, 0), [ undefined, undefined, undefined ], 'no fabricated zero or old rate');
+	assert.deepEqual(await sample(5000, 0), [ 0, 0, 0, 0 ], 'measured zero');
+}, { wan: true }));
+
 test('client rates every 2 s: from the poll\'s clients to the lane\'s rates, two networks and a port; the poll keeps its own sums and history', () => router(async c => {
 	await c.poll();
 	assert.deepEqual(c.self.m.clients.map(x => [ x.mac, x.ifname ]), [ [ A, 'wl0' ], [ B, 'wl1' ] ]);

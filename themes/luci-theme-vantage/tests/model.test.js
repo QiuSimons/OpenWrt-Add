@@ -109,6 +109,23 @@ test('rates: keeps only present keys, skip keeps the old base', () => {
 	assert.equal(c.rates.x.rx, 8000);
 });
 
+test('rates: resets invalidate only the affected keys and start the next interval', () => {
+	const at = (rx, src, time) => ({ rx, tx: 30, src, at: time });
+	const base = model.rates(null, {
+		wrap: at(200), spike: at(0), fast: at(10, null, 1900), ok: at(100),
+		clock: at(10, 'switch', 5000), moved: at(20, 'wl0')
+	}, 0);
+	const next = model.rates(base.next, {
+		wrap: at(1), spike: at(1e15), fast: at(15, null, 2000), ok: at(150),
+		clock: at(30, 'switch', 1000), moved: at(40, 'wl1'), added: at(30)
+	}, 2000);
+	assert.deepEqual(Object.keys(next.reset).sort(), [ 'clock', 'moved', 'spike', 'wrap' ]);
+	assert.deepEqual(next.skipped, [ 'fast' ]);
+	assert.deepEqual(Object.keys(next.rates), [ 'ok' ]);
+	assert.equal(next.next.fast.at, 1900);
+	assert.deepEqual(model.rates(next.next, { wrap: at(101) }, 4000).rates.wrap, { rx: 400, tx: 0 });
+});
+
 const IFACES = [
 	{ interface: 'loopback', up: true, l3_device: 'lo', device: 'lo' },
 	{ interface: 'lan', up: true, l3_device: 'br-lan', device: 'br-lan', proto: 'static', uptime: 100,

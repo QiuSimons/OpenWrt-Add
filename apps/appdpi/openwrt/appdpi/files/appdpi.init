@@ -62,7 +62,7 @@ resolve_iface() {
 }
 
 start_service() {
-	local enabled iface rulepack userpack urlpack url_lib idle fact_cap total_max detail_max report output snaplen max_flows memory_max
+	local enabled iface rulepack userpack urlpack url_lib idle fact_cap total_max detail_max report output snaplen max_flows memory_max log_level
 	local geo_enabled geo_db geo_override
 	local pdir traffic_keep series_keep series_interval block_mode block_to block_table
 	local log_ip log_flow log_syslog log_dir log_keep log_arg
@@ -109,6 +109,7 @@ start_service() {
 	# 另算一遍——内存口径只该有一个来源，两份实现必然漂移。
 	config_get max_flows main max_flows '0'
 	config_get memory_max main memory_max '0'
+	config_get log_level main log_level '0'
 	config_get pdir       persist dir        '/etc/appdpi/state'
 	config_get traffic_keep persist traffic_keep '7'
 	config_get series_keep persist series_keep '5'
@@ -329,6 +330,7 @@ start_service() {
 		--snaplen '$snaplen' \
 		--max-flows '$max_flows' \
 		--memory-max '$memory_max' \
+		--log-level '$log_level' \
 		--persist '$pdir' $dir_arg \
 		--traffic-keep '$traffic_keep' \
 		--traffic-max '$traffic_max' \
@@ -359,7 +361,7 @@ start_service() {
 	fi
 	procd_close_instance
 
-	# 限速下发放在服务起来之后：接口可能还在等拨号/网桥就绪，先睡 1 秒
+	# 限速与阻断放在服务起来之后：接口可能还在等拨号/网桥就绪，先睡 1 秒
 	# 再试一次；失败不阻塞服务（限速没生效不影响识别与阻断）
 	( sleep 1; apply_qos ) >/dev/null 2>&1 &
 }
@@ -368,9 +370,9 @@ service_triggers() {
 	procd_add_reload_trigger appdpi
 }
 
-# 限速下发：保存即生效与开机恢复都走同一个命令。
+# 限速与阻断：保存即生效与开机恢复都走同一个命令。
 #
-# 参数来自 UCI 的 qos 段（面板「设置 → 限速下发」）。接口留空表示跟随采集
+# 参数来自 UCI 的 qos 段（面板「设置 → 限速与阻断」）。接口留空表示跟随采集
 # 接口；链路速率为 0 表示还没配好，跳过而不是猜一个值。接口上已有别人的
 # 队列时命令返回 3，这里**不加 --force**：开机时没人看着，不能替用户把
 # SQM/CAKE 顶掉；面板上会提示并让人确认。
@@ -394,7 +396,7 @@ apply_qos() {
 	kbps=$(awk -v l="$link" 'BEGIN{printf "%d", l * 1000 + 0.5}')
 	/usr/bin/appdpi channel apply --persist "$pdir" --dev "$qiface" \
 		--link "$kbps" --quiet || \
-		logger -t appdpi "限速下发未生效（接口 $qiface 可能有别的队列），请在面板确认"
+		logger -t appdpi "限速与阻断未生效（接口 $qiface 可能有别的队列），请在面板确认"
 
 	config_get wan qos wan_iface ''
 	config_get wanlink qos wan_mbps '0'

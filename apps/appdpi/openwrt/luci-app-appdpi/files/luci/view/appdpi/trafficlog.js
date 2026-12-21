@@ -206,7 +206,7 @@ function isPrivateIP(ip) {
 }
 
 function deviceHref(ip) {
-	return L.url('admin/status/appdpi/device', '?ip=' + encodeURIComponent(ip));
+	return aui.deviceUrl({ ip: ip });
 }
 
 /* 应用：有 app_id 才有详情可看；老快照里没有 id 时退回文本 */

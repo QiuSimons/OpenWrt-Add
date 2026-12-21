@@ -208,10 +208,11 @@ return view.extend({
 					/* 带上 mac 与族：详情页按 MAC + 族聚合，双栈设备只算
 					 * 点进来的那一族 */
 					return E('a', {
-						'href': L.url('admin/status/appdpi/device',
-							'?ip=' + encodeURIComponent(a) +
-							(d.mac ? '&mac=' + encodeURIComponent(d.mac) : '') +
-							'&fam=' + (a.indexOf(':') >= 0 ? '6' : '4'))
+						'href': aui.deviceUrl({
+							ip: a,
+							mac: d.mac,
+							fam: a.indexOf(':') >= 0 ? '6' : '4'
+						})
 					}, [ aui.addrEl(a) ]);
 				};
 				/* 一台设备一行：引擎按 MAC 把 v4/v6（以及换过的地址）并到了
@@ -252,7 +253,7 @@ return view.extend({
 			});
 
 			const tbl = makeTable([
-				_('Client'), _('Hostname / MAC'), _('Connections'),
+				_('Client'), _('Hostname / MAC'), _('Active Connection Count'),
 				_('Download Rate'), _('Upload Rate'), _('Total Download / Upload'),
 				_('Online Time'), _('Last Activity'), _('Active Applications')
 			/* 主机名/供应商/累计/在线时长/最近活动这几列的表头都是短词，

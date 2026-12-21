@@ -47,9 +47,15 @@ make
 
 列出核心软件包、硬依赖与可选增强包，并说明依赖安装、批量或逐个安装、安装后验证以及 OpenWrt 24.10 与 25.12 的差异。详见 [docs/openwrt-packages.md](docs/openwrt-packages.md)。
 
+也可以把项目的 GitHub Release 配置成 opkg / apk 签名软件源，让设备直接发现和下载更新；配置方法见 [docs/feed.md](docs/feed.md)。
+
 ### 3. 编译进 OpenWrt 固件
 
 介绍如何将本仓库作为本地软件包接入 OpenWrt 源码树、生成 LuCI 应用清单、在 menuconfig 中选为内置软件包并编译固件。详见 [docs/openwrt-firmware.md](docs/openwrt-firmware.md)。
+
+## 界面截图
+
+LuCI 管理面板的界面截图见 [screenshots/](screenshots/)。
 
 ## 数据外发至 applog
 
@@ -64,6 +70,7 @@ rules/          随仓库提供的规则库与域名库文本数据
 scripts/        构建、CI 数据准备与运行期数据更新脚本
 tools/          构建辅助脚本（应用清单导出、CDN 数据转换、应用裁剪）
 docs/            面向用户与开发者的文档
+screenshots/    LuCI 面板界面截图
 .github/        GitHub Actions 工作流
 ```
 
@@ -74,6 +81,7 @@ docs/            面向用户与开发者的文档
 - [安装与打包](docs/install.md)
 - [在 GitHub Action 里手动编译](docs/openwrt-action.md)
 - [软件包与依赖](docs/openwrt-packages.md)
+- [GitHub Release 签名软件源](docs/feed.md)
 - [编译进 OpenWrt 固件](docs/openwrt-firmware.md)
 - [配置说明](docs/configuration.md)
 - [使用指南](docs/usage.md)

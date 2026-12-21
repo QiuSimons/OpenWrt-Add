@@ -1362,7 +1362,7 @@ percent smaller than the text around it so it looks the same size.
   intended, since the dashboard only gets about 600–700 px there and its
   two-column tiles clip below that (measured).
 - Polling via `poll.add` with sane intervals; pauses when the tab is hidden.
-  The full poll runs every 5 s; uplink traffic and CPU have a lane of
+  By default the full poll runs every 5 s. Uplink traffic and CPU have a lane of
   their own every 2 s (`/proc/stat` and the uplink device's counters,
   about 3 KB a reply), with their own previous samples. While that lane
   answers, the full poll leaves both to it; if it stops, the full poll
@@ -1396,6 +1396,11 @@ percent smaller than the text around it so it looks the same size.
   in the mt798x builds) it kills rpcd (#124), and no group grants it. The
   host hints (DHCP leases, ARP) every 30 s, and on each of the three
   polls after a station or wired host first appears.
+- **Counter resets.** Device, local station and WireGuard peer rates
+  start over when a counter drops, its source changes or a delta
+  exceeds the rate limit. A repeated sample keeps the previous rate.
+  Resetting one counter leaves the others alone. The 20 s hold for
+  swconfig WAN measurements still applies.
 - **Speed units**, under the theme's Appearance with the dashboard, bits
   by default: the dashboard reads its traffic (the live rates, the charts'
   axes, the client rows and the cards) in bytes instead — the same numbers
@@ -1454,17 +1459,25 @@ percent smaller than the text around it so it looks the same size.
   request every second. Under another theme nothing picks it: 5 s. Saved
   like the other picks; the login page has no use for it.
 - **Low-power router** (#101), under the theme's Appearance with the
-  dashboard, off by default: the live numbers as always (the 2 s lane and
-  the 5 s poll); Wi-Fi state, the radios' `iwinfo`, client capabilities,
-  temperatures and wired hosts once every 30 s, their last answers in
-  between. Nothing moves, and nothing stands still mid-move: no backdrop
+  dashboard, off by default. After the first pair of CPU samples, the
+  full poll takes over CPU and uplink traffic. It runs every 10 s on a
+  stable network, including switch counters. Chart freshness and hover
+  follow that interval. Halfway between polls the dashboard checks the
+  interfaces, device links (including carrier on every WAN) and kernel
+  routes. A change or a failed check completes a full poll on that tick,
+  reusing the successful reads. Counters, uptime and lease countdowns
+  do not trigger it. The dashboard samples again after 5 s to establish
+  a DSA port's first rate or recover from a missed switch reading.
+  A port that stays unavailable does not keep the faster polling active.
+  Wi-Fi state, the radios' `iwinfo`, client capabilities, temperatures and
+  wired hosts keep their 30 s interval. There is no backdrop
   (the dot grid stays; the pick is kept for when it is off), no flow dots
   (busy wires as the still dotted line of reduced motion), no particles on
   the login page, no pulse on the theme's refresh dot. Navigation branches,
   tab selections and panels switch immediately. After 5 minutes
-  without input (a page left open on a screen nobody touches) the full
-  poll runs every 30 s and the 2 s lane waits; the next input (pointer,
-  key, wheel, touch, the window's focus) is live at once. Saved like the
+  without input (a page left open on a screen nobody touches) only the
+  30 s poll runs. The next input (pointer, key, wheel, touch, the window's
+  focus) resumes active polling. Saved like the
   other picks; the login page reads it as it reads its background.
 - Motion stops while another window has the focus (the status circle's
   ring, the Live beat, the flow dots, the backdrop and the theme's refresh

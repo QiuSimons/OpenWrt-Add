@@ -1321,8 +1321,8 @@ struct pol_store *pol_load_report(const char *dir, FILE *report)
      * 会表现为「规则凭空少了」，而配置文件通常是 CLI 写的，很少坏——真坏
      * 了多半是断电写了半截或手工编辑出错，这时候用户需要知道 */
     if (c.n_bad)
-        fprintf(stderr, "W: %s 有 %d 行格式不对（首条在第 %d 行），已跳过\n",
-                path, c.n_bad, c.first_bad);
+        LOGW("%s 有 %d 行格式不对（首条在第 %d 行），已跳过",
+             path, c.n_bad, c.first_bad);
 
     /* 旧格式只读兼容：不改文件，但下次写操作会把整份文件改写成新格式，
      * 所以要让用户知道有这一步、以及怎么先备份 */
@@ -1331,10 +1331,9 @@ struct pol_store *pol_load_report(const char *dir, FILE *report)
             fprintf(c.report, "旧格式：%d 个策略组、%d 条组级时段；已展开为 %d 条全局时段\n",
                     s->mig.legacy_groups, s->mig.legacy_scheds, s->n_scheds);
         } else {
-            fprintf(stderr,
-                    "W: %s 仍是旧格式（策略组）：已按兼容模式展开为全局时段；"
-                    "跑 `appdpi policy migrate --persist <目录>` 备份并改写成新格式"
-                    "（之后任意一次写操作也会就地转换）\n", path);
+            LOGW("%s 仍是旧格式（策略组）：已按兼容模式展开为全局时段；"
+                 "跑 `appdpi policy migrate --persist <目录>` 备份并改写成新格式"
+                 "（之后任意一次写操作也会就地转换）", path);
         }
     }
     return s;

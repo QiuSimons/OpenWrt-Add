@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "channel.h"
+#include "appdpi.h"
 #include "bpf/appdpi_bpf.h"
 
 #include <ctype.h>
@@ -325,11 +326,10 @@ void chn_warn_overflow(const struct chn_store *s)
 
     chn_grade_slot_usage(s, &used, &over);
     if (over > 0)
-        fprintf(stderr,
-                "W: 分级槽位已用尽（%d/%d），%d 个分级档退回通道级限速"
-                "（mark 用通道号，流量仍受通道带宽约束）；status.json 的 "
-                "grade_slots.overflow 报这个数\n",
-                used, CHN_MARK_SLOTS, over);
+        LOGW("分级槽位已用尽（%d/%d），%d 个分级档退回通道级限速"
+             "（mark 用通道号，流量仍受通道带宽约束）；status.json 的 "
+             "grade_slots.overflow 报这个数",
+             used, CHN_MARK_SLOTS, over);
 }
 
 /* ---- 存储 ---- */

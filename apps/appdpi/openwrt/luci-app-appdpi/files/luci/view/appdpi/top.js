@@ -42,7 +42,7 @@ function devCell(ip) {
 	if (!ip || ip === '-')
 		return E('span', {}, [ '-' ]);
 	return E('a', {
-		'href': aui.baseUrl() + '/device?ip=' + encodeURIComponent(ip)
+		'href': aui.deviceUrl({ ip: ip })
 	}, [ aui.addrEl(ip) ]);
 }
 
@@ -118,8 +118,8 @@ return view.extend({
 					/* 设备数与域名数：回答"这个应用影响面多大" */
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Devices') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Domains') ]),
-					E('th', { 'class': 'th' }, [ _('Flows') ]),
-					E('th', { 'class': 'th' }, [ _('Traffic') ]),
+					E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+					E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 				]));
 				/* 规则库应用与域名库条目已按名称合并（同名只留一行），
@@ -142,8 +142,8 @@ return view.extend({
 						]),
 						aui.num(String(it.devs)),
 						aui.num(String(it.domains)),
-						aui.num(String(it.flows || 0)),
-						aui.num(aui.fmtBytes(it.bytes), it.bytes),
+						aui.num(aui.fmtBytes(it.down), it.down),
+						aui.num(aui.fmtBytes(it.up), it.up),
 						aui.num(aui.ago(it.last), it.last)
 					];
 				}), E('em', {}, [ _('No application statistics yet.') ]));
@@ -168,7 +168,9 @@ return view.extend({
 				heads.push(E('th', { 'class': 'th', 'style': 'white-space:nowrap' },
 					[ _('Hits') ]));
 				heads.push(E('th', { 'class': 'th', 'style': 'white-space:nowrap' },
-					[ _('Traffic') ]));
+					[ _('Total Downstream Traffic') ]));
+				heads.push(E('th', { 'class': 'th', 'style': 'white-space:nowrap' },
+					[ _('Total Upstream Traffic') ]));
 				heads.push(E('th', { 'class': 'th', 'style': 'white-space:nowrap' },
 					[ _('Last Activity') ]));
 				tbl.appendChild(E('tr', { 'class': 'tr table-titles' }, heads));
@@ -195,7 +197,8 @@ return view.extend({
 						]),
 						aui.num(String(d.devs || 0)),
 						aui.num(String(d.hits || 0)),
-						aui.num(aui.fmtBytes(d.bytes), d.bytes),
+						aui.num(aui.fmtBytes(d.down), d.down),
+						aui.num(aui.fmtBytes(d.up), d.up),
 						aui.num(aui.ago(d.last), d.last)
 					].filter(function(x) { return x !== null; });
 				}), E('em', {}, [
@@ -209,8 +212,8 @@ return view.extend({
 					E('th', { 'class': 'th' }, [ _('Device') ]),
 					E('th', { 'class': 'th' }, [ _('Peers') ]),
 					E('th', { 'class': 'th' }, [ _('Applications') ]),
-					E('th', { 'class': 'th' }, [ _('Downstream') ]),
-					E('th', { 'class': 'th' }, [ _('Upstream Traffic') ]),
+					E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+					E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 					E('th', { 'class': 'th' }, [ _('Location') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 				]));
@@ -234,9 +237,9 @@ return view.extend({
 					/* 设备数与连接数：Peers 是远端 IP 数，回答不了"这一组里
 					 * 有几台本地机器、开了多少条连接"。设备按 MAC 去重。 */
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Devices') ]),
-					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Connections') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Peers') ]),
-					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Traffic') ]),
+					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Total Downstream Traffic') ]),
+					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Total Upstream Traffic') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 				]));
 				const list = aui.trafficGroupItems(doc, 'region') || [];
@@ -246,9 +249,9 @@ return view.extend({
 							aui.trafficGroupCell(doc, r.name, 'cc')
 						]),
 						aui.num(String(r.devCount || 0)),
-						aui.num(String(r.conns || 0)),
 						aui.num(String(r.peers)),
-						aui.num(aui.fmtBytes(r.bytes), r.bytes),
+						aui.num(aui.fmtBytes(r.down), r.down),
+						aui.num(aui.fmtBytes(r.up), r.up),
 						aui.num(aui.ago(r.last), r.last)
 					];
 				}), E('em', {}, [ _('No peer data yet.') ]));
@@ -268,9 +271,9 @@ return view.extend({
 					/* 设备数与连接数：Peers 是远端 IP 数，回答不了"这一组里
 					 * 有几台本地机器、开了多少条连接"。设备按 MAC 去重。 */
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Devices') ]),
-					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Connections') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Peers') ]),
-					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Traffic') ]),
+					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Total Downstream Traffic') ]),
+					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Total Upstream Traffic') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 				]));
 				const rows = aui.trafficGroupItems(doc, 'isp') || [];
@@ -280,9 +283,9 @@ return view.extend({
 							aui.trafficGroupCell(doc, r.name, 'isp')
 						]),
 						aui.num(String(r.devCount || 0)),
-						aui.num(String(r.conns || 0)),
 						aui.num(String(r.peers)),
-						aui.num(aui.fmtBytes(r.bytes), r.bytes),
+						aui.num(aui.fmtBytes(r.down), r.down),
+						aui.num(aui.fmtBytes(r.up), r.up),
 						aui.num(aui.ago(r.last), r.last)
 					];
 				}), E('em', {}, [
@@ -293,10 +296,9 @@ return view.extend({
 			else if (cur === 'ports') {
 				tbl.appendChild(E('tr', { 'class': 'tr table-titles' }, [
 					E('th', { 'class': 'th' }, [ _('Port') ]),
-					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Connections') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Devices') ]),
-					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Applications') ]),
-					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Traffic') ]),
+					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Total Downstream Traffic') ]),
+					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Total Upstream Traffic') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 				]));
 				const plist = aui.trafficPortItems(doc);
@@ -306,11 +308,9 @@ return view.extend({
 						 * 走 aui.num 会右对齐，一列端口号右对齐后与表头
 						 * 错开，看着像另一张表。 */
 						E('td', { 'class': 'td' }, [ portCell(doc, r.port) ]),
-						aui.num(String(r.conns)),
 						aui.num(String(r.devs)),
-						cell(r.appId ? aui.appCell(doc, names, r.appId)
-							: (r.app || '-')),
-						aui.num(aui.fmtBytes(r.bytes), r.bytes),
+						aui.num(aui.fmtBytes(r.down), r.down),
+						aui.num(aui.fmtBytes(r.up), r.up),
 						aui.num(aui.ago(r.last), r.last)
 					];
 				}), E('em', {}, [
@@ -327,6 +327,8 @@ return view.extend({
 					E('th', { 'class': 'th' }, [ _('Applications') ]),
 					E('th', { 'class': 'th' }, [ _('Domains') ]),
 					E('th', { 'class': 'th' }, [ _('CDN') ]),
+					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Total Downstream Traffic') ]),
+					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Total Upstream Traffic') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 				]));
 				const list = (doc.traffic_live_flows || []).slice(0, totalCap);
@@ -346,6 +348,8 @@ return view.extend({
 						E('td', { 'class': 'td' }, [ aui.trafficAppCell(doc, names, f.app_id, f.url_name) ]),
 						E('td', { 'class': 'td' }, [ aui.trafficDomainCell(doc, f.domain) ]),
 						E('td', { 'class': 'td' }, [ f.cdn || '-' ]),
+						aui.num(aui.fmtBytes(f.in_bytes), f.in_bytes),
+						aui.num(aui.fmtBytes(f.out_bytes), f.out_bytes),
 						aui.num(aui.ago(f.last), f.last)
 					];
 				}), E('em', {}, [ _('No active connections yet.') ]));
@@ -367,6 +371,17 @@ return view.extend({
 			catch (e) { /* 老浏览器没有 URLSearchParams：停在默认页即可 */ }
 		})();
 
+		/* 默认页也把 tab 写进地址栏：从「应用」直接点设备时，返回地址
+		 * 要明确带回 ?tab=apps，而不是依赖「/top 的默认页也是应用」。 */
+		try {
+			const u = new URL(window.location.href);
+			if (u.searchParams.get('tab') !== cur) {
+				u.searchParams.set('tab', cur);
+				window.history.replaceState(null, '', u.pathname + u.search + u.hash);
+			}
+		}
+		catch (e) { /* 老浏览器不支持就只影响返回定位 */ }
+
 		const bar = E('div', { 'class': 'cbi-section appdpi-tabs' },
 			TABS.map(function(t, i) {
 				return E('button', {
@@ -377,6 +392,14 @@ return view.extend({
 					'click': function(ev) {
 						ev.preventDefault();
 						cur = t[0];
+						/* 设备页返回要靠当前 URL 记录来源；切 tab 时同步到
+						 * 地址栏，否则从「应用」点进设备页再返回会丢掉 tab。 */
+						try {
+							const u = new URL(window.location.href);
+							u.searchParams.set('tab', cur);
+							window.history.replaceState(null, '', u.pathname + u.search + u.hash);
+						}
+						catch (e) { /* 老浏览器不支持就只影响返回定位 */ }
 						Array.prototype.forEach.call(bar.children, function(b, k) {
 							const on = (TABS[k][0] === cur);
 							b.className = 'btn cbi-button' + (on ? ' cbi-button-action' : '');
