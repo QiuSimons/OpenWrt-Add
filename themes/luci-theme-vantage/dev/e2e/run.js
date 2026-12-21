@@ -329,6 +329,50 @@ async function runSuite(driver, baseUrl) {
 		} finally { await page.close(); }
 	});
 
+	await run('PassWall: component updates align with form fields and stack on phones (#335)', async () => {
+		const page = await driver.newPage({ viewport: { width: 1440, height: 900 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=router');
+			await waitReady(page);
+			await page.evaluate(() => {
+				/* PassWall loads its flex rule after the theme. */
+				document.head.appendChild(E('style', {}, [
+					'#app_version > .cbi-value { display:flex; flex-wrap:wrap; align-items:center }' +
+					'#app_version .app-update-actions { display:flex; flex-wrap:wrap; gap:.5rem }'
+				]));
+				const row = name => E('div', { 'class': 'cbi-value' }, [
+					E('label', { 'class': 'cbi-value-title' }, [ name + ' Version' ]),
+					E('div', { 'class': 'cbi-value-field' }, [
+						E('div', { 'class': 'app-update-actions' }, [
+							E('input', { type: 'button', 'class': 'btn cbi-button cbi-button-apply', value: 'Check update' })
+						])
+					])
+				]);
+				document.body.appendChild(E('div', { 'class': 'cbi-section', id: 'updates' }, [
+					row('Reference'),
+					E('div', { id: 'app_version' }, [ 'Passwall', 'Geoview', 'ChinaDNS-NG', 'Xray', 'Sing-Box', 'Hysteria' ].map(row))
+				]));
+			});
+			const measure = () => page.evaluate(() => Array.from(document.querySelectorAll('#updates .cbi-value'), row => {
+				const label = row.querySelector('label').getBoundingClientRect();
+				const button = row.querySelector('input').getBoundingClientRect();
+				return { left: button.left, stacked: button.top >= label.bottom, fits: button.right <= row.getBoundingClientRect().right + 1 };
+			}));
+			for (const width of [ 1440, 390 ]) {
+				await page.setViewport(width, 900);
+				await waitReady(page);
+				const rows = await measure();
+				assert.equal(rows.length, 7);
+				for (const row of rows) {
+					assert.equal(row.left, rows[0].left, 'use the same field column as a standard LuCI row');
+					assert.equal(row.stacked, width === 390);
+					assert.ok(row.fits);
+				}
+			}
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+
 	/* forced colours drop box-shadow and keep one border colour: a field whose focus is a border and a ring
 	   needs an outline (Chromium emulates it; the other engines' emulation is not relied on) */
 	if (/^chromium/.test(driver.name)) await run('forced colours: a focused filter, form field and LuCI dropdown keep an outline', async () => {
