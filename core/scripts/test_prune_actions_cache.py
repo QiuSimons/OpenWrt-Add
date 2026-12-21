@@ -39,6 +39,7 @@ class CacheCleanupTests(unittest.TestCase):
     def test_recognizes_only_owned_key_shapes(self):
         examples = {
             'x86_64-25.12.6-apks-' + 'a'*40 + '-123-2': 'x86_64-25.12.6-apks',
+            'x86_64-25.12.6-ccache-' + 'b'*40 + '-456-1': 'x86_64-25.12.6-ccache',
             'prebuilt-bin-aarch64_generic-' + 'b'*64: 'prebuilt-bin-aarch64_generic',
             'prebuild-cargo-x86_64-' + 'c'*64: 'prebuild-cargo-x86_64',
             'prebuild-gomod-x86_64-' + 'd'*64: 'prebuild-gomod-x86_64',

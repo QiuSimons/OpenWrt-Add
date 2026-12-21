@@ -117,6 +117,8 @@ apps/luci-app-demo | https://github.com/example/luci-app-demo
   CDN 与地理库只在每周的 refresh-appdpi-data.yml（可手动触发）或首次同步时刷新，版本固定为刷新日（.data-refresh-date），不随构建日或源码变动重编。
   v4/v6/qqwry 的数据在 SDK 编译时下载，zxipv6wry 使用刷新时解好的 ipv6wry.db；不装地理库不影响引擎。
 - 其余包（含依赖目标内核 BTF 的 vmlinux-btf）在 OpenWrt SDK 容器内正常编译。
+- SDK 使用 OpenWrt 原生 `CONFIG_CCACHE`，按架构和 SDK 版本复用插件及依赖的 C/C++ 编译结果，每组上限 512 MB。
+  首次构建按需预热，全部命中 APK 缓存时跳过编译。`make -C` 仍会运行，实际命中率看构建日志 `ccache.log`。
 - 单个插件编译不过只告警、不阻塞：该插件在增量缓存里有上一版 apk 时直接顶替（feed 不掉包），
   其它插件照常编译并更新；确认无法在某 SDK 内构建的包可登记到 core/assets/build-allow-missing.conf。
 - 只有「预期包一个都产不出来」（defconfig 后清单为空，或全部无产物）才会中止发布，避免用空的残缺源覆盖线上 feed。

@@ -296,10 +296,19 @@ jobs:
           restore-keys: |
             ${{ matrix.arch }}-${{ matrix.sdk }}-apks-
 
+      - name: Restore SDK compiler cache
+        id: ccache
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/openwrt-ccache
+          key: ${{ matrix.arch }}-${{ matrix.sdk }}-ccache-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ matrix.arch }}-${{ matrix.sdk }}-ccache-
+
       - name: Ensure Cache and Working Directories
         shell: bash
         run: |
-          mkdir -p cached_apks artifacts
+          mkdir -p cached_apks artifacts "${{ runner.temp }}/openwrt-ccache"
 
       - name: Prepare cached OpenWrt SDK
         id: sdk-image
@@ -321,6 +330,7 @@ jobs:
             -v "${{ github.workspace }}/staging_feed:/feed:ro" \
             -v "${{ github.workspace }}/artifacts:/artifacts" \
             -v "${{ github.workspace }}/dl:/builder/dl" \
+            -v "${{ runner.temp }}/openwrt-ccache:/ccache" \
             -v "${{ github.workspace }}/node_prebuilt:/node_prebuilt:ro" \
             -v "${{ github.workspace }}/prebuilt:/prebuilt:ro" \
             -v "${{ github.workspace }}/core:/core:ro" \
@@ -332,7 +342,7 @@ jobs:
       - name: Restore artifact ownership
         if: always()
         shell: bash
-        run: sudo chown -R "$USER:$USER" "${{ github.workspace }}/artifacts" "${{ github.workspace }}/cached_apks"
+        run: sudo chown -R "$USER:$USER" artifacts cached_apks "${{ runner.temp }}/openwrt-ccache"
 
       - name: Show Built Files
         if: always()
@@ -390,6 +400,14 @@ jobs:
         with:
           path: cached_apks
           key: ${{ matrix.arch }}-${{ matrix.sdk }}-apks-${{ github.sha }}-${{ github.run_id }}
+
+      - name: Save SDK compiler cache
+        if: success() && hashFiles('artifacts/ccache-updated') != ''
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/openwrt-ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
 
   publish-feed:
     name: Smart Fan-out, Sign & Deploy Feed

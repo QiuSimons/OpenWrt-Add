@@ -1,21 +1,41 @@
 #!/usr/bin/env bash
 set -e
 
-# Install pahole and llvm-objcopy for vmlinux-btf encoding
-if [ -d /feed/vmlinux-btf ] && ! command -v pahole >/dev/null 2>&1; then
+apt_updated=false
+install_tools() {
     if command -v apt-get >/dev/null 2>&1; then
         if [ -f /etc/debian_version ] && grep -q "^11" /etc/debian_version; then
             printf "deb [check-valid-until=no trusted=yes] http://archive.debian.org/debian/ bullseye main\ndeb [check-valid-until=no trusted=yes] http://archive.debian.org/debian-security/ bullseye-security main\n" > /etc/apt/sources.list
             rm -rf /etc/apt/sources.list.d/*
         fi
-        apt-get update -o Acquire::Check-Valid-Until=false || apt-get update
-        apt-get install -y --no-install-recommends dwarves llvm || \
-        apt-get install -y --no-install-recommends pahole llvm
-        rm -rf /var/lib/apt/lists/*
-    elif command -v apk >/dev/null 2>&1; then
-        apk add --no-cache dwarves llvm
+        if ! $apt_updated; then
+            apt-get update -o Acquire::Check-Valid-Until=false || apt-get update || return 1
+            apt_updated=true
+        fi
+        apt-get install -y --no-install-recommends "$@"
+    elif command -v apk >/dev/null; then
+        apk add --no-cache "$@"
+    else
+        return 1
+    fi
+}
+
+if [ -d /feed/vmlinux-btf ] && ! command -v pahole >/dev/null; then
+    install_tools dwarves llvm || install_tools pahole llvm
+fi
+
+if [ -d /ccache ]; then
+    chown -R buildbot /ccache
+    if [ ! -x staging_dir/host/bin/ccache ]; then
+        # OpenWrt 的 CMake launcher 使用固定路径。
+        if command -v ccache >/dev/null || install_tools ccache; then
+            ln -sf "$(command -v ccache)" staging_dir/host/bin/ccache
+        else
+            echo "::warning::ccache unavailable, building without it"
+        fi
     fi
 fi
+if $apt_updated; then rm -rf /var/lib/apt/lists/*; fi
 
 pahole_bin="$(command -v pahole || which pahole || true)"
 if [ -n "$pahole_bin" ] && [ -x "$pahole_bin" ]; then
@@ -208,8 +228,15 @@ mkdir -p /artifacts/logs
 
 if [ -n "$targets" ]; then
     echo "build targets: $(echo $targets | wc -w) package dir(s) need compile"
+    cache_opts=()
+    if [ -w /ccache ] && [ -x staging_dir/host/bin/ccache ]; then
+        export CCACHE_DIR=/ccache CCACHE_MAXSIZE=512M CCACHE_COMPILERCHECK=content
+        if staging_dir/host/bin/ccache -z; then
+            cache_opts=(CONFIG_CCACHE=y CONFIG_CCACHE_DIR=/ccache)
+        fi
+    fi
     # shellcheck disable=SC2086
-    IGNORE_ERRORS=1 make -k -j"$(( $(nproc) + 1 ))" $targets 2>&1 | tee /tmp/build.log || true
+    IGNORE_ERRORS=1 make -k -j"$(( $(nproc) + 1 ))" "${cache_opts[@]}" $targets 2>&1 | tee /tmp/build.log || true
 
     # Re-run failed packages individually with verbose logging
     grep -oE 'ERROR: package/[^ ]+ .*failed to build' /tmp/build.log 2>/dev/null \
@@ -221,8 +248,14 @@ if [ -n "$targets" ]; then
             [ -n "$tgt" ] || continue
             out="/artifacts/logs/$(echo "$tgt" | sed 's|^package/||; s|/|_|g').log"
             echo "=== re-running $tgt/compile V=s -> $out ==="
-            make "$tgt/compile" V=s 2>&1 | tee "$out" || true
+            make "${cache_opts[@]}" "$tgt/compile" V=s 2>&1 | tee "$out" || true
         done < /tmp/failed.txt
+    fi
+    if [ "${#cache_opts[@]}" -gt 0 ]; then
+        staging_dir/host/bin/ccache -s | tee /artifacts/logs/ccache.log || echo "::warning::ccache stats unavailable"
+        if staging_dir/host/bin/ccache --print-stats | grep -E '^cache_miss[[:space:]]+[1-9]'; then
+            touch /artifacts/ccache-updated
+        fi
     fi
 else
     echo "=== [INCREMENTAL] All packages cached, skip compile ==="

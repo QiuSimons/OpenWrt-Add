@@ -14,7 +14,7 @@ from collections import defaultdict
 # and other refs are deliberately untouched. Group by SDK/toolchain version,
 # not just architecture, so building multiple releases remains supported.
 KEY_PATTERNS = [
-    re.compile(r"(?P<family>(?:aarch64_generic|x86_64)-[0-9][0-9A-Za-z._-]*-(?:dl|apks))-[0-9a-f]{40,64}(?:-[0-9]+){0,2}"),
+    re.compile(r"(?P<family>(?:aarch64_generic|x86_64)-[0-9][0-9A-Za-z._-]*-(?:dl|apks|ccache))-[0-9a-f]{40,64}(?:-[0-9]+){0,2}"),
     re.compile(r"(?P<family>prebuilt-bin-(?:aarch64_generic|x86_64))-[0-9a-f]{64}"),
     re.compile(r"(?P<family>prebuild-(?:gomod|cargo)-(?:aarch64_generic|x86_64))-[0-9a-f]{64}"),
     re.compile(r"(?P<family>sdk-image-v1-Linux-X64-(?:aarch64_generic|x86_64)-[0-9][0-9A-Za-z._-]*)-[0-9a-f]{64}"),
