@@ -151,6 +151,10 @@ struct flow_table {
 
     struct flow *pool;
     uint32_t  pool_size;
+    /* 槽位按需初始化：pool[0..pool_hi) 是已经碰过的槽，休眠/复用槽挂在
+     * free_head 链上。大流表不再在启动时把所有槽的 next 写一遍，RSS 只随
+     * 实际并发流数增长，未用槽保持 calloc 的零页。 */
+    uint32_t  pool_hi;
     uint32_t  free_head;    /* freelist head+1 */
     uint32_t  count;
     /* 池子耗尽导致建流失败的次数。容量按内存缩放之后这个数变得重要：
@@ -203,6 +207,9 @@ void flow_reasm_free(struct flow *f);
 /* 重组块池的全局上限（块数 × 4 KB 就是重组的最大内存占用）。
  * 由 flow_table_new 按流表容量设定，供测试与状态输出核对。 */
 uint32_t flow_reasm_cap(void);
+/* 释放当前闲置的重组块（不影响活跃流持有的块），返回释放块数。
+ * 仅在采集线程调用；用于内存上限触发时回收缓存。 */
+uint32_t flow_reasm_trim(void);
 
 /* 启用/重建老化时间轮。ttl 应与 flow_expire_proto 的入参一致；
  * 返回 0 成功，-1 表示内存不足或 ttl 超出可覆盖范围（此时老化退化为

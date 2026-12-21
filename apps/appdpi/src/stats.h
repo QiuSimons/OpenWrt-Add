@@ -159,10 +159,24 @@ struct domain_stat {
     /* 这个域名最后一次有流结算的时刻。域名表是进程生命周期累计表，不随
      * 流老化回收，所以它记的是"最后一次结算"，不是"现在还有没有流量" */
     int64_t  last_seen;
+    /* 启动以来访问过这个域名的本网设备数（去重，按 device+domain 关系表）。
+     * 与 facts 的最近关系明细分开：这是总表“设备”列的累计口径。 */
+    uint32_t dev_count;
     /* 历史对端与历史客户端。按需分配：绝大多数域名只有一个对端，
      * 4096 个槽位全量常驻要多占 2 MB 以上，128 MB 的机器不值得。 */
     struct dom_hist *peers;
     struct dom_hist *devs;
+};
+
+/* 端口累计（启动以来，按服务端口）。设备数来自 port+dev 关系表；
+ * live 仍由实时计数 port_live 提供，不混在累计行里。 */
+struct port_stat {
+    uint32_t flows;
+    uint32_t devs;           /* 去重设备数（port+dev） */
+    uint64_t bytes;
+    uint64_t top_app_bytes;
+    uint16_t top_app;
+    int64_t  last_seen;
 };
 
 /* 连接明细（流结束时写入环形缓冲） */
@@ -182,6 +196,9 @@ struct conn_stat {
 };
 
 struct stats;
+
+struct facts;
+struct flow;
 
 /* 「这个地址是不是本网设备」的判据注入点。
  *
@@ -360,6 +377,10 @@ uint32_t stats_peer_count(struct stats *s);
 typedef void (*peer_iter_fn)(const struct peer_stat *p, void *arg);
 void stats_foreach_peer(struct stats *s, peer_iter_fn fn, void *arg);
 
+/* 端口累计表 */
+uint32_t stats_port_count(void);
+const struct port_stat *stats_port_get(const struct stats *s, uint16_t port);
+
 /* 设备 x 应用累计表 */
 uint32_t stats_dev_app_count(struct stats *s);
 typedef void (*dev_app_iter_fn)(const struct dev_app_stat *a, void *arg);
@@ -388,6 +409,17 @@ void stats_foreach_domain(struct stats *s, domain_iter_fn fn, void *arg);
 void stats_dump_devices(struct stats *s, FILE *out, int json);
 void stats_dump_apps(struct stats *s, FILE *out, int json, const char *appdir);
 void stats_dump_domains(struct stats *s, FILE *out, int json);
+
+/* ---- 事实集（最近流量关系） ----
+ *
+ * 与 conn_stat 环不同：事实集包含活跃流和已结算流，按 flow_id 去重，容量
+ * 由 facts 模块管理。累计字段仍由 app/domain/peer/dev_app 表给出，不能用
+ * 事实集反算。 */
+void stats_fact_begin(struct stats *s);
+int  stats_fact_note_active(struct stats *s, const struct flow *f);
+void stats_fact_end(struct stats *s);
+int  stats_fact_settle(struct stats *s, const struct flow *f);
+const struct facts *stats_facts(const struct stats *s);
 
 /* IP -> 可读字符串；buf 至少 46 字节 */
 const char *stats_addr_str(uint8_t ipver, const void *addr, char *buf, size_t len);

@@ -226,7 +226,7 @@ function appNode(r, doc) {
 				ev.stopPropagation();
 			if (ev && ev.preventDefault)
 				ev.preventDefault();
-			aui.appDetailModal(doc, id);
+			aui.trafficAppDetailModal(doc, id);
 		}
 	}, [ label ]);
 }
@@ -243,7 +243,7 @@ function domainNode(domain, doc) {
 				ev.stopPropagation();
 			if (ev && ev.preventDefault)
 				ev.preventDefault();
-			aui.domainDetailModal(doc, domain);
+			aui.trafficDomainDetailModal(doc, domain);
 		}
 	}, [ domain ]);
 }
@@ -266,7 +266,7 @@ function addrNode(ip, doc, suffix) {
 				ev.stopPropagation();
 			if (ev && ev.preventDefault)
 				ev.preventDefault();
-			aui.peerDetailModal(doc, ip);
+			aui.trafficPeerDetailModal(doc, ip);
 		}
 	}, [ label ]);
 }

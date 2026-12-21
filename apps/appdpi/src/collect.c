@@ -1095,6 +1095,10 @@ static void settle_cb(struct flow *f, void *arg)
     stats_peer_settle(c->st, f);
     stats_dev_app_settle(c->st, f);
     stats_conn_record(c->st, f);
+    /* 事实集：同一条流在活跃投影里可能已有一行，按 flow_id 覆盖为最终值；
+     * 早晚都只占一行。放在 conn_record 旁边是为了让“事实明细”和旧明细
+     * 在同一个结算点更新，但数据层互不依赖。 */
+    stats_fact_settle(c->st, f);
     /* 信封的 ts 是"日志什么时候写的"，用真实时间；采集时间戳在回放时
      * 是相对时间，混用会让收集端的时间线错乱 */
     flow_emit_settle(c, f, (int64_t)time(NULL) * 1000);

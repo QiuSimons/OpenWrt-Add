@@ -2425,3 +2425,59 @@ msgstr "HTTP 外发统计在采集进程重启后清零。"
 
 msgid "HTTP POST batches only; numbers reset when the capture process restarts."
 msgstr "仅统计 HTTP 批量请求；采集进程重启后数字清零。"
+
+msgid "Showing the newest"
+msgstr "仅显示最近的"
+
+msgid "rows"
+msgstr "条"
+
+msgid "No data for this application in the current snapshot."
+msgstr "当前快照里还没有这个应用的数据。"
+
+msgid "No data for this group in the current snapshot."
+msgstr "当前快照里还没有这个分组的数据。"
+
+msgid "Snapshot sorted by recent activity, at most"
+msgstr "快照按最近活动排序，每张表最多"
+
+msgid "entries per list; detail popups show at most"
+msgstr "条；弹窗明细最多显示"
+
+msgid "entries."
+msgstr "条。"
+
+msgid "Maximum rows on each traffic detail total table. Sorted by recent activity; default 200, allowed 1-1000. This is a display limit, not the fact-store capacity."
+msgstr "流量详情每张总表最多显示多少行。按最近活动排序，默认 200，范围 1–1000。这只是显示上限，不是事实集容量。"
+
+msgid "Maximum rows in each popup sub-table of the traffic detail page. Default 32, allowed 1-1000; the popup still reports the total number of matching rows."
+msgstr "流量详情每个弹窗子表最多显示多少行。默认 32，范围 1–1000；弹窗仍会报告命中的总行数。"
+
+msgid "Fact-store capacity: how many recent flow relationships are retained for popup history and device-page domain-library app rows. Default 4096, allowed 256-65536. This is separate from the display limits above."
+msgstr "事实集容量：为弹窗历史与设备页域名库应用行保留多少条最近流关系。默认 4096，范围 256–65536。它与上面的显示上限分开。"
+
+msgid "Traffic Detail Total Rows"
+msgstr "流量详情总表行数"
+
+msgid "Popup Detail Rows"
+msgstr "弹窗明细行数"
+
+msgid "Fact Set Capacity"
+msgstr "事实集容量"
+
+msgid "Memory Limit (MB)"
+msgstr "内存上限（MB）"
+
+msgid "Soft RSS ceiling in MB; 0 = off. When exceeded, the engine drops reclaimable GeoIP file-page cache and idle reassembly blocks, and uses the budget to size the automatic flow table (1/8 of budget within 16384-262144). It does not drop active flows or rules; if the live working set itself is above the ceiling, the process may still exceed it and logs a warning."
+msgstr "内存软上限（MB），0=关闭。超过时回收可再读的 GeoIP 文件页缓存与闲置重组块，并用该预算决定自动流表容量（预算的 1/8，范围 16384–262144）。不会丢弃活跃流或规则；若活跃工作集本身超过上限，进程仍可能超出并记录告警。"
+
+msgid "The detail snapshot is unavailable. Refresh the page."
+msgstr "明细快照暂时不可用，请刷新页面。"
+
+
+msgid "Traffic details"
+msgstr "流量详情"
+
+msgid "Category"
+msgstr "类别"
+

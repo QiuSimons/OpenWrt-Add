@@ -55,6 +55,7 @@ static inline int64_t appdpi_mono_us(void)
 /* 内存很小的设备（64 MB 级）下限：再少就撑不住一秒钟的新流 */
 #define APPDFI_MIN_FLOWS      16384
 uint32_t flow_auto_max(void);
+uint32_t flow_auto_max_for_mb(unsigned int mb);
 
 #define APPDFI_IFNAMSIZ      16
 #define APPDFI_MAX_PAYLOAD   1500

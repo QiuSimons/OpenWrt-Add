@@ -216,7 +216,8 @@ def build_body(packages: list[Package]) -> str:
         "",
         "## 内存占用",
         "",
-        "appdpi 运行起来需要预留约 **100–150 MB** 内存。这是运行时内存占用，不影响上述 Flash 安装空间的计算。",
+        "appdpi 常规运行内存约 **50–80 MB**（实测启动约 40 MB，运行 16 分钟约 68 MB；并发流、日志类别和 GeoIP 访问会增加占用，这不是硬上限）。这是运行时内存占用，不影响上述 Flash 安装空间的计算。",
+        "需要设置上限时，可在面板设置 `Memory Limit (MB)`（或 UCI `appdpi.main.memory_max`，`0`=关闭）；它会限制自动流表容量，并在超过软上限时回收可再读的 GeoIP 文件页缓存与闲置重组块，不丢弃活跃流或规则。",
         "",
     ]
     return "\n".join(lines)

@@ -1440,6 +1440,23 @@ void geoip_set_close(struct geoip_set *set)
     free(set);
 }
 
+int geoip_set_drop_cache(struct geoip_set *set)
+{
+    int i, n = 0;
+
+    if (!set)
+        return 0;
+    for (i = 0; i < set->n; i++) {
+        const struct geoip_db *db = set->dbs[i];
+
+        if (!db || !db->base || db->len == 0)
+            continue;
+        if (madvise(db->base, db->len, MADV_DONTNEED) == 0)
+            n++;
+    }
+    return n;
+}
+
 /* 建议的默认顺序：文本覆盖表 > 纯真 qqwry > ip2region xdb。
  * 这个函数只给界面/脚本插入新库时定位用，**不参与查询**——查询顺序完全由
  * appdpi.geoip.db 的书写次序决定（见 geoip_set_lookup_authority）。 */

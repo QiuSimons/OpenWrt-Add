@@ -117,6 +117,9 @@ struct geoip_set *geoip_set_open(const char *const *paths, int n, char *err,
                                  size_t errlen);
 
 void geoip_set_close(struct geoip_set *set);
+/* 丢弃 mmap 地理库的常驻页（文件页，需要时会重新从文件读入）。
+ * 只在内存上限触发时调用；返回成功 advice 的库数。 */
+int geoip_set_drop_cache(struct geoip_set *set);
 
 /* 按顺序查询，第一个命中的源胜出并立即返回。 */
 int geoip_set_lookup(const struct geoip_set *set, const uint8_t *ip,

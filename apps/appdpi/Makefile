@@ -19,7 +19,7 @@ CPPFLAGS += -DAPPDFI_BUILD_ID='"$(APPDPI_BUILD)"'
 LDLIBS  += -lpcap -lz
 
 BIN     := appdpi
-SRCS    := src/main.c src/collect.c src/stats.c src/netseg.c src/pkt.c \
+SRCS    := src/main.c src/collect.c src/stats.c src/facts.c src/netseg.c src/pkt.c \
            src/flow.c src/rules.c src/classify.c src/md5.c src/sha256.c src/aes.c src/quic.c \
            src/rate.c src/ipmap.c src/matcher.c src/geoip.c src/gbk_table.c \
            src/hostinfo.c src/series.c src/objects.c src/policy.c src/trafficlog.c src/exec.c \

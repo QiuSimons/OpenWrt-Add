@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "stats.h"
+#include "facts.h"
 #include "urlpack.h"
 #include "flow.h"
 #include "netseg.h"
@@ -32,6 +33,24 @@ struct live_kv {
     uint8_t  used;
 };
 #define DOMAIN_MAXLEN 96
+/* port/domain 的“哪些设备用过”关系表。只记关系、不记流量；计数存在对应的
+ * 累计行上（port_stat.devs / domain_stat.dev_count）。容量按家用/小办公规模
+ * 取固定值，表满时新关系不计数，不伪造设备数。 */
+#define PORT_DEV_CAP 32768u
+#define DOM_DEV_CAP  32768u
+
+struct dev_key {
+    uint32_t key;           /* 端口+1 或 域名槽下标+1 */
+    uint8_t  ipver;
+    uint8_t  dev[16];
+    uint8_t  used;
+};
+
+struct dev_key_table {
+    struct dev_key *rows;
+    uint32_t cap;
+    uint32_t used;
+};
 
 struct stats {
     struct dev_stat *devs;
@@ -58,6 +77,13 @@ struct stats {
     uint32_t conn_head;      /* 环形写入位置 */
     uint32_t conn_total;     /* 累计记录数 */
     uint64_t conn_dropped;
+    struct facts *facts;     /* 事实集：活跃 + 已结算，按 flow_id 去重 */
+
+    /* 流量详情总表的累计源：端口、域名设备关系。它们不进入 applog，
+     * 只给事实集配套的总表使用（旧输出仍保留）。 */
+    struct port_stat *ports;
+    struct dev_key_table dom_devs;
+    struct dev_key_table port_devs;
 
     struct peer_stat *peers;
     uint32_t peer_cap;
@@ -313,6 +339,46 @@ int stats_is_local(struct stats *s, uint8_t ipver, const void *addr)
     return 0;
 }
 
+static void devkey_init(struct dev_key_table *t, uint32_t cap)
+{
+    t->cap = cap;
+    t->used = 0;
+    t->rows = calloc(cap, sizeof(*t->rows));
+}
+
+static void devkey_free(struct dev_key_table *t)
+{
+    free(t->rows);
+    t->rows = NULL;
+    t->cap = t->used = 0;
+}
+
+/* 返回 1 = 已存在，0 = 新插入，-1 = 表满/参数错误。 */
+static int devkey_add(struct dev_key_table *t, uint32_t key, uint8_t ipver,
+                      const void *dev)
+{
+    if (!t || !t->rows || !t->cap || !key)
+        return -1;
+    size_t alen = ipver == 4 ? 4 : 16;
+    uint32_t h = hash_addr(ipver, dev) ^ (key * 2654435761u);
+    uint32_t mask = t->cap - 1u;
+    for (uint32_t i = 0; i < t->cap; i++) {
+        struct dev_key *r = &t->rows[(h + i) & mask];
+        if (!r->used) {
+            r->used = 1;
+            r->key = key;
+            r->ipver = ipver;
+            memcpy(r->dev, dev, alen);
+            t->used++;
+            return 0;
+        }
+        if (r->key == key && r->ipver == ipver &&
+            memcmp(r->dev, dev, alen) == 0)
+            return 1;
+    }
+    return -1;
+}
+
 struct stats *stats_new(uint32_t max_devices)
 {
     struct stats *s = calloc(1, sizeof(*s));
@@ -339,8 +405,13 @@ struct stats *stats_new(uint32_t max_devices)
     s->lkv_cap = LIVE_KV_CAP;
     s->lkv = calloc(s->lkv_cap, sizeof(*s->lkv));
     s->live_flows = calloc(STATS_LIVE_FLOW_CAP, sizeof(*s->live_flows));
+    s->facts = facts_new(facts_default_cap());
+    s->ports = calloc(65536u, sizeof(*s->ports));
+    devkey_init(&s->dom_devs, DOM_DEV_CAP);
+    devkey_init(&s->port_devs, PORT_DEV_CAP);
     if (!s->devs || !s->apps || !s->doms || !s->peers || !s->conns ||
-        !s->dev_apps || !s->port_live || !s->lkv || !s->live_flows) {
+        !s->dev_apps || !s->port_live || !s->lkv || !s->live_flows || !s->facts ||
+        !s->ports || !s->dom_devs.rows || !s->port_devs.rows) {
         stats_free(s);
         return NULL;
     }
@@ -412,6 +483,10 @@ void stats_free(struct stats *s)
     free(s->port_live);
     free(s->lkv);
     free(s->live_flows);
+    facts_free(s->facts);
+    free(s->ports);
+    devkey_free(&s->dom_devs);
+    devkey_free(&s->port_devs);
     free(s);
 }
 
@@ -564,6 +639,13 @@ int stats_clone_live(struct stats *dst, const struct stats *src)
                (size_t)src->live_flow_n * sizeof(*dst->live_flows));
         dst->live_flow_n = src->live_flow_n;
     }
+    /* 事实集是完整快照的一部分：弹出明细必须和 status 同一拍。容量不同
+     * 说明两边创建参数不一致，视为克隆失败（不发布半份统计）。 */
+    if (facts_clone(dst->facts, src->facts) != 0)
+        rc = -1;
+    /* 端口累计是整块定长数组；快照只读。关系表不参与输出，不克隆。 */
+    if (dst->ports && src->ports)
+        memcpy(dst->ports, src->ports, 65536u * sizeof(*dst->ports));
 
     /* local_fn / local_ud 不拷：那是 live 侧注入的判据（指向 hostinfo，
      * 属于采集线程），不是统计内容。快照侧要判本地就自己注入。 */
@@ -621,6 +703,9 @@ void stats_clear_live(struct stats *dst)
     if (dst->lkv)
         memset(dst->lkv, 0, (size_t)dst->lkv_cap * sizeof(*dst->lkv));
     dst->live_flow_n = 0;
+    facts_clear(dst->facts);
+    if (dst->ports)
+        memset(dst->ports, 0, 65536u * sizeof(*dst->ports));
 
     dst->dev_used = 0;
     dst->dev_overflow = 0;
@@ -787,6 +872,24 @@ void stats_flow_settle(struct stats *s, const struct flow *f)
     uint16_t app = f->app_id;
     uint64_t bytes = flow_bytes(f);
     uint64_t pkts = flow_pkts(f);
+    uint16_t dport = f->client_is_src ? f->key.dport : f->key.sport;
+    const void *cli = f->client_is_src ? (const void *)f->key.src.v4
+                                       : (const void *)f->key.dst.v4;
+    const void *peer = f->client_is_src ? (const void *)f->key.dst.v4
+                                        : (const void *)f->key.src.v4;
+
+    /* 端口累计：服务端口按客户端视角。设备数在后面的本地设备判定里补，
+     * 这里只记流量/流数/最后活动与流量最大的应用。 */
+    if (s->ports && dport) {
+        struct port_stat *ps = &s->ports[dport];
+        ps->flows++;
+        ps->bytes += bytes;
+        ps->last_seen = f->last_seen;
+        if (app && bytes > ps->top_app_bytes) {
+            ps->top_app_bytes = bytes;
+            ps->top_app = app;
+        }
+    }
 
     if (app != 0) {
         struct app_stat *a = app_get(s, app);
@@ -806,13 +909,15 @@ void stats_flow_settle(struct stats *s, const struct flow *f)
             /* 历史对端与历史客户端：与下面 devaddr 的口径一致，客户端是
              * 哪一端由 client_is_src 决定，另一端就是对端。流结束后这几条
              * 记录仍然留着，域名详情页才不至于一片空白 */
-            const void *cli = f->client_is_src ? (const void *)f->key.src.v4
-                                               : (const void *)f->key.dst.v4;
-            const void *peer = f->client_is_src ? (const void *)f->key.dst.v4
-                                                : (const void *)f->key.src.v4;
             dom_hist_add(&d->peers, f->key.ipver, peer, bytes);
-            if (stats_is_local(s, f->key.ipver, cli))
+            if (stats_is_local(s, f->key.ipver, cli)) {
                 dom_hist_add(&d->devs, f->key.ipver, cli, bytes);
+                /* 域名设备总数走 (域名, 设备) 关系表；dom_hist 只留最近
+                 * 10 个给旧弹窗，不能再拿它的 n 冒充总数。 */
+                uint32_t di = (uint32_t)(d - s->doms) + 1u;
+                if (devkey_add(&s->dom_devs, di, f->key.ipver, cli) == 0)
+                    d->dev_count++;
+            }
             /* 只有从名字判出来的归属才给域名贴标签：应用也可能来自 JA3、
              * 端口或地址关联，那些跟域名不是一回事。 */
             if (app != 0 && ident_is_domain(f->ident))
@@ -837,10 +942,14 @@ void stats_flow_settle(struct stats *s, const struct flow *f)
         }
     }
 
-    /* 客户端地址视为设备；更新其 top_app */
-    const void *devaddr = f->client_is_src ? (const void *)f->key.src.v4
-                                           : (const void *)f->key.dst.v4;
+    /* 客户端地址视为设备；更新其 top_app，并记端口设备关系。 */
+    const void *devaddr = cli;
     uint8_t ipver = f->key.ipver;
+    if (stats_is_local(s, ipver, devaddr)) {
+        if (dport && s->ports &&
+            devkey_add(&s->port_devs, (uint32_t)dport + 1u, ipver, devaddr) == 0)
+            s->ports[dport].devs++;
+    }
     if (app == 0 || !stats_is_local(s, ipver, devaddr))
         return;
     struct dev_stat *d = dev_find(s, ipver, devaddr);
@@ -875,11 +984,44 @@ int stats_dev_live(struct stats *s, uint8_t ipver, const void *addr,
     return d->live_state ? 1 : 0;
 }
 
-static void conns_clear(struct stats *s)
+/* 只遍历真正在用的设备槽。设备表按流表容量分配（4 GB 内存的机器是
+ * 32768 槽 × 1184 B），线性扫一遍每个槽的 ipver 会把 38 MB 稀疏表全部
+ * 拉进 RSS；位图只有 4 KB，和 clone/clear 走同一套占用标记。 */
+static void dev_iter_used(struct stats *s, dev_iter_fn fn, void *arg)
 {
+    if (!s || !fn)
+        return;
+    if (s->dev_bit) {
+        for (uint32_t w = 0; w < s->dev_bit_words; w++) {
+            uint64_t bits = s->dev_bit[w];
+
+            while (bits) {
+                uint32_t b = (uint32_t)__builtin_ctzll(bits);
+                uint32_t i = w * 64u + b;
+
+                bits &= bits - 1;
+                if (i < s->dev_cap)
+                    fn(&s->devs[i], arg);
+            }
+        }
+        return;
+    }
     for (uint32_t i = 0; i < s->dev_cap; i++)
         if (s->devs[i].ipver)
-            s->devs[i].conns = 0;
+            fn(&s->devs[i], arg);
+}
+
+static void dev_clear_conns_cb(const struct dev_stat *cd, void *arg)
+{
+    struct dev_stat *d = (struct dev_stat *)cd;
+
+    (void)arg;
+    d->conns = 0;
+}
+
+static void conns_clear(struct stats *s)
+{
+    dev_iter_used(s, dev_clear_conns_cb, NULL);
 }
 
 static void conn_inc_cb(struct flow *f, void *arg)
@@ -918,9 +1060,7 @@ uint32_t stats_domain_count(struct stats *s) { return s->dom_used; }
 
 void stats_foreach_dev(struct stats *s, dev_iter_fn fn, void *arg)
 {
-    for (uint32_t i = 0; i < s->dev_cap; i++)
-        if (s->devs[i].ipver)
-            fn(&s->devs[i], arg);
+    dev_iter_used(s, fn, arg);
 }
 void stats_foreach_app(struct stats *s, app_iter_fn fn, void *arg)
 {
@@ -1842,7 +1982,19 @@ int stats_dev_rate_get(struct stats *s, uint8_t ipver, const void *addr,
     return 0;
 }
 
-/* ---------------- 连接明细 ---------------- */
+/* ---------------- 端口累计 ---------------- */
+
+uint32_t stats_port_count(void)
+{
+    return 65536u;
+}
+
+const struct port_stat *stats_port_get(const struct stats *s, uint16_t port)
+{
+    return (s && s->ports) ? &s->ports[port] : NULL;
+}
+
+/* ---------------- 连接明细 ---------------- *//* ---------------- 连接明细 ---------------- */
 
 /* 速率口径说明（写在实现之前，避免后人误以为是沿用外部实现）：
  *
@@ -1891,4 +2043,33 @@ void stats_foreach_conn(struct stats *s, conn_iter_fn fn, void *arg)
 {
     for (uint32_t i = 0; i < s->conn_total; i++)
         fn(&s->conns[i], arg);
+}
+
+/* ---------------- 事实集接线 ---------------- */
+
+void stats_fact_begin(struct stats *s)
+{
+    if (s && s->facts)
+        facts_active_begin(s->facts);
+}
+
+int stats_fact_note_active(struct stats *s, const struct flow *f)
+{
+    return (s && s->facts) ? facts_active_note(s->facts, f) : -1;
+}
+
+void stats_fact_end(struct stats *s)
+{
+    if (s && s->facts)
+        facts_active_end(s->facts);
+}
+
+int stats_fact_settle(struct stats *s, const struct flow *f)
+{
+    return (s && s->facts) ? facts_settle(s->facts, f) : -1;
+}
+
+const struct facts *stats_facts(const struct stats *s)
+{
+    return s ? s->facts : NULL;
 }

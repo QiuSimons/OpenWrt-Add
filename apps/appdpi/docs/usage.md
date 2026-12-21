@@ -50,7 +50,7 @@ appdpi version
     --show devices
 ```
 
-`--show` 可取 `devices`、`apps`、`domains`、`url`、`peers`、`flows` 或 `all`。
+`--show` 可取 `devices`、`apps`、`domains`、`url`、`peers`、`flows`、`ports` 或 `all`；这些过滤器映射到新的 `traffic_*` 输出小节。
 
 ## 在线抓包
 

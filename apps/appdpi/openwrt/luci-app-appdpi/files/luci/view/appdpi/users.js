@@ -62,14 +62,9 @@ return view.extend({
 	/* 某终端此刻在跑哪些应用。按流量从大到小——连接多但全是小包的噪声
 	 * 不该排在前面。
 	 *
-	 * 数据源用 dev_apps，不是 flows：flows 段被引擎按流量截到 top-N
-	 * （真机上是 50 条），低流量设备整台都不在里面，列出来就是「-」，
-	 * 看着像没识别，其实只是没进采样窗口。dev_apps 是**按设备×应用**
-	 * 的汇总表，不随 top-N 丢行。
-	 *
-	 * 匹配用 MAC，不是主地址：dev_apps 与 flows 都按地址记账，双栈设备
-	 * 的 v4 与 v6 各占一行，只比主地址（恒为 v4）会把 v6 上的应用全漏掉。
-	 * 没有 MAC 时退回按地址列表比——老快照可能没有 mac 字段。 */
+	 * 已知应用来自累计 traffic_dev_apps（按设备×应用的汇总，不随总表截断丢行）；
+	 * 未识别来自实时 traffic_live_flows（只含当前活跃连接，不会把旧窗口
+	 * 数据带回来）。两者都按 MAC 合并双栈地址，没有 MAC 时退回地址列表。 */
 	activeApps: function (doc, dev, names) {
 		const ip = (dev && dev.ip) || '';
 		const mac = (dev && dev.mac) || '';
@@ -83,21 +78,21 @@ return view.extend({
 		};
 
 		const seen = {};
-		((doc && doc.dev_apps) || []).forEach(function (a) {
+		((doc && doc.traffic_dev_apps) || []).forEach(function (a) {
 			if (!mine(a) || !a.app_id)
 				return;
 			const e = seen[a.app_id] ||
 				(seen[a.app_id] = { id: a.app_id, bytes: 0, n: 0 });
 			e.bytes += a.bytes || 0;
-			/* dev_apps 的 flows 是这台设备上该应用的连接条数，
+			/* traffic_dev_apps 的 flows 是这台设备上该应用的连接条数，
 			 * 累加 v4/v6 两行才是整机的数 */
 			e.n += a.flows || 0;
 		});
 
-		/* 未识别只存在于 flows 里（dev_apps 不记 app_id=0 的行），
-		 * 所以它是采样下的**下限**，不是精确值。 */
+		/* 未识别只存在于实时连接里（traffic_dev_apps 不记 app_id=0 的行），
+		 * 所以它是当前活跃连接下的下限，不是累计精确值。 */
 		let unknown = 0;
-		((doc && (doc.live_flows || doc.flows)) || []).forEach(function (f) {
+		((doc && doc.traffic_live_flows) || []).forEach(function (f) {
 			if (mine(f) && !f.app_id)
 				unknown++;
 		});
@@ -112,7 +107,7 @@ return view.extend({
 		const parts = list.slice(0, 4).map(function (e) {
 			return E('a', {
 				'href': 'javascript:void(0)',
-				'click': function () { aui.appDetailModal(doc, e.id); }
+				'click': function () { aui.trafficAppDetailModal(doc, e.id); }
 			}, [ aui.appLabel(names, e.id) + '(' + e.n + ')' ]);
 		});
 
@@ -147,7 +142,6 @@ return view.extend({
 				latest = raw;
 			const doc = self.parse(latest);
 			const names = aui.buildAppNames(doc);
-			const flows = doc.live_flows || doc.flows || [];
 
 			/* 本机（local=1）也列出来：用户要知道路由器自己占了多少流量。
 			 * 早先把它排掉，是因为它的各个地址单独成行、fe80 那行只有零星

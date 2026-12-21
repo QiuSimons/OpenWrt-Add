@@ -6,8 +6,8 @@
 
 /* 流量详情：应用 / 域名 / 对端 / 区域 / 连接五张排名，同一页切换。
  *
- * 数据全部来自 status.json，不需要额外查询——引擎每次快照都会把前 N 名
- * 写进去（--top，默认 50）。这一页不向引擎提要求，只换一种排法呈现。
+ * 数据全部来自 status.json 的累计 traffic_* 小节与事实集弹窗，不需要额外查询；
+ * 总表行数由 total_max 控制。这一页只换一种排法呈现。
  *
  * 为什么要独立成页：概览页把应用、域名、对端三张表挤在下面，既排不了序，
  * 又看不全。排名是排障时最常看的东西，值得给它一整页。
@@ -34,173 +34,7 @@ const TABS = [
  * 这个字段对纯真库是从「国家–省–市 空格 运营商」里拆出来的，对 ip2region
  * 是它自带的 ISP 字段。标签叫「归属」不叫「运营商」，是因为纯真库里那一段
  * 不一定是运营商——`美国 Microsoft`、`澳大利亚 APNIC` 这种是机构。 */
-function ispRows(peers, names, stat) {
-	const map = {};
-	(peers || []).forEach(function(p) {
-		const key = p.isp || _('Unknown');
-		const e = map[key] || (map[key] = {
-			name: key, peers: 0, bytes: 0, apps: {}, list: [], last: 0,
-			devs: {}, conns: 0
-		});
-		e.peers += 1;
-		e.list.push(p);
-		e.bytes += (Number(p.in_bytes) || 0) + (Number(p.out_bytes) || 0);
-		/* 组内「最近活动」取最晚的那条对端：聚合行没有自己的时间戳，
-		 * 用最大值才不会被组内最老的一条拖回几小时前 */
-		e.last = Math.max(e.last, Number(p.last) || 0);
-		if (p.app_id)
-			e.apps[p.app_id] = (e.apps[p.app_id] || 0) + 1;
-		/* 设备数与连接数：peers 是远端 IP 数，回答不了"这一组里有几台
-		 * 本地机器、开了多少条连接"。按 MAC 去重——同一台机器的 v4 与
-		 * v6 是两行，但 MAC 相同。 */
-		const dk = p.mac || p.dev || '';
-		if (dk)
-			e.devs[dk] = 1;
-		e.conns += Number(p.flows) || 0;
-	});
-	return Object.keys(map).map(function (k) {
-		const e = map[k];
-		let top = 0, hits = 0;
-		Object.keys(e.apps).forEach(function (id) {
-			if (e.apps[id] > hits) { hits = e.apps[id]; top = Number(id); }
-		});
-		/* 设备数/连接数/流量以引擎的全量统计为准：peers 只留前 topn 条，
-		 * 从它里面数出来的只会是窗口内的那部分。 */
-		const full = stat && stat[e.name];
-		return {
-			name: e.name, peers: e.peers, bytes: full ? full.bytes : e.bytes,
-			app: top ? appLabel(names, top) : '',
-			appId: top,
-			devCount: full ? full.devs : Object.keys(e.devs).length,
-			conns: full ? full.conns : e.conns,
-			list: e.list, last: full ? full.last : e.last
-		};
-	}).sort(function (a, b) { return b.bytes - a.bytes; });
-}
-
-function portRows(flows, names, stat) {
-	const map = {};
-	(flows || []).forEach(function(f) {
-		const port = Number(f.dport) || 0;
-		if (!port)
-			return;
-		const e = map[port] || (map[port] = {
-			port: port, conns: 0, bytes: 0, devs: {}, apps: {}, last: 0
-		});
-		e.conns += 1;
-		e.bytes += Number(f.bytes) || 0;
-		/* 端口聚合只有连接表这一个来源，最近活动取该端口下最新的连接 */
-		e.last = Math.max(e.last, Number(f.last) || 0);
-		/* 按 MAC 去重：同一台设备的 v4 与 v6 是两条流，按 dev 去重会
-		 * 把一台双栈机器算成两台。 */
-		const dk = f.mac || f.dev || '';
-		if (dk)
-			e.devs[dk] = 1;
-		if (f.app_id)
-			e.apps[f.app_id] = (e.apps[f.app_id] || 0) + 1;
-	});
-	return Object.keys(map).map(function (k) {
-		const e = map[k];
-		/* 主要应用取该端口下出现次数最多的那个；全是未识别时给空串，
-		 * 由调用方显示成 - */
-		let top = 0, hits = 0;
-		Object.keys(e.apps).forEach(function (id) {
-			if (e.apps[id] > hits) { hits = e.apps[id]; top = Number(id); }
-		});
-		/* 端口的设备数/连接数/流量同样以引擎的全量统计为准 */
-		const full = stat && stat[String(e.port)];
-		return {
-			port: e.port,
-			conns: full ? full.conns : e.conns,
-			bytes: full ? full.bytes : e.bytes,
-			devs: full ? full.devs : Object.keys(e.devs).length,
-			app: top ? appLabel(names, top) : '',
-			appId: top,
-			last: full ? full.last : e.last
-		};
-	}).sort(function (a, b) { return b.bytes - a.bytes; });
-}
-
-/* 区域聚合：取「国家 + 省」两段分组——市太细，排名会碎成几十行；国家加省
- * 正好能看出流量去向。
- *
- * 分段不能只按空格切：qqwry 那条记录里的地区串本身带分隔符，实测输出是
- * 「中国–广东–深圳 联通」（省份之间是 –，运营商前是空格），ip2region 的原始
- * 字段又是 `|`。所以三类分隔符都当边界，再取前两段。
- *
- * 第二段不一定真是省：库对境外地址常给「澳大利亚 APNIC/CloudFlare公共DNS服务器」
- * 这种，运营商挤在第二段。第二段明显过长时只按国家聚合，别把运营商当省。
- * 没挂地理库时 loc 是空串，统一归到一行「未知」，不藏着。 */
-function regionRows(peers, stat) {
-	const map = {};
-	(peers || []).forEach(function(p) {
-		/* 引擎给了结构化字段就直接用（cc = 国家、cp = 省）。从 loc 里切是
-		 * 下策：分隔符随库变，境外地址还会把运营商塞进第二段，切出来会把
-		 * 「阿里云」当省。只有老快照（没有这两个字段）才回退解析。 */
-		let key = '';
-		if (p.cc)
-			/* IANA 那几段（局域网、多播、保留）是库给的分类值，省字段
-			 * 往往是同一个意思的补充（IANA特殊地址 + 多播地址），拼起来
-			 * 像两行重复，只留前者 */
-			key = (p.cp && p.cc.indexOf('IANA') !== 0) ? p.cc + ' ' + p.cp : p.cc;
-		else {
-			const parts = String(p.loc || '').trim()
-				.split(/[\s\u2013\u2014|]+/).filter(Boolean);
-			if (parts.length) {
-				key = parts[0];
-				if (parts.length > 1 && parts[1].length <= 10)
-					key += ' ' + parts[1];
-			}
-		}
-		if (!key)
-			key = _('Unknown');
-		const e = map[key] || (map[key] = { name: key, peers: 0, bytes: 0,
-		                                     list: [], last: 0,
-		                                     devs: {}, conns: 0 });
-		e.peers += 1;
-		e.list.push(p);
-		e.bytes += (Number(p.in_bytes) || 0) + (Number(p.out_bytes) || 0);
-		e.last = Math.max(e.last, Number(p.last) || 0);
-		/* 设备数与连接数：peers 是远端 IP 数，回答不了"这一组里有几台
-		 * 本地机器、开了多少条连接"。按 MAC 去重——同一台机器的 v4 与
-		 * v6 是两行，但 MAC 相同。 */
-		const dk = p.mac || p.dev || '';
-		if (dk)
-			e.devs[dk] = 1;
-		e.conns += Number(p.flows) || 0;
-	});
-	return Object.keys(map).map(function(k) {
-		const e = map[k];
-		/* 同上：全量统计优先，老快照才退回从 peers 里数 */
-		const full = stat && stat[e.name];
-		e.devCount = full ? full.devs : Object.keys(e.devs).length;
-		if (full) {
-			e.conns = full.conns;
-			e.bytes = full.bytes;
-			e.last = full.last;
-		}
-		return e;
-	}).sort(function(a, b) { return b.bytes - a.bytes; });
-}
-
 const PROTO = { 1: 'ICMP', 6: 'TCP', 17: 'UDP', 47: 'GRE', 50: 'ESP', 58: 'ICMPv6' };
-
-function buildAppNames(doc) {
-	const map = {};
-	(doc.apps || []).forEach(function(a) {
-		if (a.app_id != null && a.name) map[a.app_id] = a.name;
-	});
-	(doc.dev_apps || []).forEach(function(a) {
-		if (a.app_id != null && a.name && !map[a.app_id]) map[a.app_id] = a.name;
-	});
-	return map;
-}
-
-function appLabel(names, id) {
-	if (!id) return '-';
-	return names[id] || ('#' + id);
-}
-
 
 /* 设备 IP 直接链到设备详情页：限速、阻断、在线时长都在那边，
  * 在这里弹窗再抄一份等于同一件事两个入口。 */
@@ -221,7 +55,7 @@ function peerCell(doc, ip) {
 		'href': '#',
 		'click': function (ev) {
 			ev.preventDefault();
-			aui.peerDetailModal(doc, ip);
+			aui.trafficPeerDetailModal(doc, ip);
 		}
 	}, [ aui.addrEl(ip) ]);
 }
@@ -235,7 +69,7 @@ function portCell(doc, port) {
 		'href': '#',
 		'click': function (ev) {
 			ev.preventDefault();
-			aui.portDetailModal(doc, p);
+			aui.trafficPortDetailModal(doc, p);
 		}
 	}, [ String(p) ]);
 }
@@ -264,7 +98,18 @@ return view.extend({
 				return;
 			}
 
-			const names = buildAppNames(doc);
+			const names = aui.buildAppNames(doc);
+			const totalCap = Number(doc.meta && doc.meta.total_max) || 200;
+			const counts = (doc && doc.traffic_counts) || {};
+			const foot = function(count, shown) {
+				if (!(Number(count) > Number(shown)))
+					return null;
+				return E('p', { 'class': 'cbi-section-descr' }, [
+					_('Showing the newest') + ' ' + String(shown) + ' / ' +
+					String(count) + ' ' + _('rows')
+				]);
+			};
+			let tableFoot = null;
 			const tbl = E('table', { 'class': 'table' });
 
 			if (cur === 'apps') {
@@ -280,13 +125,13 @@ return view.extend({
 				/* 规则库应用与域名库条目已按名称合并（同名只留一行），
 				 * 二者渲染成同一种链接：样式一致、都能点，点开同一个详情
 				 * 弹窗。合并行的设备/域名/对端在各表里合并展示。 */
-				const items = aui.appUrlItems(doc);
+				const items = aui.trafficAppItems(doc).slice(0, totalCap);
 				aui.fillTable(tbl, items.map(function(it) {
 					const open = function() {
 						if (it.app_id)
-							return aui.openAppDetail(doc, it.app_id,
+							return aui.trafficAppDetailModal(doc, it.app_id,
 								it.url_name || (it.url && it.url.name));
-						return aui.openUrlName(doc, it.url_name || it.label);
+						return aui.trafficUrlDetailModal(doc, it.url_name || it.label);
 					};
 					/* 数字、流量、时长与「最近活动」走 aui.num：列数变多之后
 					 * 不换行的类必须自己挂上，否则 `11.4 MB` 会在空格处断成
@@ -297,11 +142,12 @@ return view.extend({
 						]),
 						aui.num(String(it.devs)),
 						aui.num(String(it.domains)),
-						aui.num(String(it.conns != null ? it.conns : it.flows)),
+						aui.num(String(it.flows || 0)),
 						aui.num(aui.fmtBytes(it.bytes), it.bytes),
 						aui.num(aui.ago(it.last), it.last)
 					];
 				}), E('em', {}, [ _('No application statistics yet.') ]));
+				tableFoot = foot(counts.apps, items.length);
 			}
 			else if (cur === 'domains') {
 				/* 域名列不给固定宽度：与这一页其它表、以及其它页面的表一致，
@@ -326,14 +172,11 @@ return view.extend({
 				heads.push(E('th', { 'class': 'th', 'style': 'white-space:nowrap' },
 					[ _('Last Activity') ]));
 				tbl.appendChild(E('tr', { 'class': 'tr table-titles' }, heads));
-				/* 清单 = domains 段的前 N 名 + 域名库 url 段里识别到的域名：
-				 * 域名库补判的域名往往是小流量，进不了 domains 段的前 100，
-				 * 不并进来，这一页的「来源」列就永远只有规则库。 */
-				const list = aui.domainItems(doc);
-				const domDevs = aui.domainDevices(doc);
+				/* 清单 = traffic_domains（累计域名 + 域名库归属 url_name）。 */
+				const list = aui.trafficDomainItems(doc);
 				aui.fillTable(tbl, list.map(function(d) {
 					return [
-						E('td', { 'class': 'td appdpi-domain' }, [ aui.domainCell(doc, d.domain) ]),
+						E('td', { 'class': 'td appdpi-domain' }, [ aui.trafficDomainCell(doc, d.domain) ]),
 						/* 来源：域名被规则库判出应用 / 由域名库补判。列只在域名库
 						 * 启用时存在，所以单元格也只在那个时候拼进这一行 */
 						showSrc
@@ -347,12 +190,10 @@ return view.extend({
 						E('td', { 'class': 'td' }, [ d.cdn || '-' ]),
 						E('td', { 'class': 'td' }, [
 							d.url_name
-								? aui.urlAppCell(d.url_name, '', function() {
-									return aui.openUrlName(doc, d.url_name);
-								  })
-								: aui.appCell(doc, names, d.app_id)
+								? aui.trafficAppCell(doc, names, 0, d.url_name)
+								: aui.trafficAppCell(doc, names, d.app_id)
 						]),
-						aui.num(String(domDevs[d.domain] || 0)),
+						aui.num(String(d.devs || 0)),
 						aui.num(String(d.hits || 0)),
 						aui.num(aui.fmtBytes(d.bytes), d.bytes),
 						aui.num(aui.ago(d.last), d.last)
@@ -361,34 +202,31 @@ return view.extend({
 					_('No domain data yet. Domain statistics come from DNS and TLS SNI,') + ' '
 					+ _('and only such traffic passing through this device appears here.')
 				]));
+				tableFoot = foot(counts.domains, list.length);
 			}
 			else if (cur === 'peers') {
 				tbl.appendChild(E('tr', { 'class': 'tr table-titles' }, [
 					E('th', { 'class': 'th' }, [ _('Device') ]),
 					E('th', { 'class': 'th' }, [ _('Peers') ]),
 					E('th', { 'class': 'th' }, [ _('Applications') ]),
-					E('th', { 'class': 'th' }, [ _('Flows') ]),
 					E('th', { 'class': 'th' }, [ _('Downstream') ]),
 					E('th', { 'class': 'th' }, [ _('Upstream Traffic') ]),
 					E('th', { 'class': 'th' }, [ _('Location') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 				]));
-				const list = (doc.peers || []).slice().sort(function(a, b) {
-					return ((Number(b.in_bytes) || 0) + (Number(b.out_bytes) || 0)) -
-					       ((Number(a.in_bytes) || 0) + (Number(a.out_bytes) || 0));
-				});
+				const list = aui.trafficPeerItems(doc).slice(0, totalCap);
 				aui.fillTable(tbl, list.map(function(p) {
 					return [
 						E('td', { 'class': 'td' }, [ devCell(p.dev) ]),
 						E('td', { 'class': 'td' }, [ peerCell(doc, p.peer) ]),
-						E('td', { 'class': 'td' }, [ aui.appCell(doc, names, p.app_id) ]),
-						aui.num(String(p.conns != null ? p.conns : (p.flows || 0))),
+						E('td', { 'class': 'td' }, [ aui.trafficAppCell(doc, names, p.app_id) ]),
 						aui.num(aui.fmtBytes(p.in_bytes), p.in_bytes),
 						aui.num(aui.fmtBytes(p.out_bytes), p.out_bytes),
 						E('td', { 'class': 'td' }, [ p.loc || '-' ]),
 						aui.num(aui.ago(p.last), p.last)
 					];
 				}), E('em', {}, [ _('No peer data yet.') ]));
+				tableFoot = foot(counts.peers, list.length);
 			}
 			else if (cur === 'regions') {
 				tbl.appendChild(E('tr', { 'class': 'tr table-titles' }, [
@@ -401,11 +239,11 @@ return view.extend({
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Traffic') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 				]));
-				const list = regionRows(doc.peers, aui.groupStat(doc, 'cc'));
+				const list = aui.trafficGroupItems(doc, 'region') || [];
 				aui.fillTable(tbl, list.map(function(r) {
 					return [
 						E('td', { 'class': 'td' }, [
-							aui.groupCell(doc, r.name, r.list, _('Region'))
+							aui.trafficGroupCell(doc, r.name, 'cc')
 						]),
 						aui.num(String(r.devCount || 0)),
 						aui.num(String(r.conns || 0)),
@@ -422,6 +260,7 @@ return view.extend({
 							_('No location data. Attach a geolocation database in the GeoIP page and restart the engine.')
 						])
 					]));
+				tableFoot = foot(counts.regions, list.length);
 			}
 			else if (cur === 'isps') {
 				tbl.appendChild(E('tr', { 'class': 'tr table-titles' }, [
@@ -431,31 +270,25 @@ return view.extend({
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Devices') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Connections') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Peers') ]),
-					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Applications') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Traffic') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 				]));
-				const rows = ispRows(doc.peers, names, aui.groupStat(doc, 'isp'));
+				const rows = aui.trafficGroupItems(doc, 'isp') || [];
 				aui.fillTable(tbl, rows.map(function (r) {
 					return [
 						E('td', { 'class': 'td' }, [
-							aui.groupCell(doc, r.name, r.list, _('Ownership'))
+							aui.trafficGroupCell(doc, r.name, 'isp')
 						]),
 						aui.num(String(r.devCount || 0)),
 						aui.num(String(r.conns || 0)),
 						aui.num(String(r.peers)),
-						/* 应用名可点：与其它页的应用列一致，点开看这个应用
-						 * 的匹配条件。原来这里是一段纯文本，同一列在别的
-						 * 页面能点、在这一页不能点，用户会以为坏了。 */
-						E('td', { 'class': 'td' }, [
-							r.appId ? aui.appCell(doc, names, r.appId) : '-'
-						]),
 						aui.num(aui.fmtBytes(r.bytes), r.bytes),
 						aui.num(aui.ago(r.last), r.last)
 					];
 				}), E('em', {}, [
 					_('No location data. Attach a geolocation database in the GeoIP page and restart the engine.')
 				]));
+				tableFoot = foot(counts.isps, rows.length);
 			}
 			else if (cur === 'ports') {
 				tbl.appendChild(E('tr', { 'class': 'tr table-titles' }, [
@@ -466,7 +299,8 @@ return view.extend({
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Traffic') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 				]));
-				aui.fillTable(tbl, portRows(aui.flowList(doc), names, aui.groupStat(doc, 'port')).map(function (r) {
+				const plist = aui.trafficPortItems(doc);
+				aui.fillTable(tbl, plist.map(function (r) {
 					return [
 						/* 端口是标识不是数量：左对齐，与其它表的首列一致。
 						 * 走 aui.num 会右对齐，一列端口号右对齐后与表头
@@ -474,17 +308,15 @@ return view.extend({
 						E('td', { 'class': 'td' }, [ portCell(doc, r.port) ]),
 						aui.num(String(r.conns)),
 						aui.num(String(r.devs)),
-						/* 应用名可点：与其它页的应用列一致，点开看这个应用
-						 * 的匹配条件。原来这里是一段纯文本。 */
-						E('td', { 'class': 'td' }, [
-							r.appId ? aui.appCell(doc, names, r.appId) : '-'
-						]),
+						cell(r.appId ? aui.appCell(doc, names, r.appId)
+							: (r.app || '-')),
 						aui.num(aui.fmtBytes(r.bytes), r.bytes),
 						aui.num(aui.ago(r.last), r.last)
 					];
 				}), E('em', {}, [
 					_('No active connections yet.')
 				]));
+				tableFoot = foot(counts.ports, plist.length);
 			}
 			else {
 				tbl.appendChild(E('tr', { 'class': 'tr table-titles' }, [
@@ -495,46 +327,33 @@ return view.extend({
 					E('th', { 'class': 'th' }, [ _('Applications') ]),
 					E('th', { 'class': 'th' }, [ _('Domains') ]),
 					E('th', { 'class': 'th' }, [ _('CDN') ]),
-					E('th', { 'class': 'th' }, [ _('Traffic') ]),
-					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Duration') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 				]));
-				const list = (doc.live_flows || doc.flows || []).slice().sort(function(a, b) {
-					return (Number(b.bytes) || 0) - (Number(a.bytes) || 0);
-				});
+				const list = (doc.traffic_live_flows || []).slice(0, totalCap);
 				aui.fillTable(tbl, list.map(function(f) {
 					return [
 						E('td', { 'class': 'td' }, [ devCell(f.dev) ]),
 						E('td', { 'class': 'td' }, [ peerCell(doc, f.peer) ]),
-						aui.num(
-							/* 协议名做成可点：点开能看到这个协议上的应用、
-							 * 对端与设备。"UDP 占了多少"这类问题只有按协议
-							 * 切开才看得出来。 */
+						E('td', { 'class': 'td' }, [
 							(f.proto && f.proto > 0)
-								? E('a', {
-									'href': 'javascript:void(0)',
-									'click': function () {
-										aui.protoDetailModal(doc, f.proto,
-											PROTO[f.proto] || String(f.proto));
-									}
-								}, [ PROTO[f.proto] || String(f.proto) ])
+								? (PROTO[f.proto] || String(f.proto))
 								: '-'
-						),
+						]),
 						aui.num(E('span', {}, [
 							String(f.sport || 0) + ' → ',
 							portCell(doc, f.dport)
 						])),
-						E('td', { 'class': 'td' }, [ aui.appCell(doc, names, f.app_id) ]),
-						E('td', { 'class': 'td' }, [ aui.domainCell(doc, f.domain) ]),
+						E('td', { 'class': 'td' }, [ aui.trafficAppCell(doc, names, f.app_id, f.url_name) ]),
+						E('td', { 'class': 'td' }, [ aui.trafficDomainCell(doc, f.domain) ]),
 						E('td', { 'class': 'td' }, [ f.cdn || '-' ]),
-						aui.num(aui.fmtBytes(f.bytes), f.bytes),
-						aui.num(aui.fmtDuration(f.dur_ms), f.dur_ms),
 						aui.num(aui.ago(f.last), f.last)
 					];
 				}), E('em', {}, [ _('No active connections yet.') ]));
 			}
 
 			root.appendChild(aui.scrollX(tbl));
+			if (tableFoot)
+				root.appendChild(tableFoot);
 		};
 
 		/* 初始标签可由 ?tab= 指定：概览页各分类标题右边的 » 就是靠它跳进来的，
@@ -624,10 +443,12 @@ return view.extend({
 					_('Current traffic by application, domain, peer, region, ownership, port and session.')
 				]),
 				E('p', { 'class': 'cbi-section-descr' }, [
-					_('Snapshot sorted by traffic, at most') + ' ' +
-					((doc && doc.meta && doc.meta.top)
-						? String(doc.meta.top) : 'N') +
-					' ' + _('entries per list. Raise the limit with "Detail Data Entries" under Settings → Engine.')
+					_('Snapshot sorted by recent activity, at most') + ' ' +
+					((doc && doc.meta && doc.meta.total_max)
+						? String(doc.meta.total_max) : '200') +
+					' ' + _('entries per list; detail popups show at most') + ' ' +
+					((doc && doc.meta && doc.meta.detail_max)
+						? String(doc.meta.detail_max) : '32') + ' ' + _('entries.')
 				])
 			]),
 			bar,

@@ -184,13 +184,36 @@ static uint32_t next_pow2(uint32_t v)
 
 /* 按可用内存挑流表容量。
  *
- * 默认 262144 槽 × sizeof(struct flow) ≈ 68 MB，这是按"大内存设备"给的数。
- * 128 MB 的路由器上它会吃掉一半内存，进程被 OOM 杀掉，表现为服务反复重启
- * ——比识别不准严重得多。这里按"流表不超过可用内存的 1/8"回溯，向下取到
- * 2 的幂（哈希桶数由容量推出，也才能是 2 的幂）。
+ * 默认容量上限 262144 槽（312 B/槽，地址空间约 78 MB）；池槽按需初始化，
+ * 实际 RSS 只随并发流数增长。小内存设备的容量仍按"流表不超过可用内存的
+ * 1/8"回溯，向下取到 2 的幂（哈希桶数由容量推出，也才能是 2 的幂）。
  *
  * 读不到 /proc/meminfo 的平台（非 Linux）返回默认值：没有依据时不要瞎猜。
  */
+static uint32_t flow_max_from_bytes(unsigned long long bytes)
+{
+    unsigned long long n = bytes / sizeof(struct flow);
+
+    if (n < APPDFI_MIN_FLOWS)
+        n = APPDFI_MIN_FLOWS;
+    if (n > APPDFI_MAX_FLOWS)
+        n = APPDFI_MAX_FLOWS;
+    unsigned long long r = 1;
+    while (r * 2 <= n)
+        r *= 2;
+    return (uint32_t)r;
+}
+
+uint32_t flow_auto_max_for_mb(unsigned int mb)
+{
+    unsigned long long bytes;
+
+    if (mb == 0)
+        return flow_auto_max();
+    bytes = (unsigned long long)mb * 1024ull * 1024ull / 8ull;
+    return flow_max_from_bytes(bytes);
+}
+
 uint32_t flow_auto_max(void)
 {
     /* 测试用：把 meminfo 指到构造的文件上，才验证得了"128 MB 设备取多少"。
@@ -209,16 +232,7 @@ uint32_t flow_auto_max(void)
     if (kb == 0)
         return APPDFI_MAX_FLOWS;
     unsigned long long bytes = kb * 1024ull / 8;
-    unsigned long long n = bytes / sizeof(struct flow);
-    if (n < APPDFI_MIN_FLOWS)
-        n = APPDFI_MIN_FLOWS;
-    if (n > APPDFI_MAX_FLOWS)
-        n = APPDFI_MAX_FLOWS;
-    /* 向下取整到 2 的幂，让 nbuckets 也正好是 2 的幂 */
-    unsigned long long r = 1;
-    while (r * 2 <= n)
-        r *= 2;
-    return (uint32_t)r;
+    return flow_max_from_bytes(bytes);
 }
 
 /* ---- 重组块池 --------------------------------------------------------
@@ -273,10 +287,12 @@ struct flow_table *flow_table_new(uint32_t max_flows)
         g_reasm_cap = cap;
     }
 
-    /* freelist：1-based 索引串 */
-    for (uint32_t i = 0; i < max_flows; i++)
-        t->pool[i].next = i + 2 <= max_flows ? i + 2 : 0;
-    t->free_head = max_flows ? 1 : 0;
+    /* 池槽不在建表时串成 freelist：逐一写 next 会让整块 pool 立即变成
+     * 常驻内存（26 万槽 × 312 B ≈ 80 MB，即使实际上只有几百条流在跑）。
+     * 分配器先把新槽按 pool_hi 顺序用出去，回收的槽再用 free_head 串起来；
+     * 未用到的槽留在 calloc 的零页里，RSS 只随实际并发流数增长。 */
+    t->pool_hi = 0;
+    t->free_head = 0;
 
     return t;
 }
@@ -290,7 +306,7 @@ void flow_table_free(struct flow_table *t)
      * 场景（第 8 个包才给出 SNI、超过扫描上限的那条流）报了 4096 字节泄漏，
      * 就是这条路径。和 rules_free 漏掉 exts 段是同一类问题：后加的成员没有
      * 跟着加进释放路径。 */
-    for (uint32_t i = 0; i < t->pool_size; i++)
+    for (uint32_t i = 0; i < t->pool_hi; i++)
         flow_reasm_free(&t->pool[i]);
     free(t->buckets);
     free(t->pool);
@@ -683,7 +699,7 @@ static uint32_t pool_oldest(const struct flow_table *t)
 {
     uint32_t oldest = UINT32_MAX;
     int64_t best = INT64_MAX;
-    for (uint32_t i = 0; i < t->pool_size; i++) {
+    for (uint32_t i = 0; i < t->pool_hi; i++) {
         const struct flow *f = &t->pool[i];
         if (f->last_seen < best && f->hash != 0) {
             best = f->last_seen;
@@ -788,6 +804,21 @@ uint32_t flow_reasm_cap(void)
     return g_reasm_cap;
 }
 
+uint32_t flow_reasm_trim(void)
+{
+    uint32_t n = 0;
+
+    while (g_reasm_pool_n) {
+        g_reasm_pool_n--;
+        free(g_reasm_pool[g_reasm_pool_n]);
+        g_reasm_pool[g_reasm_pool_n] = NULL;
+        if (g_reasm_pool_total)
+            g_reasm_pool_total--;
+        n++;
+    }
+    return n;
+}
+
 int flow_reasm_append(struct flow *f, const uint8_t *data, uint32_t len, uint32_t seq)
 {
     if (!f || !data || len == 0)
@@ -845,6 +876,9 @@ static uint32_t alloc_flow(struct flow_table *t)
         t->pool[idx].next = 0;
         return idx;
     }
+    /* 新槽按高水位顺序分配；调用方会 memset 初始化这条流。 */
+    if (t->pool_hi < t->pool_size)
+        return t->pool_hi++;
     /* 池满：淘汰最旧（优先走时间轮最早的桶，无时间轮时仍全池扫描） */
     uint32_t oldest = wheel_oldest(t);
     if (oldest == UINT32_MAX)
@@ -1023,7 +1057,7 @@ int flow_wheel_config(struct flow_table *t, int64_t tcp_idle_ms,
     t->wheel_icmp_ms = icmp_idle_ms;
 
     /* 已有流按新槽数重挂（ttl 变更/首次启用：一次性 O(流数)） */
-    for (uint32_t i = 0; i < t->pool_size; i++) {
+    for (uint32_t i = 0; i < t->pool_hi; i++) {
         struct flow *f = &t->pool[i];
         if (!f->hash)
             continue;
@@ -1043,7 +1077,7 @@ static uint32_t expire_scan(struct flow_table *t, int64_t now_ms,
                             int64_t idle_ms, flow_expire_fn cb, void *arg)
 {
     uint32_t n = 0;
-    for (uint32_t i = 0; i < t->pool_size; i++) {
+    for (uint32_t i = 0; i < t->pool_hi; i++) {
         struct flow *f = &t->pool[i];
         if (!f->hash)
             continue;
@@ -1066,7 +1100,7 @@ static uint32_t expire_scan_proto(struct flow_table *t, int64_t now_ms,
                                   flow_expire_fn cb, void *arg)
 {
     uint32_t n = 0;
-    for (uint32_t i = 0; i < t->pool_size; i++) {
+    for (uint32_t i = 0; i < t->pool_hi; i++) {
         struct flow *f = &t->pool[i];
         if (!f->hash)
             continue;
@@ -1158,7 +1192,7 @@ uint32_t flow_expire_cb(struct flow_table *t, int64_t now_ms, int64_t idle_ms,
 
 void flow_foreach(struct flow_table *t, flow_iter_fn fn, void *arg)
 {
-    for (uint32_t i = 0; i < t->pool_size; i++) {
+    for (uint32_t i = 0; i < t->pool_hi; i++) {
         struct flow *f = &t->pool[i];
         if (f->hash)
             fn(f, arg);

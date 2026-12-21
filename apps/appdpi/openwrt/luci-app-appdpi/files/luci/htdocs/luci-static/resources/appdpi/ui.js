@@ -177,6 +177,7 @@ function paths() {
 			status: dir + '/status.json',
 			devices: dir + '/devices.json',
 			ips: dir + '/ips.json',
+			facts: dir + '/facts.jsonl',
 			persist: persist,
 			series: get('persist', 'series_dir', persist + '/series'),
 			traffic: get('persist', 'traffic_dir', persist + '/traffic'),
@@ -310,6 +311,485 @@ function loadSnapshot(fsmod) {
 		}
 		return doc;
 	});
+}
+
+/* ---------- 事实集：流量详情弹窗 ---------- */
+
+/* 事实集是最近流关系的运行期镜像（facts.jsonl），与 status 同一拍写出。
+ * 弹窗打开时按需读取、缓存在同一状态快照下；不把所有明细塞进 status。 */
+let factsCache = { seq: null, fileSeq: null, rows: null };
+
+function factsSeq(doc) {
+	const m = doc && doc.meta;
+	return (m && m.seq != null) ? String(m.seq) : null;
+}
+
+function loadFacts(doc) {
+	const seq = factsSeq(doc);
+	if (factsCache.rows && factsCache.seq === seq)
+		return Promise.resolve(factsCache.rows);
+	return paths().then(function(p) {
+		return fetchDoc(p.facts, { timeout: 15000 });
+	}).then(function(r) {
+		if (!r || !r.ok)
+			return null;
+		const rows = [];
+		let fileSeq = null;
+		String(r.text || '').split(/\r?\n/).forEach(function(line) {
+			const t = line.trim();
+			if (!t)
+				return;
+			try {
+				const o = JSON.parse(t);
+				/* 第一行是元信息。facts 与 status 由同一采集循环先后写出，
+				 * 页面刷新与弹窗打开之间可能正好跨过一拍；此时取较新的
+				 * facts，不能用旧的窗口明细兜底而出现两套数据。 */
+				if (o && o.flow_id == null && o.seq != null)
+					fileSeq = String(o.seq);
+				else if (o && o.dev != null && o.peer != null && o.flow_id != null)
+					rows.push(o);
+			} catch (e) {
+				/* 坏行不拖垮整个弹窗；下一条正常行仍可显示 */
+			}
+		});
+		factsCache = { seq: seq, fileSeq: fileSeq, rows: rows };
+		return rows;
+	}, function() { return null; });
+}
+
+function factBytes(f) {
+	return (Number(f.up) || 0) + (Number(f.down) || 0);
+}
+
+function factLimit(doc) {
+	const v = Number(doc && doc.meta && doc.meta.detail_max);
+	return (v > 0) ? v : 32;
+}
+
+function factSort(list) {
+	return list.sort(function(a, b) {
+		if ((Number(b.last) || 0) !== (Number(a.last) || 0))
+			return (Number(b.last) || 0) - (Number(a.last) || 0);
+		if ((Number(b.bytes) || 0) !== (Number(a.bytes) || 0))
+			return (Number(b.bytes) || 0) - (Number(a.bytes) || 0);
+		return String(a.key || '').localeCompare(String(b.key || ''));
+	});
+}
+
+/* 事实 → 关系行。keyFn 决定"同一张表里算哪一类实体"；extra 可补 loc/cc 等。
+ * flows 是命中的事实条数，bytes 是上下行合计，last 取最大值。 */
+function factAgg(rows, keyFn, extra) {
+	const map = {};
+	(rows || []).forEach(function(f) {
+		if (!f)
+			return;
+		const k = keyFn(f);
+		if (k == null || k === '')
+			return;
+		let e = map[String(k)];
+		if (!e) {
+			e = map[String(k)] = {
+				key: String(k), flows: 0, bytes: 0, up: 0, down: 0,
+				last: 0, dev: f.dev || '', peer: f.peer || '',
+				domain: f.domain || '', app_id: Number(f.app_id) || 0,
+				port: Number(f.dport) || 0, loc: '', isp: '', cc: '', cp: '',
+				mac: f.mac || ''
+			};
+		}
+		e.flows += 1;
+		e.bytes += factBytes(f);
+		e.up += Number(f.up) || 0;
+		e.down += Number(f.down) || 0;
+		e.last = Math.max(e.last, Number(f.last) || 0);
+		if (!e.loc && f.loc)
+			e.loc = f.loc;
+		if (!e.isp && f.isp)
+			e.isp = f.isp;
+		if (!e.cc && f.cc)
+			e.cc = f.cc;
+		if (!e.cp && f.cp)
+			e.cp = f.cp;
+		if ((!e.mac || e.mac === '-') && f.mac)
+			e.mac = f.mac;
+		if (extra)
+			extra(e, f);
+	});
+	return factSort(Object.keys(map).map(function(k) { return map[k]; }));
+}
+
+function factHost(doc, ip) {
+	return ip ? (dhcpHostByIp(doc, ip) || '') : '';
+}
+
+function factTable(doc, label, headers, list, cells, limit) {
+	const total = list.length;
+	const shown = list.slice(0, limit);
+	const out = [ E('h4', {}, [ label ]) ];
+	if (total > shown.length) {
+		out.push(E('p', { 'class': 'cbi-section-descr' }, [
+			_('Showing the newest') + ' ' + String(shown.length) + ' / ' + String(total) + ' ' + _('rows')
+		]));
+	}
+	out.push(miniTable(headers, shown.map(cells), _('No data')));
+	return out;
+}
+
+function factSummary(rows) {
+	let total = 0, last = 0;
+	(rows || []).forEach(function(f) {
+		total += factBytes(f);
+		last = Math.max(last, Number(f.last) || 0);
+	});
+	return _('Flows') + ': ' + String((rows || []).length) + ' · ' +
+		_('Traffic') + ' ' + fmtBytes(total) + ' · ' +
+		_('Last Activity') + ' ' + fmtAgo(last);
+}
+
+function factModalOpen(title, blocks) {
+	ui.showModal(title, blocks.concat([
+		E('div', { 'class': 'right' }, [
+			E('button', { 'class': 'btn', 'click': function() { ui.hideModal(); } }, [ _('Close') ])
+		])
+	]), 'appdpi-modal');
+}
+
+function factClose() {
+	ui.hideModal();
+}
+
+function factUnavailable() {
+	factModalOpen(_('Traffic details'), [
+		E('p', {}, [ _('The detail snapshot is unavailable. Refresh the page.') ])
+	]);
+}
+
+/* 流量详情与各页共用的弹窗：明细一律来自事实集。 */
+function trafficAppDetailModal(doc, appId, urlName, opts) {
+	doc = doc || {};
+	opts = opts || {};
+	return loadFacts(doc).then(function(rows) {
+		if (!rows) {
+			factUnavailable();
+			return;
+		}
+		const names = buildAppNames(doc);
+		/* appId 与 urlName 同时给出时取并集：应用行合并了同名域名库
+		 * 条目，弹窗也必须覆盖两边，不能在总表有值、弹窗只剩一半。 */
+		const match = function(f) {
+			const appHit = appId && (Number(f.app_id) || 0) === Number(appId);
+			const urlHit = urlName && f.url_name === urlName;
+			return appHit || urlHit || (!urlName && !appId && !Number(f.app_id));
+		};
+		const list = rows.filter(match);
+		const title = urlName ? urlName
+			: (((opts.url && opts.url.name) || appLabel(names, appId)) ||
+			   _('Unknown'));
+		if (!list.length) {
+			factModalOpen(title, [ E('p', {}, [ _('No data for this application in the current snapshot.') ]) ]);
+			return;
+		}
+		const limit = factLimit(doc);
+		const devs = factAgg(list, function(f) { return f.mac || f.dev; });
+		const domains = factAgg(list, function(f) { return f.domain; });
+		const peers = factAgg(list, function(f) { return f.peer; });
+		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
+		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
+			[ _('Device'), _('Hostname'), _('Flows'), _('Traffic'), _('Last Activity') ],
+			devs, function(u) {
+				return [
+					deviceLink(u.dev),
+					factHost(doc, u.dev) || '-',
+					String(u.flows),
+					fmtBytes(u.bytes),
+					fmtAgo(u.last)
+				];
+			}, limit));
+		blocks.push.apply(blocks, factTable(doc, _('Domains'),
+			[ _('Domain'), _('Flows'), _('Traffic'), _('Last Activity') ],
+			domains, function(x) {
+				return [ domainCell(doc, x.domain), String(x.flows),
+				         fmtBytes(x.bytes), fmtAgo(x.last) ];
+			}, limit));
+		blocks.push.apply(blocks, factTable(doc, _('Peers'),
+			[ _('Peer'), _('Location'), _('Flows'), _('Traffic'), _('Last Activity') ],
+			peers, function(p) {
+				return [ peerCell(doc, p.peer), p.loc || '-', String(p.flows),
+				         fmtBytes(p.bytes), fmtAgo(p.last) ];
+			}, limit));
+		factModalOpen(title, blocks);
+	});
+}
+
+function trafficUrlDetailModal(doc, name) {
+	return trafficAppDetailModal(doc, 0, name);
+}
+
+function trafficDomainDetailModal(doc, domain) {
+	doc = doc || {};
+	return loadFacts(doc).then(function(rows) {
+		if (!rows) {
+			factUnavailable();
+			return;
+		}
+		const list = rows.filter(function(f) { return f.domain === domain; });
+		if (!list.length) {
+			factModalOpen(_('Domain') + ' ' + domain, [
+				E('p', {}, [ _('No data for this domain in the current snapshot.') ])
+			]);
+			return;
+		}
+		const limit = factLimit(doc);
+		const devs = factAgg(list, function(f) { return f.mac || f.dev; });
+		const peers = factAgg(list, function(f) { return f.peer; });
+		const apps = factAgg(list, function(f) { return String(f.app_id || 0); });
+		const names = buildAppNames(doc);
+		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
+		blocks.push.apply(blocks, factTable(doc, _('Peers for this domain'),
+			[ _('Peer'), _('Location'), _('Flows'), _('Traffic'), _('Last Activity') ],
+			peers, function(p) {
+				return [ peerCell(doc, p.peer), p.loc || '-', String(p.flows),
+				         fmtBytes(p.bytes), fmtAgo(p.last) ];
+			}, limit));
+		blocks.push.apply(blocks, factTable(doc, _('Devices that used this domain'),
+			[ _('Device'), _('Hostname'), _('Flows'), _('Traffic'), _('Last Activity') ],
+			devs, function(u) {
+				return [ deviceLink(u.dev), factHost(doc, u.dev) || '-',
+				         String(u.flows), fmtBytes(u.bytes), fmtAgo(u.last) ];
+			}, limit));
+		blocks.push.apply(blocks, factTable(doc, _('Applications'),
+			[ _('Application'), _('Flows'), _('Traffic'), _('Last Activity') ],
+			apps, function(a) {
+				return [ appLabel(names, a.app_id) || _('Unidentified'),
+				         String(a.flows), fmtBytes(a.bytes), fmtAgo(a.last) ];
+			}, limit));
+		factModalOpen(_('Domain') + ' ' + domain, blocks);
+	});
+}
+
+function trafficPeerDetailModal(doc, ip) {
+	doc = doc || {};
+	return loadFacts(doc).then(function(rows) {
+		if (!rows) {
+			factUnavailable();
+			return;
+		}
+		const list = rows.filter(function(f) { return f.peer === ip; });
+		if (!list.length) {
+			factModalOpen(_('Peer') + ' ' + ip, [
+				E('p', {}, [ _('No data for this peer in the current snapshot.') ])
+			]);
+			return;
+		}
+		const limit = factLimit(doc);
+		const devs = factAgg(list, function(f) { return f.mac || f.dev; });
+		const apps = factAgg(list, function(f) { return String(f.app_id || 0); });
+		const doms = factAgg(list, function(f) { return f.domain; });
+		const names = buildAppNames(doc);
+		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
+		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
+			[ _('Device'), _('Hostname'), _('Flows'), _('Traffic'), _('Last Activity') ],
+			devs, function(u) {
+				return [ deviceLink(u.dev), factHost(doc, u.dev) || '-',
+				         String(u.flows), fmtBytes(u.bytes), fmtAgo(u.last) ];
+			}, limit));
+		blocks.push.apply(blocks, factTable(doc, _('Applications'),
+			[ _('Application'), _('Flows'), _('Traffic'), _('Last Activity') ],
+			apps, function(a) {
+				return [ appLabel(names, a.app_id) || _('Unidentified'),
+				         String(a.flows), fmtBytes(a.bytes), fmtAgo(a.last) ];
+			}, limit));
+		blocks.push.apply(blocks, factTable(doc, _('Domains'),
+			[ _('Domain'), _('Flows'), _('Traffic'), _('Last Activity') ],
+			doms, function(x) {
+				return [ domainCell(doc, x.domain), String(x.flows),
+				         fmtBytes(x.bytes), fmtAgo(x.last) ];
+			}, limit));
+		factModalOpen(_('Peer') + ' ' + ip, blocks);
+	});
+}
+
+function trafficPortDetailModal(doc, port) {
+	doc = doc || {};
+	const p = Number(port) || 0;
+	return loadFacts(doc).then(function(rows) {
+		if (!rows) {
+			factUnavailable();
+			return;
+		}
+		const list = rows.filter(function(f) { return (Number(f.dport) || 0) === p; });
+		if (!list.length) {
+			factModalOpen(_('Port') + ' ' + p, [
+				E('p', {}, [ _('No data for this port in the current snapshot.') ])
+			]);
+			return;
+		}
+		const limit = factLimit(doc);
+		const apps = factAgg(list, function(f) { return String(f.app_id || 0); });
+		const peers = factAgg(list, function(f) { return f.peer; });
+		const devs = factAgg(list, function(f) { return f.mac || f.dev; });
+		const names = buildAppNames(doc);
+		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
+		blocks.push.apply(blocks, factTable(doc, _('Applications'),
+			[ _('Application'), _('Flows'), _('Traffic'), _('Last Activity') ],
+			apps, function(a) {
+				return [ appLabel(names, a.app_id) || _('Unidentified'),
+				         String(a.flows), fmtBytes(a.bytes), fmtAgo(a.last) ];
+			}, limit));
+		blocks.push.apply(blocks, factTable(doc, _('Peers'),
+			[ _('Peer'), _('Location'), _('Flows'), _('Traffic'), _('Last Activity') ],
+			peers, function(p) {
+				return [ peerCell(doc, p.peer), p.loc || '-', String(p.flows),
+				         fmtBytes(p.bytes), fmtAgo(p.last) ];
+			}, limit));
+		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
+			[ _('Device'), _('Hostname'), _('Flows'), _('Traffic'), _('Last Activity') ],
+			devs, function(u) {
+				return [ deviceLink(u.dev), factHost(doc, u.dev) || '-',
+				         String(u.flows), fmtBytes(u.bytes), fmtAgo(u.last) ];
+			}, limit));
+		factModalOpen(_('Port') + ' ' + p, blocks);
+	});
+}
+
+/* 协议详情：设备页的协议列点进来；按事实集过滤协议并给同样的三张表。 */
+function trafficProtoDetailModal(doc, proto, label) {
+	doc = doc || {};
+	const p = Number(proto) || 0;
+	return loadFacts(doc).then(function(rows) {
+		if (!rows) {
+			factUnavailable();
+			return;
+		}
+		const title = _('Protocol') + ' ' + (label || String(p));
+		const list = rows.filter(function(f) { return (Number(f.proto) || 0) === p; });
+		if (!list.length) {
+			factModalOpen(title, [
+				E('p', {}, [ _('No data for this protocol in the current snapshot.') ])
+			]);
+			return;
+		}
+		const limit = factLimit(doc);
+		const names = buildAppNames(doc);
+		const apps = factAgg(list, function(f) { return String(f.app_id || 0); });
+		const peers = factAgg(list, function(f) { return f.peer; });
+		const devs = factAgg(list, function(f) { return f.mac || f.dev; });
+		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
+		blocks.push.apply(blocks, factTable(doc, _('Applications'),
+			[ _('Application'), _('Flows'), _('Traffic'), _('Last Activity') ],
+			apps, function(a) {
+				return [ appLabel(names, a.app_id) || _('Unidentified'),
+				         String(a.flows), fmtBytes(a.bytes), fmtAgo(a.last) ];
+			}, limit));
+		blocks.push.apply(blocks, factTable(doc, _('Peers'),
+			[ _('Peer'), _('Location'), _('Flows'), _('Traffic'), _('Last Activity') ],
+			peers, function(p) {
+				return [ peerCell(doc, p.peer), p.loc || '-', String(p.flows),
+				         fmtBytes(p.bytes), fmtAgo(p.last) ];
+			}, limit));
+		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
+			[ _('Device'), _('Hostname'), _('Flows'), _('Traffic'), _('Last Activity') ],
+			devs, function(u) {
+				return [ deviceLink(u.dev), factHost(doc, u.dev) || '-',
+				         String(u.flows), fmtBytes(u.bytes), fmtAgo(u.last) ];
+			}, limit));
+		factModalOpen(title, blocks);
+	});
+}
+
+/* 区域/归属分组：组的统计行仍是累计口径；明细用事实集过滤同样的组键。 */
+function factGroupKey(f, kind) {
+	if (kind === 'isp')
+		return (f.isp && String(f.isp).trim()) || _('Unknown');
+	const cc = String(f.cc || '').trim();
+	const cp = String(f.cp || '').trim();
+	if (cc)
+		return (cp && cc.indexOf('IANA') !== 0) ? cc + ' ' + cp : cc;
+	const parts = String(f.loc || '').trim()
+		.split(/[\s\u2013\u2014|]+/).filter(Boolean);
+	if (!parts.length)
+		return _('Unknown');
+	let key = parts[0];
+	if (parts.length > 1 && parts[1].length <= 10)
+		key += ' ' + parts[1];
+	return key;
+}
+
+function trafficGroupDetailModal(doc, label, kind) {
+	doc = doc || {};
+	return loadFacts(doc).then(function(rows) {
+		if (!rows) {
+			factUnavailable();
+			return;
+		}
+		const list = rows.filter(function(f) { return factGroupKey(f, kind) === label; });
+		if (!list.length) {
+			factModalOpen(label, [
+				E('p', {}, [ _('No data for this group in the current snapshot.') ])
+			]);
+			return;
+		}
+		const limit = factLimit(doc);
+		const peers = factAgg(list, function(f) { return f.peer; });
+		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
+		blocks.push.apply(blocks, factTable(doc, _('Peers'),
+			[ _('Peer address'), _('Location'), _('Flows'), _('Traffic'), _('Last Activity') ],
+			peers, function(p) {
+				return [ peerCell(doc, p.peer), p.loc || '-', String(p.flows),
+				         fmtBytes(p.bytes), fmtAgo(p.last) ];
+			}, limit));
+		factModalOpen(label, blocks);
+	});
+}
+
+function trafficAppCell(doc, names, appId, urlName) {
+	const label = urlName ? urlName : appLabel(names, appId);
+	if (!label || label === '-')
+		return E('span', {}, [ '-' ]);
+	return appLinkNode(label, function() {
+		if (urlName && appId)
+			trafficAppDetailModal(doc, appId, urlName);
+		else if (urlName)
+			trafficUrlDetailModal(doc, urlName);
+		else
+			trafficAppDetailModal(doc, appId);
+	});
+}
+
+function trafficDomainCell(doc, domain) {
+	if (!domain || domain === '-')
+		return E('span', {}, [ '-' ]);
+	return E('a', { 'href': '#', 'click': function(ev) {
+		ev.preventDefault();
+		trafficDomainDetailModal(doc, domain);
+	} }, [ domain ]);
+}
+
+function trafficPeerCell(doc, ip) {
+	if (!ip || ip === '-')
+		return E('span', {}, [ '-' ]);
+	return E('a', { 'href': '#', 'click': function(ev) {
+		ev.preventDefault();
+		trafficPeerDetailModal(doc, ip);
+	} }, [ addrEl(ip) ]);
+}
+
+function trafficPortCell(doc, port) {
+	const p = Number(port) || 0;
+	if (!p)
+		return E('span', {}, [ '-' ]);
+	return E('a', { 'href': '#', 'click': function(ev) {
+		ev.preventDefault();
+		trafficPortDetailModal(doc, p);
+	} }, [ String(p) ]);
+}
+
+function trafficGroupCell(doc, label, kind) {
+	if (!label || label === '-')
+		return E('span', {}, [ '-' ]);
+	return E('a', { 'href': '#', 'click': function(ev) {
+		ev.preventDefault();
+		trafficGroupDetailModal(doc, label, kind);
+	} }, [ label ]);
 }
 
 /* ---------- 格式化 ---------- */
@@ -1139,223 +1619,19 @@ function poll(fn, root) {
 	};
 }
 
-/* 应用名映射：快照里的 dev_apps 与 apps 都带名字，top_app 之类的字段只存 id，
+/* 应用名映射：新总表与累计设备应用表都带名字；top_app 之类的字段只存 id，
  * 所以先从这两处建映射，查不到再退回 id——不要自己编一个假名字。 */
 function buildAppNames(doc) {
 	const map = {};
-	(doc.apps || []).forEach(function(a) {
+	(doc.traffic_apps || []).forEach(function(a) {
 		if (a.app_id != null && a.name)
 			map[a.app_id] = a.name;
 	});
-	(doc.dev_apps || []).forEach(function(a) {
+	(doc.traffic_dev_apps || []).forEach(function(a) {
 		if (a.app_id != null && a.name && !map[a.app_id])
 			map[a.app_id] = a.name;
 	});
-	/* app_detail 覆盖全部有流量的应用，而 dev_apps 按字节截断：只在小流量
-	 * 应用里出现的名字得从这一节补，否则那些行显示成 "#1234"。 */
-	(doc.app_detail || []).forEach(function(a) {
-		if (a && a.app_id != null && a.name && !map[a.app_id])
-			map[a.app_id] = a.name;
-	});
 	return map;
-}
-
-/* 每个应用「谁在用、访问了哪些域名」的唯一来源。
- *
- * 应用表要显示设备数与域名数，应用详情弹窗要把它们列出来——两处若各算
- * 各的，就会出现"表里说 24 个域名、点开只列出 5 个"。所以先把快照里三
- * 段能回答这件事的数据并成一张索引，计数与列表都从它取。
- *
- * 三段各有各的截断，单用任何一段都会漏：
- *   dev_apps    每行「设备 × 应用」，按字节排在全局前 N 条里，小流量应用
- *               可能整段不在（引擎的 DEV_APPS_OUT_MAX，真机 2048 条未满）
- *   app_detail  每行一个应用，**覆盖全部有流量的应用**，但每个应用的
- *               用户/域名/对端各自只留前 AD_SUB 条（引擎里是 6）
- *   domains     每行「域名 × 应用」，全局前 --top 条
- * 取并集后：小流量应用有数（来自 app_detail），域名多的应用列全（来自
- * domains），两边都不至于凭空少一半。
- *
- * 去重按 MAC：同一台机器的 v4 与 v6 是两行，MAC 相同。app_detail 的用户
- * 是**地址**，先用 devices 的地址簿映射回 MAC 再合并。 */
-function appIndex(doc) {
-	const ip2mac = {};
-	((doc && doc.devices) || []).forEach(function (d) {
-		const m = d && (d.mac || '');
-		if (!m)
-			return;
-		(Array.isArray(d.addrs) ? d.addrs : []).forEach(function (a) {
-			if (a)
-				ip2mac[a] = m;
-		});
-		if (d.ip)
-			ip2mac[d.ip] = m;
-	});
-
-	const out = {};
-	const slot = function (id) {
-		return out[id] || (out[id] = { devs: {}, doms: {} });
-	};
-	const addDev = function (id, ip, mac, bytes, flows) {
-		/* 行自带 MAC 就直接用（dev_apps 每行都带），没有再查地址簿
-		 * （app_detail 的用户只有地址）。两条路径都要能合到同一个 key，
-		 * 否则同一台机器的 v4 与 v6 会被算成两台。 */
-		const key = mac || (ip && ip2mac[ip]) || ip || '';
-		if (!key)
-			return;
-		const e = slot(id).devs;
-		const cur = e[key] || (e[key] = { mac: mac || ip2mac[ip] || '', ip: '',
-		                                    ips: {}, bytes: 0, flows: 0 });
-		/* 展示用的地址优先取 v4：双栈设备的两个地址都进来时，把 v6 摆在
-		 * 第一列读起来更费劲 */
-		if (ip && (!cur.ip || (cur.ip.indexOf(':') >= 0 && ip.indexOf(':') < 0)))
-			cur.ip = ip;
-		if (ip)
-			cur.ips[ip] = 1;
-		cur.bytes += Number(bytes) || 0;
-		cur.flows += Number(flows) || 0;
-	};
-	const addDom = function (id, domain, bytes, flows) {
-		if (!domain)
-			return;
-		const e = slot(id).doms;
-		const cur = e[domain] || (e[domain] = { domain: domain, bytes: 0, flows: 0 });
-		cur.bytes += Number(bytes) || 0;
-		cur.flows += Number(flows) || 0;
-	};
-
-	((doc && doc.dev_apps) || []).forEach(function (a) {
-		if (!a || a.app_id == null)
-			return;
-		addDev(a.app_id, a.dev, a.mac, a.bytes,
-		       a.conns != null ? a.conns : a.flows);
-	});
-	((doc && doc.app_detail) || []).forEach(function (a) {
-		if (!a || a.app_id == null)
-			return;
-		(a.users || []).forEach(function (u) {
-			if (u)
-				addDev(a.app_id, u.ip, u.mac, u.bytes,
-			       u.conns != null ? u.conns : u.flows);
-		});
-		(a.domains || []).forEach(function (x) {
-			if (x)
-				addDom(a.app_id, x.domain, x.bytes,
-			       x.conns != null ? x.conns : x.flows);
-		});
-	});
-	((doc && doc.domains) || []).forEach(function (d) {
-		if (!d || d.app_id == null)
-			return;
-		/* domains 段没有"这条域名这个应用开了几条连接"，只有命中次数；
-		 * 只在这一段出现的域名，连接数就留空（列表里显示 "-"），不能拿
-		 * 命中次数冒充。 */
-		addDom(d.app_id, d.domain, d.bytes, 0);
-	});
-	return out;
-}
-
-/* 连接明细的取数：优先实时段（引擎按流表算的当前活跃连接），老快照没有
- * 这一节时退回最近已结算连接的 flows 段。端口/对端/协议弹窗与设备明细
- * 都用同一份，避免一处实时一处累计。 */
-function flowList(doc) {
-	return (doc && doc.live_flows) || (doc && doc.flows) || [];
-}
-
-/* 应用表里的两列计数。 */
-function appSpread(doc) {
-	const idx = appIndex(doc);
-	const out = {};
-	Object.keys(idx).forEach(function (id) {
-		out[id] = {
-			devs: Object.keys(idx[id].devs).length,
-			domains: Object.keys(idx[id].doms).length
-		};
-	});
-	return out;
-}
-
-/* 单个应用的设备与域名清单，与应用表的计数同源。 */
-function appMembers(doc, appId) {
-	const idx = appIndex(doc);
-	const e = idx[String(appId)] || idx[Number(appId)];
-	if (!e)
-		return { devices: [], domains: [] };
-	const devices = Object.keys(e.devs).map(function (k) {
-		const d = e.devs[k];
-		return { key: k, ip: d.ip, mac: d.mac, ips: Object.keys(d.ips),
-		         bytes: d.bytes, flows: d.flows };
-	}).sort(function (a, b) { return b.bytes - a.bytes; });
-	const domains = Object.keys(e.doms).map(function (k) {
-		return e.doms[k];
-	}).sort(function (a, b) { return b.bytes - a.bytes; });
-	return { devices: devices, domains: domains };
-}
-
-/* 每个域名有多少台设备在访问。
- *
- * 域名表原来只有命中次数与流量，看不出"这个域名被几台机器在用"——一个
- * 被二十台机器访问的域名和一个只被一台机器刷了一万次的域名，处置方式
- * 完全不同。
- *
- * 数据来自 flows 段（每行是一条连接，带 dev 与 domain）。按 dev 去重：
- * 同一台设备的 v4 与 v6 是两条流，但 MAC 相同。没有 flows 段（旧快照）
- * 时返回空对象，调用方显示 0。 */
-function domainDevices(doc) {
-	const map = {};
-	/* 引擎给了全量的 domain_stat（域名 → 去重后的设备数）就用它：flows
-	 * 段按流量截到前 topn 条，真机上 50 行域名里有 39 行在里面查不到，
-	 * 设备列会直接显示 0。只有老快照没有这一节时才退回 flows。 */
-	const known = {};
-	if (doc && Array.isArray(doc.domain_stat) && doc.domain_stat.length) {
-		doc.domain_stat.forEach(function (r) {
-			if (r && r.domain) {
-				map[r.domain] = Number(r.devs) || 0;
-				known[r.domain] = 1;
-			}
-		});
-	}
-	flowList(doc).forEach(function (f) {
-		if (!f.domain || known[f.domain])
-			return;
-		const key = f.mac || f.dev || '';
-		if (!key)
-			return;
-		(map[f.domain] || (map[f.domain] = {}))[key] = 1;
-	});
-	const out = {};
-	Object.keys(map).forEach(function (d) {
-		out[d] = typeof map[d] === 'number' ? map[d] : Object.keys(map[d]).length;
-	});
-	return out;
-}
-
-/* 分组统计（区域/归属/端口）的全量计数。
- *
- * peers 与 flows 两节按流量截到前 topn 条，从它们里数「这一组有几台设备、
- * 几条连接」只会数到窗口内的那部分。引擎另给了 isp_stat / cc_stat /
- * port_stat 三节：行数同样截断，但 devs/conns/bytes 是整张连接表算出来的。
- * 键与面板分组用的一致（cc 是「国家 省」，IANA/保留段只留国家）。
- *
- * 没有这几节（老快照）时返回 null，调用方退回自己数。 */
-function groupStat(doc, kind) {
-	const sec = doc && doc[kind + '_stat'];
-	if (!Array.isArray(sec) || !sec.length)
-		return null;
-	const out = {};
-	sec.forEach(function (r) {
-		if (!r)
-			return;
-		const k = String(r[kind] != null ? r[kind] : '');
-		if (!k)
-			return;
-		out[k] = {
-			devs: Number(r.devs) || 0,
-			conns: Number(r.conns) || 0,
-			bytes: Number(r.bytes) || 0,
-			last: Number(r.last) || 0
-		};
-	});
-	return out;
 }
 
 function appLabel(names, id) {
@@ -2493,29 +2769,6 @@ function baseUrl() {
 	return window.location.pathname.replace(/\/[^/]+$/, '');
 }
 
-/* ---------- 应用详情弹窗 ----------
- *
- * 点开一个应用要能回答三件事：谁在用、访问了哪些域名、连到哪些对端。三组数据
- * 都来自引擎的 app_detail 节——不在浏览器里从 flows 聚合，那份被 --top 截断过，
- * 聚合出来的"用户"会少一截（点了抖音只列出两台设备，看着像数据丢了）。
- *
- * 口径提示写在弹窗里：这里是**当前连接**，应用库列表里的字节是历史累计，
- * 两个数不一样不是算错。宁可多一句说明，也不让人自己猜为什么对不上。
- */
-/* 应用名做成链接的前提是它在应用明细里有数据：点开一个空弹窗比不点更糟。 */
-function appLink(doc, names, id) {
-	const label = appLabel(names, id);
-	const has = (doc.app_detail || []).some(function (r) {
-		return Number(r.app_id) === Number(id);
-	});
-	if (!has)
-		return label;
-	return E('a', {
-		'href': 'javascript:void(0)',
-		'click': function () { ui.hideModal(); appDetailModal(doc, id); }
-	}, [ label ]);
-}
-
 /* 设备 IP 一律链到设备详情页：那里有限速、阻断与在线时长，对端弹窗里再抄
  * 一份等于同一件事有两个入口。 */
 /* "最近活动"：把时间戳说成"3 分钟前"而不是一串数字。
@@ -2870,19 +3123,9 @@ function deviceLink(ip) {
 	}, [ addrEl(ip) ]);
 }
 
-/* 域名做成可点：点开看它属于哪个应用、哪些设备在访问、解析到哪些对端 IP。
- * 引擎的域名表只有总量，弹窗里那两张明细表来自流表，所以只覆盖当前追踪的
- * 连接——这一点在弹窗里写清了。 */
+/* 域名做成可点：事实弹窗回答它属于哪个应用、哪些设备在用、连到哪些对端。 */
 function domainCell(doc, domain) {
-	if (!domain || domain === '-')
-		return E('span', {}, [ '-' ]);
-	return E('a', {
-		'href': '#',
-		'click': function (ev) {
-			ev.preventDefault();
-			domainDetailModal(doc, domain);
-		}
-	}, [ domain ]);
+	return trafficDomainCell(doc, domain);
 }
 
 /* 对端 IP 做成可点：点开看这个地址上有哪些设备、跑什么应用。
@@ -3014,96 +3257,18 @@ function appCriteriaModal(appId, appName) {
 	});
 }
 
-/* 聚合列的可点包装：区域、归属这类分组本身不是实体，但点开能看
- * "这一组里都有谁"——按地区或运营商排查时，比先退回总表再自己筛快得多。
- * 分组已经是调用方算好的，这里只负责展示，不重复一遍分组规则。 */
-function groupPeersModal(doc, label, peers, kindLabel) {
-	const list = (peers || []).slice().sort(function (a, b) {
-		return ((Number(b.in_bytes) || 0) + (Number(b.out_bytes) || 0)) -
-		       ((Number(a.in_bytes) || 0) + (Number(a.out_bytes) || 0));
-	});
-	let tin = 0, tout = 0, tflows = 0;
-	list.forEach(function (p) {
-		tin += Number(p.in_bytes) || 0;
-		tout += Number(p.out_bytes) || 0;
-		tflows += Number(p.flows) || 0;
-	});
-
-	const tbl = E('table', { 'class': 'table' });
-	tbl.appendChild(E('tr', { 'class': 'tr table-titles' }, [
-		E('th', { 'class': 'th' }, [ _('Peer address') ]),
-		E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Connections') ]),
-		E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Traffic') ]),
-		E('th', { 'class': 'th' }, [ _('Location') ])
-	]));
-	list.forEach(function (p) {
-		const bytes = (Number(p.in_bytes) || 0) + (Number(p.out_bytes) || 0);
-		tbl.appendChild(E('tr', { 'class': 'tr' }, [
-			E('td', { 'class': 'td' }, [ peerCell(doc, p.peer) ]),
-			E('td', { 'class': 'td' }, [ String(p.flows || 0) ]),
-			E('td', { 'class': 'td' }, [ fmtBytes(bytes) ]),
-			E('td', { 'class': 'td' }, [ p.loc || '-' ])
-		]));
-	});
-
-	ui.showModal(label, [
-		E('p', {}, [
-			(kindLabel ? kindLabel + ' · ' : '') +
-			_('Peers') + ': ' + list.length + ' · ' +
-			_('Connections') + ': ' + tflows + ' · ' +
-			_('Traffic') + ' ↑' + fmtBytes(tout) + ' ↓' + fmtBytes(tin)
-		]),
-		scrollX(sortableTable(tbl)),
-		E('div', { 'class': 'right' }, [
-			E('button', {
-				'class': 'btn',
-				'click': function () { ui.hideModal(); }
-			}, [ _('Close') ])
-		])
-	], 'appdpi-modal');
-}
-
-function groupCell(doc, label, peers, kindLabel) {
-	if (!peers || !peers.length || !label || label === '-')
-		return E('span', {}, [ label || '-' ]);
-	return E('a', {
-		'href': '#',
-		'click': function (ev) {
-			ev.preventDefault();
-			groupPeersModal(doc, label, peers, kindLabel);
-		}
-	}, [ label ]);
-}
-
 function peerCell(doc, ip) {
-	if (!ip || ip === '-')
-		return E('span', {}, [ '-' ]);
-	return E('a', {
-		'href': '#',
-		'click': function (ev) {
-			ev.preventDefault();
-			peerDetailModal(doc, ip);
-		}
-	}, [ addrEl(ip) ]);
+	return trafficPeerCell(doc, ip);
 }
 
-/* 应用名做成可点：点开是应用详情弹窗。
- *
- * 只在引擎真给了这一条 app_detail 时才加链接——老版引擎没有这一节，
- * 挂个点了没反应的下划线比不给链接更糟。 */
-/* 应用列。第 4 个参数是域名库归属的名称（状态文档 domains 段的 url_name）：
- * 规则库没判出应用（app_id==0）但域名库认得这个域名时，直接显示库里的名字，
- * 并标注来源。不这么做的话，用户访问 www.fortinet.com 之后在概览的域名分布
- * 里只看到「-」，得进「域名库」标签翻类别树才知道它被认成了「飞塔」。 */
-/* 应用名的链接。规则库应用与域名库条目走同一个节点：两者在页面上是同一件
- * 事（都是"这次上网用到的应用"），样式与可点性不该一个像链接一个不像。 */
-/* 域名库条目的名称链接。签名保持 (name, cat, onClick)：cat 不再用于
- * tooltip（来源由弹窗与来源列表达），保留位置是为了调用点不必区分两类
- * 条目——两者在页面上要完全一样。 */
-function urlAppCell(name, cat, onClick) {
-	return appLinkNode(name, onClick);
+/* 应用列。第 4 个参数是域名库信息：字符串是名称，对象是 { name }。 */
+function appCell(doc, names, appId, urlInfo) {
+	const urlName = (typeof urlInfo === 'string')
+		? urlInfo : (urlInfo && urlInfo.name);
+	return trafficAppCell(doc, names, appId, urlName || null);
 }
 
+/* 应用名与域名库名共用同一种链接节点。 */
 function appLinkNode(label, onClick) {
 	const attrs = { 'href': 'javascript:void(0)' };
 	if (onClick)
@@ -3115,33 +3280,15 @@ function appLinkNode(label, onClick) {
 	return E('a', attrs, [ String(label) ]);
 }
 
+function urlAppCell(name, cat, onClick) {
+	return appLinkNode(name, onClick);
+}
+
 /* 域名库是否在这次快照里真正生效。来源列、同名合并都只看这一个判据：
- * 没装数据包或设置里关掉时，整份 url 段都不存在，页面不该多出任何"域名库"
+ * 没装数据包或设置里关掉时，traffic_urls 为空，页面不该多出任何“域名库”
  * 痕迹（文档 docs/architecture.md）。 */
 function urlLibOn(doc) {
 	return !!(doc && doc.meta && doc.meta.url_lib === 'ok');
-}
-
-/* 应用列。第 4 个参数是域名库信息：字符串是名称（兼容旧调用），
- * 对象是 { name, cat }。 */
-function appCell(doc, names, appId, urlInfo) {
-	const id = Number(appId) || 0;
-	const urlName = (typeof urlInfo === 'string')
-		? urlInfo : (urlInfo && urlInfo.name);
-	if (!id) {
-		if (urlName)
-			return appLinkNode(urlName, function () {
-				return openUrlName(doc, urlName);
-			});
-		return E('span', {}, [ appLabel(names, id) ]);
-	}
-	const label = appLabel(names, id);
-	const has = ((doc && doc.app_detail) || []).some(function (r) {
-		return Number(r.app_id) === id;
-	});
-	if (!has)
-		return E('span', {}, [ label ]);
-	return appLinkNode(label, function () { appDetailModal(doc, id); });
 }
 
 /* ---------- 域名库条目：与应用完全对标 ----------
@@ -3157,7 +3304,7 @@ function appCell(doc, names, appId, urlInfo) {
  * 域名列表按需取：域名库整份 351 KB，超过 ubus file.exec 的 262144 字节
  * 上限，所以点开某个名称时只 exec `urlpack list --name`（输出约 1.5 KB）。 */
 function urlLiveRow(doc, name) {
-	const rows = (doc && doc.url) || [];
+	const rows = (doc && doc.traffic_urls) || [];
 	for (let i = 0; i < rows.length; i++)
 		if (rows[i] && rows[i].name === name)
 			return rows[i];
@@ -3181,113 +3328,63 @@ function urlpackName(name, opts) {
 		}, function() { return null; });
 }
 
-/* 应用表的一行数据：规则库应用与域名库条目在这里合并。
- * 同名的（如两边都有「小米」）只留一行，流量与时间取合计，域名库条目挂在
- * 这一行的 .url 上；设备数与域名数按并集重算，避免同一台设备被数两次。 */
-function appUrlItems(doc) {
+/* 流量详情/概览/设备页共用的应用行：累计 traffic_apps + 累计 traffic_urls；
+ * 同名按名称合并，设备/域名计数取累计关系表给出的下界。 */
+function trafficAppItems(doc) {
 	const names = buildAppNames(doc);
-	const spread = appSpread(doc);
-	const items = (doc.apps || []).map(function(a) {
-		const sp = spread[a.app_id] || { devs: 0, domains: 0 };
+	const items = (doc.traffic_apps || []).map(function(a) {
 		return {
 			app_id: a.app_id,
 			label: appLabel(names, a.app_id),
-			devs: sp.devs,
-			domains: sp.domains,
-			flows: a.flows || 0,
-			conns: a.conns || 0,
-			bytes: a.bytes || 0,
-			last: a.last
+			devs: Number(a.devs) || 0,
+			domains: Number(a.domains) || 0,
+			flows: Number(a.flows) || 0,
+			conns: Number(a.live) || 0,
+			bytes: Number(a.bytes) || 0,
+			last: Number(a.last) || 0
 		};
 	});
 	const byLabel = {};
 	items.forEach(function(it) { byLabel[it.label] = it; });
-	(doc.url || []).forEach(function(r) {
+	(doc.traffic_urls || []).forEach(function(r) {
+		const flows = Number(r.flows) || 0;
+		const conns = Number(r.live) || 0;
+		const bytes = Number(r.bytes) || 0;
+		const last = Number(r.last) || 0;
+		const devs = Number(r.devs) || 0;
+		const domains = Number(r.domain_count) || 0;
 		const hit = byLabel[r.name];
 		if (hit) {
 			hit.url = r;
-			hit.flows += r.flows || 0;
-			hit.conns += r.conns || 0;
-			hit.bytes += r.bytes || 0;
-			if ((Number(r.last) || 0) > (Number(hit.last) || 0))
-				hit.last = r.last;
+			hit.flows += flows;
+			hit.conns += conns;
+			hit.bytes += bytes;
+			if (last > (Number(hit.last) || 0))
+				hit.last = last;
+			hit.devs = Math.max(Number(hit.devs) || 0, devs);
+			hit.domains = Math.max(Number(hit.domains) || 0, domains);
 			return;
 		}
 		const it = {
 			url_name: r.name,
 			url: r,
 			label: r.name,
-			devs: (r.devices || []).length,
-			domains: (r.domains || []).length,
-			flows: r.flows || 0,
-			conns: r.conns || 0,
-			bytes: r.bytes || 0,
-			last: r.last
+			devs: devs,
+			domains: domains,
+			flows: flows,
+			conns: conns,
+			bytes: bytes,
+			last: last
 		};
 		items.push(it);
 		byLabel[r.name] = it;
 	});
-	items.forEach(function(it) {
-		if (!it.url)
-			return;
-		const devs = {};
-		const doms = {};
-		if (it.app_id) {
-			const m = appMembers(doc, it.app_id);
-			m.devices.forEach(function(d) { devs[d.ip] = 1; });
-			m.domains.forEach(function(d) { doms[d.domain] = 1; });
-		}
-		(it.url.devices || []).forEach(function(d) { devs[d.ip] = 1; });
-		(it.url.domains || []).forEach(function(d) { doms[d.domain] = 1; });
-		it.devs = Object.keys(devs).length;
-		it.domains = Object.keys(doms).length;
-	});
 	items.sort(function(x, y) {
+		if ((Number(y.last) || 0) !== (Number(x.last) || 0))
+			return (Number(y.last) || 0) - (Number(x.last) || 0);
 		return (Number(y.bytes) || 0) - (Number(x.bytes) || 0);
 	});
 	return items;
-}
-
-/* 点开域名库名称：先取全量域名，取不到就用快照里识别到的域名 */
-function openUrlName(doc, name) {
-	return urlpackName(name).then(function(entry) {
-		if (!entry) {
-			const live = urlLiveRow(doc, name);
-			entry = {
-				name: name,
-				cat: (live && live.cat) || '',
-				domains: ((live && live.domains) || []).map(function(d) {
-					return d.domain;
-				})
-			};
-		}
-		urlNameModal(doc, entry);
-	});
-}
-
-/* 点开应用：有域名库同名条目时把两边的数据合在一个弹窗里 */
-function openAppDetail(doc, appId, urlName) {
-	if (!urlName)
-		return appDetailModal(doc, appId);
-	return urlpackName(urlName).then(function(entry) {
-		const live = urlLiveRow(doc, urlName) || {};
-		if (!entry) {
-			entry = {
-				name: urlName,
-				cat: live.cat || '',
-				domains: ((live.domains) || []).map(function(d) {
-					return d.domain;
-				})
-			};
-		}
-		/* 弹窗要三类数据：库里全量域名（domainsAll）、这次识别到的域名明细
-		 * （domains）、以及设备与对端。前两者来源不同，不能混用。 */
-		entry.domainsAll = entry.domains || [];
-		entry.domains = live.domains || [];
-		entry.devices = live.devices || [];
-		entry.peers = live.peers || [];
-		appDetailModal(doc, appId, { url: entry });
-	});
 }
 
 /* 库里的域名可能带规则类型前缀（full: 精确、keyword: 子串），来自
@@ -3312,13 +3409,11 @@ function domainUnder(domain, libDomain) {
 		domain.slice(-(libDomain.length + 1)) === '.' + libDomain;
 }
 
-/* 某个域名在域名库里对应的中文名；不认识返回 null。
- * 用于设备页/连接表这类只有域名、没有 app_id 的地方：域名库补判出来的
- * 站点也要能显示中文名，而不是只有一行英文域名。 */
+/* 某个域名在域名库里对应的中文名；不认识返回 null。 */
 function urlNameForDomain(doc, domain) {
 	if (!domain || !urlLibOn(doc))
 		return null;
-	const rows = (doc && doc.url) || [];
+	const rows = (doc && doc.traffic_urls) || [];
 	for (let i = 0; i < rows.length; i++) {
 		const ds = (rows[i] && rows[i].domains) || [];
 		for (let k = 0; k < ds.length; k++)
@@ -3328,9 +3423,7 @@ function urlNameForDomain(doc, domain) {
 	return null;
 }
 
-/* 库里一条主域名在这次快照里的合计流量：库按主域名收（fortinet.com），
- * 状态文档按实际访问的主机名收（www.fortinet.com / site.fortinet.com），
- * 必须按后缀聚合，否则弹窗里域名库那一行永远显示 0 / "-"。 */
+/* 库里一条主域名在本次快照里的合计流量：按后缀汇总域名行。 */
 function urlTrafficFor(doc, live, libDomain) {
 	const out = { bytes: 0, flows: 0 };
 	const ds = (live && Array.isArray(live.domains)) ? live.domains : [];
@@ -3343,226 +3436,123 @@ function urlTrafficFor(doc, live, libDomain) {
 	return out;
 }
 
-/* 设备在当前快照里的连接数：url 段的设备列表只有字节，连接数从 flows 段
- * 按设备地址数（flows 段是当前追踪中的连接，与弹窗「在用的设备」同一口径）。 */
-function deviceFlows(doc, ip, names) {
-	if (!ip)
-		return 0;
-	let n = 0;
-	flowList(doc).forEach(function(f) {
-		if (!f || f.dev !== ip)
-			return;
-		/* 只数属于这个名称的域名（域名库条目没有 app_id，用域名后缀判断），
-		 * 否则这里会显示这台设备的全部连接数——弹窗是「飞塔」，却报一个
-		 * 和飞塔无关的数。 */
-		const doms = (names || []).filter(Boolean);
-		if (!doms.length)
-			{ n++; return; }
-		if (f.domain && doms.some(function(d) { return domainUnder(f.domain, d); }))
-			n++;
+/* 流量详情的区域/归属清单：直接取引擎累计的 traffic_regions / traffic_isps。 */
+function trafficGroupItems(doc, kind) {
+	const sec = kind === 'isp'
+		? (doc && doc.traffic_isps)
+		: (doc && doc.traffic_regions);
+	if (!Array.isArray(sec))
+		return null;
+	return sec.map(function(r) {
+		return {
+			name: (r && r.name) ? String(r.name) : _('Unknown'),
+			devCount: Number(r && r.devs) || 0,
+			conns: Number(r && r.conns) || 0,
+			peers: Number(r && r.peers) || 0,
+			flows: Number(r && r.flows) || 0,
+			bytes: Number(r && r.bytes) || 0,
+			last: Number(r && r.last) || 0
+		};
 	});
-	return n;
 }
 
-/* 对端的位置与连接数：url 段的历史对端只存字节（引擎另外补了 loc），
- * 连接数要从 peers 段按地址找。返回 {loc, flows}。 */
-function peerInfo(doc, peer) {
-	const out = { loc: '', flows: 0 };
-	if (!peer)
-		return out;
-	((doc && doc.peers) || []).forEach(function(p) {
-		if (p && p.peer === peer) {
-			if (!out.loc && p.loc)
-				out.loc = p.loc;
-			out.flows += (p.conns != null ? Number(p.conns) : Number(p.flows)) || 0;
-		}
+function trafficDomainItems(doc) {
+	return ((doc && doc.traffic_domains) || []).map(function(d) {
+		return {
+			domain: d.domain,
+			app_id: Number(d.app_id) || 0,
+			url_name: d.url_name || null,
+			conns: Number(d.live) || 0,
+			hits: Number(d.hits) || 0,
+			bytes: Number(d.bytes) || 0,
+			last: Number(d.last) || 0,
+			cdn: d.cdn || '',
+			devs: Number(d.devs) || 0
+		};
 	});
-	return out;
 }
 
-/* 域名页的清单：domains 段的 top N + 域名库 url 段里识别到的域名。
- * 后者常常是小流量、进不了 domains 段的前 100，但用户恰恰想看到"这个
- * 域名被域名库认成了什么"——不并进来，域名页的来源列就永远只有规则库。 */
-function domainItems(doc) {
-	const out = [];
-	const seen = {};
-	((doc && doc.domains) || []).forEach(function(d) {
-		if (!d || !d.domain)
-			return;
-		seen[d.domain] = 1;
-		out.push({
-			domain: d.domain, app_id: d.app_id, url_name: d.url_name || null,
-			hits: d.hits || 0, bytes: d.bytes || 0, last: d.last,
-			cdn: d.cdn || '', peers: d.peers, devs: d.devs
-		});
-	});
-	((doc && doc.url) || []).forEach(function(r) {
-		if (!r || !Array.isArray(r.domains))
-			return;
-		r.domains.forEach(function(x) {
-			if (!x || !x.domain || seen[x.domain])
-				return;
-			seen[x.domain] = 1;
-			out.push({
-				domain: x.domain, app_id: 0, url_name: r.name,
-				hits: x.flows || 0, bytes: x.bytes || 0,
-				last: r.last, cdn: '', peers: null, devs: null
-			});
-		});
-	});
-	out.sort(function(a, b) {
-		return (Number(b.bytes) || 0) - (Number(a.bytes) || 0);
-	});
-	return out;
+function trafficPeerItems(doc) {
+	return ((doc && doc.traffic_peers) || []).slice();
 }
 
-/* 域名库条目的详情弹窗：三张表与应用弹窗同构，内容都可点下去。
- *
- * opts.allDomains：「域名数」列点进来的规则详情——列出这条规则覆盖的**全部**
- *   域名，不按本次流量过滤（默认只列有流量的，避免「谷歌」几百个域名铺满）。
- * opts.rawDomains：域名按库里原文显示（full:www.example.com、
- *   keyword:googlevideo 都保留），与 v2fly/domain-list-community 的写法一致；
- *   默认剥掉前缀只显示域名本身，因为链接与流量聚合都只认域名。 */
+function trafficPortItems(doc) {
+	return ((doc && doc.traffic_ports) || []).map(function(p) {
+		return {
+			port: Number(p.port) || 0,
+			conns: Number(p.conns) || 0,
+			flows: Number(p.flows) || 0,
+			devs: Number(p.devs) || 0,
+			bytes: Number(p.bytes) || 0,
+			last: Number(p.last) || 0,
+			appId: Number(p.app_id) || 0,
+			app: p.name || ''
+		};
+	});
+}
+
+/* 域名库条目的详情弹窗：累计域名行来自 traffic_urls，设备/对端明细来自事实集。 */
 function urlNameModal(doc, entry, opts) {
 	opts = opts || {};
 	const name = entry && entry.name ? String(entry.name) : '';
 	const live = urlLiveRow(doc, name);
-	const liveDoms = (live && Array.isArray(live.domains)) ? live.domains : [];
 	const allDomains = !!opts.allDomains;
 	const rawDomains = !!opts.rawDomains;
-	/* 域名表默认只列**本次识别到流量**的库域名。库里的全量域名（「谷歌」有
-	 * 几百个 google.*）是库内容，在域名库标签页浏览；弹窗里铺满没有流量的行，
-	 * 既看不出这次访问了什么，也把有流量的那几行挤到几十屏之外。
-	 * 从「域名数」点进来时相反：用户问的是「这条规则到底是什么」，全部要列。 */
-	let domainRows = (entry.domains || []).map(function(d) {
-		const t = urlTrafficFor(doc, live, d);
-		return {
-			domain: rawDomains ? String(d) : bareRule(d),
-			source: _('Domain Library'),
-			bytes: t.bytes,
-			flows: t.flows
-		};
-	});
-	if (!allDomains)
-		domainRows = domainRows.filter(function(x) {
-			return x.bytes > 0 || x.flows > 0;
-		});
-	const devs = (live && Array.isArray(live.devices)) ? live.devices : [];
-	const peers = (live && Array.isArray(live.peers)) ? live.peers : [];
-	const showSrc = urlLibOn(doc);
-
-	const table = function(heads, rows, cells) {
-		const t = E('table', { 'class': 'table' }, [
-			E('tr', { 'class': 'tr table-titles' },
-			  heads.map(function(h) { return E('th', { 'class': 'th' }, [ h ]); }))
-		]);
-		if (!rows.length) {
-			t.appendChild(E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td', 'colspan': String(heads.length) },
-				  [ E('em', {}, [ _('No data') ]) ])
-			]));
-			return scrollX(sortableTable(t));
-		}
-		rows.forEach(function(it) {
-			t.appendChild(E('tr', { 'class': 'tr' }, cells(it).map(function(c) {
-				return E('td', { 'class': 'td' }, [ c ]);
-			})));
-		});
-		return scrollX(sortableTable(t));
-	};
-
-	const descr = E('p', { 'class': 'cbi-section-descr' }, [
-		_('Current connections:') + ' ' + String(live ? (live.conns != null ? live.conns : (live.flows || 0)) : 0) + '  ·  ' +
-		_('Traffic') + ' ' + ((live && live.bytes != null)
-			? fmtBytes(live.bytes) : fmtBytes(0)) +
-		'  ·  ' + _('Last Activity') + ' ' + fmtAgo(live ? live.last : 0)
-	]);
-
-	const body = [ descr ];
-
-	body.push(E('h4', {}, [ _('Devices in use') ]));
-	body.push(table([ _('Device'), _('Hostname'), _('Traffic'), _('Connections') ],
-		devs, function(x) {
-			const host = x.ip ? dhcpHostByIp(doc, x.ip) : '';
-			const nf = (x.conns != null && x.conns > 0) ? x.conns
-				: (x.flows || deviceFlows(doc, x.ip, entry.domains));
-			return [
-				x.ip ? deviceLink(x.ip) : '-',
-				host || '-',
-				fmtBytes(x.bytes || 0),
-				nf ? String(nf) : '-'
-			];
-		}));
-
-	body.push(E('h4', {}, [ _('Domains') ]));
-	body.push(table(showSrc
-		? [ _('Domain'), _('Source'), _('Traffic'), _('Connections') ]
-		: [ _('Domain'), _('Traffic'), _('Connections') ],
-		domainRows, function(d) {
-			/* full:/keyword: 前缀的原文不是域名，点开只会在流量里查空；
-			 * 规则详情里按原文显示即可，默认视图仍给可点的域名。 */
-			const cells = [ rawDomains ? d.domain : domainCell(doc, d.domain) ];
-			if (showSrc)
-				cells.push(d.source);
-			cells.push(d.bytes ? fmtBytes(d.bytes) : '-');
-			cells.push(d.flows ? String(d.flows) : '-');
-			return cells;
-		}));
-
-	body.push(E('h4', {}, [ _('Peers') ]));
-	body.push(table([ _('Peer'), _('Location'), _('Traffic'), _('Connections') ],
-		peers, function(p) {
-			const cell = p.peer ? E('a', {
-				'href': 'javascript:void(0)',
-				'click': function(ev) {
-					if (ev && ev.preventDefault)
-						ev.preventDefault();
-					ui.hideModal();
-					peerDetailModal(doc, p.peer);
-				}
-			}, [ p.peer ]) : '-';
-			/* 位置与连接数：url 段的历史对端只有地址与字节，loc 由引擎
-			 * 现查地理库，连接数从 peers 段按地址合计 */
-			const info = peerInfo(doc, p.peer);
-			const loc = p.loc || info.loc || '-';
-			const flows = p.conns != null ? p.conns
-				: (p.flows != null ? p.flows : info.flows);
-			return [ cell, loc, fmtBytes(p.bytes || 0),
-			         flows ? String(flows) : '-' ];
-		}));
-
-	/* 标题：名称 + 灰色类别，与应用弹窗同一套写法（类别弱化、跟在名称后） */
-	const catEl = E('span', { 'class': 'appdpi-cat-path' }, [ entry.cat || '' ]);
-	ui.showModal([ name, catEl ], [
-		E('div', { 'class': 'appdpi-detail' }, body),
-		E('div', { 'class': 'right' }, [
-			E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Close') ])
-		])
-	], 'appdpi-modal');
-}
-
-/* ---------- 对端 / 端口详情弹窗 ---------- */
-
-/* 这些弹窗都在浏览器里现算：状态文档里的 peers/flows 本来就是"当前快照"，
- * 再让引擎为每种点法各出一张聚合表，只会把状态文档撑大，而面板一次只看
- * 一个对端。数据量是 top 条数（默认 50），浏览器侧聚合毫秒级。 */
-function aggRows(rows, keyFn, useFlows, useBytes) {
-	const m = new Map();
-	rows.forEach(function (r) {
-		const k = keyFn(r);
-		if (!k || k === '-')
+	const libDomains = (entry && entry.domains) || [];
+	return loadFacts(doc).then(function(rows) {
+		if (!rows) {
+			factUnavailable();
 			return;
-		const o = m.get(k) || { key: k, flows: 0, down: 0, up: 0 };
-		o.flows += useFlows ? (Number(r.flows) || 0) : 1;
-		/* 连接表只有总字节数（bytes），peers 表才有上下行拆分。按字段名判断
-		 * 而不是让调用方再传一堆开关，少一个传错的入口。 */
-		o.down += useBytes ? (Number(r.bytes) || 0)
-			: (Number(r.in_bytes) || 0);
-		o.up += useBytes ? 0 : (Number(r.out_bytes) || 0);
-		m.set(k, o);
-	});
-	return Array.from(m.values()).sort(function (a, b) {
-		return (b.down + b.up) - (a.down + a.up);
+		}
+		const inLib = function(domain) {
+			return libDomains.some(function(d) {
+				return domainUnder(String(domain), bareRule(d));
+			});
+		};
+		const list = rows.filter(function(f) {
+			return f.url_name === name ||
+				(Number(f.app_id) === 0 && f.domain && inLib(f.domain));
+		});
+		const limit = factLimit(doc);
+		const domRows = [];
+		libDomains.forEach(function(d) {
+			const t = urlTrafficFor(doc, live, d);
+			if (!allDomains && !(t.bytes > 0 || t.flows > 0))
+				return;
+			domRows.push({
+				label: rawDomains ? String(d) : bareRule(d),
+				raw: rawDomains,
+				bytes: t.bytes,
+				flows: t.flows
+			});
+		});
+		const devs = factAgg(list, function(f) { return f.mac || f.dev; });
+		const peers = factAgg(list, function(f) { return f.peer; });
+		const blocks = [];
+		if (entry && entry.cat)
+			blocks.push(E('p', { 'class': 'cbi-section-descr' }, [
+				_('Category') + ': ' + entry.cat
+			]));
+		blocks.push(E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]));
+		blocks.push.apply(blocks, factTable(doc, _('Domains'),
+			[ _('Domain'), _('Flows'), _('Traffic') ],
+			domRows, function(x) {
+				return [ x.raw ? x.label : domainCell(doc, x.label),
+				         String(x.flows), fmtBytes(x.bytes) ];
+			}, limit));
+		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
+			[ _('Device'), _('Hostname'), _('Flows'), _('Traffic'), _('Last Activity') ],
+			devs, function(u) {
+				return [ deviceLink(u.dev), factHost(doc, u.dev) || '-',
+				         String(u.flows), fmtBytes(u.bytes), fmtAgo(u.last) ];
+			}, limit));
+		blocks.push.apply(blocks, factTable(doc, _('Peers'),
+			[ _('Peer'), _('Location'), _('Flows'), _('Traffic'), _('Last Activity') ],
+			peers, function(p) {
+				return [ peerCell(doc, p.peer), p.loc || '-', String(p.flows),
+				         fmtBytes(p.bytes), fmtAgo(p.last) ];
+			}, limit));
+		factModalOpen(name, blocks);
 	});
 }
 
@@ -3580,748 +3570,6 @@ function miniTable(headers, rows, emptyText) {
 	return scrollX(sortableTable(t));
 }
 
-/* 协议详情：这个协议上跑着什么、谁在用、连到哪儿去。
- *
- * 从「流量详情」的协议列点进来。协议本身没什么可配的，但"UDP 占了多少"
- * 这类问题只有按协议切开才看得出来：UDP 大多是 QUIC 与 DNS，TCP 是网页，
- * 比例异常往往就是某类应用在异常重连。 */
-function protoDetailModal(doc, proto, label) {
-	doc = doc || {};
-	const p = Number(proto) || 0;
-	const name = label || String(p);
-	const list = flowList(doc).filter(function (f) {
-		return (Number(f.proto) || 0) === p && (Number(f.dport) || 0) > 0;
-	});
-	if (!list.length) {
-		ui.showModal(_('Protocol') + ' ' + name, [
-			E('p', {}, [ _('No data for this protocol in the current snapshot.') ]),
-			E('div', { 'class': 'right' }, [
-				E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Close') ])
-			])
-		], 'appdpi-modal');
-		return;
-	}
-
-	let total = 0;
-	list.forEach(function (f) { total += Number(f.bytes) || 0; });
-	const names = buildAppNames(doc);
-
-	const apps = aggRows(list, function (f) { return String(f.app_id || 0); },
-		false, true).map(function (r) {
-			const id = Number(r.key);
-			return [
-				E('td', { 'class': 'td' }, [
-					id ? appLink(doc, names, id) : _('Unidentified')
-				]),
-				E('td', { 'class': 'td num' }, [ String(r.flows) ]),
-				E('td', { 'class': 'td num' }, [ fmtBytes(r.down) ])
-			];
-		});
-
-	const peers = aggRows(list, function (f) { return f.peer; }, false, true)
-		.map(function (r) {
-			return [
-				E('td', { 'class': 'td' }, [ E('a', {
-					'href': 'javascript:void(0)',
-					'click': function () { ui.hideModal(); peerDetailModal(doc, r.key); }
-				}, [ r.key ]) ]),
-				E('td', { 'class': 'td num' }, [ String(r.flows) ]),
-				E('td', { 'class': 'td num' }, [ fmtBytes(r.down) ])
-			];
-		});
-
-	const devs = aggRows(list, function (f) { return f.dev; }, false, true)
-		.map(function (r) {
-			return [
-				E('td', { 'class': 'td' }, [ deviceLink(r.key) ]),
-				E('td', { 'class': 'td' }, [ dhcpHostByIp(doc, r.key) || '-' ]),
-				E('td', { 'class': 'td num' }, [ String(r.flows) ]),
-				E('td', { 'class': 'td num' }, [ fmtBytes(r.down) ])
-			];
-		});
-
-	ui.showModal(_('Protocol') + ' ' + name, [
-		E('p', {}, [
-			_('Flows') + ': ' + list.length + ' · ' + _('Traffic') + ' ' + fmtBytes(total)
-		]),
-		E('h4', {}, [ _('Applications') ]),
-		miniTable([ _('Application'), _('Flows'), _('Traffic') ], apps,
-			_('No data')),
-		E('h4', {}, [ _('Peers') ]),
-		miniTable([ _('Peer'), _('Flows'), _('Traffic') ], peers, _('No data')),
-		E('h4', {}, [ _('Devices') ]),
-		miniTable([ _('Device'), _('Hostname'), _('Flows'), _('Traffic') ], devs, _('No data')),
-		E('div', { 'class': 'right' }, [
-			E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Close') ])
-		])
-	], 'appdpi-modal');
-}
-
-/* 对端 IP 详情：这个地址是谁、哪些设备在连、跑的是什么。
- * 从「流量详情」的对端列点进来，省得再自己拿 IP 去别处查归属。 */
-function peerDetailModal(doc, ip) {
-	doc = doc || {};
-	const list = (doc.peers || []).filter(function (p) { return p.peer === ip; });
-	if (!list.length) {
-		ui.showModal(_('Peer') + ' ' + ip, [
-			E('p', {}, [ _('No data for this peer in the current snapshot.') ]),
-			E('div', { 'class': 'right' }, [
-				E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Close') ])
-			])
-		], 'appdpi-modal');
-		return;
-	}
-
-	let down = 0, up = 0, flows = 0, last = 0;
-	list.forEach(function (p) {
-		down += Number(p.in_bytes) || 0;
-		up += Number(p.out_bytes) || 0;
-		flows += Number(p.flows) || 0;
-		if ((Number(p.last) || 0) > last)
-			last = Number(p.last) || 0;
-	});
-	const loc = list[0].loc || '-';
-	const names = buildAppNames(doc);
-
-	const devs = aggRows(list, function (p) { return p.dev; }, true).map(function (r) {
-		return [
-			E('td', { 'class': 'td' }, [ deviceLink(r.key) ]),
-			E('td', { 'class': 'td' }, [ dhcpHostByIp(doc, r.key) || '-' ]),
-			E('td', { 'class': 'td' }, [ String(r.flows) ]),
-			E('td', { 'class': 'td' }, [ fmtBytes(r.down) ]),
-			E('td', { 'class': 'td' }, [ fmtBytes(r.up) ])
-		];
-	});
-	const apps = aggRows(list, function (p) { return String(p.app_id || 0); }, true)
-		.map(function (r) {
-			const id = Number(r.key);
-			return [
-				E('td', { 'class': 'td' }, [
-					id ? appLink(doc, names, id) : _('Unidentified')
-				]),
-				E('td', { 'class': 'td' }, [ String(r.flows) ]),
-				E('td', { 'class': 'td' }, [ fmtBytes(r.down) ]),
-				E('td', { 'class': 'td' }, [ fmtBytes(r.up) ])
-			];
-		});
-	const doms = aggRows(
-		flowList(doc).filter(function (f) {
-			return f.peer === ip && f.domain;
-		}),
-		function (f) { return f.domain; }, false, true
-	).map(function (r) {
-		return [
-			E('td', { 'class': 'td' }, [ domainCell(doc, r.key) ]),
-			E('td', { 'class': 'td' }, [ String(r.flows) ]),
-			E('td', { 'class': 'td' }, [ fmtBytes(r.down) ])
-		];
-	});
-
-	ui.showModal(_('Peer') + ' ' + ip, [
-		E('p', {}, [
-			_('Location') + ': ' + loc + ' · ' + _('Flows') + ': ' + flows +
-			' · ' + _('Downstream') + ' ' + fmtBytes(down) +
-			' · ' + _('Upstream Traffic') + ' ' + fmtBytes(up) +
-			' · ' + _('Last Activity') + ' ' + fmtAgo(last)
-		]),
-		E('h4', {}, [ _('Devices in use') ]),
-		miniTable([ _('Device'), _('Hostname'), _('Flows'), _('Downstream'), _('Upstream Traffic') ],
-			devs, _('No data for this peer in the current snapshot.')),
-		E('h4', {}, [ _('Applications') ]),
-		miniTable([ _('Application'), _('Flows'), _('Downstream'), _('Upstream Traffic') ],
-			apps, _('No data for this peer in the current snapshot.')),
-		E('h4', {}, [ _('Domains') ]),
-		miniTable([ _('Domain'), _('Connections'), _('Traffic') ], doms,
-			_('No domain data.')),
-		E('p', { 'class': 'cbi-section-descr' }, [
-			_('Counts above cover connections currently tracked, not lifetime totals.')
-		]),
-		E('div', { 'class': 'right' }, [
-			E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Close') ])
-		])
-	], 'appdpi-modal');
-}
-
-/* 域名详情：这个域名是谁在用、连到哪、属于哪个应用。
- *
- * domains 节只有 domain/应用/命中/流量四个字段，没有设备与对端——那是流表才
- * 有的信息。所以这里从 flows 里按域名过滤再聚合，能给出"哪些客户端访问了
- * 它、解析到的对端 IP 是哪些"，代价是只覆盖当前还在追踪的连接。翻页翻不到
- * 的历史域名只能看到总量，这一点必须在弹窗里写清楚，否则会被当成数据丢了。
- */
-/* 历史对端行只有地址与字节，地理标注要从 peers 段反查 */
-function locOfPeer(doc, ip) {
-	const row = ((doc && doc.peers) || []).filter(function (p) {
-		return p && p.peer === ip;
-	})[0];
-	return (row && row.loc) || '-';
-}
-
-function domainDetailModal(doc, domain) {
-	doc = doc || {};
-	const rec = (doc.domains || []).filter(function (d) {
-		return d.domain === domain;
-	})[0];
-	const flows = flowList(doc).filter(function (f) {
-		return f.domain === domain;
-	});
-	const names = buildAppNames(doc);
-
-	if (!rec && !flows.length) {
-		ui.showModal(_('Domain') + ' ' + domain, [
-			E('p', {}, [ _('No data for this domain in the current snapshot.') ]),
-			E('div', { 'class': 'right' }, [
-				E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Close') ])
-			])
-		], 'appdpi-modal');
-		return;
-	}
-
-	/* flows 表没有 flows/字节拆分字段：一行就是一条连接，字节取 bytes。
-	 * 参数传错会静默算出全 0，所以这里写清依据。 */
-	/* 优先用引擎留下的历史（域名表按域名保留最近 10 个对端/设备），
-	 * 拿不到才退回"当前还在追踪的连接"。前者在流结束之后仍然有效，
-	 * 后者正是"过一会儿点开就空了"的原因。 */
-	const hist = function (arr, isDev) {
-		if (!Array.isArray(arr) || !arr.length)
-			return null;
-		return arr.map(function (e) {
-			const ip = String((e && e[0]) || '');
-			const bytes = Number((e && e[1]) || 0);
-			/* 第三项是引擎按实时键查出来的当前连接数（老快照没有，显示 "-"） */
-			const conns = (Array.isArray(e) && e.length > 2)
-				? Number(e[2]) || 0 : null;
-			const ccell = E('td', { 'class': 'td' },
-				[ conns === null ? '-' : String(conns) ]);
-			return isDev
-				? [ E('td', { 'class': 'td' }, [ deviceLink(ip) ]),
-				    E('td', { 'class': 'td' }, [ dhcpHostByIp(doc, ip) || '-' ]),
-				    ccell,
-				    E('td', { 'class': 'td' }, [ fmtBytes(bytes) ]) ]
-				: [ E('td', { 'class': 'td' }, [ peerCell(doc, ip) ]),
-				    E('td', { 'class': 'td' }, [ locOfPeer(doc, ip) ]),
-				    ccell,
-				    E('td', { 'class': 'td' }, [ fmtBytes(bytes) ]) ];
-		});
-	};
-
-	const peers = hist(rec && rec.peers, false) ||
-		aggRows(flows, function (f) { return f.peer; }, false, true).map(function (r) {
-			const one = flows.filter(function (f) { return f.peer === r.key; })[0];
-			return [
-				E('td', { 'class': 'td' }, [ peerCell(doc, r.key) ]),
-				E('td', { 'class': 'td' }, [ one && one.loc ? one.loc : '-' ]),
-				E('td', { 'class': 'td' }, [ String(r.flows) ]),
-				/* aggRows 给的是 down/up，不是 bytes——写成 r.bytes 会静默显示 0 B */
-				E('td', { 'class': 'td' }, [ fmtBytes(r.down) ])
-			];
-		});
-	const devs = hist(rec && rec.devs, true) ||
-		aggRows(flows, function (f) { return f.dev; }, false, true).map(function (r) {
-			return [
-				E('td', { 'class': 'td' }, [ deviceLink(r.key) ]),
-				E('td', { 'class': 'td' }, [ dhcpHostByIp(doc, r.key) || '-' ]),
-				E('td', { 'class': 'td' }, [ String(r.flows) ]),
-				E('td', { 'class': 'td' }, [ fmtBytes(r.down) ])
-			];
-		});
-
-	/* 一个域名被多个应用命中是可能的（共享 CDN、混合型站点），而 domains 节
-	 * 每个域名只留一个 app_id。所以应用集合从流表再取一次，取不到才退回
-	 * 域名表里那个。 */
-	const appIds = [];
-	flows.forEach(function (f) {
-		const id = Number(f.app_id) || 0;
-		if (id && appIds.indexOf(id) < 0)
-			appIds.push(id);
-	});
-	if (!appIds.length && rec && rec.app_id)
-		appIds.push(Number(rec.app_id));
-	const appNodes = [];
-	appIds.forEach(function (id, i) {
-		if (i)
-			appNodes.push('、');
-		appNodes.push(appLink(doc, names, id));
-	});
-	if (!appNodes.length) {
-		/* 域名库补判的域名没有 app_id：这里原来印「未识别」，但域名页上
-		 * 明明写着它是「小米」——同一件事两个说法。有库名称就显示名称，
-		 * 并标注来源。 */
-		if (rec && rec.url_name && urlLibOn(doc)) {
-			const nm = rec.url_name;
-			appNodes.push(urlAppCell(nm, null, function () {
-				ui.hideModal();
-				openUrlName(doc, nm);
-			}));
-			appNodes.push(E('span', { 'class': 'appdpi-cat-path' },
-				[ _('Domain Library') ]));
-		} else {
-			appNodes.push(_('Unidentified'));
-		}
-	}
-
-	ui.showModal(_('Domain') + ' ' + domain, [
-		/* 必须展开成扁平数组：children 里套一层数组时，LuCI 的 E() 会把里面
-		 * 的元素当成字符串拼进去，链接就变成字面上的 "javascript:void(0)" */
-		E('p', {}, [
-			_('Application') + ': ',
-			...appNodes,
-			rec ? ' · ' + _('Hits') + ': ' + String(rec.hits || 0) +
-				' · ' + _('Traffic') + ' ' + fmtBytes(rec.bytes || 0) : ''
-		]),
-		E('h4', {}, [ _('Peers for this domain') ]),
-		miniTable([ _('Peer'), _('Location'), _('Connections'), _('Traffic') ], peers,
-			_('No peers recorded for this domain yet.')),
-		E('h4', {}, [ _('Devices that used this domain') ]),
-		miniTable([ _('Device'), _('Hostname'), _('Connections'), _('Traffic') ], devs,
-			_('No devices recorded for this domain yet.')),
-		E('p', { 'class': 'cbi-section-descr' }, [
-			_('These lists keep at most the 10 most recent peers and devices, so they can be a subset of the lifetime totals above.')
-		]),
-		E('div', { 'class': 'right' }, [
-			E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Close') ])
-		])
-	], 'appdpi-modal');
-}
-
-/* 端口详情：这个端口上跑的是哪些应用、谁在连。用来回答"443 里都是什么"、
- * "某个高位端口是不是异常外联"。 */
-function portDetailModal(doc, port) {
-	doc = doc || {};
-	const p = Number(port) || 0;
-	const list = flowList(doc).filter(function (f) {
-		return (Number(f.dport) || 0) === p;
-	});
-	if (!list.length) {
-		ui.showModal(_('Port') + ' ' + p, [
-			E('p', {}, [ _('No data for this port in the current snapshot.') ]),
-			E('div', { 'class': 'right' }, [
-				E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Close') ])
-			])
-		], 'appdpi-modal');
-		return;
-	}
-
-	let total = 0;
-	list.forEach(function (f) { total += Number(f.bytes) || 0; });
-	const names = buildAppNames(doc);
-
-	/* 连接表只有总字节（bytes），没有上下行拆分：硬拆成两列会全是 0，
-	 * 看起来像"没有流量"。这里统一只给一列「流量」。 */
-	const apps = aggRows(list, function (f) { return String(f.app_id || 0); },
-		false, true);
-	const appRows = apps.map(function (r) {
-		const id = Number(r.key);
-		return [
-			E('td', { 'class': 'td' }, [
-				id ? appLink(doc, names, id) : _('Unidentified')
-			]),
-			E('td', { 'class': 'td' }, [ String(r.flows) ]),
-			E('td', { 'class': 'td' }, [ fmtBytes(r.down) ])
-		];
-	});
-	const peers = aggRows(list, function (f) { return f.peer; }, false, true)
-		.map(function (r) {
-			return [
-				E('td', { 'class': 'td' }, [ E('a', {
-					'href': 'javascript:void(0)',
-					'click': function () { ui.hideModal(); peerDetailModal(doc, r.key); }
-				}, [ r.key ]) ]),
-				E('td', { 'class': 'td' }, [ String(r.flows) ]),
-				E('td', { 'class': 'td' }, [ fmtBytes(r.down) ])
-			];
-		});
-	const devs = aggRows(list, function (f) { return f.dev; }, false, true)
-		.map(function (r) {
-			return [
-				E('td', { 'class': 'td' }, [ deviceLink(r.key) ]),
-				E('td', { 'class': 'td' }, [ dhcpHostByIp(doc, r.key) || '-' ]),
-				E('td', { 'class': 'td' }, [ String(r.flows) ]),
-				E('td', { 'class': 'td' }, [ fmtBytes(r.down) ])
-			];
-		});
-
-	ui.showModal(_('Port') + ' ' + p, [
-		E('p', {}, [
-			_('Flows') + ': ' + list.length + ' · ' + _('Traffic') + ' ' + fmtBytes(total)
-		]),
-		E('h4', {}, [ _('Applications') ]),
-		miniTable([ _('Application'), _('Flows'), _('Traffic') ],
-			appRows, _('No data for this port in the current snapshot.')),
-		E('h4', {}, [ _('Peers') ]),
-		miniTable([ _('Peer'), _('Flows'), _('Traffic') ],
-			peers, _('No data for this port in the current snapshot.')),
-		E('h4', {}, [ _('Devices in use') ]),
-		miniTable([ _('Device'), _('Hostname'), _('Flows'), _('Traffic') ],
-			devs, _('No data for this port in the current snapshot.')),
-		E('p', { 'class': 'cbi-section-descr' }, [
-			_('Counts above cover connections currently tracked, not lifetime totals.')
-		]),
-		E('div', { 'class': 'right' }, [
-			E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Close') ])
-		])
-	], 'appdpi-modal');
-}
-
-/* 应用 → 上级分类路径。
- *
- * 弹窗标题写「百度 #839」只说清是哪个应用，说不清它是哪一类；分类路径
- * （HTTP协议-常用网站）正好补上这一句。数据在规则库清单 apps.json 里，
- * 与趋势页、策略页读的是同一份文件：cats 按列存行
- * [id, parent, name, zh, ...]，apps 行里的 group_id 就是父分类，沿 parent
- * 上溯到根，再从根往下用 name_zh 连接。根分类（1044「所有协议」）不进
- * 路径——每个应用都挂在它下面，写出来只是多一级噪音。
- *
- * 懒加载 + 缓存：清单 82 KB，弹窗可能连开几次，每次重读不划算。但只缓存
- * 成功解析的结果——rpcd 的 file.read 有 100 KB 上限，读失败（超限、还没
- * 生成、权限不对）时返回空映射、不落缓存，下次打开弹窗再试；一次失败不会
- * 让分类从此永远显示不出来。 */
-const APPS_PATH = '/usr/share/appdpi/apps.json';
-let APP_CATS = null;
-
-function appCatIndex() {
-	if (APP_CATS)
-		return Promise.resolve(APP_CATS);
-	return readText(APPS_PATH).then(function (raw) {
-		if (raw == null)
-			return {};
-		let doc = null;
-		try {
-			doc = JSON.parse(raw || '{}');
-		} catch (e) {
-			/* 坏文件同样不写缓存：下次刷新文件可能已经修好 */
-			return {};
-		}
-		const roots = {}, parent = {}, zh = {};
-		(doc.roots || []).forEach(function (r) { roots[r] = 1; });
-		(doc.cats || []).forEach(function (c) {
-			if (!c || c[0] == null)
-				return;
-			parent[c[0]] = c[1];
-			/* 没有中文名时退回英文名；两个都没有就算不出路径 */
-			zh[c[0]] = (c[3] && String(c[3]).trim()) || c[2] || '';
-		});
-		const pathOf = function (cid) {
-			const chain = [];
-			let cur = cid, guard = 0;
-			while (cur != null && guard++ < 16) {
-				const name = zh[cur];
-				if (!name)
-					return '';
-				if (!roots[cur])
-					chain.push(name);
-				const p = parent[cur];
-				/* p === 0 是根分类的 parent（真机数据里就是这样），
-				 * 与 null 一样表示到头了；否则会去查一个不存在的分类 */
-				if (p == null || p === 0 || roots[p])
-					break;
-				cur = p;
-			}
-			return chain.reverse().join('-');
-		};
-		const map = {};
-		(doc.apps || []).forEach(function (a) {
-			if (!a || a[0] == null)
-				return;
-			const path = pathOf(a[3]);
-			if (path)
-				map[a[0]] = path;
-		});
-		APP_CATS = map;
-		return map;
-	}, function () {
-		return {};
-	});
-}
-
-/* 单个应用的分类路径。查不到（清单没读到、应用不在清单里、分类链断了）
- * 一律返回空串：调用方据此不显示任何东西，标题保持原样，不造占位符。 */
-function appCatPath(appId) {
-	return appCatIndex().then(function (map) {
-		return (map && map[String(appId)]) || '';
-	});
-}
-
-function appDetailModal(doc, appId, opts) {
-	opts = opts || {};
-	const rows = (doc && doc.app_detail) || [];
-	let d = null;
-	for (let i = 0; i < rows.length; i++) {
-		if (Number(rows[i].app_id) === Number(appId)) { d = rows[i]; break; }
-	}
-	const names = buildAppNames(doc);
-	const title = (d && d.name) || appLabel(names, appId) || _('Unknown');
-	const id = Number(appId);
-
-	const table = function(heads, list, cells) {
-		const t = E('table', { 'class': 'table' }, [
-			E('tr', { 'class': 'tr table-titles' },
-				heads.map(function (h) { return E('th', { 'class': 'th' }, [ h ]); }))
-		]);
-		if (!list.length) {
-			t.appendChild(E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td', 'colspan': String(heads.length) },
-					[ E('em', {}, [ _('No data') ]) ])
-			]));
-			return scrollX(sortableTable(t));
-		}
-		list.forEach(function (it) {
-			t.appendChild(E('tr', { 'class': 'tr' }, cells(it).map(function (c) {
-				return E('td', { 'class': 'td' }, [ c ]);
-			})));
-		});
-		return scrollX(sortableTable(t));
-	};
-
-	/* 域名库同名条目（opts.url）：两边的设备/域名/对端合到同一张表里，
-	 * 域名行的「来源」列区分它是规则库判出来的还是域名库补判的。
-	 * 从应用库点进来时没有传这个参数，按名称自动找同名条目——否则两边
-	 * 都有的名称（小米）在这一页的域名表里永远看不到「域名库」来源。 */
-	const urlData = opts.url || (function () {
-		const nm = (d && d.name) || appLabel(names, appId) || '';
-		const list = (doc && doc.url) || [];
-		for (let i = 0; i < list.length; i++) {
-			if (list[i] && list[i].name === nm)
-				return { name: nm, cat: list[i].cat,
-				         domains: list[i].domains || [],
-				         domainsAll: (list[i].domains || []).map(function(x) {
-				             return x && x.domain;
-				         }).filter(Boolean),
-				         devices: list[i].devices || [],
-				         peers: list[i].peers || [] };
-		}
-		return null;
-	})();
-	const showSrc = urlLibOn(doc);
-	const members = d ? appMembers(doc, id) : { devices: [], domains: [] };
-	const urlDevs = (urlData && Array.isArray(urlData.devices)) ? urlData.devices : [];
-	const urlDoms = (urlData && Array.isArray(urlData.domains)) ? urlData.domains : [];
-	const urlPeers = (urlData && Array.isArray(urlData.peers)) ? urlData.peers : [];
-
-	/* 设备：按 IP 去重，域名库那边的 byte 数并进同一行；
-	 * 域名：规则库在前（同源 appMembers），域名库补上没出现过的域名；
-	 * 对端：按地址去重。 */
-	const devRows = [];
-	const devSeen = {};
-	members.devices.forEach(function (u) {
-		const ip = u.ip || (u.ips && u.ips[0]) || '';
-		if (!ip) {
-			devRows.push({ ip: '', bytes: u.bytes || 0, flows: u.flows || 0,
-			               conns: u.conns || 0 });
-			return;
-		}
-		/* 同一地址可能以两个 key 进来（一条带 MAC、一条只有地址），
-		 * 不去重就会在弹窗里出现两行同一台设备。 */
-		if (devSeen[ip]) {
-			devRows.forEach(function (r) {
-				if (r.ip === ip) {
-					r.bytes += u.bytes || 0;
-					r.flows += u.flows || 0;
-					r.conns = (r.conns || 0) + (u.conns || 0);
-				}
-			});
-			return;
-		}
-		devSeen[ip] = 1;
-		devRows.push({ ip: ip, bytes: u.bytes || 0, flows: u.flows || 0 });
-	});
-	urlDevs.forEach(function (u) {
-		if (!u || !u.ip)
-			return;
-		if (devSeen[u.ip]) {
-			devRows.forEach(function (r) {
-				if (r.ip === u.ip)
-					r.bytes += u.bytes || 0;
-			});
-			return;
-		}
-		devSeen[u.ip] = 1;
-		devRows.push({ ip: u.ip, bytes: u.bytes || 0, flows: u.flows || 0,
-		               conns: u.conns || 0 });
-	});
-	const domRows = [];
-	const domSeen = {};
-	members.domains.forEach(function (x) {
-		domSeen[x.domain] = 1;
-		domRows.push({ domain: x.domain, source: _('Signature Library'),
-		               bytes: x.bytes || 0, flows: x.flows || 0 });
-	});
-	/* 域名库来源只列库里的主域名（fortinet.com），流量按后缀聚合：
-	 * 状态文档记的是这次实际访问的主机名（www.fortinet.com / site.fortinet.com），
-	 * 逐条列会与主域名重复，主域名那一行还永远是 0——用户看到的就是
-	 * "域名库识别出来的域名没有流量和连接数"。 */
-	{
-		const libDomains = (urlData && Array.isArray(urlData.domainsAll) &&
-		                    urlData.domainsAll.length)
-			? urlData.domainsAll
-			: urlDoms.map(function(x) { return (x && x.domain) || null; })
-			        .filter(function(x) { return !!x; });
-		libDomains.forEach(function(raw) {
-			const name = bareRule(raw);
-			if (!name || domSeen[name])
-				return;
-			/* 规则库已经有一条属于这个站点的域名（www.mi.com 之于 mi.com）时，
-			 * 不再单列库主域名：否则同一个站点会出现两行，其中库主域名那行
-			 * 永远没有流量。域名行按站点去重，来源保留规则库。 */
-			const covered = domRows.some(function(r) {
-				return domainUnder(r.domain, name) || domainUnder(name, r.domain);
-			});
-			if (covered)
-				return;
-			const t = urlTrafficFor(doc, urlData, name);
-			/* 只列本次有流量的库域名：库里的全量域名（「谷歌」几百个）不铺进
-			 * 弹窗，否则整张表都是「域名库 / - / -」，有流量的那行被挤走。 */
-			if (t.bytes <= 0 && t.flows <= 0)
-				return;
-			domSeen[name] = 1;
-			domRows.push({ domain: name, source: _('Domain Library'),
-			               bytes: t.bytes, flows: t.flows });
-		});
-	}
-	const peerRows = [];
-	const peerSeen = {};
-	(d && Array.isArray(d.peers) ? d.peers : []).forEach(function (p) {
-		if (!p || !p.peer)
-			return;
-		peerSeen[p.peer] = 1;
-		peerRows.push({ peer: p.peer, loc: p.loc || '', bytes: p.bytes || 0,
-		                flows: p.flows || 0 });
-	});
-	urlPeers.forEach(function (p) {
-		if (!p || !p.peer)
-			return;
-		if (peerSeen[p.peer]) {
-			peerRows.forEach(function (r) {
-				if (r.peer === p.peer)
-					r.bytes += p.bytes || 0;
-			});
-			return;
-		}
-		peerSeen[p.peer] = 1;
-		/* 连接数在 peers 段里按地址找；域名行的历史对端只有字节 */
-		const info = peerInfo(doc, p.peer);
-		peerRows.push({ peer: p.peer, loc: p.loc || info.loc,
-		                bytes: p.bytes || 0, flows: info.flows });
-	});
-
-	const body = [
-		E('p', { 'class': 'cbi-section-descr' }, [
-			_('Current connections:') + ' ' + String(d ? d.flows : 0) + '  ·  ' +
-			_('Upstream Traffic') + ' ' + fmtBytes(d ? d.up : 0) + '  ·  ' +
-			_('Downstream') + ' ' + fmtBytes(d ? d.down : 0) +
-			(d && (d.bps_up || d.bps_down)
-				? '  ·  ' + _('Rate') + ' ↑' + fmtRate(d.bps_up || 0) +
-				  ' ↓' + fmtRate(d.bps_down || 0)
-				: '') +
-			'  ·  ' + _('Last Activity') + ' ' + fmtAgo(d ? d.last : 0)
-		])
-	];
-
-	if (!d && !urlData) {
-		body.push(E('p', { 'class': 'cbi-section-descr' }, [
-			_('This application has no active connections right now.')
-		]));
-	}
-	else {
-		/* 设备与对端都能继续点下去：从"这个应用在跑"到"谁在用、连到哪"
-		 * 本来就是一条线，中间不该断在纯文本上。设备没有单页弹窗，直接
-		 * 跳设备详情页——那里才有它的限速、阻断与全部连接。 */
-		body.push(E('h4', {}, [ _('Devices in use') ]));
-		/* 清单与应用表里的「设备」计数同源（appMembers）：两处各算各的时，
-		 * 表里说 3 台、点开只列出 2 台。设备列后面跟一列主机名——只有 IP
-		 * 的表格认不出是哪台机器，而这里的 IP 全部来自内网，租约里基本
-		 * 都有名字。 */
-		body.push(table([ _('Device'), _('Hostname'), _('Traffic'), _('Connections') ],
-			devRows, function (u) {
-				const ip = u.ip || '';
-				const host = ip ? dhcpHostByIp(doc, ip) : '';
-				return [
-					ip ? deviceLink(ip) : '-',
-					host || '-',
-					fmtBytes(u.bytes || 0),
-					u.flows ? String(u.flows) : '-'
-				];
-			}));
-
-		body.push(E('h4', {}, [ _('Domains') ]));
-		/* 同上：域名清单与「域名」列的计数同源。只在 domains 段出现的
-		 * 域名没有连接数，显示 "-"——拿命中次数冒充会让两列口径打架。
-		 * 「来源」列只在域名库真正生效时出现：没装数据包时整列都是
-		 * 「规则库」，没有信息量。 */
-		body.push(table(showSrc
-			? [ _('Domain'), _('Source'), _('Traffic'), _('Connections') ]
-			: [ _('Domain'), _('Traffic'), _('Connections') ],
-			domRows, function (x) {
-				const cells = [ domainCell(doc, x.domain) ];
-				if (showSrc)
-					cells.push(x.source);
-				cells.push(x.bytes ? fmtBytes(x.bytes) : '-');
-				cells.push(x.flows ? String(x.flows) : '-');
-				return cells;
-			}));
-
-		body.push(E('h4', {}, [ _('Peers') ]));
-		body.push(table([ _('Peer'), _('Location'), _('Traffic'), _('Connections') ],
-			peerRows, function (p) {
-				const peerCell = p.peer ? E('a', {
-					'href': 'javascript:void(0)',
-					'click': function (ev) {
-						if (ev && ev.preventDefault)
-							ev.preventDefault();
-						ui.hideModal();
-						peerDetailModal(doc, p.peer);
-					}
-				}, [ p.peer ]) : '-';
-				return [ peerCell, p.loc || '-', fmtBytes(p.bytes || 0),
-				         p.flows ? String(p.flows) : '-' ];
-			}));
-
-		body.push(E('p', { 'class': 'cbi-section-descr' }, [
-			_('Counts above cover connections currently tracked; the application list shows lifetime totals, so the two numbers can differ.')
-		]));
-	}
-
-	/* 配限速落到策略页：带上应用编号打开新建规则弹窗。这里不自己造一套
-	 * 限速 API——通道是策略的一部分，绕开策略去下发 tc 规则，两处说法迟早
-	 * 不一致（设备页的限速已经因此改成写规则了）。 */
-	const policyHref = function () {
-		const base = baseUrl();
-		return base + '/policy?app=' + encodeURIComponent(String(id)) +
-			'&action=pipe&desc=' + encodeURIComponent(title);
-	};
-	/* 主动作在左、关闭在右：弹窗右下角一排按钮的习惯读法是"先做点什么，
-	 * 或者退出去"，把关闭摆在最左、动作摆在最右，手指会先撞上关闭。 */
-	const buttons = [ E('a', {
-		'class': 'btn cbi-button cbi-button-action',
-		'href': policyHref()
-	}, [ _('Apply Rate Limiting') ]) ];
-	buttons.push(E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Close') ]));
-
-	/* 标题后补分类路径：单独一个 span，弱化样式挂在 .appdpi-cat-path 上。
-	 * 清单要异步读，先挂空节点、读到再填文字——读不到就一直空着，标题与
-	 * 原来一字不差，不会印出「未知分类」这类占位符。 */
-	const catEl = E('span', { 'class': 'appdpi-cat-path' }, []);
-	appCatPath(id).then(function (path) {
-		if (path)
-			catEl.textContent = path;
-	});
-
-	/* 标题传节点数组：LuCI 的 showModal 会把它整个塞进 h4，字符串会被当成
-	 * 一整段文本，数组才能让分类路径单独带一个弱化的 class。 */
-	ui.showModal([ title, ' #' + String(id), catEl ], [
-		E('div', { 'class': 'appdpi-detail' }, body),
-		E('div', { 'class': 'right' }, buttons)
-	], 'appdpi-modal');
-}
-
-/* 页面根容器。样式表里的规则都挂在 .appdpi-page 下，避免影响 LuCI 其它页。
- * 顺带把根节点收成一个 div——视图原来返回数组，数组上没有类可挂。 */
-/* 页头：标题在左、刷新条在右，同一行。
- *
- * 刷新条（数据时间 + 实时刷新间隔 + 刷新按钮）原来独占一行，把标题往下压
- * 了近 40px。这些内容一年也用不上几次，却占着每页首屏最贵的一条横幅；
- * 挪到标题右边之后，这一行同时给出"这是哪一页"和"数据到哪一刻"，内容整体
- * 上移，一屏能多看到两三行表格。 */
 function head(title, ctlEl) {
 	const kids = [ E('h2', {}, [ title ]) ];
 	if (ctlEl)
@@ -4446,24 +3694,19 @@ return baseclass.extend({
 	buildAppNames: buildAppNames,
 	appLabel: appLabel,
 	baseUrl: baseUrl,
-	appDetailModal: appDetailModal,
-	peerDetailModal: peerDetailModal,
-	portDetailModal: portDetailModal,
-	protoDetailModal: protoDetailModal,
 	appCell: appCell,
 	urlAppCell: urlAppCell,
-	appUrlItems: appUrlItems,
+	trafficAppItems: trafficAppItems,
+	trafficDomainItems: trafficDomainItems,
+	trafficGroupItems: trafficGroupItems,
+	trafficPeerItems: trafficPeerItems,
+	trafficPortItems: trafficPortItems,
 	fillSeriesGaps: fillSeriesGaps,
 	urlLibOn: urlLibOn,
 	urlNameForDomain: urlNameForDomain,
-	deviceFlows: deviceFlows,
-	flowList: flowList,
 	urlTrafficFor: urlTrafficFor,
-	domainItems: domainItems,
-	openAppDetail: openAppDetail,
 	urlpackName: urlpackName,
 	urlNameModal: urlNameModal,
-	openUrlName: openUrlName,
 	areaChart: areaChart,
 	chartWithLegend: chartWithLegend,
 	loadDhcp: loadDhcp,
@@ -4477,8 +3720,6 @@ return baseclass.extend({
 	appCriteriaModal: appCriteriaModal,
 	customApps: customApps,
 	USERPACK: USERPACK_PATH,
-	groupCell: groupCell,
-	groupPeersModal: groupPeersModal,
 	domainCell: domainCell,
 	deviceLink: deviceLink,
 	addrEl: addrEl,
@@ -4491,7 +3732,19 @@ return baseclass.extend({
 	onlineDevices: onlineDevices,
 	ioText: ioText,
 	famBytes: famBytes,
-	domainDetailModal: domainDetailModal,
+	loadFacts: loadFacts,
+	trafficAppDetailModal: trafficAppDetailModal,
+	trafficUrlDetailModal: trafficUrlDetailModal,
+	trafficDomainDetailModal: trafficDomainDetailModal,
+	trafficPeerDetailModal: trafficPeerDetailModal,
+	trafficPortDetailModal: trafficPortDetailModal,
+	trafficGroupDetailModal: trafficGroupDetailModal,
+	trafficProtoDetailModal: trafficProtoDetailModal,
+	trafficAppCell: trafficAppCell,
+	trafficDomainCell: trafficDomainCell,
+	trafficPeerCell: trafficPeerCell,
+	trafficPortCell: trafficPortCell,
+	trafficGroupCell: trafficGroupCell,
 	fmtAgo: fmtAgo,
 	ago: ago,
 	num: num,
@@ -4501,10 +3754,6 @@ return baseclass.extend({
 	isOnline: isOnline,
 	hasAddr: hasAddr,
 	fillTable: fillTable,
-	appSpread: appSpread,
-	appMembers: appMembers,
-	groupStat: groupStat,
-	domainDevices: domainDevices,
 	scrollX: scrollX,
 	repaint: repaint,
 	scrollSnapshot: scrollSnapshot,

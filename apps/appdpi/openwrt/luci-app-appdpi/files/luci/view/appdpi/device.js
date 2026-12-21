@@ -10,7 +10,7 @@
  * 单台设备详情：流量概况、连接信息、对端概况、应用分布。
  *
  * 与全局页读同一份状态文档，只是按 ip 过滤。过滤放在面板侧是因为引擎已经在
- * 一份文档里给出了带设备维度的数据（devices / dev_apps / peers / flows），
+ * 一份文档里给出了带设备维度的数据（devices / traffic_dev_apps / 事实集），
  * 再让引擎为每台设备各写一份文件，会变成设备数份的写放大，没有必要。
  *
  * 本页的格式化函数与 overview.js 是同一套实现的副本：LuCI 的自定义模块
@@ -95,6 +95,7 @@ return view.extend({
 		/* 入口参数：mac + fam 是主路径（一台设备的 v4 与 v6 是两个地址，
 		 * 按地址过滤在双栈设备上会把另一族也算进来）；ip 保留给旧链接与
 		 * 查不到 MAC 的设备。 */
+		const self = this;
 		this.ip = queryArg('ip');
 		this.mac = queryArg('mac');
 		this.fam = queryArg('fam');
@@ -105,12 +106,21 @@ return view.extend({
 			aui.loadDhcp()
 		]).then(function (r) {
 			const dir = r[2];
+			const doc = (r[0] && typeof r[0] === 'object') ? r[0] : null;
+			/* 只有域名库应用行还需要事实集；未装/未开域名库时不为这一页多读 1 MB。 */
+			const needFacts = (self.ip || self.mac) && doc &&
+				doc.traffic_urls && doc.traffic_urls.length;
+			const factsP = needFacts
+				? aui.loadFacts(doc).catch(function() { return null; })
+				: Promise.resolve(null);
 			return Promise.all([
 				aui.readText(dir + '/policy.jsonl', { fs: fs }),
-				aui.readText(dir + '/channels.jsonl', { fs: fs })
+				aui.readText(dir + '/channels.jsonl', { fs: fs }),
+				factsP
 			]).then(function (x) {
 			uci.unload('appdpi');
-			return { raw: r[0], uci: r[1], dir: dir, pol: x[0], chn: x[1] };
+			return { raw: r[0], uci: r[1], dir: dir, pol: x[0], chn: x[1],
+			         facts: x[2] || [] };
 			});
 		});
 	},
@@ -293,7 +303,7 @@ return view.extend({
 		]);
 	},
 
-	appsSection(doc, names) {
+	appsSection(doc, names, facts) {
 		const tbl = E('table', { 'class': 'table' }, [
 			E('tr', { 'class': 'tr table-titles' }, [
 				E('th', { 'class': 'th' }, [ _('Application') ]),
@@ -307,7 +317,7 @@ return view.extend({
 		 * 同名（小米）合并成一行，只显示一个，与应用分布页同一口径。 */
 		const list = [];
 		const byName = {};
-		(doc.dev_apps || []).forEach(function(a) {
+		(doc.traffic_dev_apps || []).forEach(function(a) {
 			if (!rowMatches(this, a))
 				return;
 			const nm = aui.appLabel(names || {}, a.app_id);
@@ -326,29 +336,39 @@ return view.extend({
 			list.push(row);
 		}, this);
 		if (aui.urlLibOn(doc)) {
-			(doc.url || []).forEach(function(r) {
-				const dev = (r.devices || []).filter(function(x) {
-					return x && x.ip === this.ip;
-				}, this)[0];
-				if (!dev)
+			/* 域名库条目没有累计设备表：按事实集（本机最近关系）归并，
+			 * 与弹窗同一来源；连接列仍只数当前活跃事实。 */
+			const urlMap = {};
+			(facts || []).forEach(function(f) {
+				if (!f || !f.url_name || !rowMatches(this, f))
 					return;
-				if (byName[r.name]) {
-					byName[r.name].bytes += dev.bytes || 0;
+				const e = urlMap[f.url_name] || (urlMap[f.url_name] = {
+					flows: 0, conns: 0, bytes: 0, last: 0
+				});
+				e.flows++;
+				if (f.active)
+					e.conns++;
+				e.bytes += Number(f.bytes) || 0;
+				e.last = Math.max(e.last, Number(f.last) || 0);
+			}, this);
+			Object.keys(urlMap).forEach(function(name) {
+				const u = urlMap[name];
+				if (byName[name]) {
+					byName[name].bytes += u.bytes || 0;
 					return;
 				}
-				const row = { app_id: 0, name: r.name, url_name: r.name,
-				              flows: aui.deviceFlows(doc, this.ip,
-				                  (r.domains || []).map(function(x) { return x.domain; })),
-				              bytes: dev.bytes || 0, last: r.last };
-				byName[r.name] = row;
+				const row = { app_id: 0, name: name, url_name: name,
+				              flows: u.flows, conns: u.conns,
+				              bytes: u.bytes, last: u.last };
+				byName[name] = row;
 				list.push(row);
-			}, this);
+			});
 		}
 		const rows = list.map(function(a) {
 			return [
 				cell(a.url_name
 					? aui.urlAppCell(a.url_name, null, function() {
-						return aui.openUrlName(doc, a.url_name);
+						return aui.trafficUrlDetailModal(doc, a.url_name);
 					})
 					: aui.appCell(doc, names || {}, a.app_id)),
 				aui.num(String(a.conns != null ? a.conns : (a.flows || 0))),
@@ -378,14 +398,11 @@ return view.extend({
 			])
 		]);
 
-		const rows = (doc.peers || []).filter(function(p) {
+		const rows = (doc.traffic_peers || []).filter(function(p) {
 			return rowMatches(this, p);
 		}, this).map(function(p) {
 			return [
-				cell(p.peer ? E('a', {
-					'href': 'javascript:void(0)',
-					'click': function () { aui.peerDetailModal(doc, p.peer); }
-				}, [ p.peer ]) : '-'),
+				cell(aui.trafficPeerCell(doc, p.peer)),
 				cell(aui.appCell(doc, names, p.app_id)),
 				aui.num(String(p.conns != null ? p.conns : (p.flows != null ? p.flows : 0))),
 				aui.num(aui.fmtBytes(p.in_bytes), p.in_bytes),
@@ -471,25 +488,22 @@ return view.extend({
 		};
 		const self = this;
 
-		const rows = (doc.live_flows || doc.flows || []).filter(function(f) {
+		const rows = (doc.traffic_live_flows || []).filter(function(f) {
 			return rowMatches(this, f);
 		}, this).map(function(f) {
 			return [
-				cell(f.peer ? E('a', {
-					'href': 'javascript:void(0)',
-					'click': function () { aui.peerDetailModal(doc, f.peer); }
-				}, [ f.peer ]) : '-'),
+				cell(aui.trafficPeerCell(doc, f.peer)),
 				aui.num(PROTO[f.proto] ? E('a', {
 					'href': 'javascript:void(0)',
 					'click': function () {
-						aui.protoDetailModal(doc, f.proto, PROTO[f.proto]);
+						aui.trafficProtoDetailModal(doc, f.proto, PROTO[f.proto]);
 					}
 				}, [ PROTO[f.proto] ]) : protoName(f.proto)),
 				aui.num(f.sport + ' → ' + f.dport),
 				/* 应用列：域名库补判出来的站点没有 app_id，用域名反查中文名，
 				 * 否则这里只有「-」，用户看不到「飞塔」这类识别结果。 */
 				cell(aui.appCell(doc, names, f.app_id,
-					aui.urlNameForDomain(doc, f.domain) || undefined)),
+					f.url_name || aui.urlNameForDomain(doc, f.domain) || undefined)),
 				cell(aui.domainCell(doc, f.domain)),
 				/* CDN 归属：没有 CDN 库、或这个域名不属于任何 CDN 时印 "-" */
 				cell(f.cdn || '-'),
@@ -855,6 +869,7 @@ return view.extend({
 			return this.renderPicker(raw);
 
 		const self = this;
+		const facts = (data && data.facts) || [];
 		const root = E('div', {});
 
 		const draw = function(data) {
@@ -906,7 +921,7 @@ return view.extend({
 
 			const names = aui.buildAppNames(doc);
 			root.appendChild(this.profileSection(dev, iprow));
-			root.appendChild(this.appsSection(doc, aui.buildAppNames(doc)));
+			root.appendChild(this.appsSection(doc, names, facts));
 			root.appendChild(this.peersSection(doc, names));
 			root.appendChild(this.flowsSection(doc, names));
 		}.bind(this);

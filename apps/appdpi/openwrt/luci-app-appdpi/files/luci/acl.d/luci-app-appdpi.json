@@ -15,6 +15,9 @@
     "/tmp/appdpi/status.json": [
      "read"
     ],
+    "/tmp/appdpi/facts.jsonl": [
+     "read"
+    ],
     "/tmp/run/appdpi/state/channels.jsonl": [
      "read"
     ],
@@ -22,6 +25,9 @@
      "read"
     ],
     "/tmp/run/appdpi/status.json": [
+     "read"
+    ],
+    "/tmp/run/appdpi/facts.jsonl": [
      "read"
     ],
     "/usr/share/appdpi/apps.json": [
@@ -34,6 +40,9 @@
      "read"
     ],
     "/var/run/appdpi/status.json": [
+     "read"
+    ],
+    "/var/run/appdpi/facts.jsonl": [
      "read"
     ],
     "/etc/appdpi/geoip/*": [

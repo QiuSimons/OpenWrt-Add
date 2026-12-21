@@ -142,6 +142,27 @@ endef
 # 任何一步失败都 exit 0：安装期不能因为环境问题把包卡成半装状态。
 define Package/appdpi/postinst
 #!/bin/sh
+# 配置是 conffile，升级不会自动覆盖。旧版默认把规则库/域名库放在别的
+# 文件名下，重命名后配置里的路径可能已不存在，新引擎会报"规则库不存在"
+# 并停在未启动状态——真机升级时实际踩到过。这里只在这一种情况下，到原
+# 目录里找同扩展名的文件并把配置指过去；用户自定义且仍然有效的路径不动。
+if command -v uci >/dev/null 2>&1; then
+	for key in rulepack urlpack; do
+		old=$$(uci -q get appdpi.main.$$key 2>/dev/null) || old=""
+		[ -n "$$old" ] || continue
+		[ -f "$$old" ] && continue
+		dir=$${old%/*}
+		suffix=$${old##*.}
+		new=""
+		for f in "$$dir"/*."$$suffix"; do
+			[ -f "$$f" ] && new="$$f" && break
+		done
+		[ -n "$$new" ] && uci set "appdpi.main.$$key=$$new"
+	done
+	if [ -n "$$(uci changes appdpi 2>/dev/null)" ]; then
+		uci commit appdpi >/dev/null 2>&1 || true
+	fi
+fi
 # 地理库改为随软件包升级：清掉旧版本留下的每日自动更新任务与脚本，
 # 免得升级后还在后台下载、覆盖软件包提供的库文件。
 rm -f /usr/lib/appdpi/geoip-cron.sh /usr/lib/appdpi/geoip-auto.sh

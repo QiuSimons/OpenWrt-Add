@@ -62,7 +62,7 @@ resolve_iface() {
 }
 
 start_service() {
-	local enabled iface rulepack userpack urlpack url_lib idle top report output snaplen max_flows
+	local enabled iface rulepack userpack urlpack url_lib idle fact_cap total_max detail_max report output snaplen max_flows memory_max
 	local geo_enabled geo_db geo_override
 	local pdir traffic_keep series_keep series_interval block_mode block_to block_table
 	local log_ip log_flow log_syslog log_dir log_keep log_arg
@@ -94,7 +94,9 @@ start_service() {
 	config_get urlpack  main urlpack  '/etc/appdpi/appdpi.urlpack'
 	config_get_bool url_lib main url_lib 1
 	config_get idle     main idle     '120'
-	config_get top      main top      '50'
+	config_get fact_cap main fact_cap '4096'
+	config_get total_max main total_max '200'
+	config_get detail_max main detail_max '32'
 	config_get report   main report   '5'
 	config_get output   main output   '/var/run/appdpi/status.json'
 	config_get snaplen  main snaplen  '2048'
@@ -106,6 +108,7 @@ start_service() {
 	# 流表容量：0 交给引擎按可用内存自动定（见 flow_auto_max）。不在 shell 里
 	# 另算一遍——内存口径只该有一个来源，两份实现必然漂移。
 	config_get max_flows main max_flows '0'
+	config_get memory_max main memory_max '0'
 	config_get pdir       persist dir        '/etc/appdpi/state'
 	config_get traffic_keep persist traffic_keep '7'
 	config_get series_keep persist series_keep '5'
@@ -319,10 +322,13 @@ start_service() {
 		--iface '$iface' \
 		--rulepack '$rulepack' \
 		--idle '$idle' \
-		--top '$top' \
+		--fact-cap '$fact_cap' \
+		--total-max '$total_max' \
+		--detail-max '$detail_max' \
 		--report '$report' \
 		--snaplen '$snaplen' \
 		--max-flows '$max_flows' \
+		--memory-max '$memory_max' \
 		--persist '$pdir' $dir_arg \
 		--traffic-keep '$traffic_keep' \
 		--traffic-max '$traffic_max' \
