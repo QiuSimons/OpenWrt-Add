@@ -1,0 +1,77 @@
+[
+  {
+    "package": "css-render",
+    "version": "0.15.14",
+    "integrity": "sha512-9nF4PdUle+5ta4W5SyZdLCCmFd37uVimSjg1evcTqKJCyvCEEj12WKzOSBNak6r4im4J4iYXKH1OWpUV5LBYFg==",
+    "manifest": "https://registry.npmjs.org/css-render/0.15.14",
+    "notice": "css-render-MIT.txt",
+    "sha256": "306f57de421d7ef77f7dc145e1234f9c0ec76b710d28769b4d98ef3c4f8a64bd",
+    "gitHead": "9345145da71707d1d05a99c1d3a6e89315ac0574",
+    "source": "https://github.com/07akioni/css-render/blob/9345145da71707d1d05a99c1d3a6e89315ac0574/LICENSE"
+  },
+  {
+    "package": "@css-render/plugin-bem",
+    "version": "0.15.14",
+    "integrity": "sha512-QK513CJ7yEQxm/P3EwsI+d+ha8kSOcjGvD6SevM41neEMxdULE+18iuQK6tEChAWMOQNQPLG/Rw3Khb69r5neg==",
+    "manifest": "https://registry.npmjs.org/@css-render%2fplugin-bem/0.15.14",
+    "notice": "css-render-MIT.txt",
+    "sha256": "306f57de421d7ef77f7dc145e1234f9c0ec76b710d28769b4d98ef3c4f8a64bd",
+    "gitHead": "9345145da71707d1d05a99c1d3a6e89315ac0574",
+    "source": "https://github.com/07akioni/css-render/blob/9345145da71707d1d05a99c1d3a6e89315ac0574/LICENSE"
+  },
+  {
+    "package": "@css-render/vue3-ssr",
+    "version": "0.15.14",
+    "integrity": "sha512-//8027GSbxE9n3QlD73xFY6z4ZbHbvrOVB7AO6hsmrEzGbg+h2A09HboUyDgu+xsmj7JnvJD39Irt+2D0+iV8g==",
+    "manifest": "https://registry.npmjs.org/@css-render%2fvue3-ssr/0.15.14",
+    "notice": "css-render-MIT.txt",
+    "sha256": "306f57de421d7ef77f7dc145e1234f9c0ec76b710d28769b4d98ef3c4f8a64bd",
+    "gitHead": "9345145da71707d1d05a99c1d3a6e89315ac0574",
+    "source": "https://github.com/07akioni/css-render/blob/9345145da71707d1d05a99c1d3a6e89315ac0574/LICENSE"
+  },
+  {
+    "package": "vdirs",
+    "version": "0.1.8",
+    "integrity": "sha512-H9V1zGRLQZg9b+GdMk8MXDN2Lva0zx72MPahDKc30v+DtwKjfyOSXWRIX4t2mhDubM1H09gPhWeth/BJWPHGUw==",
+    "manifest": "https://registry.npmjs.org/vdirs/0.1.8",
+    "notice": "vdirs-MIT.txt",
+    "sha256": "5b0474cad790de341c50e7059276d6eb378dad5d52737ac0e4f1f6a64a3c64b2",
+    "gitHead": "a437193b3399502247732fc448bf2ddaa39916d7",
+    "author": "07akioni",
+    "source": "https://github.com/spdx/license-list-data/blob/v3.27.0/text/MIT.txt",
+    "attribution": "npm publishes the author and MIT identifier but no LICENSE file or dated copyright notice. The grant and disclaimer follow the SPDX MIT text. No copyright date or owner has been inferred."
+  },
+  {
+    "package": "lucide-vue-next",
+    "version": "0.468.0",
+    "integrity": "sha512-quV/6T8YB1XK0VOEnebg3Byd8Rsan5/m95cvjnuHV4vcS3qEnLAybkrSh0hk3ppavx+V7R1PjNW+mGDvcBdz4A==",
+    "manifest": "https://registry.npmjs.org/lucide-vue-next/0.468.0",
+    "notice": "feather-MIT.txt",
+    "sha256": "308028e93fcf84972523cdf6e616f73168546b4953895f516d01287f16fe7bee",
+    "source": "https://github.com/feathericons/feather/blob/a299aad93bffe2b85ad49d49aa04aff735d52a65/LICENSE",
+    "packageLicense": "https://github.com/lucide-icons/lucide/blob/0.468.0/LICENSE",
+    "attribution": "Supplemental Feather MIT text for derived icons. Keep the original lucide-vue-next 0.468.0 ISC and embedded Feather attribution.",
+    "derived": "https://lucide.dev/license",
+    "matchingNames": [
+      "arrow-down",
+      "arrow-left",
+      "arrow-up",
+      "chevron-down",
+      "chevron-left",
+      "chevron-right",
+      "chevron-up",
+      "crosshair",
+      "database",
+      "download",
+      "info",
+      "maximize",
+      "minimize",
+      "moon",
+      "plus",
+      "search",
+      "table-2",
+      "target",
+      "x"
+    ]
+  }
+]

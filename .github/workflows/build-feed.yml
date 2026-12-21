@@ -108,7 +108,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: prebuilt
-          key: prebuilt-bin-${{ matrix.arch }}-${{ hashFiles('core/scripts/prebuild_host.sh', 'core/assets/prebuilt-packages.conf', 'apps/imm_pkg/frp/Makefile', 'apps/luci-app-mosdns/mosdns/Makefile', 'apps/OpenWrt-mihomo/**/Makefile', 'apps/imm_pkg/sing-box/Makefile', 'apps/openwrt-einat-ebpf/Makefile', 'apps/FlowCone/Cargo.lock', 'apps/FlowCone/crates/**', 'apps/FlowCone/openwrt/**/Makefile', 'apps/luci-app-daeuniverse/dae/**', 'apps/luci-app-daeuniverse/honk/**') }}
+          key: prebuilt-bin-${{ matrix.arch }}-${{ hashFiles('core/scripts/prebuild_host.sh', 'core/assets/prebuilt-packages.conf', 'apps/imm_pkg/frp/Makefile', 'apps/luci-app-mosdns/mosdns/Makefile', 'apps/OpenWrt-mihomo/**/Makefile', 'apps/imm_pkg/sing-box/Makefile', 'apps/openwrt-einat-ebpf/Makefile', 'apps/ECMPilot/**', 'apps/FlowCone/Cargo.lock', 'apps/FlowCone/crates/**', 'apps/FlowCone/openwrt/**/Makefile', 'apps/luci-app-daeuniverse/dae/**', 'apps/luci-app-daeuniverse/honk/**') }}
           restore-keys: |
             prebuilt-bin-${{ matrix.arch }}-
 

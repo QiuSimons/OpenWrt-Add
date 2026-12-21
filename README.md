@@ -109,6 +109,9 @@ apps/luci-app-demo | https://github.com/example/luci-app-demo
 
 - Go / Rust 组件（sing-box、mihomo-meta、mihomo-alpha、frp、mosdns、einat-ebpf、flowcone、dae、honk）在 runner 上交叉编译，
   apply_prebuilt.sh 只改写对应 Makefile 的 Build/Compile，DEPENDS、conffiles、install 等元数据仍以仓库内 Makefile 为准。
+- [ECMPilot](https://github.com/nxtrace/ECMPilot) 提供 `ecmp-optimizer` 和 `luci-app-ecmp-optimizer`，服务默认关闭。上游正式支持 x86_64，aarch64 为实验性支持。
+  软件源安装只需选 `luci-app-ecmp-optimizer`，自动依赖核心，面板内置中英文。
+  `bash core/scripts/update.sh --only ECMPilot` 用 Node.js 和 npm 构建面板，快照存放在 `apps/ECMPilot/src`。编译固件不需要 Node.js，CI 预编译核心和 LuCI RPC。
 - appdpi 由 custom.sh 同步到 apps/appdpi，每天跟随上游源码与规则重生成 apps.json；容器内用 APPDFI_SRC_DIR=/feed/appdpi 编译快照，不再拉取上游。
   发布 appdpi、luci-app-appdpi、luci-i18n-appdpi-zh-cn、appdpi-rulepack、appdpi-urlpack、appdpi-cdn，以及四个可选的 appdpi-geoip-* 包。
   CDN 与地理库只在每周的 refresh-appdpi-data.yml（可手动触发）或首次同步时刷新，版本固定为刷新日（.data-refresh-date），不随构建日或源码变动重编。

@@ -1,0 +1,15 @@
+{
+  "admin/services/ecmp_optimizer": {
+    "title": "ECMPilot",
+    "order": 65,
+    "action": {
+      "type": "view",
+      "path": "ecmp-optimizer"
+    },
+    "depends": {
+      "acl": [
+        "luci-app-ecmp-optimizer"
+      ]
+    }
+  }
+}

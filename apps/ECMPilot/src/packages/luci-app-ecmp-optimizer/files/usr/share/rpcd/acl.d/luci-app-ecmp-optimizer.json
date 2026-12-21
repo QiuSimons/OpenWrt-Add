@@ -1,0 +1,29 @@
+{
+  "luci-app-ecmp-optimizer": {
+    "description": "查看和管理 ECMPilot",
+    "read": {
+      "ubus": {
+        "luci.ecmp_optimizer": [
+          "snapshot",
+          "history",
+          "distribution",
+          "decay",
+          "ports",
+          "timeline"
+        ]
+      }
+    },
+    "write": {
+      "ubus": {
+        "luci.ecmp_optimizer": [
+          "versions",
+          "restore",
+          "resolve",
+          "preview",
+          "apply",
+          "command"
+        ]
+      }
+    }
+  }
+}

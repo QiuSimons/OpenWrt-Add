@@ -405,6 +405,21 @@ prebuild_honk() {
   rm -rf apps/luci-app-daeuniverse/honk/honk-src
 }
 
+prebuild_ecmpilot() {
+  local dir="$REPO_ROOT/apps/ECMPilot" out="$OUT/ecmpilot/bin" sig
+  [ -f "$dir/Makefile" ] || return 0
+  sig="$(cd "$dir" && find src build.sh -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+  if is_cached ecmpilot "$sig" "$out/ecmp-optimizer" "$out/luci.ecmp_optimizer"; then
+    log "SKIP ECMPilot (产物已是最新)"
+    return 0
+  fi
+  rm -f "$OUT/ecmpilot/.stamp"
+  sh "$dir/build.sh" "$dir/src" "$out"
+  assert_elf "$out/ecmp-optimizer"
+  assert_elf "$out/luci.ecmp_optimizer"
+  write_stamp ecmpilot "$sig"
+}
+
 prebuild_dae() {
   local dir="$REPO_ROOT/apps/luci-app-daeuniverse/dae"
   local mk="$dir/Makefile"
@@ -464,6 +479,7 @@ main() {
   want sing-box && prebuild_singbox
   want einat    && prebuild_einat
   want flowcone && prebuild_flowcone
+  want ecmpilot && prebuild_ecmpilot
   want dae      && prebuild_dae
   true
 

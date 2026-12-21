@@ -1,0 +1,17 @@
+{
+  "name": "ecmpilot-ui",
+  "version": "1.0.0",
+  "license": "GPL-3.0-only",
+  "dependencies": {
+    "@vue/compiler-sfc": "3.5.47",
+    "esbuild": "0.28.1",
+    "lucide-vue-next": "0.468.0",
+    "naive-ui": "2.42.0",
+    "vue": "3.5.47"
+  },
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "type": "module",
+  "private": true
+}

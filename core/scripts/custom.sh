@@ -208,6 +208,36 @@ sync_openwrt_bandix() {
 }
 
 # ------------------------------------------------------------------------------
+sync_ecmpilot() {
+    local target="$REPO_ROOT/apps/ECMPilot/src" tmp src ui release=1
+    tmp="$(mktemp -d)" || return 1
+    src="$tmp/src"
+    ui="$src/packages/luci-app-ecmp-optimizer-next"
+    log_info "正在同步: ECMPilot (nxtrace/ECMPilot)..."
+
+    if clone_repo https://github.com/nxtrace/ECMPilot "$tmp/repo" main &&
+       mkdir -p "$src/packaging" &&
+       mv "$tmp/repo"/{packages,licenses,LICENSE,NOTICE.md,VERSION} "$src/" &&
+       cp "$tmp/repo"/packaging/{core-stop,luci-reload} "$src/packaging/" &&
+       [ -s "$src/packages/ecmp-optimizer/go.mod" ] &&
+       [ -s "$src/packages/luci-app-ecmp-optimizer/rpc/go.mod" ] &&
+       (cd "$ui" && npm ci --ignore-scripts --no-audit --no-fund && node build.mjs) &&
+       rm -rf "$ui/node_modules" &&
+       [ -s "$ui/dist/www/luci-static/resources/view/ecmp-optimizer.js" ]; then
+        if [ -f "$target/RELEASE" ] && cmp -s "$target/VERSION" "$src/VERSION"; then
+            release=$(<"$target/RELEASE")
+            diff -qr -x RELEASE "$target" "$src" >/dev/null || release=$((release + 1))
+        fi
+        if echo "$release" > "$src/RELEASE" && deploy_dir "$src" "$target"; then
+            rm -rf "$tmp"
+            return 0
+        fi
+    fi
+    rm -rf "$tmp"
+    record_failure "$target"
+}
+
+# ------------------------------------------------------------------------------
 # appdpi (引擎、LuCI 面板、数据包与可选地理库)
 # ------------------------------------------------------------------------------
 sync_appdpi() {
@@ -616,6 +646,7 @@ run_all_custom_sync() {
         sync_einat_ebpf
         sync_luci_einat
         sync_openwrt_bandix
+        sync_ecmpilot
         sync_appdpi
         sync_argon_theme
         sync_unblockmusic
@@ -635,6 +666,8 @@ run_all_custom_sync() {
 }
 
 # 真实包目录名称别名 (支持 --only <包名> 快速定位)
+sync_ecmp_optimizer()               { sync_ecmpilot "$@"; }
+sync_luci_app_ecmp_optimizer()      { sync_ecmpilot "$@"; }
 sync_luci_theme_argon()             { sync_argon_theme "$@"; }
 sync_luci_app_openclash()           { sync_openclash "$@"; }
 sync_openwrt_einat_ebpf()           { sync_einat_ebpf "$@"; }

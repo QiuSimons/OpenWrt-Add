@@ -1,0 +1,4 @@
+config service 'main'
+	option enabled '0'
+	option mode 'live'
+	option stock '32'

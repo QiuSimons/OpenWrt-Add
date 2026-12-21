@@ -1,0 +1,120 @@
+#ecmp-next .targets .target-empty {
+  padding: 12px 0 28px;
+}
+#ecmp-next .targets .inline-key small,
+#ecmp-next .targets .mobile-target > .row > small {
+  max-width: max(3em, 48%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#ecmp-next .targets .inline-key .flag,
+#ecmp-next .targets .mobile-target .push {
+  flex-shrink: 0;
+}
+#ecmp-next .targets .main-table .expansion > span {
+  white-space: normal;
+}
+#ecmp-next .targets .mobile-target .hint,
+#ecmp-next .targets.mobile-table .group-line {
+  flex-wrap: wrap;
+}
+#ecmp-next .targets.mobile-table .group-line {
+  column-gap: 7px;
+  row-gap: 3px;
+}
+#ecmp-next .targets.mobile-table .group-line span {
+  margin-left: 0;
+}
+#ecmp-next .targets.mobile-table .group-line span:first-of-type {
+  margin-left: auto;
+}
+#ecmp-next .target-detail .target-summary {
+  min-width: 0;
+}
+#ecmp-next .target-detail .full-field {
+  grid-column: 1 / -1;
+}
+#ecmp-next .target-detail .edit-form .n-form-item,
+#ecmp-next .target-detail .inline-stats .tile {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#ecmp-next .target-detail .edit-form small {
+  display: block;
+  margin-bottom: 16px;
+}
+#ecmp-next .target-detail .edit-form .n-input-number {
+  width: 100%;
+}
+#ecmp-next .target-detail.small-drawer .four {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+#ecmp-next .target-detail .port-area.split > .panel {
+  position: sticky;
+  top: 0;
+}
+#ecmp-next .target-detail .port-area {
+  min-width: 0;
+}
+#ecmp-next .target-detail .port-filters {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+#ecmp-next .target-detail .port-filters button {
+  flex: 1;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--text);
+  font-size: 12px;
+}
+#ecmp-next .target-detail .port-filters button[aria-pressed=true],
+#ecmp-next .target-detail .port-filters button:hover {
+  color: var(--blue);
+  background: var(--hover);
+  border-color: var(--blueborder);
+}
+#ecmp-next .target-detail .port-list .n-empty {
+  padding: 24px 0;
+}
+#ecmp-next .target-detail .port-stats {
+  gap: 6px;
+}
+#ecmp-next .target-detail .port-stats .tile .n-statistic-value__content,
+#ecmp-next .target-detail.small-drawer .tile .n-statistic-value__content {
+  font-size: 17px !important;
+}
+#ecmp-next .target-detail .port-stats .tile small {
+  display: block;
+  font-size: 11px;
+}
+#ecmp-next .target-detail .port-row:disabled {
+  cursor: default;
+}
+#ecmp-next .target-detail .port-row:disabled:hover {
+  background: transparent;
+}
+#ecmp-next .target-detail .port-row:not(.head) {
+  font-variant-numeric: tabular-nums;
+}
+#ecmp-next .target-detail .port-area .matrix .n-data-table-td {
+  white-space: nowrap;
+}
+@media (max-width: 420px) {
+  #ecmp-next .target-detail .port-stats .tile .n-statistic-value__content {
+    font-size: 15px !important;
+  }
+  #ecmp-next .target-detail .port-stats .tile small {
+    font-size: 10px;
+  }
+  #ecmp-next .target-detail .port-controls .portquery {
+    min-width: 72px;
+  }
+  #ecmp-next .target-detail .port-area .matrix .n-data-table-td,
+  #ecmp-next .target-detail .port-area .matrix .n-data-table-th {
+    padding-inline: 5px;
+    font-size: 12px;
+  }
+}

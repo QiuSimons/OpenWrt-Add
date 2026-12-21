@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+[ -z "$IPKG_INSTROOT" ] || exit 0
+init=/etc/init.d/ecmp-optimizer
+"$init" stop
+i=0
+# The lock outlives status.json while the last history buckets are written.
+while pidof ecmp-optimizer >/dev/null; do
+    [ "$i" -lt 15 ] || exit 1
+    sleep 1
+    i=$((i+1))
+done
+# apk passes both the new and old version on upgrades. opkg uses
+# the upgrade action or PKG_UPGRADE. Keep the ordinary NAT fallback.
+if [ "$#" -eq 2 ] || [ "$1" = upgrade ] || [ "$PKG_UPGRADE" = 1 ]; then
+    exit 0
+fi
+if nft list table ip ecmp_optimizer >/dev/null 2>&1; then
+    "$init" withdraw || exit 1
+fi
+"$init" disable
