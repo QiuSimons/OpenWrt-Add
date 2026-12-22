@@ -9,7 +9,7 @@ import {
 import {
   activeAction, addressSelection, canCommand, changeDetail, changes, chooseAddress, confirmApply,
   defaultLine, discardDraft, dismiss, dnsLocked, dnsRecord, dnsStatus, execute, importDraft, importRows,
-  leaveEditor, lineOptions, openAddress, previewChanges, problem, resolveAddress, resolving, restoreVersion,
+  leaveEditor, lineOptions, openAddress, previewChanges, problem, resolveAddress, resolving, restoreVersion, setupPreview,
 } from './config'
 import { download, exportRows } from './export'
 import Trend from './Trend.vue'
@@ -73,6 +73,7 @@ const addresses = computed(() => {
   })
 })
 const differences = computed(() => s.modal === tr('变更预览', 'Review changes') ? previewChanges.value : changes.value)
+const setupChanged = computed(() => setupPreview.value && !setupPreview.value.current())
 const risky = computed(() => differences.value.some((x) => x.field === 'delete' || x.field === 'enabled' && !x.after))
 const stopping = computed(() => differences.value.some((x) => x.target === 'main' && x.field === 'enabled' && !x.after))
 const costs = computed(() => kind.value === tr('探测开销', 'Probe cost'))
@@ -146,6 +147,8 @@ function close() {
       <template v-if="s.modal === tr('统计口径', 'Metrics')">
         <Pairs :items="[
           [metricLink('business', tr('业务收益', 'Traffic gain')), tr('真实优选握手与同期随机对照', 'Live handshakes vs concurrent random probes')],
+          [tr('中位收益', 'Median gain'), tr('同窗握手与随机对照的中位数降幅', 'Reduction in paired window medians')],
+          [tr('握手异常', 'Handshake anomalies'), tr('成功超一秒、观测重传或失败，按次去重', 'Successful handshakes over 1 s, observed retransmissions or failures, counted once per attempt')],
           [metricLink('probe', tr('探测收益', 'Probe gain')), tr('同端口独立复测与同期随机对照', 'Same-port retests vs concurrent random probes')],
           [tr('降幅', 'Reduction'), tr('（随机 RTT − 优选 RTT）÷ 随机 RTT', '(Random RTT − Selected RTT) ÷ Random RTT')],
           [tr('优选 RTT', 'Live RTT'), tr('真实优选业务握手（ms）', 'Live selected handshake RTT (ms)')],
@@ -289,6 +292,13 @@ function close() {
       </template>
 
       <template v-if="s.modal === tr('变更预览', 'Review changes') || s.modal === tr('草稿详情', 'Draft')">
+        <n-alert v-if="setupChanged" type="warning">{{ tr('配置或出口变化，请重新检查', 'Configuration or WAN changed. Check again.') }}</n-alert>
+        <n-alert v-else-if="setupPreview?.mode === 'observe'" type="warning">
+          {{ tr('观察会主动探测，并改变匹配新连接的源 NAT。', 'Observation sends active probes and changes source NAT for matching new connections.') }}
+        </n-alert>
+        <n-alert v-else-if="setupPreview?.mode === 'live'" type="info">
+          {{ tr('优选只影响匹配的新连接。', 'Selection applies only to matching new connections.') }}
+        </n-alert>
         <n-alert v-if="s.conflict" type="warning">{{ tr('配置已更新，草稿待核对', 'Configuration changed. Review the draft.') }}</n-alert>
         <n-alert v-if="stopping" type="warning">{{ tr('停止服务仍保留回退规则，停用目标后恢复原 NAT。', 'Stopping preserves fallback rules. Disable the target to restore normal NAT.') }}</n-alert>
         <n-empty v-if="!differences.length" :description="tr('没有新更改', 'No changes')" />
@@ -303,9 +313,10 @@ function close() {
           <div class="row">
             <n-button :disabled="s.busy" @click="dismiss">{{ s.modal === tr('变更预览', 'Review changes') ? tr('取消', 'Cancel') : tr('关闭', 'Close') }}</n-button>
             <n-button
-              v-if="s.modal === tr('变更预览', 'Review changes')" :disabled="locked || !differences.length"
+              v-if="s.modal === tr('变更预览', 'Review changes')" :disabled="locked || !differences.length || setupChanged"
               :loading="s.busy" :type="risky ? 'error' : 'primary'" @click="confirmApply"
-            >{{ tr('确认应用', 'Apply') }}</n-button>
+            >{{ setupPreview?.mode === 'observe' ? tr('开始观察', 'Start observation') :
+              setupPreview?.mode === 'live' ? tr('确认优选', 'Enable selection') : tr('确认应用', 'Apply') }}</n-button>
           </div>
         </div>
       </template>
@@ -320,7 +331,7 @@ function close() {
           <n-button :disabled="s.busy" @click="dismiss">{{ tr('取消', 'Cancel') }}</n-button>
           <n-button
             :key="s.modal"
-            :disabled="activeAction.ids ? locked : !canCommand(activeAction.id)" :loading="s.busy"
+            :disabled="activeAction.ids ? locked : !canCommand(activeAction.id, activeAction.label)" :loading="s.busy"
             :type="confirmDanger ? 'error' : 'primary'" @click="execute"
           >{{ activeAction.ids ? tr('加入草稿', 'Add to draft') : activeAction.final ? tr('确认', 'Confirm') : tr('继续', 'Continue') }}</n-button>
         </div>

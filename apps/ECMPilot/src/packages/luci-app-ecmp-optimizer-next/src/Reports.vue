@@ -1,6 +1,6 @@
 <script setup>
 import { tr } from './lang'
-import { computed, ref } from 'vue'
+import { computed, h, ref } from 'vue'
 import { Download, Info } from 'lucide-vue-next'
 import {
   s, all, scoped, prefs, lines, periods, measures, byLine, total, num, pct, gain,
@@ -29,6 +29,19 @@ const gains = computed(() => [
   [tr('业务收益', 'Traffic gain'), 'bw', sum.value.business, sum.value.optimizedN, tr('握手', 'handshakes'), 'blue'],
   [tr('探测收益', 'Probe gain'), 'pw', sum.value.probeStats, sum.value.recheckN, tr('复测', 'retests'), 'teal'],
 ])
+const anomalies = computed(() => {
+  const report = stats.handshakeReport(rows.value, options.value.businessEqual)
+  const table = report.rows.map(({ station, abnormal, attempts, rate }) => {
+    const name = h('button', { type: 'button', class: 'name-link', title: station.name, onClick: () => detail(station.id) },
+      station.name + ':' + station.port)
+    const target = isPhone.value ? [h('div', [name, h('div', [h('small', station.wan)])])] : [name, station.wan]
+    return [...target, num(abnormal) + ' / ' + num(attempts), pct(rate), pct(stats.ratio(abnormal, report.count))]
+  })
+  const headers = isPhone.value
+    ? [tr('目标 / 线路', 'Target / WAN'), tr('异常 / 尝试', 'Anomalies / Attempts'), tr('异常率', 'Rate'), tr('占比', 'Share')]
+    : [tr('目标', 'Target'), tr('线路', 'WAN'), tr('异常 / 尝试', 'Anomalies / Attempts'), tr('本站异常率', 'Target rate'), tr('异常占比', 'Share of anomalies')]
+  return { ...report, headers, table }
+})
 const one = computed(() => rows.value[0])
 const distSource = computed(() => {
   if (!one.value || !s.snapshot.features?.distribution) return null
@@ -199,6 +212,10 @@ function chooseTab(n) {
                 : source.loading && !source.loaded ? tr('正在读取', 'Loading') : tr('样本不足', 'Too few samples') }}
             </small>
           </div>
+          <small v-if="key === 'bw'">
+            {{ tr('中位收益', 'Median gain') }} {{ gain(sum.typical.pct) }}
+            <span v-if="sum.typical.n"> · {{ num(sum.typical.n) }} {{ tr('次配对', 'matched samples') }}</span>
+          </small>
           <small>{{ tr('样本覆盖', 'Coverage') }} {{ pair.coverage }} / {{ rows.length }} {{ tr('个目标', rows.length === 1 ? 'target' : 'targets') }}</small>
         </div>
       </div>
@@ -206,6 +223,20 @@ function chooseTab(n) {
         <Trend :idx="0" :rows="rows" :shared="trend" />
         <Trend :idx="1" :rows="rows" :shared="trend" />
       </div>
+      <section class="panel stack">
+        <div class="row between wraprow">
+          <h3>{{ tr('业务握手异常', 'Live handshake anomalies') }}</h3>
+          <small v-if="anomalies.covered">
+            {{ tr('异常', 'Anomalies') }} {{ num(anomalies.count) }} / {{ num(anomalies.attempts) }}
+            · {{ tr('已统计', 'Targets covered') }} {{ anomalies.covered }} / {{ rows.length }}
+          </small>
+        </div>
+        <Matrix v-if="anomalies.table.length" :key="[s.wan, s.filter, s.period].join('/')"
+          :class="{ 'handshake-compact handshake-rank': isPhone }" :headers="anomalies.headers"
+          :rows="anomalies.table" :pages="anomalies.table.length > 6 ? 6 : 0" />
+        <small v-else-if="source.loading && !source.loaded">{{ tr('正在读取', 'Loading') }}</small>
+        <small v-else-if="!source.error">{{ anomalies.covered ? tr('已统计目标暂无异常', 'No anomalies in covered targets') : tr('暂无握手统计', 'No handshake statistics') }}</small>
+      </section>
       <Trend :idx="5" :rows="rows" :shared="trend" solo />
     </template>
     <template v-else-if="s.sub === 1">

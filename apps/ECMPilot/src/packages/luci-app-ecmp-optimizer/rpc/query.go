@@ -52,6 +52,8 @@ func (s live) query(method string, data json.RawMessage) object {
 	q.Limit = min(q.Limit, 512)
 	// Keep the rpcd list of permitted operations separate from core commands.
 	switch q.Kind {
+	case "handshakes":
+		return s.handshakes(q, now)
 	case "resource":
 		q.Target, q.WAN = "", ""
 		q.Step = max(60, q.Step)

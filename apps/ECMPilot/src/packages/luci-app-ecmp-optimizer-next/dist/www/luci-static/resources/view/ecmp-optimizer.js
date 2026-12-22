@@ -22,6 +22,17 @@ for (const method of ['snapshot', 'history', 'distribution', 'decay', 'ports', '
 
 async function request(method, data = {}) {
 	const result = await methods[method](JSON.stringify(data));
+	if (data.action === 'anchor_check' && result?.error) {
+		const messages = {
+			busy: tr('自检进行中', 'Check in progress'),
+			cooldown: tr('请等自检冷却结束', 'Wait until the check cooldown ends'),
+			protected: tr('资源保护已暂停自检', 'Checks paused by resource protection'),
+			no_eligible_port: tr('暂无可用自检端口', 'No eligible port for the check'),
+			invalid_request: tr('请核对回显和自检端点', 'Check the echo and test endpoints'),
+			target_unavailable: tr('目标暂不可用', 'Target unavailable')
+		};
+		throw Object.assign(new Error(messages[result.error] || tr('自检提交失败', 'Could not submit the check')), { code: result.error });
+	}
 	if (!result || result.error)
 		throw Object.assign(new Error(result?.message || tr('读取失败', 'Read failed')), { field: result?.field, code: result?.error });
 	if (method === 'snapshot') {
@@ -96,7 +107,7 @@ function changeMode(name) {
 	url.searchParams.set('ecmp_ui', name)
 	location.replace(url.href)
 }
-function openNext(panel) {
+function openNext(panel, setup = false) {
 	const manager = panel.manager
 	if (manager.busy) return widgets.toast(tr('操作进行中，请稍候', 'Operation in progress'))
 	let saved
@@ -104,8 +115,16 @@ function openNext(panel) {
 	const edited = panel.root.querySelector('dialog[data-editor][open]')
 	const unsaved = (manager.dirty || manager.conflict) && JSON.stringify(manager.draft) !== JSON.stringify(saved?.config)
 	if ((edited || unsaved) && !window.confirm(tr('放弃未保存的输入？', 'Discard unsaved input?'))) return
+	if (setup) {
+		try { sessionStorage.setItem('ecmp-optimizer.setup.v1', JSON.stringify({ revision: panel.snapshot.revision, open: true })) } catch {}
+	}
 	panel.stop()
 	changeMode('next')
+}
+
+function setupButton(panel) {
+	if (panel.can() && !panel.manager.dirty && !panel.failure)
+		return button(tr('新版向导', 'New UI setup'), () => openNext(panel, true), 'ghost')
 }
 
 function asset(tag, attrs) {
@@ -118,8 +137,8 @@ function asset(tag, attrs) {
 }
 if (mode() !== 'classic') return view.extend({
 	load() {
-		const styles = asset('link', { rel: 'stylesheet', href: L.resource('ecmp/next-7192d97686337a1a.css') })
-		const script = asset('script', { src: L.resource('ecmp/next-dae211fd253c0a18.js') })
+		const styles = asset('link', { rel: 'stylesheet', href: L.resource('ecmp/next-d34f7fa8eaf3c954.css') })
+		const script = asset('script', { src: L.resource('ecmp/next-58dfde39f8e71545.js') })
 		this.assets = Promise.all([styles, script]).then(() => true, () => false)
 		return request('snapshot').catch(() => null)
 	},
@@ -454,7 +473,7 @@ class Panel {
 		if ((this.page === 0 || this.page === 2) && s.now && !s.config_error &&
 			!s.config.targets.length && !this.manager.draft.targets.length)
 			warnings.push(notice(h('div', 'head', tr('尚未添加目标', 'No targets yet'),
-				widgets.guideButton('first', tr('首次配置', 'First target'))), 'info'));
+				setupButton(this), widgets.guideButton('first', tr('首次配置', 'First target'))), 'info'));
 		patch(this.notes, warnings, this.manager.dnsNotice(), this.manager.banner());
 		patch(this.footer,
 			h('span', null, tr('插件 CPU　', 'Service CPU '), pct(sys.ServiceCPU)),

@@ -282,6 +282,59 @@
 #ecmp-next .panel {
   padding: var(--panelpad);
 }
+#ecmp-next .setup-steps,
+#ecmp-next .setup-form,
+#ecmp-next .setup-metrics {
+  display: grid;
+  gap: var(--gap);
+}
+#ecmp-next .setup-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+#ecmp-next .setup-steps li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 0 8px;
+  margin: 0;
+  color: var(--muted);
+  border-bottom: 3px solid var(--border);
+}
+#ecmp-next .setup-steps .reached {
+  color: var(--green);
+  border-color: currentColor;
+}
+#ecmp-next .setup-steps [aria-current] {
+  color: var(--blue);
+  font-weight: 600;
+}
+#ecmp-next .setup-form {
+  grid-template-columns: minmax(0, 1.3fr) 120px minmax(0, 1fr);
+}
+#ecmp-next .setup-form > *,
+#ecmp-next .setup-form .n-input {
+  min-width: 0;
+}
+#ecmp-next .setup-metrics {
+  grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr));
+}
+#ecmp-next[data-layout~='phone'] .setup-form {
+  grid-template-columns: minmax(0, 1fr);
+}
+#ecmp-next[data-layout~='phone'] .setup-steps li {
+  font-size: 12px;
+  gap: 3px;
+}
+#ecmp-next[data-layout~='phone'] .setup-metrics {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+#ecmp-next[data-layout~='phone'] .first-setup .pairs span {
+  flex-shrink: 1;
+}
 #ecmp-next .n-card.plot-card > .n-card__content {
   padding: 13px var(--panelpad) 14px;
 }
@@ -963,6 +1016,24 @@
   max-width: 250px;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+#ecmp-next .matrix.handshake-compact .n-data-table {
+  min-width: 0;
+}
+#ecmp-next .matrix.handshake-compact :is(th, td) {
+  white-space: normal;
+  word-break: normal;
+  padding-inline: 5px;
+}
+#ecmp-next .matrix.handshake-compact td:first-child {
+  width: 34%;
+}
+#ecmp-next .matrix.handshake-compact td:not(:first-child) {
+  overflow-wrap: normal;
+}
+#ecmp-next .matrix.handshake-compact td:nth-child(2),
+#ecmp-next .matrix.handshake-rank td:nth-child(n + 3) {
+  white-space: nowrap;
 }
 #ecmp-next .formset label {
   display: grid;

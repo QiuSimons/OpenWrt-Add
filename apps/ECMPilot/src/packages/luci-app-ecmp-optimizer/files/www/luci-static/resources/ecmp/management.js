@@ -1,6 +1,7 @@
 'use strict';
 'require baseclass';
 'require ecmp.ui as widgets';
+'require ecmp.anchor as anchor';
 'require ecmp.editing as editing';
 'require ecmp.reports as reports';
 
@@ -8,9 +9,9 @@ const { tr } = widgets;
 const { h, button, toggle, tabs, pairs, table, fmt, stamp, title, modal, notice, toast, patch } = widgets;
 const settingsNames = [tr('基础设置', 'General'), tr('探测策略', 'Probes'), tr('端口管理', 'Ports'), tr('资源保护', 'Protection'), tr('数据存储', 'Storage'), tr('维护管理', 'Maintenance')];
 const modeNames = { live: tr('启用', 'Enabled'), observe: tr('观察', 'Observe'), off: tr('停用', 'Disabled'), delete: tr('删除', 'Delete') };
-const commandNames = { recheck: tr('复测', 'Retest'), relearn: tr('重学', 'Relearn'), restart: tr('重启', 'Restart'), clear: tr('清空历史', 'Clear history') };
+const commandNames = { anchor_check: tr('映射自检', 'Check mapping'), recheck: tr('复测', 'Retest'), relearn: tr('重学', 'Relearn'), restart: tr('重启', 'Restart'), clear: tr('清空历史', 'Clear history') };
 const draftKey = 'ecmp-optimizer.draft.v1';
-const labels = { main: tr('全局设置', 'Settings'), name: tr('标识', 'ID'), label: tr('名称', 'Name'), enabled: tr('启用', 'Enabled'), mode: tr('运行方式', 'Mode'), domain: tr('域名', 'Domain'),
+const labels = { ...anchor.labels, main: tr('全局设置', 'Settings'), name: tr('标识', 'ID'), label: tr('名称', 'Name'), enabled: tr('启用', 'Enabled'), mode: tr('运行方式', 'Mode'), domain: tr('域名', 'Domain'),
 	address: tr('目标地址', 'Endpoint'), port: tr('端口', 'port'), wan: tr('线路', 'WAN'), device: tr('设备', 'Device'), strategy: tr('策略', 'Method'), stock: tr('库存下限', 'Pool floor'),
 	dns: tr('地址策略', 'DNS policy'), dns_interval: tr('检查间隔', 'Interval'), region: tr('地区', 'Region'), tags: tr('标签', 'Tags'), note: tr('备注', 'Notes'),
 	exclude_ports: tr('普通排除', 'Excluded ports'), exclude_preferred_ports: tr('优选排除', 'Excluded ports'), add: tr('新增', 'Add'), delete: tr('删除', 'Delete') };
@@ -25,6 +26,7 @@ function display(value, name) {
 		.filter(([, v]) => v !== '' && v != null).map(([k, v]) => [labels[k] || k, display(v, k)]));
 	if (name === 'stock' && !value) return tr('继承', 'Inherit');
 	if (name === 'dns' && value === 'auto') return tr('自动更新', 'Auto-update');
+	if (name === 'anchor_mode') return anchor.modes[value] || value;
 	return ['mode', 'dns', 'strategy'].includes(name) ? options[value] || value : String(value);
 }
 
@@ -169,7 +171,9 @@ class Manager {
 		if (index === 0) body.push(h('div', 'formgrid',
 			field(tr('核心服务', 'Core service'), 'enabled', +!!main.enabled, [[1, tr('启用', 'Enabled')], [0, tr('停用', 'Disabled')]], locked),
 			field(tr('默认库存下限', 'Default pool floor'), 'stock', main.stock, [32, 64, 128], locked),
-			field(tr('地址检查间隔（分钟）', 'DNS interval (min)'), 'dns_interval', main.dns_interval, [15, 30, 60], { ...locked, disabled: locked.disabled || !s.features?.dns })));
+			field(tr('地址检查间隔（分钟）', 'DNS interval (min)'), 'dns_interval', main.dns_interval, [15, 30, 60], { ...locked, disabled: locked.disabled || !s.features?.dns }),
+			Object.entries(anchor.limits).map(([key, limit]) =>
+				field(labels[key], key, main[key] ?? limit.initial, 'number', { ...locked, min: 8, max: limit.max, inputmode: 'numeric' }))));
 		if (index === 1) body.push(pairs([
 			[tr('探测速率', 'Probe rate'), fmt(s.probe_rate ?? status.probe_rate, 2, tr(' 次/秒', '/s'))],
 			[tr('探测间隔', 'Probe interval'), fmt(status.probe_spacing_ms, 0, ' ms')], [tr('并发上限', 'Concurrency limit'), fmt(status.probe_limit)],
@@ -225,6 +229,13 @@ class Manager {
 
 	save(silent = false) {
 		if (!this.guard()) return false;
+		for (const [key, limit] of Object.entries(anchor.limits)) {
+			const message = anchor.limitError(key, this.draft.main[key] ?? limit.initial);
+			if (message) {
+				this.error({ field: 'main.' + key, message });
+				return false;
+			}
+		}
 		const minimum = Math.max(96, this.draft.main.stock || 0, ...this.draft.targets.map(t => t.stock || 0));
 		const error = editing.validPorts(this.draft.main.exclude_preferred_ports, true, minimum);
 		if (error) {
@@ -335,13 +346,19 @@ class Manager {
 		}, mode === 'delete' || mode === 'off');
 	}
 
+	canCheck(target) {
+		return this.app.can('commands') && anchor.canCheck(this.app.snapshot, target, this.lookup(target));
+	}
+
 	command(action, target) {
 		if (!this.guard('commands')) return;
 		if (target) {
 			target = this.app.snapshot.config.targets.find(t => t.name === target.name);
 			if (!target?.enabled) return toast(tr('该目标尚未启用', 'Target disabled'));
 		}
+		if (action === 'anchor_check' && !this.canCheck(target)) return;
 		const description = {
+			anchor_check: tr('使用已应用的两个回显端点检查映射。结果稍后显示。', 'Check mapping across the two applied echo endpoints. Results will appear shortly.'),
 			recheck: tr('按现有探测预算提交复测。', 'Retest within the current probe budget.'), relearn: tr('清除该目标的学习结果并重新探索。', 'Clear this target and restart discovery.'),
 			clear: tr('永久删除系统、业务和端口历史。', 'Permanently delete service, traffic and port history.'), restart: tr('重启优选服务，期间暂停优选。', 'Restart the service. Selection pauses temporarily.')
 		};
@@ -349,10 +366,15 @@ class Manager {
 		const data = { action, target: target?.name, confirm: true, revision: this.revision };
 		const run = async dialog => {
 			if (!this.guard('commands') || data.revision !== this.revision) return;
+			if (action === 'anchor_check' && !this.canCheck(target)) {
+				dialog.close();
+				return toast(tr('当前无法自检', 'Check unavailable'));
+			}
 			this.busy = true;
 			try {
 				const result = await this.app.call('command', data);
 				if (!result.ok) throw new Error(tr('操作未完成', 'Action incomplete'));
+				if (action === 'anchor_check') anchor.markSubmitted(this.app.snapshot, data.target);
 				dialog.close();
 				await this.app.afterWrite();
 				toast(tr('已提交', 'Submitted · ') + name);
@@ -361,7 +383,7 @@ class Manager {
 		};
 		const immediate = [target && h('strong', null, title(target)), notice(description[action]),
 			h('small', null, tr('立即执行，不随草稿撤销。', 'Immediate action. Resetting the draft cannot undo it.'))];
-		if (action === 'recheck') return confirm(name, immediate, name, run);
+		if (action === 'recheck' || action === 'anchor_check') return confirm(name, immediate, name, run);
 		confirm(name, immediate, tr('继续', 'Continue'), dialog => {
 			dialog.close();
 			confirm(tr('确认', 'Confirm ') + name, notice(description[action], 'err'), tr('确认', 'Confirm'), run, true);

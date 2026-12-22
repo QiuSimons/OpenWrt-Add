@@ -11,7 +11,7 @@ function changeMode(name) {
 	url.searchParams.set('ecmp_ui', name)
 	location.replace(url.href)
 }
-function openNext(panel) {
+function openNext(panel, setup = false) {
 	const manager = panel.manager
 	if (manager.busy) return widgets.toast(tr('操作进行中，请稍候', 'Operation in progress'))
 	let saved
@@ -19,8 +19,16 @@ function openNext(panel) {
 	const edited = panel.root.querySelector('dialog[data-editor][open]')
 	const unsaved = (manager.dirty || manager.conflict) && JSON.stringify(manager.draft) !== JSON.stringify(saved?.config)
 	if ((edited || unsaved) && !window.confirm(tr('放弃未保存的输入？', 'Discard unsaved input?'))) return
+	if (setup) {
+		try { sessionStorage.setItem('ecmp-optimizer.setup.v1', JSON.stringify({ revision: panel.snapshot.revision, open: true })) } catch {}
+	}
 	panel.stop()
 	changeMode('next')
+}
+
+function setupButton(panel) {
+	if (panel.can() && !panel.manager.dirty && !panel.failure)
+		return button(tr('新版向导', 'New UI setup'), () => openNext(panel, true), 'ghost')
 }
 
 function asset(tag, attrs) {

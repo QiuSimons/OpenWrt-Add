@@ -12,6 +12,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"ecmp-optimizer/internal/anchorcfg"
 )
 
 type problem struct {
@@ -26,28 +28,11 @@ func invalid(field, message string) *problem {
 }
 
 var (
-	domainLabel  = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-	portPart     = regexp.MustCompile(`^[0-9]{1,5}(-[0-9]{1,5})?$`)
-	reservedIPv4 = []netip.Prefix{
-		netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
-		netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
-		netip.MustParsePrefix("192.88.99.0/24"), netip.MustParsePrefix("198.18.0.0/15"),
-		netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"),
-		netip.MustParsePrefix("240.0.0.0/4"),
-	}
+	domainLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	portPart    = regexp.MustCompile(`^[0-9]{1,5}(-[0-9]{1,5})?$`)
 )
 
-func publicIPv4(a netip.Addr) bool {
-	if !a.Is4() || !a.IsGlobalUnicast() || a.IsPrivate() {
-		return false
-	}
-	for _, p := range reservedIPv4 {
-		if p.Contains(a) {
-			return false
-		}
-	}
-	return true
-}
+func publicIPv4(a netip.Addr) bool { return anchorcfg.PublicIPv4(a) }
 
 func domainName(name string) string {
 	name = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".")
@@ -119,6 +104,15 @@ func (t target) endpoint(address string) string {
 // Only preview may resolve a missing address. Apply must commit exactly
 // the address the user saw, even when DNS changes between the two calls.
 func validate(ctx context.Context, s *snapshot, c *config, preview bool) *problem {
+	// Older saved versions have neither budget field.
+	if c.Main.AnchorLimit == 0 && c.Main.AnchorWANLimit == 0 {
+		c.Main.AnchorLimit = anchorcfg.DefaultGlobal
+		c.Main.AnchorWANLimit = anchorcfg.DefaultWAN
+	}
+	limits := anchorcfg.Limits{Global: c.Main.AnchorLimit, WAN: c.Main.AnchorWANLimit}
+	if bad := limits.InvalidField(); bad != "" {
+		return invalid("main."+bad, "锚定连接上限无效")
+	}
 	stocks := []int{32, 64, 128}
 	if !slices.Contains(stocks, c.Main.Stock) {
 		return invalid("main.stock", "库存下限应为 32、64 或 128")
@@ -237,6 +231,27 @@ func validate(ctx context.Context, s *snapshot, c *config, preview bool) *proble
 		}
 		names[t.Name] = true
 		endpoints[key] = t.Name
+	}
+	bindings := make([]anchorcfg.Binding, len(c.Targets))
+	for i := range c.Targets {
+		t := &c.Targets[i]
+		if t.AnchorMode == "" {
+			t.AnchorMode = "idle"
+		}
+		route, bad := anchorcfg.Parse(t.Enabled && t.AnchorEnabled, t.Anchor, t.AnchorMode, t.AnchorKey, t.AnchorCheck)
+		if bad != "" {
+			// A stale, inactive option must never prevent switching a target off.
+			if t.Enabled && t.AnchorEnabled || !validText(t.Anchor, 64) || !validText(t.AnchorCheck, 64) ||
+				!validText(t.AnchorMode, 16) || !validText(t.AnchorKey, 32) {
+				return invalid(fmt.Sprintf("targets.%d.%s", i, bad), "锚定配置无效")
+			}
+		}
+		if t.Enabled {
+			bindings[i] = anchorcfg.Binding{Device: t.Device, Target: netip.AddrPortFrom(netip.MustParseAddr(t.Address), uint16(t.Port)), Route: route}
+		}
+	}
+	if i, field := anchorcfg.Conflict(bindings); i >= 0 {
+		return invalid(fmt.Sprintf("targets.%d.%s", i, field), "锚定配置冲突")
 	}
 	return nil
 }

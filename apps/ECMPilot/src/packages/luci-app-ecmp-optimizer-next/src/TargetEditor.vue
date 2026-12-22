@@ -2,13 +2,43 @@
 import { tr } from './lang'
 import { computed, ref, nextTick, watch } from 'vue'
 import {
-  s, locked, dns, dnsLocked, lineOptions, stateOptions,
+  s, locked, dns, dnsLocked, lineOptions, stateOptions, stats, wanKey,
   editorErrors, lookupEditor, resolving, saveEditor,
 } from './store'
 
 defineProps({ mobile: Boolean })
 const form = ref(null)
-const topics = { ip: 'address', state: 'mode', method: 'strategy', name: 'metadata', tag: 'metadata', region: 'metadata', note: 'metadata' }
+const anchor = stats.anchor
+const topics = {
+  ip: 'address', state: 'mode', method: 'strategy', name: 'metadata', tag: 'metadata', region: 'metadata', note: 'metadata',
+  anchor_enabled: 'anchor', anchor_mode: 'anchor', anchor_check: 'anchor-check', anchor_key: 'anchor-key',
+}
+const wanHint = computed(() => {
+  const { raw, wan } = s.editor
+  const key = wanKey(wan)
+  const device = s.snapshot.wans?.find(w => w.wan === key)?.device || raw.device
+  return anchor.hint(s.snapshot, { name: raw.name, wan: key, device })
+})
+const anchorFields = computed(() => {
+  const t = s.editor
+  const labels = anchor.labels
+  const fields = [['anchor_enabled', labels.anchor_enabled, [
+    { value: 0, label: tr('关闭', 'Off') }, { value: 1, label: tr('启用', 'Enabled') },
+  ]]]
+  if (t.anchor_enabled || t.anchor || t.anchor_key || t.anchor_check) {
+    fields.push(['anchor_mode', labels.anchor_mode, Object.entries(anchor.modes).map(([value, label]) => ({ value, label }))],
+      ['anchor', labels.anchor])
+    if (t.anchor_mode === 'echo') fields.push(['anchor_check', labels.anchor_check], ['anchor_key', labels.anchor_key])
+  }
+  return fields
+})
+function selectField(key, value) {
+  if (key === 'anchor_mode' && value === 'idle' && (s.editor.anchor_key || s.editor.anchor_check)) {
+    if (!window.confirm(anchor.clearEcho)) return
+    s.editor.anchor_key = s.editor.anchor_check = ''
+  }
+  s.editor[key] = value
+}
 const groups = computed(() => [
   {
     label: tr('目标信息', 'Endpoint'),
@@ -31,6 +61,11 @@ const groups = computed(() => [
     ],
   },
   {
+    label: tr('端口映射', 'Port mapping'),
+    fields: anchorFields.value,
+    mapping: true,
+  },
+  {
     label: tr('更多设置', 'More options'),
     fields: [['region', tr('地区', 'Region')], ['tag', tr('标签', 'Tags')], ['note', tr('备注', 'Notes')]],
   },
@@ -39,6 +74,9 @@ const placeholders = {
   domain: 'example.com',
   omit: tr('单端口或区间', 'Port or range'),
   tag: tr('逗号分隔', 'Comma-separated'),
+  anchor: tr('IPv4:端口', 'IPv4:port'),
+  anchor_check: tr('IPv4:端口 · 选填', 'IPv4:port · optional'),
+  anchor_key: anchor.keyHint,
 }
 const policy = computed(() => {
   if (s.editor.dns === tr('固定 IP', 'Fixed IP')) return tr('固定地址，不自动更新', 'Fixed address. No automatic updates.')
@@ -67,6 +105,7 @@ watch(() => Object.values(editorErrors.value).some(Boolean), async (hasError) =>
     >
       <div v-for="group in groups" :key="group.label">
         <h3>{{ group.label }}</h3>
+        <small v-if="group.mapping && wanHint">{{ wanHint }}</small>
         <div class="two" :class="{ one: mobile }">
           <n-form-item
             v-for="[key, label, options] in group.fields"
@@ -81,7 +120,8 @@ watch(() => Object.values(editorErrors.value).some(Boolean), async (hasError) =>
             </template>
             <Pick
               v-if="options"
-              v-model="s.editor[key]"
+              :model-value="s.editor[key]"
+              @update:model-value="value => selectField(key, value)"
               :label="label"
               :options="options"
               :disabled="locked"
@@ -96,7 +136,7 @@ watch(() => Object.values(editorErrors.value).some(Boolean), async (hasError) =>
             <div v-else class="row fill">
               <n-input
                 v-model:value="s.editor[key]"
-                :input-props="{ 'aria-label': label, 'aria-invalid': !!editorErrors[key] }"
+                :input-props="{ 'aria-label': label, 'aria-invalid': !!editorErrors[key], autocomplete: key === 'anchor_key' ? 'off' : undefined }"
                 :placeholder="key === 'ip' ? (s.editor.dns === tr('固定 IP', 'Fixed IP') ? tr('公网 IPv4', 'Public IPv4') : tr('按域名解析', 'Resolve domain')) : placeholders[key] || tr('选填', 'Optional')"
                 :readonly="key === 'ip' && s.editor.dns !== tr('固定 IP', 'Fixed IP')"
               />
@@ -110,6 +150,9 @@ watch(() => Object.values(editorErrors.value).some(Boolean), async (hasError) =>
           </n-form-item>
         </div>
         <small v-if="group.label === tr('目标信息', 'Endpoint')">{{ policy }}</small>
+        <small v-if="group.mapping && s.editor.anchor_enabled">
+          {{ s.editor.anchor_mode === 'echo' ? anchor.echoHint : anchor.idleHint }}
+        </small>
       </div>
     </n-form>
   </section>

@@ -38,9 +38,11 @@ const result = await build({
 })
 const used = new Set(
   Object.keys(Object.values(result.metafile.outputs)[0].inputs)
-    .map((p) => p.match(/^node_modules\/(?:@[^/]+\/)?[^/]+/)?.[0])
+    // esbuild resolves a linked dependency directory to its real path.
+    .map((p) => p.match(/^(?:.*\/)?node_modules\/(?:@[^/]+\/)?[^/]+/)?.[0])
     .filter(Boolean),
 )
+if (!used.size) throw Error('No bundled dependencies found for license collection')
 const notices = []
 const supplements = JSON.parse(read('notices/sources.json'))
 const included = new Set()
@@ -75,6 +77,8 @@ function replaceOnce(before, after) {
   view = view.replace(before, () => after)
 }
 replaceOnce('class Panel {', entry + '\n\nclass Panel {')
+const firstHelp = "widgets.guideButton('first', tr('首次配置', 'First target'))"
+replaceOnce(firstHelp, 'setupButton(this), ' + firstHelp)
 replaceOnce("select(tr('刷新间隔', 'Refresh interval'), intervals,", "button(tr('新版', 'New UI'), () => openNext(this), 'ghost'),\n\t\t\tselect(tr('刷新间隔', 'Refresh interval'), intervals,")
 writeFileSync(dir + '/view/ecmp-optimizer.js', view)
 writeFileSync(dir + '/ecmp/next-' + jsId + '.js', bundle)

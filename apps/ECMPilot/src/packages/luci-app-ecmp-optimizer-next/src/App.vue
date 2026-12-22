@@ -36,6 +36,7 @@ import Detail from './Detail.vue'
 import Reports from './Reports.vue'
 import Settings from './Settings.vue'
 import Overlays from './Overlays.vue'
+import FirstSetup from './FirstSetup.vue'
 
 const navIcons = [LayoutDashboard, ChartNoAxesCombined, Crosshair, Activity, Settings2]
 const buttons = [Target, TrendingUp, Activity, ScanLine, Waypoints, Database, Layers, ArrowLeftRight]
@@ -250,11 +251,7 @@ onBeforeUnmount(() => {
           <button type="button" class="mini-link" @click="s.modal = tr('待核对地址', 'Review addresses')">{{ tr('查看', 'View') }}</button>
         </div>
       </n-alert>
-      <section v-if="[0, 2].includes(s.page) && s.snapshot.now && !s.snapshot.config_error && !s.saved.length && !s.draft.length"
-        class="row between panel">
-        <b>{{ tr('尚未添加目标', 'No targets yet') }}</b>
-        <HelpButton topic="first" :text="tr('首次配置', 'First target')" />
-      </section>
+      <FirstSetup />
       <n-empty v-if="!s.snapshot.now" :description="s.failure ? tr('暂无快照', 'No snapshot') : tr('正在读取', 'Loading')" />
       <n-empty v-else-if="s.snapshot.config_error && [2, 4].includes(s.page)" :description="tr('配置暂不可用', 'Configuration unavailable')" />
       <template v-else-if="s.page === 0">

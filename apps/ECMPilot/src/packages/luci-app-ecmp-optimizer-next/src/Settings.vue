@@ -3,11 +3,12 @@ import { tr } from './lang'
 import { computed, h } from 'vue'
 import { Settings2, RadioTower, Network, ShieldCheck, Database, Wrench } from 'lucide-vue-next'
 import { Storage } from './kit'
-import { s, settingsNames, locked, num, statusText, widgets } from './store'
+import { s, settingsNames, locked, num, statusText, widgets, stats } from './store'
 import { excludeError, dnsLocked, command, canCommand, saveDraft, openVersions } from './config'
 
 const icons = [Settings2, RadioTower, Network, ShieldCheck, Database, Wrench]
-const sectionKeys = { 0: ['service', 'stock', 'dns'], 2: ['exclude'] }
+const anchor = stats.anchor
+const sectionKeys = { 0: ['service', 'stock', 'dns', ...Object.keys(anchor.limits)], 2: ['exclude'] }
 const changed = (i) => sectionKeys[i]?.some((key) => s.conf[key] !== s.settings[key])
 const opts = computed(() => settingsNames.map((name, i) => ({
   label: name + (changed(i) ? ' •' : ''),
@@ -103,6 +104,13 @@ function revert() {
           <n-form-item>
             <template #label>{{ tr('地址检查间隔（分钟）', 'DNS interval (min)') }} <HelpButton topic="interval" :label="tr('地址检查间隔（分钟）', 'DNS interval (min)')" /></template>
             <Pick v-model="s.conf.dns" :label="tr('地址检查间隔', 'DNS interval')" :disabled="dnsLocked" :options="['15', '30', '60']" />
+          </n-form-item>
+          <n-form-item v-for="(limit, key) in anchor.limits" :key="key"
+            :validation-status="anchor.limitError(key, s.conf[key]) ? 'error' : undefined"
+            :feedback="anchor.limitError(key, s.conf[key])">
+            <template #label>{{ anchor.labels[key] }} <HelpButton topic="anchor-limits" :label="anchor.labels[key]" /></template>
+            <n-input-number v-model:value="s.conf[key]" class="fill" :disabled="locked" :show-button="false"
+              :placeholder="'8–' + limit.max" :input-props="{ 'aria-label': anchor.labels[key], inputmode: 'numeric' }" />
           </n-form-item>
         </n-form>
         <Pairs v-if="s.sub === 1 || s.sub === 3" :items="values" />

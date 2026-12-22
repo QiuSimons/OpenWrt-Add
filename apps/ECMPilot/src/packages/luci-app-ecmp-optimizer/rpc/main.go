@@ -93,7 +93,7 @@ func run(args []string, input io.Reader) any {
 
 // The package manager and the running core must agree on the protocol.
 // Release builds inject the exact package revision into this binary.
-var expectedVersion = "1.0.1-r1"
+var expectedVersion = "1.2.1-r1"
 
 func installed() string {
 	for _, path := range []string{"/lib/apk/db/installed", "/usr/lib/opkg/status"} {
@@ -149,6 +149,7 @@ type live struct {
 	Version          string
 	Raw              json.RawMessage
 	Updated, Started int64
+	PackageVersion   string `json:"package_version"`
 	PanelAPI         int    `json:"panel_api"`
 	ConfigHash       string `json:"config_hash"`
 	Targets          map[string]endpoint
@@ -179,6 +180,9 @@ func (s live) compatible() bool {
 		return false
 	}
 	if s.State == "running" {
+		if s.Version == expectedVersion && s.PackageVersion != s.Version {
+			return false
+		}
 		age := time.Now().Unix() - s.Updated
 		return s.PanelAPI == currentAPI && age >= -2 && age <= 10
 	}
@@ -243,7 +247,7 @@ func (s live) command(data json.RawMessage) any {
 		if q.Target != "" || q.Port != 0 {
 			return fail("invalid", "操作无效")
 		}
-	case "recheck", "relearn":
+	case "recheck", "relearn", "anchor_check":
 		if _, ok := s.Targets[q.Target]; !ok || (q.Port != 0 && (q.Action != "recheck" || q.Port < 61000 || q.Port > 65535)) {
 			return fail("invalid_target", "目标或端口无效")
 		}

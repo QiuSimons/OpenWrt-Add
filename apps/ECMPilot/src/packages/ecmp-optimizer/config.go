@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"ecmp-optimizer/internal/anchorcfg"
 )
 
 // The logical WAN is a label. The actual post-routing match is its L3 device.
@@ -26,6 +28,10 @@ type config struct {
 	preferred                    *excludedPorts
 	validate                     bool
 	floor                        int
+	// Optional idle TCP endpoint that keeps upstream NAT mappings alive.
+	anchor, anchorCheck   netip.AddrPort
+	anchorMode, anchorKey string
+	anchorLimits          anchorcfg.Limits
 }
 
 var sectionName = regexp.MustCompile("^[a-zA-Z0-9_]{1,32}$")
@@ -37,6 +43,10 @@ func loadConfig() ([]config, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseConfig(text)
+}
+
+func parseConfig(text string) ([]config, error) {
 	sections := map[string]map[string]string{}
 	var names []string
 	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
@@ -61,6 +71,7 @@ func loadConfig() ([]config, error) {
 	}
 	seen := map[endpoint]bool{}
 	var cfg []config
+	var bindings []anchorcfg.Binding
 	for _, name := range names {
 		v := sections[name]
 		if name == "main" || v["enabled"] == "0" {
@@ -108,8 +119,32 @@ func loadConfig() ([]config, error) {
 				return nil, fmt.Errorf("invalid pilot source %s", name)
 			}
 		}
+		var route anchorcfg.Route
+		// A saved endpoint, a CGNAT address or a compatible NAT is not consent.
+		if v["anchor_enabled"] == "1" {
+			var bad string
+			route, bad = anchorcfg.Parse(true, v["anchor"], v["anchor_mode"], v["anchor_key"], v["anchor_check"])
+			if bad != "" {
+				return nil, fmt.Errorf("%s: invalid %s", name, bad)
+			}
+			c.anchor, c.anchorCheck, c.anchorMode, c.anchorKey = route.Anchor, route.Check, route.Mode, route.Key
+			c.anchorLimits = anchorcfg.Limits{Global: anchorcfg.DefaultGlobal, WAN: anchorcfg.DefaultWAN}
+			if raw := main["anchor_limit"]; raw != "" {
+				c.anchorLimits.Global, _ = strconv.Atoi(raw)
+			}
+			if raw := main["anchor_wan_limit"]; raw != "" {
+				c.anchorLimits.WAN, _ = strconv.Atoi(raw)
+			}
+			if bad := c.anchorLimits.InvalidField(); bad != "" {
+				return nil, fmt.Errorf("invalid %s", bad)
+			}
+		}
+		bindings = append(bindings, anchorcfg.Binding{Device: c.device, Target: netip.AddrPortFrom(a, uint16(c.port)), Route: route})
 		seen[c.endpoint] = true
 		cfg = append(cfg, c)
+	}
+	if i, field := anchorcfg.Conflict(bindings); i >= 0 {
+		return nil, fmt.Errorf("%s: conflicting %s", cfg[i].name, field)
 	}
 	return cfg, nil
 }

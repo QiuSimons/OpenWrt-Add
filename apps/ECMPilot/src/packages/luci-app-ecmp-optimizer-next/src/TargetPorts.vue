@@ -5,10 +5,10 @@ import { Search } from 'lucide-vue-next'
 import { s, data, num, pct, periods, stats, widgets } from './store'
 import { endpoint } from './targetRows'
 import Trend from './Trend.vue'
+import HandshakeRows from './HandshakeRows.vue'
 
-const props = defineProps({ target: Object, side: Boolean })
+const props = defineProps({ target: Object, side: Boolean, compact: Boolean })
 const states = { available: tr('可用', 'Ready'), spare: tr('备用', 'Spare'), cooling: tr('冷却', 'Cooling'), waiting: tr('待复测', 'Pending'), busy: tr('使用中', 'Busy') }
-const events = { explore: tr('探索', 'Discovery'), recheck: tr('独立复测', 'Retests'), issued: tr('发放', 'Assignments'), optimized: tr('业务使用', 'Traffic') }
 const orders = [
   { label: tr('RTT 升序', 'RTT ↑'), value: 'rtt' },
   { label: tr('RTT 降序', 'RTT ↓'), value: 'high' },
@@ -102,15 +102,7 @@ const history = computed(() => {
 })
 const points = computed(() => [...(history.value?.rows || [])].sort((a, b) => b.at - a.at))
 const valid = (row) => row.ok !== false && !row.retransmit && row.rtt > 0
-function outcome(row) {
-  if (row.retransmit) return tr('重传', 'Retransmit')
-  if (row.ok === false) return tr('失败', 'Failed')
-  if (row.kind === 'recheck' && row.checked) return row.kept ? tr('通过', 'Passed') : tr('淘汰', 'Rejected')
-  return row.ok === true ? tr('成功', 'OK') : '—'
-}
-const detail = computed(() => points.value.filter((r) => r.kind !== 'summary').map((r) => [
-  widgets.stamp(r.at), events[r.kind] || r.kind, valid(r) ? num(r.rtt, 2) : '—', outcome(r),
-]))
+const detail = computed(() => points.value.filter((r) => r.kind !== 'summary'))
 const daily = computed(() => points.value.filter((r) => r.kind === 'summary').map((r) => [
   widgets.stamp(r.at).slice(0, 5), num(r.checked ?? 0), num(r.connected ?? 0), num(r.n),
   valid(r) ? num(r.rtt, 2) : '—',
@@ -197,8 +189,7 @@ function age(at) {
       <Trend v-if="points.some(valid)" :idx="8" :rows="[target]" :port="chosen" :period="days + 2" solo />
       <section v-if="detail.length || (!daily.length && !history?.error)" class="panel stack">
         <h3>{{ tr('复测与使用', 'Retests and traffic') }}</h3>
-        <Matrix v-if="detail.length" :key="chosen.n + '-' + days" :headers="[tr('时间', 'Time'), tr('事件', 'Event'), 'RTT (ms)', tr('结果', 'Result')]"
-          :rows="detail" :pages="detail.length > 12 ? 12 : 0" />
+        <HandshakeRows v-if="detail.length" :key="chosen.n + '-' + days" :rows="detail" :compact="compact" />
         <n-empty v-else :description="history?.loading ? tr('正在读取', 'Loading') : tr('暂无记录', 'No records')" />
       </section>
       <section v-if="daily.length" class="panel stack">

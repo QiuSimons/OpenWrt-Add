@@ -22,6 +22,17 @@ for (const method of ['snapshot', 'history', 'distribution', 'decay', 'ports', '
 
 async function request(method, data = {}) {
 	const result = await methods[method](JSON.stringify(data));
+	if (data.action === 'anchor_check' && result?.error) {
+		const messages = {
+			busy: tr('自检进行中', 'Check in progress'),
+			cooldown: tr('请等自检冷却结束', 'Wait until the check cooldown ends'),
+			protected: tr('资源保护已暂停自检', 'Checks paused by resource protection'),
+			no_eligible_port: tr('暂无可用自检端口', 'No eligible port for the check'),
+			invalid_request: tr('请核对回显和自检端点', 'Check the echo and test endpoints'),
+			target_unavailable: tr('目标暂不可用', 'Target unavailable')
+		};
+		throw Object.assign(new Error(messages[result.error] || tr('自检提交失败', 'Could not submit the check')), { code: result.error });
+	}
 	if (!result || result.error)
 		throw Object.assign(new Error(result?.message || tr('读取失败', 'Read failed')), { field: result?.field, code: result?.error });
 	if (method === 'snapshot') {

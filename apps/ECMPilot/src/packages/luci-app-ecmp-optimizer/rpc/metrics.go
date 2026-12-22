@@ -56,8 +56,8 @@ func (p point) current(set map[string]endpoint) bool {
 }
 
 type histogram struct {
-	n, width int
-	bins     map[int]int
+	n, width, slow int
+	bins           map[int]int
 }
 
 func (h *histogram) merge(rows [][2]int) {
@@ -71,6 +71,10 @@ func (h *histogram) merge(rows [][2]int) {
 	for _, row := range rows {
 		if row[0] < 0 || row[1] <= 0 {
 			continue
+		}
+		// Count raw microseconds before any histogram compaction.
+		if row[0] > 1_000_000 {
+			h.slow += row[1]
 		}
 		h.bins[row[0]/h.width] += row[1]
 		h.n += row[1]
@@ -193,7 +197,7 @@ type aggregate struct {
 	last                                  point
 	counts                                map[string]int64
 	control, optimized, recheck, ordinary series
-	business, probe                       pair
+	business, typical, probe              pair
 	checked, kept, driftN                 int
 	drift                                 float64
 }
@@ -210,6 +214,11 @@ func (a *aggregate) addPoint(p point, detailed bool) {
 			Spare: p.Spare, Cooling: p.Cooling, Waiting: p.Waiting}
 	}
 	a.business.add(p.Control, p.Optimized)
+	// Use the same paired windows and weights as the original mean.
+	if p.Control.Median != nil && p.Optimized.Median != nil {
+		a.typical.add(timing{N: p.Control.N, Mean: *p.Control.Median},
+			timing{N: p.Optimized.N, Mean: *p.Optimized.Median})
+	}
 	a.probe.add(p.Control, p.Recheck)
 	a.control.add(p.Control, true)
 	a.optimized.add(p.Optimized, true)
@@ -240,9 +249,16 @@ func (a *aggregate) result(i identity, kind string, bins bool) object {
 	}
 	detailed := kind == "distribution"
 	o["Control"] = a.control.finish(detailed || bins)
-	o["Optimized"] = a.optimized.finish(detailed || bins)
+	optimized := a.optimized.finish(detailed || bins)
+	if a.optimized.h.n == a.optimized.n && a.optimized.counts.Dropped == 0 {
+		optimized["Slow"] = a.optimized.h.slow
+	}
+	o["Optimized"] = optimized
 	o["Recheck"] = a.recheck.finish(detailed || bins)
 	if !detailed {
+		if a.typical.N > 0 {
+			o["Typical"] = a.typical
+		}
 		o["Ordinary"] = a.ordinary.finish(false)
 		o["Counts"] = a.counts
 		o["Issued"] = max(0, a.counts["issued"]-a.counts["pilot"])

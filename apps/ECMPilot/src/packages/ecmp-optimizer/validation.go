@@ -161,7 +161,12 @@ func (d *daemon) studyBatch(now int64, fresh []int) {
 	}
 	s.waiting = remaining
 	if len(d.queue) == 0 && now >= s.Next && s.Cycle < studyCycles && len(fresh) >= 96 {
-		shuffle(fresh)
+		fresh = d.chooseFresh(fresh, 96)
+		if len(fresh) < 96 {
+			d.limited(now)
+			s.Next = now + interval
+			return
+		}
 		s.Cycle++
 		s.Next = now + interval
 		s.choosing = true

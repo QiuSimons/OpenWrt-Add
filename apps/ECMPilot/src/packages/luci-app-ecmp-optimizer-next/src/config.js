@@ -1,20 +1,25 @@
 import { tr } from './lang'
 import { computed, ref, watch } from 'vue'
-import { s, states, clone, can, isActive, lineName, wanKey, request, tick, say } from './store'
+import { s, states, clone, can, isActive, lineName, wanKey, request, tick, say, stats } from './store'
 
 const draftKey = 'ecmp-optimizer.draft.v1'
 const controls = /[\u0000-\u001f\u007f-\u009f]/
-const domainOf = (value) => value.trim().toLowerCase().replace(/\.$/, '')
+export const domainOf = (value) => value.trim().toLowerCase().replace(/\.$/, '')
 const validText = (value, limit) => !controls.test(value) && Array.from(value).length <= limit
 
-// The backend accepts public IPv4 only, including for an explicitly pinned address.
-export function goodIP(address) {
+// Upstream NAT is allowed on the WAN. The remote service must be public.
+export function wanIP(address) {
   if (typeof address !== 'string') return false
   const parts = address.split('.')
   if (parts.length !== 4 || !parts.every((p) => /^(0|[1-9]\d{0,2})$/.test(p) && +p <= 255)) return false
-  const [a, b, c] = parts.map(Number)
-  if (!a || a >= 224 || a === 10 || a === 127) return false
-  if ((a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254)) return false
+  const [a, b] = parts.map(Number)
+  return a > 0 && a < 224 && a !== 127 && !(a === 169 && b === 254)
+}
+
+export function goodIP(address) {
+  if (!wanIP(address)) return false
+  const [a, b, c] = address.split('.').map(Number)
+  if (a === 10 || (a === 100 && b >= 64 && b <= 127)) return false
   if (a === 172 && b >= 16 && b <= 31) return false
   if (a === 192 && (b === 168 || (b === 0 && [0, 2].includes(c)) || (b === 88 && c === 99))) return false
   if (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) return false
@@ -74,18 +79,19 @@ export function changeValue(field, value) {
   if (Array.isArray(value)) return value.join('、') || '—'
   if (field === 'stock' && !value) return tr('继承', 'Inherit')
   if (field === 'dns_interval') return value + tr(' 分钟', ' min')
-  const options = { mode: modeLabels, dns: dnsLabels, strategy: strategyLabels }
+  const options = { mode: modeLabels, dns: dnsLabels, strategy: strategyLabels, anchor_mode: stats.anchor.modes }
   return options[field]?.[value] || String(value)
 }
 
 export function changeDetail(change) {
   const { target, field, before, after } = change
-  const title = (target === 'main' ? tr('全局设置', 'Settings') : target) + ' · ' + (fieldLabels[field] || field)
+  const label = key => stats.anchor.labels[key] || fieldLabels[key] || key
+  const title = (target === 'main' ? tr('全局设置', 'Settings') : target) + ' · ' + label(field)
   const value = field === 'add' ? after : field === 'delete' ? before : null
   const items = value
     ? Object.entries(value)
         .filter(([k, v]) => k !== 'name' && v !== '' && v != null && (!Array.isArray(v) || v.length))
-        .map(([k, v]) => [fieldLabels[k] || k, changeValue(k, v)])
+        .map(([k, v]) => [label(k), changeValue(k, v)])
     : [[tr('当前', 'Current'), changeValue(field, before)], [tr('待应用', 'Pending'), changeValue(field, after)]]
   return { title, items }
 }
@@ -106,7 +112,7 @@ function validateTarget(t, targets, previous) {
     if (!validText(t[key], limit)) errors[key] = tr('限 ', 'Max ') + limit + tr(' 字且不含控制字符', ' characters without control characters')
   if (t.tags.length > 16 || t.tags.some((tag) => !tag.trim() || !validText(tag, 24)))
     errors.tags = tr('最多 16 个标签，每项 24 字', 'Up to 16 tags, 24 characters each')
-  return errors
+  return { ...errors, ...stats.anchor.validate(t, targets, previous) }
 }
 
 // Keep the RPC shape in session storage so the classic UI can resume the same draft.
@@ -121,6 +127,7 @@ const preview = ref(null)
 const action = ref(null)
 export const activeAction = computed(() => action.value)
 export const previewChanges = computed(() => preview.value?.changes || [])
+export const setupPreview = computed(() => preview.value?.setup)
 export const editorErrors = ref({})
 export const resolving = ref(false)
 export const dnsLocked = computed(() => resolving.value || !can('dns'))
@@ -147,6 +154,8 @@ function mainView(main) {
     stock: String(main.stock ?? ''),
     dns: String(main.dns_interval ?? ''),
     exclude: main.exclude_preferred_ports || '',
+    anchor_limit: main.anchor_limit ?? stats.anchor.limits.anchor_limit.initial,
+    anchor_wan_limit: main.anchor_wan_limit ?? stats.anchor.limits.anchor_wan_limit.initial,
   }
 }
 
@@ -156,6 +165,8 @@ function rawMain(view) {
     stock: +view.stock,
     dns_interval: +view.dns,
     exclude_preferred_ports: view.exclude.trim(),
+    anchor_limit: view.anchor_limit,
+    anchor_wan_limit: view.anchor_wan_limit,
   }
 }
 
@@ -168,6 +179,11 @@ function targetView(raw, id = raw.name || '@' + ++nextId) {
     method: strategyLabels[raw.strategy] || '—', stock: raw.stock ?? 0,
     omit: raw.exclude_ports || '', region: raw.region || '', note: raw.note || '',
     tag: (raw.tags || []).join(','),
+    anchor_enabled: +!!raw.anchor_enabled,
+    anchor: raw.anchor || '',
+    anchor_mode: raw.anchor_mode || 'idle',
+    anchor_key: raw.anchor_key || '',
+    anchor_check: raw.anchor_check || '',
   }
 }
 
@@ -177,8 +193,17 @@ function blank(wan) {
   return {
     name: '', label: '', wan: key || '', device, domain: '', address: '', port: 443,
     enabled: true, mode: 'live', dns: 'notify', strategy: 'auto', stock: 0,
-    exclude_ports: '', region: '', note: '', tags: [],
+    exclude_ports: '', region: '', note: '', tags: [], ...stats.anchor.defaults,
   }
+}
+
+export function observationTarget(wan, address, port, domain) {
+  const target = {
+    ...blank(lineName(wan)), address, domain, port, mode: 'observe',
+    label: domain && domain.length <= 64 ? domain : address, dns: domain ? 'notify' : 'fixed',
+  }
+  const errors = validateTarget(target, draftConfig.value.targets)
+  return { target, error: Object.values(errors)[0] || excludeError.value }
 }
 
 export function defaultLine() {
@@ -228,6 +253,10 @@ function loadDraft(config, revision) {
   s.draft = clone(config.targets).map((raw) => targetView(raw))
   s.selected = []
   s.conflict = revision !== latestRevision
+  if (preview.value?.setup && !applying) {
+    s.modal = ''
+    say(tr('配置已更新，请重新检查', 'Configuration changed. Check again.'))
+  }
   preview.value = null
 }
 
@@ -304,6 +333,14 @@ function persist() {
 
 export function saveDraft(silent = false) {
   if (!guard() || s.editor || s.inputDirty) return false
+  for (const key of Object.keys(stats.anchor.limits)) {
+    const error = stats.anchor.limitError(key, s.conf[key])
+    if (!error) continue
+    s.page = 4
+    s.sub = 0
+    say(stats.anchor.labels[key] + ' · ' + error)
+    return false
+  }
   if (excludeError.value) {
     s.page = 4
     s.sub = 2
@@ -390,6 +427,8 @@ function formTarget(t) {
     ...raw, wan, device, port: t.port, stock: t.stock, tags, label: t.name.trim(),
     domain: domainOf(t.domain), address: t.ip.trim(), region: t.region.trim(),
     note: t.note.trim(), exclude_ports: t.omit.trim(),
+    anchor_enabled: !!t.anchor_enabled, anchor: t.anchor.trim(), anchor_mode: t.anchor_mode,
+    anchor_key: t.anchor_key.trim(), anchor_check: t.anchor_check.trim(),
     enabled: t.state !== tr('停用', 'Disabled'),
     mode: t.state === tr('停用', 'Disabled') ? raw.mode : t.state === tr('验证', 'Pilot') ? 'pilot' : t.state === tr('观察', 'Observe') ? 'observe' : 'live',
     strategy: t.method === strategyLabels.percentile ? 'percentile' : 'auto',
@@ -470,7 +509,7 @@ function choices(row, addresses) {
   const t = s.editor ? formTarget(row) : row.raw
   return [...new Set((addresses || []).filter(goodIP))].map((address) => {
     const errors = validateTarget({ ...t, address }, draftConfig.value.targets, previous)
-    return { address, error: errors.port || '' }
+    return { address, error: errors.port || errors.anchor || errors.anchor_check || '' }
   })
 }
 
@@ -567,6 +606,7 @@ async function invoke(method, data) {
     if (!isActive()) return
     if (method === 'apply' || method === 'command') {
       if (!result.ok) throw new Error(tr('操作未完成', 'Action incomplete'))
+      if (method === 'command' && data.action === 'anchor_check') stats.anchor.markSubmitted(s.snapshot, data.target)
       if (applying) {
         setBase(data.config)
         loadDraft(data.config, latestRevision)
@@ -582,7 +622,8 @@ async function invoke(method, data) {
   } catch (error) {
     if (!isActive()) return
     applying = false
-    if (['conflict', 'pending', 'incompatible', 'rolled_back', 'rollback_failed'].includes(error.code)) {
+    if (['conflict', 'pending', 'wan_changed', 'incompatible', 'rolled_back', 'rollback_failed'].includes(error.code)) {
+      if (error.code === 'wan_changed') error.message = tr('出口已变化，请重新检查', 'WAN changed. Check again.')
       if (error.code === 'conflict') s.conflict = true
       await tick(true)
     }
@@ -598,15 +639,47 @@ async function invoke(method, data) {
 export async function review() {
   if (!saveDraft(true)) return
   if (!changes.value.length) return say(tr('没有新更改', 'No changes'))
+  return openPreview(clone(draftConfig.value))
+}
+
+// Keep setup outside the editable draft. Cancel, skip and a failed preview
+// must never leave an enabled service behind the regular Save & Apply button.
+export function reviewSetup(target, address, current, applied) {
+  if (!guard() || !current() || changes.value.length || s.editor || s.inputDirty) return
+  const { main, targets } = s.snapshot.config
+  const prior = targets[0]
+  if (target.mode === 'observe') {
+    if (targets.length || !target.enabled || target.anchor_enabled || target.name) return
+  } else if (target.mode !== 'live' || targets.length !== 1 || !main.enabled ||
+      prior.mode !== 'observe' || !prior.enabled || !same({ ...prior, mode: 'live' }, target)) return
+  const config = { main: { ...main, enabled: true }, targets: [target] }
+  return openPreview(config, { mode: target.mode, address, current, applied })
+}
+
+// Preview assigns the first target's UCI name. No other normalization is
+// expected from a fully resolved endpoint or a single mode change.
+export function matchesSetup(input, output) {
+  const target = output.targets[0]
+  if (output.targets.length !== 1 || !target.name) return false
+  const expected = input.targets[0]
+  const equalFields = (a, b) => Object.keys(a).length === Object.keys(b).length &&
+    Object.entries(a).every(([key, value]) => same(value, b[key]))
+  return equalFields(input.main, output.main) &&
+    equalFields({ ...expected, name: expected.name || target.name }, target)
+}
+
+async function openPreview(config, setup) {
   const revision = baseRevision
-  const config = clone(draftConfig.value)
-  const result = await invoke('preview', { revision, config })
+  const input = clone(draftConfig.value)
+  const result = await invoke('preview', { revision, config, setup_ipv4: setup?.address })
   if (!result || !guard() || revision !== baseRevision) return
   if (!result.token || !validConfig(result.config) || !Array.isArray(result.changes))
     return say(tr('预览结果不完整', 'Incomplete preview'))
-  if (!same(config, draftConfig.value)) return say(tr('草稿已更新，请重新预览', 'Draft changed. Review again.'))
+  if (!same(input, draftConfig.value)) return say(tr('草稿已更新，请重新预览', 'Draft changed. Review again.'))
+  if (setup && (!setup.current() || !matchesSetup(config, result.config)))
+    return say(tr('配置或出口变化，请重新检查', 'Configuration or WAN changed. Check again.'))
   if (!result.changes.length) return say(tr('没有新更改', 'No changes'))
-  preview.value = { ...result, revision, input: config }
+  preview.value = { ...result, revision, input, setup }
   s.modal = tr('变更预览', 'Review changes')
 }
 
@@ -615,16 +688,19 @@ export const applyDraft = review
 export async function confirmApply() {
   const item = preview.value
   if (!item || !guard() || item.revision !== baseRevision || s.modal !== tr('变更预览', 'Review changes')) return
+  if (item.setup && !item.setup.current()) return
   if (!same(item.input, draftConfig.value)) {
     dismiss()
     return say(tr('草稿已更新，请重新预览', 'Draft changed. Review again.'))
   }
   const result = await invoke('apply', {
     revision: item.revision, config: item.config, token: item.token, confirm: true,
+    setup_ipv4: item.setup?.address,
   })
   if (result) {
     dismiss()
-    say(tr('配置已应用', 'Applied'))
+    item.setup?.applied(item.config)
+    say(item.setup && s.failure ? tr('已提交，刷新后核对', 'Submitted. Refresh to verify.') : tr('配置已应用', 'Applied'))
   }
 }
 
@@ -650,8 +726,10 @@ export async function restoreVersion(row) {
   await review()
 }
 
-const commandCodes = { [tr('复测', 'Retest')]: 'recheck', [tr('重学', 'Relearn')]: 'relearn', [tr('重启', 'Restart')]: 'restart', [tr('清空历史', 'Clear history')]: 'clear' }
+const checkLabel = tr('映射自检', 'Check mapping')
+const commandCodes = { [checkLabel]: 'anchor_check', [tr('复测', 'Retest')]: 'recheck', [tr('重学', 'Relearn')]: 'relearn', [tr('重启', 'Restart')]: 'restart', [tr('清空历史', 'Clear history')]: 'clear' }
 const explanations = {
+  [checkLabel]: tr('使用已应用的两个回显端点检查映射。结果稍后显示。', 'Check mapping across the two applied echo endpoints. Results will appear shortly.'),
   [tr('复测', 'Retest')]: tr('按现有探测预算提交复测。', 'Retest within the current probe budget.'),
   [tr('重学', 'Relearn')]: tr('清除学习结果，重新探索。', 'Clear learned results and restart discovery.'),
   [tr('重启', 'Restart')]: tr('重启服务，期间暂停优选。', 'Selection pauses during the restart.'),
@@ -662,12 +740,13 @@ const explanations = {
   [tr('删除', 'Delete')]: tr('移除目标并解除隔离。', 'Remove target and stop isolation.'),
 }
 
-export function canCommand(id) {
+export function canCommand(id, label) {
   if (!can('commands')) return false
-  if (id == null) return true
+  if (id == null) return label !== checkLabel
   const live = s.snapshot.status?.targets?.[id]
   const target = s.saved.find((t) => t.id === id)?.raw
   const draft = s.draft.find((t) => t.id === id)?.raw
+  if (label === checkLabel) return stats.anchor.canCheck(s.snapshot, target, draft)
   return !!(live && target?.enabled && draft &&
     draft.wan === target.wan && draft.device === target.device &&
     draft.address === target.address && draft.port === target.port &&
@@ -681,12 +760,12 @@ function commandIdentity(id) {
 }
 
 export function command(label, id, port) {
-  if (!canCommand(id) || !commandCodes[label]) return
+  if (!canCommand(id, label) || !commandCodes[label]) return
   const row = s.saved.find((t) => t.id === id)
-  if ((label === tr('重学', 'Relearn') || label === tr('复测', 'Retest')) !== !!row) return
+  if ((label === checkLabel || label === tr('重学', 'Relearn') || label === tr('复测', 'Retest')) !== !!row) return
   action.value = {
     label, explanation: explanations[label], name: row?.name || tr('全部目标', 'All targets'), id, port,
-    identity: commandIdentity(id), revision: baseRevision, final: label === tr('复测', 'Retest'),
+    identity: commandIdentity(id), revision: baseRevision, final: label === checkLabel || label === tr('复测', 'Retest'),
   }
   s.modal = tr('确认操作', 'Confirm action')
 }
@@ -721,7 +800,7 @@ export async function execute() {
   if (!current || !guard() || current.revision !== baseRevision) return
   if (current.ids) return stageChanges(current)
   const { id, port, label, revision } = current
-  if (!canCommand(id) || commandIdentity(id) !== current.identity) {
+  if (!canCommand(id, label) || commandIdentity(id) !== current.identity) {
     dismiss()
     return say(tr('目标或线路已变更，请重新选择', 'Target or WAN changed. Select again.'))
   }
@@ -732,7 +811,7 @@ export async function execute() {
   }
   const args = { action: commandCodes[label], revision, confirm: true }
   if (id != null) args.target = id
-  if (port != null) args.port = port
+  if (port != null && label !== checkLabel) args.port = port
   const result = await invoke('command', args)
   if (result) {
     dismiss()

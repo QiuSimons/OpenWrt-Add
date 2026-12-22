@@ -5,9 +5,12 @@ package management
 import (
 	"context"
 	"encoding/json"
+	"net/netip"
 	"os"
 	"slices"
 	"time"
+
+	"ecmp-optimizer/internal/anchorcfg"
 )
 
 // DNSMonitor runs in a separate goroutine in the core. It never performs
@@ -98,8 +101,16 @@ func evaluateDNS(s *snapshot, old, answers map[string]dnsResult, interval int64)
 	updates := map[int]string{}
 	occupied := map[string]bool{}
 	claims := map[string]int{}
+	anchors := map[netip.AddrPort]bool{}
 	for _, t := range s.Config.Targets {
 		occupied[t.endpoint(t.Address)] = true
+		if t.Enabled && t.AnchorEnabled {
+			for _, raw := range []string{t.Anchor, t.AnchorCheck} {
+				if a, ok := anchorcfg.Endpoint(raw); ok {
+					anchors[a] = true
+				}
+			}
+		}
 	}
 	for i, t := range s.Config.Targets {
 		r, ok := answers[t.Domain]
@@ -111,8 +122,9 @@ func evaluateDNS(s *snapshot, old, answers map[string]dnsResult, interval int64)
 		if r.Issue == "" && len(r.Addresses) == 1 && !r.Matches {
 			address := r.Addresses[0]
 			key := t.endpoint(address)
+			ip, _ := netip.ParseAddr(address)
 			switch {
-			case occupied[key]:
+			case occupied[key] || anchors[netip.AddrPortFrom(ip, uint16(t.Port))]:
 				r.Issue = "conflict"
 			case t.DNS != "auto" || s.Sections[t.Name].value("dns") != "auto":
 				r.Issue = "changed"

@@ -4,6 +4,9 @@ package main
 
 import (
 	"errors"
+	"net"
+	"net/netip"
+	"slices"
 	"syscall"
 	"time"
 )
@@ -28,11 +31,17 @@ type attempt struct {
 	ms                      float64
 	repeated, done, success bool
 	err                     error
+	anchor                  *anchorConn
 }
 type result struct {
-	owner *daemon
-	port  int
-	err   error
+	owner    *daemon
+	port     int
+	err      error
+	opened   bool
+	anchor   *net.TCPConn
+	public   netip.AddrPort
+	expected *anchorConn
+	check    *mappingCheck
 }
 
 type measurements struct {
@@ -101,6 +110,9 @@ func (d *daemon) packet(s segment) {
 				}
 			}
 			a = &attempt{job: job{s.port, kind}, start: s.at}
+			if g, ok := d.anchorScope(); ok && s.port >= lowPort {
+				a.anchor = d.held[anchorKey{g, s.port}]
+			}
 			d.pending[s.port] = a
 			d.totals[kind].Attempted++
 			if kind != trial {
@@ -142,7 +154,9 @@ func (d *daemon) finish(now time.Time) error {
 			continue
 		}
 		bindFailure := errors.Is(a.err, syscall.EADDRINUSE) || errors.Is(a.err, syscall.EADDRNOTAVAIL)
-		if probe && a.done && !a.success && !bindFailure && a.syn.at.IsZero() && now.Sub(a.start) < 500*time.Millisecond {
+		// The probe must run and finish on the same open anchor.
+		anchorFailure := probe && anchoredKind(a.Kind) && !d.sameAnchor(port, a.anchor)
+		if probe && a.done && !a.success && !bindFailure && !anchorFailure && a.syn.at.IsZero() && now.Sub(a.start) < 500*time.Millisecond {
 			continue
 		}
 		if a.done && a.success && a.ms <= 0 && now.Sub(a.start) < 4*time.Second {
@@ -152,14 +166,19 @@ func (d *daemon) finish(now time.Time) error {
 		samples := []*sample{d.totals[a.Kind]}
 		if probe {
 			if d.studying && !d.excluded.has(port) {
-				d.study.record(a)
+				if anchorFailure {
+					d.forget(port)
+				} else {
+					d.study.record(a)
+				}
 			}
 			delete(d.reserved, port)
 			d.inflight--
 			samples = append(samples, d.round[a.Kind])
-			if bindFailure {
+			if bindFailure || anchorFailure {
 				d.observe(a, true)
-				// No SYN was sent. The path was not measured.
+				// No SYN was sent or the mapping it used is gone. The path
+				// was not measured.
 				for _, stats := range samples {
 					stats.BindError++
 				}
@@ -173,6 +192,9 @@ func (d *daemon) finish(now time.Time) error {
 			}
 			if a.success && !a.repeated {
 				d.failures = 0
+				if a.anchor != nil {
+					d.anchorSucceeded(now.Unix())
+				}
 			} else {
 				d.failures++
 			}
@@ -200,11 +222,18 @@ func (d *daemon) finish(now time.Time) error {
 		}
 		if port >= lowPort {
 			q := &d.ports[port-lowPort]
-			q.ms, q.at = 0, now.Unix()
+			validMapping := probe || d.sameAnchor(port, a.anchor)
+			if !validMapping {
+				// The mapping this handshake used is unknown. A voided port
+				// stays a fresh candidate.
+				q.ms = 0
+			} else {
+				q.ms, q.at = 0, now.Unix()
+			}
 			if !d.excluded.has(port) && a.success && !a.repeated && a.ms > 0 && !(probe && d.studying) {
 				if probe {
 					d.rank.record(a)
-				} else if a.ms <= d.cut {
+				} else if a.ms <= d.cut && validMapping {
 					q.ms = a.ms
 				}
 			}
@@ -233,9 +262,18 @@ func (d *daemon) enqueue(b budget, spare, fresh []int) {
 		}
 		shuffle(d.queue[first:])
 	}
-	shuffle(fresh)
-	for _, p := range fresh[:min(b.fresh, len(fresh))] {
+	ports := d.chooseFresh(fresh, b.fresh)
+	for _, p := range ports {
 		add(explore, p)
+	}
+	if d.cfg.anchor.IsValid() {
+		if len(d.queue) == 0 {
+			return
+		}
+		if len(ports) < min(b.fresh, len(fresh)) {
+			// Count a partially admitted wave once, not each missing port.
+			d.anchoring.limited++
+		}
 	}
 	d.round = newSamples()
 	d.batchOpen = true
@@ -264,7 +302,8 @@ func (s *scheduler) spacing() time.Duration {
 }
 
 func (d *daemon) canLaunch(now time.Time) bool {
-	return len(d.queue) > 0 && d.pause == "" && now.Unix() >= d.retryAfter && d.inflight < 2
+	return (len(d.queue) > 0 || d.checkDue(now.Unix())) && d.pause == "" && now.Unix() >= d.retryAfter &&
+		(!d.cfg.anchor.IsValid() || d.anchorQuota() > 0) && d.inflight+d.opening < 2
 }
 
 func (s *scheduler) nextWait(ds []*daemon, now time.Time) time.Duration {
@@ -293,6 +332,7 @@ type scheduler struct {
 	starts         uint64
 	launches       [60]minuteCount
 	results        chan result
+	held           anchorSet
 }
 
 // Round robin over the ready queues with a single global rate/concurrency
@@ -312,6 +352,14 @@ func (s *scheduler) launch(ds []*daemon, now time.Time) {
 		if !d.canLaunch(now) || now.Sub(d.lastLaunch) < probeSpacing {
 			continue
 		}
+		if d.checkDue(now.Unix()) {
+			if s.launchCheck(d, now) {
+				return
+			}
+			if len(d.queue) == 0 {
+				continue
+			}
+		}
 		j := d.queue[0]
 		d.queue = d.queue[1:]
 		if d.excluded.has(j.Port) {
@@ -324,26 +372,65 @@ func (s *scheduler) launch(ds []*daemon, now time.Time) {
 			d.conflicts++
 			continue
 		}
+		held, open, wait, skip := s.admitAnchor(ds, d, j, now.Unix())
+		if skip {
+			delete(d.reserved, j.Port)
+			continue
+		}
+		if wait && held == nil {
+			// Capacity changed after batching. Retry this fresh discovery
+			// with the next wave, without blocking the current grading.
+			d.deferDiscovery(j)
+			g, _ := d.anchorScope()
+			d.queue = slices.DeleteFunc(d.queue, func(next job) bool {
+				if next.Kind != explore || d.held[anchorKey{g, next.Port}] != nil {
+					return false
+				}
+				d.deferDiscovery(next)
+				return true
+			})
+			continue
+		}
+		if wait || open {
+			// The job keeps its reservation and probes once the anchor is open.
+			d.queue = slices.Insert(d.queue, 0, j)
+		}
+		if wait {
+			continue
+		}
+		s.start(d, now)
+		if open {
+			// Opening an anchor is a start of its own within the same limits.
+			d.opening++
+			go func(w link, cfg config) {
+				c, public, err := connectAnchor(w, cfg, cfg.anchor, j.Port)
+				s.results <- result{owner: d, port: j.Port, err: err, opened: true, anchor: c, public: public, expected: held}
+			}(d.link, d.cfg)
+			return
+		}
 		if j.Kind == explore && d.cold && !d.studying {
 			d.initial++
 		}
 		d.inflight++
-		s.inFlight++
-		s.peak = max(s.peak, s.inFlight)
-		s.starts++
-		v := &s.launches[now.Unix()%60]
-		if v.At != now.Unix() {
-			*v = minuteCount{At: now.Unix()}
-		}
-		v.Count++
-		s.last = now
-		d.lastLaunch = now
 		d.totals[j.Kind].Attempted++
 		d.round[j.Kind].Attempted++
 		d.probes[j.Port] = now.Unix()
-		d.pending[j.Port] = &attempt{job: j, start: now}
+		d.pending[j.Port] = &attempt{job: j, start: now, anchor: held}
 		s.awaiting = d.pending[j.Port]
-		go func(w link, c endpoint) { s.results <- result{d, j.Port, dial(w, c, j.Port)} }(d.link, d.cfg.endpoint)
+		go func(w link, c endpoint) { s.results <- result{owner: d, port: j.Port, err: dial(w, c, j.Port)} }(d.link, d.cfg.endpoint)
 		return
 	}
+}
+
+func (s *scheduler) start(d *daemon, now time.Time) {
+	s.inFlight++
+	s.peak = max(s.peak, s.inFlight)
+	s.starts++
+	v := &s.launches[now.Unix()%60]
+	if v.At != now.Unix() {
+		*v = minuteCount{At: now.Unix()}
+	}
+	v.Count++
+	s.last = now
+	d.lastLaunch = now
 }

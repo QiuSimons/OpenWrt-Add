@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"net/netip"
 	"os"
 	"os/signal"
 	"slices"
@@ -17,6 +18,9 @@ import (
 )
 
 const stateDir = "/var/run/ecmp-optimizer"
+
+// Set from the package revision at build time, independently of the package database.
+var packageVersion = "dev"
 
 type daemon struct {
 	pool
@@ -40,6 +44,11 @@ type daemon struct {
 	startup                int64
 	waitingStart           bool
 	priorDemand            int64
+	held                   anchorSet
+	anchoring              anchorStats
+	opening                int
+	carrier                string
+	restored               int
 }
 
 func newDaemon(c config, w link, start int64) *daemon {
@@ -49,6 +58,7 @@ func newDaemon(c config, w link, start int64) *daemon {
 		d.ordinaryCount += span.last - span.first + 1
 	}
 	d.id = c.name
+	d.carrier = carrierID(c.device)
 	if c.validate {
 		d.study = &study{start: start + interval}
 	}
@@ -137,7 +147,7 @@ func (d *daemon) status(now int64) map[string]any {
 	data := map[string]any{
 		"state": state, "mode": d.cfg.mode, "strategy": d.cfg.strategy, "method": method, "candidates": len(d.rank.waiting), "reason": reason, "pause": d.pause,
 		"wan": d.cfg.wan, "device": d.cfg.device, "address": d.link.ip, "target": d.cfg.address, "port": d.cfg.port,
-		"stock": d.stock.Target, "available": available, "spare": spare, "cooling": cooling,
+		"stock": d.stock.Target, "restored": d.restored, "available": available, "spare": spare, "cooling": cooling,
 		"busy": len(d.busy), "established": d.established, "new_60s": minute, "conflicts": d.conflicts,
 		"fallback_empty": d.last.Empty, "fallback_inactive": d.last.Inactive, "non_initial": d.last.NonInitial,
 		"ordinary": d.last.Inactive + d.last.Empty, "probe_nat": d.last.Probe, "issued": d.last.Attempt - d.last.Empty,
@@ -145,6 +155,9 @@ func (d *daemon) status(now int64) map[string]any {
 		"probe_rx_bytes": d.probeRX, "probe_tx_bytes": d.probeTX, "probes_accounted": d.accounted,
 		"initial": d.initial, "boundary_ms": round(d.cut), "measured": d.publishedAt, "verified_at": d.evidenceAt,
 		"retry_after": d.retryAfter, "checked": d.checked, "kept": d.kept, "stats": stats,
+	}
+	if d.cfg.anchor.IsValid() {
+		data["anchor"] = d.anchorStatus()
 	}
 	c, r := d.previous[control], d.previous[recheck]
 	if c.Valid > 0 && r.Valid > 0 {
@@ -216,6 +229,12 @@ func (d *daemon) update(now int64, m mapping, count counters, guard string) (str
 	spare, fresh := d.candidates(now)
 	free := d.available() + len(spare)
 	healthy := d.pause == "" && !d.waitingStart && now >= d.startup
+	if d.cfg.anchor.IsValid() && d.anchorQuota() == 0 {
+		healthy = false
+		if d.pause == "" {
+			d.limited(now)
+		}
+	}
 	// Benefit estimates never disable an enabled target. Once the first
 	// valid port is issued, later shortages are ordinary kernel misses.
 	if d.cfg.mode == "live" && (missed || (healthy && d.active && !d.cold)) {
@@ -234,7 +253,7 @@ func (d *daemon) update(now int64, m mapping, count counters, guard string) (str
 	if !previous && !eligible && len(d.slots) == 0 && count.Cursor == 0 {
 		return "", nil
 	}
-	return d.publish(now, d.stock.Target, spare, eligible)
+	return d.publish(now, d.inventoryGoal(), spare, eligible)
 }
 
 type engine struct {
@@ -251,6 +270,8 @@ type engine struct {
 	started              int64
 	installed, restoring bool
 	admission            time.Time
+	lastApplied          time.Time
+	incoming             *upgradeState
 	fenced               map[endpoint]int64
 }
 
@@ -265,6 +286,14 @@ func (e *engine) receive(pkt segment) {
 
 func (e *engine) resolved(r result) {
 	e.inFlight--
+	if r.check != nil {
+		e.resolveCheck(r, time.Now().Unix())
+		return
+	}
+	if r.opened {
+		e.resolveAnchor(r)
+		return
+	}
 	if a := r.owner.pending[r.port]; a != nil {
 		a.done = true
 		a.success = r.err == nil
@@ -275,10 +304,11 @@ func (e *engine) resolved(r result) {
 // A reload can arrive between a SYN and the next accounting tick. Stop
 // launching, collect outstanding replies and sample the old mappings before
 // deleting their counters. Never wait for established business connections.
-func (e *engine) settle(ds []*daemon) {
+func (e *engine) settle(ds []*daemon) bool {
 	if len(ds) == 0 {
-		return
+		return true
 	}
+	complete := true
 	deadline := time.Now().Add(3 * time.Second)
 	poll := time.NewTicker(125 * time.Millisecond)
 	defer poll.Stop()
@@ -286,14 +316,16 @@ func (e *engine) settle(ds []*daemon) {
 		wait := false
 		for _, d := range ds {
 			if err := d.finish(time.Now()); err != nil {
+				complete = false
 				log.Print(err)
 			}
-			wait = wait || d.inflight > 0
+			wait = wait || d.inflight+d.opening > 0
 		}
 		if !wait {
 			break
 		}
 		if time.Now().After(deadline) {
+			complete = false
 			e.history.add(time.Now().Unix(), "", "incomplete_accounting", "inflight")
 			break
 		}
@@ -311,6 +343,7 @@ func (e *engine) settle(ds []*daemon) {
 	for {
 		mappings, err := occupied(ds, time.Now().Unix())
 		if err != nil {
+			complete = false
 			e.history.add(time.Now().Unix(), "", "incomplete_accounting", "conntrack")
 			break
 		}
@@ -318,6 +351,7 @@ func (e *engine) settle(ds []*daemon) {
 			break
 		}
 		if time.Now().After(deadline) {
+			complete = false
 			e.history.add(time.Now().Unix(), "", "incomplete_accounting", "probe_close")
 			break
 		}
@@ -328,11 +362,13 @@ func (e *engine) settle(ds []*daemon) {
 	for _, d := range ds {
 		c, ok := final[d.id]
 		if err != nil || !ok || c.Attempt < d.last.Attempt || c.Empty < d.last.Empty || c.Inactive < d.last.Inactive {
+			complete = false
 			e.history.targetEvent(now, d, "incomplete_accounting", "counters")
 			continue
 		}
 		d.last = c
 	}
+	return complete
 }
 
 func (e *engine) sync(now int64) error {
@@ -371,7 +407,8 @@ func (e *engine) sync(now int64) error {
 			continue
 		}
 		d := old[c.name]
-		if d == nil || d.cfg.endpoint != c.endpoint || d.link != w || d.cfg.wan != c.wan || d.cfg.exclude != c.exclude || d.cfg.strategy != c.strategy {
+		if d == nil || d.cfg.endpoint != c.endpoint || d.link != w || d.cfg.wan != c.wan || d.cfg.exclude != c.exclude || d.cfg.strategy != c.strategy ||
+			d.cfg.anchor != c.anchor || d.cfg.anchorCheck != c.anchorCheck || d.cfg.anchorMode != c.anchorMode || d.cfg.anchorKey != c.anchorKey {
 			start := max(now+delay, e.fenced[c.endpoint])
 			for _, prev := range e.targets {
 				if prev.cfg.endpoint == c.endpoint {
@@ -381,7 +418,18 @@ func (e *engine) sync(now int64) error {
 			if d != nil {
 				start = max(start, now+cooldown)
 			}
+			previous := d
 			d = newDaemon(c, w, start)
+			if c.anchor.IsValid() {
+				if e.held == nil {
+					e.held = anchorSet{}
+				}
+				d.held = e.held
+				if previous != nil && !previous.cfg.anchor.IsValid() && previous.cfg.endpoint == c.endpoint &&
+					previous.cfg.wan == c.wan && previous.link == w && previous.cfg.mode == c.mode && previous.cfg.strategy == c.strategy {
+					d.anchoring.before = previous.businessGain()
+				}
+			}
 			d.waitingStart = true
 			scope := d.scope()
 			for _, v := range e.history.daily {
@@ -426,8 +474,18 @@ func (e *engine) sync(now int64) error {
 			e.fenced[d.cfg.endpoint] = now + cooldown
 		}
 		batch.WriteString(create)
+		pinned := map[anchorGroup]bool{}
 		for _, d := range targets {
 			batch.WriteString(d.routeRule())
+			if g, ok := d.anchorScope(); ok {
+				for _, remote := range []netip.AddrPort{d.cfg.anchor, d.cfg.anchorCheck} {
+					g.remote = remote
+					if g.remote.IsValid() && !pinned[g] {
+						pinned[g] = true
+						batch.WriteString(anchorRule(g))
+					}
+				}
+			}
 		}
 	}
 	batch.WriteString(modify)
@@ -476,7 +534,7 @@ func (e *engine) sync(now int64) error {
 // on an active target stays within the maintenance budget.
 func (e *engine) warming() bool {
 	for _, d := range e.targets {
-		if d.pause == "" && d.cfg.mode != "observe" && (d.waitingStart || d.cold && !d.active) {
+		if d.pause == "" && d.cfg.mode != "observe" && d.anchorWarming() && (d.waitingStart || d.cold && !d.active) {
 			return true
 		}
 	}
@@ -502,7 +560,7 @@ func (e *engine) startNext(clock time.Time) *daemon {
 	now := clock.Unix()
 	var next *daemon
 	for _, d := range e.targets {
-		if !d.waitingStart || now < d.startup || now < d.retryAfter || d.pause != "" {
+		if !d.waitingStart || now < d.startup || now < d.retryAfter || d.pause != "" || d.cfg.anchor.IsValid() && d.anchorQuota() == 0 {
 			continue
 		}
 		if next == nil || d.priorDemand > next.priorDemand {
@@ -525,8 +583,18 @@ func (e *engine) releaseDue(clock time.Time) {
 }
 
 func (e *engine) tick(now int64) error {
+	incoming := e.incoming
+	e.incoming = nil
+	if incoming != nil {
+		incoming.verifyFrozen()
+		e.system.throttle, e.system.warnings = incoming.Throttle, incoming.Warnings
+		e.system.Reduced = incoming.Throttle != 0
+	}
 	if err := e.sync(now); err != nil {
 		return err
+	}
+	if incoming != nil {
+		e.checkWires(incoming)
 	}
 	now = time.Now().Unix()
 	e.system.warming = e.warming()
@@ -541,6 +609,14 @@ func (e *engine) tick(now int64) error {
 	if err != nil {
 		return err
 	}
+	e.checkAnchors(now)
+	e.planAnchors(now, guard)
+	if incoming != nil {
+		now = time.Now().Unix()
+		if guard != "" || !incoming.At.fresh(stampUpgrade(), handoffLifetime) {
+			incoming = nil
+		}
+	}
 	data := map[string]any{}
 	for _, c := range e.config {
 		data[c.name] = map[string]any{"state": "wan_down", "device": c.device, "target": c.address, "port": c.port}
@@ -551,17 +627,30 @@ func (e *engine) tick(now int64) error {
 		if !ok {
 			return fmt.Errorf("%s: missing counters", d.id)
 		}
-		b, err := d.update(now, ct[d], count, guard)
+		var b string
+		if incoming != nil {
+			if saved, ok := incoming.Targets[d.id]; ok {
+				b, err = d.restoreInventory(now, saved, ct[d], count)
+			}
+		}
+		if err == nil && b == "" {
+			b, err = d.update(now, ct[d], count, guard)
+		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", d.id, err)
 		}
 		batch.WriteString(b)
-		data[d.id] = d.status(now)
 	}
 	if batch.Len() > 0 {
 		if err := nft(batch.String()); err != nil {
 			return err
 		}
+	}
+	e.lastApplied = time.Now()
+	// Close anchors only once the kernel no longer offers their ports.
+	e.releaseAnchors(now)
+	for _, d := range e.targets {
+		data[d.id] = d.status(now)
 	}
 	// Publish the lower limit in the same tick as the last activation.
 	e.system.warming = e.warming()
@@ -574,8 +663,8 @@ func (e *engine) tick(now int64) error {
 	}
 	b, err := json.Marshal(map[string]any{
 		"updated": now, "started": e.started, "state": "running", "rtt_window": 256,
-		"history_error": e.history.err,
-		"panel_api":     panelAPI, "config_hash": e.configHash, "probe_rate": e.probeRate(now),
+		"history_error": e.history.err, "package_version": packageVersion,
+		"panel_api": panelAPI, "config_hash": e.configHash, "probe_rate": e.probeRate(now),
 		"storage": e.history.storage, "today": e.history.today(e.targets),
 		"inflight": e.inFlight, "peak_inflight": e.peak, "probe_starts": e.starts,
 		"excluded_preferred": excluded, "probe_warmup": e.system.warming,
@@ -591,12 +680,13 @@ func (e *engine) tick(now int64) error {
 	return os.Rename(path+".new", path)
 }
 
-func run() (resultErr error) {
+func run(key []byte, incoming *upgradeState, hadMarker bool) (outgoing *upgradeState, resultErr error) {
 	cfg, hash, err := loadedConfig()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	e := engine{config: cfg, configHash: hash, started: time.Now().Unix(), captures: map[string]*observer{}, packets: make(chan segment, 512), failed: make(chan *observer, 4)}
+	started := time.Now()
+	e := engine{incoming: incoming, config: cfg, configHash: hash, started: started.Unix(), captures: map[string]*observer{}, packets: make(chan segment, 512), failed: make(chan *observer, 4)}
 	e.results = make(chan result, 8)
 	if zone, err := command("", "date", "+%z"); err == nil {
 		if local, err := time.Parse("-0700", strings.TrimSpace(zone)); err == nil {
@@ -608,28 +698,30 @@ func run() (resultErr error) {
 	defer e.history.stopWriter()
 	e.history.open(e.started, historyDir, stateDir+"/history")
 	_, err = readCounters()
-	_, fenceErr := os.Stat(stateDir + "/started")
-	e.restoring = err == nil || fenceErr == nil
-	if err = os.WriteFile(stateDir+"/started", nil, 0600); err != nil {
-		return err
-	}
+	e.restoring = err == nil || hadMarker
+	normalStop := false
 	sig := make(chan os.Signal, 4)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sig)
 	defer func() {
+		elapsed := time.Since(started) / time.Second
+		skew := time.Now().Unix() - e.started - int64(elapsed)
+		req := e.shutdownRequest(key, normalStop && skew >= -1 && skew <= 1)
 		var b strings.Builder
 		for _, d := range e.targets {
 			b.WriteString(d.lease(false))
 		}
 		if b.Len() != 0 {
 			if err := nft(b.String()); err != nil {
+				req = nil
 				log.Print(err)
 			}
 		}
 		os.Remove(stateDir + "/status.json")
-		if resultErr == nil {
-			e.settle(e.targets)
+		if resultErr == nil && e.settle(e.targets) && req != nil {
+			outgoing = e.freeze(*req)
 		}
+		e.closeAnchors()
 		now := time.Now().Unix()
 		kind := "stop"
 		if resultErr != nil {
@@ -637,6 +729,9 @@ func run() (resultErr error) {
 		}
 		e.history.add(now, "", kind, "")
 		e.history.advance(now, e.targets, true)
+		if e.history.err != "" {
+			outgoing = nil
+		}
 	}()
 	// Two refresh opportunities per 10 s lease, with fewer helper launches.
 	tick := time.NewTicker(4 * time.Second)
@@ -644,7 +739,7 @@ func run() (resultErr error) {
 	send := time.NewTimer(100 * time.Millisecond)
 	defer send.Stop()
 	if err = e.tick(e.started); err != nil {
-		return err
+		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -662,7 +757,8 @@ func run() (resultErr error) {
 			}
 		case s := <-sig:
 			if s != syscall.SIGHUP {
-				return nil
+				normalStop = s == syscall.SIGTERM
+				return nil, nil
 			}
 			cfg, hash, err := loadedConfig()
 			if err != nil {
@@ -673,7 +769,7 @@ func run() (resultErr error) {
 			e.config, e.configHash = cfg, hash
 			e.history.add(time.Now().Unix(), "", "reload", "")
 			if err = e.tick(time.Now().Unix()); err != nil {
-				return err
+				return nil, err
 			}
 		case o := <-e.failed:
 			for dev, other := range e.captures {
@@ -693,7 +789,7 @@ func run() (resultErr error) {
 			now := time.Now()
 			for _, d := range e.targets {
 				if err = d.finish(now); err != nil {
-					return err
+					return nil, err
 				}
 			}
 			e.releaseDue(time.Now())
@@ -704,13 +800,19 @@ func run() (resultErr error) {
 			send.Reset(wait)
 		case <-tick.C:
 			if err = e.tick(time.Now().Unix()); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
 }
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "prepare-upgrade" {
+		if err := prepareUpgrade(os.Args[2]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 2 && (os.Args[1] == "panel" || os.Args[1] == "legacy-target") {
 		panelCLI(os.Stdin, os.Stdout, os.Args[1] == "legacy-target")
 		return
@@ -735,7 +837,14 @@ func main() {
 		}
 		return
 	}
-	if err = run(); err != nil {
+	_, fenceErr := os.Stat(stateDir + "/started")
+	key, incoming, err := nextUpgrade(stateDir)
+	if err != nil {
 		log.Fatal(err)
 	}
+	outgoing, err := run(key, incoming, fenceErr == nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	persistUpgrade(key, outgoing)
 }

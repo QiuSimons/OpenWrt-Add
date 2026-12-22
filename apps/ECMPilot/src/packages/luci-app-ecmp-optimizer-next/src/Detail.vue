@@ -1,19 +1,22 @@
 <script setup>
 import { tr } from './lang'
-import { computed, ref, watch, nextTick } from 'vue'
+import { computed, ref, shallowRef, watch, nextTick } from 'vue'
 import { X, Maximize, Minimize, ChevronLeft, ChevronRight, ArrowLeft, PenLine, RotateCw } from 'lucide-vue-next'
 import {
-  s, data, focus, locked, stats, widgets, periods, num, pct, gain, diff, unlock,
+  s, data, focus, locked, stats, widgets, periods, num, pct, gain, diff, unlock, options, readRows,
   detail, edit, leaveEditor, command, canCommand, editorDirty, saveEditor, resolving,
 } from './store'
 import { matchingTargets, targetGroups, endpoint } from './targetRows'
 import TargetActions from './TargetActions.vue'
 import TargetEditor from './TargetEditor.vue'
 import TargetPorts from './TargetPorts.vue'
+import HandshakeRows from './HandshakeRows.vue'
 import Trend from './Trend.vue'
 
 const tabs = [tr('实时状态', 'Status'), tr('收益趋势', 'Trends'), tr('端口库存', 'Port pool'), tr('事件记录', 'Events')]
 const t = focus
+const anchor = computed(() => t.value && stats.anchor.details(s.snapshot, t.value.raw))
+const checkLabel = tr('映射自检', 'Check mapping')
 const width = ref(944)
 const viewport = ref(window.innerWidth)
 const outer = ref(null)
@@ -30,6 +33,44 @@ const heading = computed(() => {
 })
 const draft = computed(() => s.draft.find((v) => v.id === s.id))
 const history = computed(() => data('target'))
+const handshakes = computed(() => stats.handshakes(t.value.history, options.value.businessEqual))
+const handshakeCounts = computed(() => {
+  const row = handshakes.value
+  return [
+    [tr('异常率', 'Rate'), pct(row.rate)],
+    [tr('异常 / 尝试', 'Anomalies / Attempts'), num(row.abnormal) + ' / ' + num(row.attempts)],
+    [tr('成功 > 1 秒', 'Success > 1 s'), num(row.slow)],
+    [tr('观测重传', 'Observed retransmissions'), num(row.retransmit)],
+    [tr('超时', 'Timeouts'), num(row.timeout)],
+  ]
+})
+const anomalyScope = computed(() => {
+  if (!s.drawer || s.stale || s.failure || s.editor || s.tab !== 0 || !t.value || !s.snapshot.features?.ports) return null
+  const { raw, live } = t.value
+  if (!raw.enabled || !live.address || live.target !== raw.address || live.port !== raw.port ||
+      live.device !== raw.device || live.wan !== raw.wan) return null
+  return JSON.stringify([t.value.id, s.wan, s.snapshot.revision, live.device, live.wan, live.address, live.target, live.port, s.snapshot.status.started])
+})
+const anomalies = shallowRef(null)
+watch(anomalyScope, () => { anomalies.value = null }, { flush: 'sync' })
+async function toggleAnomalies() {
+  if (anomalies.value || !anomalyScope.value) {
+    anomalies.value = null
+    return
+  }
+  // The open panel owns one request. A close or identity change invalidates its reply.
+  const now = s.snapshot.now
+  const request = { loading: true }
+  anomalies.value = request
+  try {
+    const rows = await readRows('history', {
+      kind: 'handshakes', target: t.value.id, from: now - 86400, to: now + 1,
+    })
+    if (anomalies.value === request) anomalies.value = { rows }
+  } catch {
+    if (anomalies.value === request) anomalies.value = { error: true }
+  }
+}
 const navigation = computed(() => {
   const manage = s.page === 2
   const groups = targetGroups(matchingTargets(manage), manage)
@@ -211,7 +252,7 @@ const settings = computed(() => {
           </div>
           <div class="four inline-stats">
             <Tile :label="tr('出口线路', 'WAN')" :value="t.wan" :hint="t.algo" />
-            <Tile :label="tr('业务收益', 'Traffic gain')" :value="gain(t.b)" :color="t.b < 0 ? 'var(--red)' : 'var(--blue)'" :hint="diff(t.delta)" />
+            <Tile :label="tr('业务收益 · 均值', 'Traffic gain · mean')" :value="gain(t.b)" :color="t.b < 0 ? 'var(--red)' : 'var(--blue)'" :hint="diff(t.delta)" />
             <Tile :label="tr('探测收益', 'Probe gain')" :value="gain(t.p)" :color="t.p < 0 ? 'var(--red)' : 'var(--teal)'" :hint="diff(t.pdelta)" />
             <Tile :label="tr('可用库存', 'Available ports')" :value="num(t.stockN) + ' / ' + num(t.cap)" :hint="num(t.conn) + tr(' 个连接', ' open')" />
           </div>
@@ -223,6 +264,33 @@ const settings = computed(() => {
             <n-tab-pane v-for="(label, i) in tabs" :name="i" :tab="label" :key="i" />
           </n-tabs>
           <div v-if="s.tab === 0" class="stack">
+            <section class="panel stack">
+              <div class="row between wraprow">
+                <h3>{{ tr('业务握手', 'Live handshakes') }}</h3>
+                <div class="row wraprow">
+                  <small>{{ periods[s.period] }} · {{ tr('异常已去重', 'Counted once per attempt') }}</small>
+                  <n-button v-if="s.snapshot.features?.ports" size="small" :disabled="!anomalyScope"
+                    :aria-expanded="!!anomalies" @click="toggleAnomalies">
+                    {{ anomalies ? tr('收起明细', 'Hide details') : tr('异常明细', 'View anomalies') }}
+                  </n-button>
+                </div>
+              </div>
+              <div class="row wraprow">
+                <span>{{ tr('中位收益', 'Median gain') }}</span>
+                <b :class="handshakes.typical.pct < 0 ? 'bad' : 'blue'">{{ gain(handshakes.typical.pct) }}</b>
+                <span v-if="handshakes.typical.delta != null">{{ diff(handshakes.typical.delta) }}</span>
+                <small class="push">{{ handshakes.typical.n ? tr('同窗配对 ', 'Matched samples · ') + num(handshakes.typical.n) : tr('暂无配对样本', 'No paired samples') }}</small>
+              </div>
+              <Pairs v-if="mobile" :items="handshakeCounts" />
+              <Matrix v-else :headers="handshakeCounts.map(([label]) => label)" :rows="[handshakeCounts.map(([, value]) => value)]" />
+              <template v-if="anomalies">
+                <div class="row between wraprow"><h3>{{ tr('异常明细', 'Anomalies') }}</h3><small>{{ tr('近 24 小时 · 最近 50 条', 'Last 24 h · latest 50') }}</small></div>
+                <small v-if="anomalies.loading" role="status">{{ tr('正在读取', 'Loading') }}</small>
+                <n-alert v-else-if="anomalies.error" type="error">{{ tr('明细读取失败', 'Details unavailable') }}</n-alert>
+                <HandshakeRows v-else-if="anomalies.rows.length" :rows="anomalies.rows" :compact="mobile" multiple />
+                <n-empty v-else :description="tr('暂无异常明细', 'No anomaly records')" />
+              </template>
+            </section>
             <section class="panel stack">
               <div class="row between">
                 <h3>{{ tr('延迟对照', 'RTT comparison') }}</h3>
@@ -246,6 +314,40 @@ const settings = computed(() => {
               <div class="row between"><h3>{{ tr('握手对比', 'TCP handshakes') }}</h3><small>{{ tr('最近样本 · ms', 'Recent samples · ms') }}</small></div>
               <Matrix :headers="[tr('指标', 'Metric'), tr('随机对照', 'Random control'), tr('独立复测', 'Retests'), tr('真实优选', 'Live traffic')]" :rows="comparison" />
             </section>
+            <section class="panel stack">
+              <div class="row between wraprow">
+                <div class="row wraprow">
+                  <h3>{{ stats.anchor.labels.anchor_enabled }}</h3>
+                  <HelpButton topic="anchor" :label="stats.anchor.labels.anchor_enabled" />
+                  <b :class="t.live.anchor?.reason ? 'bad' : 'hint'">{{ anchor.state }}</b>
+                </div>
+                <n-button v-if="anchor.enabled && anchor.echo && t.raw.anchor_check" size="small"
+                  :disabled="!canCommand(t.id, checkLabel)" @click="command(checkLabel, t.id)">
+                  {{ checkLabel }}
+                </n-button>
+              </div>
+              <small v-if="anchor.hint">{{ anchor.hint }}</small>
+              <template v-if="anchor.enabled">
+                <div class="two" :class="{ one: mobile }">
+                  <div>
+                    <h3>{{ tr('连接状态', 'Connection status') }}</h3>
+                    <Pairs :items="anchor.health" />
+                  </div>
+                  <div>
+                    <h3>{{ tr('资源占用', 'Resource usage') }} <HelpButton topic="anchor-limits" :label="tr('资源占用', 'Resource usage')" /></h3>
+                    <Pairs :items="anchor.resources" />
+                  </div>
+                </div>
+                <Pairs :items="anchor.test" />
+                <div class="row wraprow">
+                  <small>{{ anchor.note }}</small>
+                  <HelpButton topic="anchor-check" :text="tr('帮助', 'Help')" />
+                </div>
+                <h3>{{ tr('锚定前后业务收益', 'Traffic gain before and after anchoring') }}</h3>
+                <Matrix :headers="anchor.comparison.headers" :rows="anchor.comparison.rows" />
+                <small>{{ anchor.comparison.note }}</small>
+              </template>
+            </section>
             <div class="two" :class="{ one: mobile }">
               <section class="panel">
                 <h3>{{ tr('运行统计', 'Counters') }}</h3>
@@ -265,7 +367,7 @@ const settings = computed(() => {
         </template>
         <n-alert v-else type="warning">{{ tr('目标已变更', 'Target changed') }}</n-alert>
         <TargetPorts v-if="s.drawer && t && s.tab === 2 && (!s.editor || s.fromDetail)"
-          v-show="!s.editor" :key="t.id" :target="t" :side="side" />
+          v-show="!s.editor" :key="t.id" :target="t" :side="side" :compact="side || mobile" />
       </div>
       <template #footer v-if="s.editor">
         <div class="row">

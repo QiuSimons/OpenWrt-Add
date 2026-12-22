@@ -189,12 +189,12 @@ func (o *observer) start(packets chan<- segment, failed chan<- *observer) error 
 	return nil
 }
 
-func dial(w link, c endpoint, port int) error {
-	d := net.Dialer{Timeout: 2500 * time.Millisecond, LocalAddr: &net.TCPAddr{IP: net.ParseIP(w.ip), Port: port}}
-	d.Control = func(_, _ string, raw syscall.RawConn) error {
+// Probe and anchor sockets leave through the device with the probe mark.
+func probeSocket(device string) func(string, string, syscall.RawConn) error {
+	return func(_, _ string, raw syscall.RawConn) error {
 		var opt error
 		err := raw.Control(func(fd uintptr) {
-			opt = syscall.BindToDevice(int(fd), c.device)
+			opt = syscall.BindToDevice(int(fd), device)
 			// Linux requires both probe sockets to opt in for a local port to be
 			// shared by different remote tuples. Same-peer exclusion is enforced
 			// by reservations, Conntrack and cooldown before this function runs.
@@ -210,6 +210,10 @@ func dial(w link, c endpoint, port int) error {
 		}
 		return opt
 	}
+}
+
+func dial(w link, c endpoint, port int) error {
+	d := net.Dialer{Timeout: 2500 * time.Millisecond, LocalAddr: &net.TCPAddr{IP: net.ParseIP(w.ip), Port: port}, Control: probeSocket(c.device)}
 	conn, err := d.Dial("tcp4", net.JoinHostPort(c.address, strconv.Itoa(c.port)))
 	if err == nil {
 		conn.Close()

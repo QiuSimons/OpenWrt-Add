@@ -83,6 +83,18 @@ const topics = [
 	['omit', 2, 'reference/target#exclude-ports',
 		['普通端口排除', '在 1024–60999 内按升序填写互不重叠的端口或区间。', '使用英文逗号分隔，至少保留一个普通端口。'],
 		['Ordinary exclusions', 'List non-overlapping ports or ranges from 1024 to 60999 in ascending order.', 'Separate entries with commas and leave at least one ordinary port.']],
+	['anchor', 2, 'guide/cgnat',
+		['上游 NAT 锚定', '共享或私网地址仅提示可能有上游 NAT。仅在上游跨端点复用映射时考虑锚定，默认关闭。', '使用获准的独立 IPv4:端口。空闲连接适合第三方服务。ECMPilot Anchor 支持回显自检。更换端点后将重新学习。'],
+		['Upstream NAT anchor', 'Shared and private addresses suggest upstream NAT. Anchoring is off by default. Consider it only for mappings reused across endpoints.', 'Use a separate, authorized IPv4:port. Idle TCP works with third-party servers. ECMPilot Anchor supports echo checks. Changing the endpoint restarts learning.']],
+	['anchor-key', 2, 'guide/cgnat',
+		['回显密钥', '仅填文件名中的标识，限 1–32 位字母、数字或下划线。密钥保存在 /etc/ecmp-optimizer/anchor-keys/<id>.key。', '两个回显端点使用同一密钥。留空时不验证身份。请勿在面板粘贴密钥。'],
+		['Echo key', 'Enter only the file ID, using 1–32 letters, digits or underscores. Store the key in /etc/ecmp-optimizer/anchor-keys/<id>.key.', 'Both echo endpoints use the same key. Leaving the ID blank disables authentication. Never paste the key into the dashboard.']],
+	['anchor-check', 2, 'guide/cgnat',
+		['映射自检', '配置另一个回显端点，保存应用后在目标详情手动自检。结果只反映两个回显端点之间的映射。', '超时或缺少证据时结果未知。业务复用需业务服务端确认，前后收益差不能证明因果。'],
+		['Mapping check', 'Set a second echo endpoint, save and apply, then run a check from target details. Results cover only those two endpoints.', 'A timeout or missing evidence leaves the result unknown. Only the service can confirm reuse. A change in gain does not prove causation.']],
+	['anchor-limits', 2, 'guide/cgnat',
+		['锚定开销', '每条连接占用套接字、连接跟踪和上游端口。共用锚定的目标共享连接，整机和每出口上限同时生效。', '锚定对象估算不含缓冲和连接跟踪。整机 TCP 缓冲包含其他服务。'],
+		['Anchor overhead', 'Each connection uses a socket, a conntrack entry and an upstream port. Targets can share anchors. Both device and WAN limits apply.', 'The estimate excludes buffers and conntrack. System TCP buffers include other services.']],
 	['business', 3, 'evaluation/metrics#business',
 		['业务收益', '真实优选握手与同一窗口的随机探测对照相比。', '收益为 RTT 降幅。普通回退不作对照，缺少有效配对时留空。'],
 		['Traffic gain', 'Live selected handshakes are compared with random probes in the same window.', 'Gain is the relative drop in RTT. Fallbacks are excluded from controls. Missing pairs give no estimate.']],
@@ -213,6 +225,8 @@ export function showHelp(trigger, id, zh, dark, local = false) {
 		article.replaceChildren(list);
 		links.replaceChildren();
 		const related = {
+			anchor: ['anchor-check', 'anchor-limits'], 'anchor-key': ['anchor', 'anchor-check'],
+			'anchor-check': ['anchor', 'anchor-key'], 'anchor-limits': ['anchor', 'monitoring'],
 			business: ['benefit', 'probe'], probe: ['probes', 'business'], hit: ['hits', 'inventory']
 		}[item.id] || [
 			['first', 'verify', 'prepare'], ['details', 'ports', 'history'],

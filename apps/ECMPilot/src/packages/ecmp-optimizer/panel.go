@@ -56,7 +56,7 @@ func (q panelRequest) valid() bool {
 		switch q.Action {
 		case "clear":
 			return q.Target == "" && q.WAN == "" && q.Port == 0
-		case "relearn":
+		case "relearn", "anchor_check":
 			return q.Target != "" && q.Port == 0
 		case "recheck":
 			return q.Target != ""
@@ -429,7 +429,13 @@ func (e *engine) panelAction(q panelRequest, now int64) panelReply {
 			if e.parallel == 0 {
 				return panelReply{Error: "protected"}
 			}
-			if code := d.maintain(q, now); code != "" {
+			var code string
+			if q.Action == "anchor_check" {
+				code = e.startAnchorCheck(d, now)
+			} else {
+				code = d.maintain(q, now)
+			}
+			if code != "" {
 				return panelReply{Error: code}
 			}
 			e.history.targetEvent(now, d, q.Action, "manual")
@@ -455,6 +461,7 @@ func (e *engine) clearHistory(now int64) panelReply {
 	for _, d := range e.targets {
 		d.window = window{start: now, prev: d.totalsForHistory(), pause: d.pause, lastMiss: d.last.Empty, lastConflict: d.conflicts, clearedAt: now}
 		d.observations, d.anchors = nil, nil
+		d.anchoring.before = nil
 	}
 	j.add(now, "", "clear", "manual")
 	return panelReply{done: done}

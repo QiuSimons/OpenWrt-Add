@@ -1,6 +1,7 @@
 'use strict';
 'require baseclass';
 'require ecmp.ui as widgets';
+'require ecmp.anchor as anchor';
 
 const { tr } = widgets;
 const { h, button, select, table, notice, modal, toast, patch, stamp, title } = widgets;
@@ -68,7 +69,7 @@ function validTarget(t, targets, previous) {
 			errors.push([key, tr('限 ', 'Max ') + limits[key] + tr(' 字且不含控制字符', ' characters without control characters')]);
 	if (t.tags.length > 16 || t.tags.some(tag => Array.from(tag).length > 24 || /[\u0000-\u001f\u007f]/.test(tag)))
 		errors.push(['tags', tr('最多 16 个标签，每项 24 字', 'Up to 16 tags, 24 characters each')]);
-	return errors;
+	return errors.concat(Object.entries(anchor.validate(t, targets, previous)));
 }
 
 let fieldId = 0;
@@ -83,9 +84,11 @@ function form(global = false) {
 		const keys = global
 			? { stock: 'floor', dns_interval: 'interval', exclude_preferred_ports: 'exclude', enabled: 'enabled' }
 			: { label: 'metadata', region: 'metadata', note: 'metadata', tags: 'metadata', exclude_ports: 'omit' };
+		const topic = { anchor_limit: 'anchor-limits', anchor_wan_limit: 'anchor-limits', anchor_enabled: 'anchor',
+			anchor_mode: 'anchor', anchor_key: 'anchor-key', anchor_check: 'anchor-check' };
 		return h('div', 'field' + (wide ? ' wide' : ''),
 			h('div', 'field-label', h('label', { for: control.id }, label),
-				widgets.guideButton(keys[name] || name, null, label)), control,
+				widgets.guideButton(keys[name] || topic[name] || name, null, label)), control,
 			h('small', { class: 'neg', id: control.id + '-error', hidden: true }));
 	}
 	function errors(list) {
@@ -126,7 +129,7 @@ function lineOptions(app) {
 function defaults(app, wan) {
 	const device = app.snapshot.wans?.find(w => w.wan === wan)?.device || '';
 	return { name: '', label: '', domain: '', address: '', port: 443, wan, device, enabled: true,
-		mode: 'live', strategy: 'auto', stock: 0, exclude_ports: '', dns: 'notify', region: '', note: '', tags: [] };
+		mode: 'live', strategy: 'auto', stock: 0, exclude_ports: '', dns: 'notify', region: '', note: '', tags: [], ...anchor.defaults };
 }
 
 function edit(manager, target, error) {
@@ -159,6 +162,16 @@ function edit(manager, target, error) {
 		} catch (e) { errors([['domain', e.message]]); }
 		finally { resolve.disabled = false; }
 	}, '', '', { disabled: !app.can('dns') });
+	const wanHint = h('small', 'wide');
+	const modeHint = h('small', 'wide');
+	const mapping = h('div', 'formgrid',
+		wanHint,
+		field(anchor.labels.anchor_enabled, 'anchor_enabled', +!!t.anchor_enabled, [[0, tr('关闭', 'Off')], [1, tr('启用', 'Enabled')]]),
+		field(anchor.labels.anchor_mode, 'anchor_mode', t.anchor_mode || 'idle', Object.entries(anchor.modes)),
+		field(anchor.labels.anchor, 'anchor', t.anchor, 'text', { placeholder: tr('IPv4:端口', 'IPv4:port') }),
+		field(anchor.labels.anchor_check, 'anchor_check', t.anchor_check, 'text', { placeholder: tr('IPv4:端口 · 选填', 'IPv4:port · optional') }),
+		field(anchor.labels.anchor_key, 'anchor_key', t.anchor_key, 'text', { placeholder: anchor.keyHint, autocomplete: 'off' }),
+		modeHint);
 	const dialog = modal(prev ? tr('编辑目标', 'Edit target') : tr('新增目标', 'Add target'), [summary, h('div', 'formgrid',
 		field(tr('目标名称', 'Target name'), 'label', t.label || '', 'text', { placeholder: t.name || tr('选填', 'Optional') }),
 		field(tr('出口线路', 'WAN'), 'wan', t.wan, wans),
@@ -171,7 +184,8 @@ function edit(manager, target, error) {
 		field(tr('库存下限', 'Pool floor'), 'stock', t.stock, [[0, tr('继承', 'Inherit')], 32, 64, 128]),
 		field(tr('普通端口排除', 'Excluded ordinary ports'), 'exclude_ports', t.exclude_ports, 'text', { placeholder: tr('单端口或区间', 'Port or range') }),
 		field(tr('地区', 'Region'), 'region', t.region), field(tr('标签', 'Tags'), 'tags', (t.tags || []).join(','), 'text', { placeholder: tr('逗号分隔', 'Comma-separated') }),
-		field(tr('备注', 'Notes'), 'note', t.note, 'text', {}, true)), hint]);
+		field(tr('备注', 'Notes'), 'note', t.note, 'text', {}, true)), hint,
+		h('h2', null, tr('端口映射', 'Port mapping')), mapping]);
 	dialog.dataset.editor = 'target';
 	dialog.actions.append(widgets.guideButton('first', tr('帮助', 'Help')));
 	let previousDomain = (t.domain || '').toLowerCase();
@@ -189,11 +203,38 @@ function edit(manager, target, error) {
 	controls.domain.addEventListener('input', dnsChange);
 	controls.dns.addEventListener('change', dnsChange);
 	dnsChange();
+	function mappingChange() {
+		const wan = controls.wan.value;
+		const device = app.snapshot.wans?.find(w => w.wan === wan)?.device || t.device;
+		wanHint.textContent = anchor.hint(app.snapshot, { name: t.name, wan, device });
+		wanHint.hidden = !wanHint.textContent;
+		const enabled = controls.anchor_enabled.value === '1';
+		const show = enabled || controls.anchor.value || controls.anchor_key.value || controls.anchor_check.value;
+		const echo = controls.anchor_mode.value === 'echo';
+		for (const key of ['anchor', 'anchor_mode']) controls[key].parentElement.hidden = !show;
+		for (const key of ['anchor_check', 'anchor_key']) controls[key].parentElement.hidden = !show || !echo;
+		modeHint.hidden = !enabled;
+		modeHint.textContent = echo ? anchor.echoHint : anchor.idleHint;
+	}
+	controls.wan.addEventListener('change', mappingChange);
+	controls.anchor_enabled.addEventListener('change', mappingChange);
+	controls.anchor_mode.addEventListener('change', () => {
+		if (controls.anchor_mode.value === 'idle' && (controls.anchor_key.value || controls.anchor_check.value)) {
+			if (!window.confirm(anchor.clearEcho)) {
+				controls.anchor_mode.value = 'echo';
+				return;
+			}
+			controls.anchor_key.value = controls.anchor_check.value = '';
+		}
+		mappingChange();
+	});
+	mappingChange();
 	dialog.actions.append(button(tr('取消', 'Cancel'), () => dialog.close()), button(tr('保存', 'Save'), () => {
 		if (!manager.guard()) return;
 		const values = Object.fromEntries(Object.entries(controls).map(([name, c]) => [name, c.value.trim()]));
 		const remote = app.snapshot.wans.find(w => w.wan === values.wan);
 		const next = { ...t, ...values, port: +values.port, stock: +values.stock, enabled: values.mode !== 'off',
+			anchor_enabled: values.anchor_enabled === '1',
 			mode: values.mode === 'off' ? t.mode : values.mode, domain: values.domain.toLowerCase().replace(/\.$/, ''),
 			device: remote?.device || (t.wan === values.wan ? t.device : ''),
 			tags: values.tags.split(/[,，]/).map(x => x.trim()).filter(Boolean) };

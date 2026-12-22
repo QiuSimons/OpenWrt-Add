@@ -146,15 +146,19 @@ func (d *daemon) schedule(now int64, spare, fresh []int, free int) {
 			return
 		}
 	}
-	if d.cold && d.initial < 96 {
+	if d.cold && d.initial < 96 && (!d.cfg.anchor.IsValid() || d.initial == 0 || len(d.rank.waiting) == 0 && free == 0) {
 		d.enqueue(budget{fresh: 96 - d.initial}, nil, fresh)
+		if len(d.queue) == 0 && d.cfg.anchor.IsValid() {
+			d.limited(now)
+			d.earliest = now + 15
+		}
 		return
 	}
-	goal := d.stock.Target
+	goal := d.inventoryGoal()
 	if free >= goal {
 		d.cold = false
 	}
-	early := !d.cold && now < d.next && free >= goal/2
+	early := !d.cold && now < d.next && free >= max(1, goal/2)
 	missing, expiring := d.front(now)
 	if early {
 		// Advance a scheduled round only for a cluster near the cursor.

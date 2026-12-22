@@ -11,14 +11,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
 // Preview proofs expire and bind both the current settings and the exact
-// normalized draft. They do not contain the configuration or any secrets.
-func proof(s *snapshot, c config, at string) (string, error) {
+// normalized draft, including the selected IPv4 for first setup.
+func proof(s *snapshot, c config, setupIP, at string) (string, error) {
 	const path = runDir + "/preview.key"
 	if err := os.MkdirAll(runDir, 0700); err != nil {
 		return "", err
@@ -45,25 +46,26 @@ func proof(s *snapshot, c config, at string) (string, error) {
 		return "", os.ErrInvalid
 	}
 	mac := hmac.New(sha256.New, key)
-	if err = json.NewEncoder(mac).Encode([]any{at, s.Revision, s.Config, c}); err != nil {
+	if err = json.NewEncoder(mac).Encode([]any{at, s.Revision, s.Config, c, setupIP}); err != nil {
 		return "", err
 	}
 	return at + "-" + hex.EncodeToString(mac.Sum(nil)), nil
 }
 
-func confirmed(s *snapshot, c config, token string) bool {
+func confirmed(s *snapshot, c config, setupIP, token string) bool {
 	stamp, _, ok := strings.Cut(token, "-")
 	at, err := strconv.ParseInt(stamp, 10, 64)
 	now := time.Now().Unix()
 	if !ok || err != nil || at > now || at < now-600 {
 		return false
 	}
-	expected, err := proof(s, c, stamp)
+	expected, err := proof(s, c, setupIP, stamp)
 	return err == nil && hmac.Equal([]byte(expected), []byte(token))
 }
 
 func Call(method string, data json.RawMessage) any {
 	var req struct {
+		SetupIP  string  `json:"setup_ipv4"`
 		Revision string  `json:"revision"`
 		Config   *config `json:"config"`
 		Token    string  `json:"token"`
@@ -117,17 +119,27 @@ func Call(method string, data json.RawMessage) any {
 		return invalid("config", "缺少配置")
 	}
 	c := *req.Config
+	// WAN state can change between UI polls without changing the UCI revision.
+	// Ordinary edits must still allow disabling a target on an offline WAN.
+	if req.SetupIP != "" {
+		if len(c.Targets) != 1 || !slices.ContainsFunc(s.WANs, func(w wan) bool {
+			t := c.Targets[0]
+			return w.Up && w.WAN == t.WAN && w.Device == t.Device && w.Address == req.SetupIP
+		}) {
+			return failure("wan_changed", "出口已变化，请重新检查")
+		}
+	}
 	if p := validate(ctx, s, &c, method == "preview"); p != nil {
 		return p
 	}
 	if method == "preview" {
-		token, err := proof(s, c, strconv.FormatInt(time.Now().Unix(), 10))
+		token, err := proof(s, c, req.SetupIP, strconv.FormatInt(time.Now().Unix(), 10))
 		if err != nil {
 			return failure("storage", "无法保存预览凭证")
 		}
 		return map[string]any{"config": c, "changes": diff(s.Config, c), "token": token}
 	}
-	if !req.Confirm || !confirmed(s, c, req.Token) {
+	if !req.Confirm || !confirmed(s, c, req.SetupIP, req.Token) {
 		return failure("confirmation", "请重新预览并确认变更")
 	}
 	if p := commit(s, c); p != nil {

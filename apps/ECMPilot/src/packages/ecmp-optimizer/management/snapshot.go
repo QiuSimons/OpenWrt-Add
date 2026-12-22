@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"ecmp-optimizer/internal/anchorcfg"
 )
 
 const (
@@ -34,29 +36,36 @@ var (
 )
 
 type settings struct {
-	Enabled   bool   `json:"enabled"`
-	Stock     int    `json:"stock"`
-	Preferred string `json:"exclude_preferred_ports"`
-	Interval  int    `json:"dns_interval"`
+	AnchorLimit    int    `json:"anchor_limit"`
+	AnchorWANLimit int    `json:"anchor_wan_limit"`
+	Enabled        bool   `json:"enabled"`
+	Stock          int    `json:"stock"`
+	Preferred      string `json:"exclude_preferred_ports"`
+	Interval       int    `json:"dns_interval"`
 }
 
 type target struct {
-	Name     string   `json:"name"`
-	Label    string   `json:"label"`
-	Domain   string   `json:"domain"`
-	Address  string   `json:"address"`
-	Port     int      `json:"port"`
-	WAN      string   `json:"wan"`
-	Device   string   `json:"device"`
-	Enabled  bool     `json:"enabled"`
-	Mode     string   `json:"mode"`
-	Strategy string   `json:"strategy"`
-	Stock    int      `json:"stock"`
-	Excluded string   `json:"exclude_ports"`
-	DNS      string   `json:"dns"`
-	Region   string   `json:"region"`
-	Note     string   `json:"note"`
-	Tags     []string `json:"tags"`
+	AnchorEnabled bool     `json:"anchor_enabled"`
+	Anchor        string   `json:"anchor"`
+	AnchorMode    string   `json:"anchor_mode"`
+	AnchorKey     string   `json:"anchor_key"`
+	AnchorCheck   string   `json:"anchor_check"`
+	Name          string   `json:"name"`
+	Label         string   `json:"label"`
+	Domain        string   `json:"domain"`
+	Address       string   `json:"address"`
+	Port          int      `json:"port"`
+	WAN           string   `json:"wan"`
+	Device        string   `json:"device"`
+	Enabled       bool     `json:"enabled"`
+	Mode          string   `json:"mode"`
+	Strategy      string   `json:"strategy"`
+	Stock         int      `json:"stock"`
+	Excluded      string   `json:"exclude_ports"`
+	DNS           string   `json:"dns"`
+	Region        string   `json:"region"`
+	Note          string   `json:"note"`
+	Tags          []string `json:"tags"`
 }
 
 type config struct {
@@ -149,7 +158,10 @@ func decodeConfig(rows map[string]section, meta sites) (config, error) {
 		return config{}, errors.New("缺少主服务配置")
 	}
 	c := config{
-		Main:    settings{main.value("enabled") == "1", main.number("stock", 32), main.value("exclude_preferred_ports"), main.number("dns_interval", 30)},
+		Main: settings{
+			Enabled: main.value("enabled") == "1", Stock: main.number("stock", 32), Preferred: main.value("exclude_preferred_ports"), Interval: main.number("dns_interval", 30),
+			AnchorLimit: main.number("anchor_limit", anchorcfg.DefaultGlobal), AnchorWANLimit: main.number("anchor_wan_limit", anchorcfg.DefaultWAN),
+		},
 		Targets: []target{},
 	}
 	for name, row := range rows {
@@ -160,11 +172,16 @@ func decodeConfig(rows map[string]section, meta sites) (config, error) {
 			return config{}, errors.New("请检查目标配置名称")
 		}
 		t := target{
+			AnchorEnabled: row.value("anchor_enabled") == "1", Anchor: row.value("anchor"), AnchorCheck: row.value("anchor_check"),
+			AnchorMode: row.value("anchor_mode"), AnchorKey: row.value("anchor_key"),
 			Name: name, Label: row.value("label"), Domain: row.value("domain"), Address: row.value("address"),
 			Port: row.number("port", 443), WAN: row.value("wan"), Device: row.value("device"),
 			Enabled: row.value("enabled") != "0", Mode: row.value("mode"), Strategy: row.value("strategy"),
 			Stock: row.number("stock", 0), Excluded: row.value("exclude_ports"), DNS: row.value("dns"),
 			Region: row.value("region"), Note: row.value("note"), Tags: []string{},
+		}
+		if t.AnchorMode == "" {
+			t.AnchorMode = "idle"
 		}
 		if t.Mode == "" {
 			t.Mode = main.value("mode")
