@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resolve an official stable OpenWrt SDK, verify it and build the two packages."""
+"""Resolve, verify and use an official stable OpenWrt SDK to build packages."""
 import argparse
 import hashlib
 import json
@@ -86,7 +86,7 @@ def main():
     if args.download_only:
         print(sdk)
         return
-    for package in ("vc100", "luci-app-vc100"):
+    for package in ("vc100", "vc100-storage", "luci-app-vc100"):
         link = sdk / "package" / package
         source = ROOT / package
         if link.is_symlink() and link.resolve() == source:
@@ -101,11 +101,11 @@ def main():
     (sdk / ".config").write_text("\n".join([
         "CONFIG_ALL_NONSHARED=n", "CONFIG_ALL_KMODS=n", "CONFIG_ALL=n",
         "CONFIG_SIGNED_PACKAGES=n",
-        "CONFIG_PACKAGE_vc100=m", "CONFIG_PACKAGE_luci-app-vc100=m",
+        "CONFIG_PACKAGE_vc100=m", "CONFIG_PACKAGE_vc100-storage=m", "CONFIG_PACKAGE_luci-app-vc100=m",
         "CONFIG_LUCI_LANG_zh_Hans=y", "",
     ]))
     run(["make", "defconfig"], sdk)
-    for package in ("vc100", "luci-app-vc100"):
+    for package in ("vc100", "vc100-storage", "luci-app-vc100"):
         run(["make", "-j" + str(args.jobs), "package/" + package + "/compile", "V=s"], sdk)
     output = args.output.resolve() / (args.arch + "-openwrt-" + version)
     packages = copy_artifacts(ROOT, sdk, output)

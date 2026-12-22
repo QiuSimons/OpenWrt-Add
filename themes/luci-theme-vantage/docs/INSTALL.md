@@ -1398,6 +1398,28 @@ known and nobody contradicts it.
 - Or name a device yourself: open it on the dashboard and choose **Name this
   device**. Names are saved in `/etc/config/vantage`.
 
+### How do I change a client's icon?
+
+Open the client on the dashboard and choose **Name this device** or
+**Rename**. Enter a name or keep the one you saved, pick an **Icon** and
+choose **Save**. To go back to **Automatic**, select the same icon again
+and save. Removing the name also removes the icon.
+
+If you can't find **Name this device** or **Rename**, check whether your
+[login can name devices](#the-dashboard-is-missing-or-says-permission-denied).
+
+### The demo shows DNS and SQM QoS tiles but my dashboard doesn't
+
+The demo supplies sample data for both tiles. The DNS provider in this
+repository is a [development example](../dev/replay/README.md) and the
+SQM tile is simulated. On a router each tile needs a [provider](TILES.md).
+Installing SQM alone doesn't add a tile.
+
+Open **Customize** and look for **Tiles from other packages**. You can
+pick up to three. If the section is missing, or a tile is marked
+**not available**, check that its provider is installed and your login
+can use it.
+
 ### "not reported" next to noise, SNR or airtime
 
 The Wi-Fi driver didn't report that value, or reported a placeholder.

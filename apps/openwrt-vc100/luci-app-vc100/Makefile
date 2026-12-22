@@ -2,13 +2,13 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-vc100
 PKG_VERSION:=0.1.0
-PKG_RELEASE:=9
+PKG_RELEASE:=17
 PKG_LICENSE:=MIT
 PKG_PO_VERSION:=$(PKG_VERSION).$(PKG_RELEASE)
 
 LUCI_TITLE:=LuCI support for VC100
 LUCI_PKGARCH:=all
-LUCI_DEPENDS:=@(aarch64||x86_64) +vc100 +luci-base +rpcd +jsonfilter +jshn
+LUCI_DEPENDS:=@(aarch64||x86_64) +vc100 +vc100-storage +luci-base +rpcd +jsonfilter +jshn
 
 # Keep source paths out of application and translation package metadata.
 override __pkg_source_makefile:=$(TOPDIR)/package/$(PKG_NAME)
