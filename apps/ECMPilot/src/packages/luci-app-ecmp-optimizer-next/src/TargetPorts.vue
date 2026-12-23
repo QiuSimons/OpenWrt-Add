@@ -117,7 +117,7 @@ function age(at) {
 </script>
 
 <template>
-  <n-alert v-if="!identity" type="warning">{{ tr('当前出口不可用', 'WAN unavailable') }}</n-alert>
+  <n-alert v-if="!identity" type="warning">{{ tr('当前出口线路暂不可用，请检查网络连接或稍后刷新。', 'WAN unavailable') }}</n-alert>
   <div v-else class="port-area" :class="{ split: side && extended }">
     <section v-show="!focusPort" class="panel stack">
       <div class="row between">
@@ -126,7 +126,7 @@ function age(at) {
       </div>
       <n-alert v-if="reselect && extended" type="warning">{{ tr('出口已变更，请重新选择端口', 'WAN changed. Select a port again.') }}</n-alert>
       <n-alert v-if="source?.error" type="error">{{ source.error }}</n-alert>
-      <small v-if="!extended">{{ tr('当前版本仅显示可发端口', 'Only ready ports are shown on this version') }}</small>
+      <small v-if="!extended">{{ tr('当前版本仅支持显示可用端口。', 'Only ready ports are shown on this version') }}</small>
       <div class="row wraprow port-controls">
         <n-input v-model:value="query" class="portquery" clearable :placeholder="tr('源端口', 'Source port')"
           :input-props="{ 'aria-label': tr('查找源端口', 'Find source port'), inputmode: 'numeric' }">
@@ -194,7 +194,7 @@ function age(at) {
       </section>
       <section v-if="daily.length" class="panel stack">
         <h3>{{ tr('每日汇总', 'Daily summary') }}</h3>
-        <Matrix :key="chosen.n + '-' + days" :headers="[tr('日期', 'Date'), tr('复测', 'Checks'), tr('已连接', 'Connected'), tr('有效数', 'Valid'), tr('均值 (ms)', 'Mean (ms)')]"
+        <Matrix :key="chosen.n + '-' + days" :headers="[tr('日期', 'Date'), tr('复测', 'Checks'), tr('已连接', 'Connected'), tr('有效数', 'Valid'), tr('均值（ms）', 'Mean (ms)')]"
           :rows="daily" :pages="daily.length > 7 ? 7 : 0" />
       </section>
     </div>

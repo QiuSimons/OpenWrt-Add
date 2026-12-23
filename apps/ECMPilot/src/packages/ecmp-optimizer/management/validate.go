@@ -111,7 +111,7 @@ func validate(ctx context.Context, s *snapshot, c *config, preview bool) *proble
 	}
 	limits := anchorcfg.Limits{Global: c.Main.AnchorLimit, WAN: c.Main.AnchorWANLimit}
 	if bad := limits.InvalidField(); bad != "" {
-		return invalid("main."+bad, "锚定连接上限无效")
+		return invalid("main."+bad, "锚定上限超出允许范围，请重新填写")
 	}
 	stocks := []int{32, 64, 128}
 	if !slices.Contains(stocks, c.Main.Stock) {
@@ -122,13 +122,13 @@ func validate(ctx context.Context, s *snapshot, c *config, preview bool) *proble
 	}
 	left, ok := available(c.Main.Preferred, true)
 	if !ok {
-		return invalid("main.exclude_preferred_ports", "优选端口需在 61000–65535 内")
+		return invalid("main.exclude_preferred_ports", "优选端口范围需在 61000 至 65535 之间")
 	}
 	if left < max(96, c.Main.Stock) {
 		return invalid("main.exclude_preferred_ports", "可用优选端口不足，请减少排除范围")
 	}
 	if c.Targets == nil {
-		return invalid("targets", "缺少目标清单")
+		return invalid("targets", "缺少目标配置，请刷新后重试")
 	}
 	names := map[string]bool{"main": true}
 	endpoints := map[string]string{}
@@ -140,32 +140,32 @@ func validate(ctx context.Context, s *snapshot, c *config, preview bool) *proble
 			// An absent device must not prevent disabling an old endpoint.
 			original := s.Sections[t.Name]
 			if t.Enabled || original.value("wan") != t.WAN || original.value("device") != t.Device || original == nil {
-				return invalid(field+"device", "请选择当前出口设备")
+				return invalid(field+"device", "请选择有效的出口线路")
 			}
 		}
 		if t.Port == 0 && preview {
 			t.Port = 443
 		}
 		if t.Port < 1 || t.Port > 65535 {
-			return invalid(field+"port", "端口需在 1–65535 内")
+			return invalid(field+"port", "端口范围需在 1 至 65535 之间")
 		}
 		if t.Mode == "" {
 			t.Mode = "live"
 		}
 		if !slices.Contains([]string{"live", "observe", "pilot"}, t.Mode) {
-			return invalid(field+"mode", "目标状态无效")
+			return invalid(field+"mode", "请选择有效的运行方式")
 		}
 		if t.Strategy == "" {
 			t.Strategy = "auto"
 		}
 		if t.Strategy != "auto" && t.Strategy != "percentile" {
-			return invalid(field+"strategy", "优选策略无效")
+			return invalid(field+"strategy", "请选择有效的筛选策略")
 		}
 		if t.Stock != 0 && (!slices.Contains(stocks, t.Stock) || t.Stock > left) {
 			return invalid(field+"stock", "请检查库存下限和可用端口")
 		}
 		if remain, ok := available(t.Excluded, false); !ok || remain == 0 {
-			return invalid(field+"exclude_ports", "普通端口需在 1024–60999 内，按升序排列且不重叠，至少保留一个端口")
+			return invalid(field+"exclude_ports", "普通端口需在 1024 至 60999 之间，按升序排列且不可重叠。至少保留 1 个普通端口。")
 		}
 		if !validText(t.Label, 64) {
 			return invalid(field+"label", "名称最多 64 字，不可换行")
@@ -190,7 +190,7 @@ func validate(ctx context.Context, s *snapshot, c *config, preview bool) *proble
 		if t.Domain != "" {
 			t.Domain = domainName(t.Domain)
 			if t.Domain == "" {
-				return invalid(field+"domain", "域名格式无效")
+				return invalid(field+"domain", "域名格式不正确，请重新填写")
 			}
 		}
 		if t.DNS == "" {
@@ -200,7 +200,7 @@ func validate(ctx context.Context, s *snapshot, c *config, preview bool) *proble
 			}
 		}
 		if !slices.Contains([]string{"fixed", "notify", "auto"}, t.DNS) || t.Domain == "" && t.DNS != "fixed" {
-			return invalid(field+"dns", "跟踪解析变更时需填写域名")
+			return invalid(field+"dns", "启用变更提醒或自动更新时，请先填写域名")
 		}
 		t.Address = strings.TrimSpace(t.Address)
 		if t.Address == "" && preview && t.DNS != "fixed" {
@@ -210,24 +210,24 @@ func validate(ctx context.Context, s *snapshot, c *config, preview bool) *proble
 					return invalid(field+"address", "域名有多个地址，请手动选择")
 				}
 				if issue != "" || len(answers) != 1 {
-					return invalid(field+"address", "未获得唯一可用的公网 IPv4")
+					return invalid(field+"address", "未解析到唯一的公网 IPv4 地址，请检查域名或手动填写")
 				}
 				resolved[t.Domain] = answers[0]
 			}
 			t.Address = resolved[t.Domain]
 		}
 		if a, err := netip.ParseAddr(t.Address); err != nil || !publicIPv4(a) {
-			return invalid(field+"address", "请填写有效的公网 IPv4")
+			return invalid(field+"address", "请填写可用的公网 IPv4 地址")
 		}
 		key := t.endpoint(t.Address)
 		if t.Name == "" && preview {
 			t.Name = "site_" + digest([]byte(key))[:12]
 		}
 		if !identifier.MatchString(t.Name) || names[t.Name] {
-			return invalid(field+"name", "标识无效或重复")
+			return invalid(field+"name", "目标名称重复或有误，请修改后重试")
 		}
-		if other := endpoints[key]; other != "" {
-			return invalid(field+"address", "与 "+other+" 的出口和端点重复")
+		if endpoints[key] != "" {
+			return invalid(field+"address", "同一出口线路下已存在相同的目标地址和端口")
 		}
 		names[t.Name] = true
 		endpoints[key] = t.Name
@@ -243,7 +243,7 @@ func validate(ctx context.Context, s *snapshot, c *config, preview bool) *proble
 			// A stale, inactive option must never prevent switching a target off.
 			if t.Enabled && t.AnchorEnabled || !validText(t.Anchor, 64) || !validText(t.AnchorCheck, 64) ||
 				!validText(t.AnchorMode, 16) || !validText(t.AnchorKey, 32) {
-				return invalid(fmt.Sprintf("targets.%d.%s", i, bad), "锚定配置无效")
+				return invalid(fmt.Sprintf("targets.%d.%s", i, bad), "锚定配置有误，请检查端点地址、模式或密钥设置")
 			}
 		}
 		if t.Enabled {
@@ -251,7 +251,7 @@ func validate(ctx context.Context, s *snapshot, c *config, preview bool) *proble
 		}
 	}
 	if i, field := anchorcfg.Conflict(bindings); i >= 0 {
-		return invalid(fmt.Sprintf("targets.%d.%s", i, field), "锚定配置冲突")
+		return invalid(fmt.Sprintf("targets.%d.%s", i, field), "锚定配置与其他目标冲突，请检查端点与模式设置")
 	}
 	return nil
 }

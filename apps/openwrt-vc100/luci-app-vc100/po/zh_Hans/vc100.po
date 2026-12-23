@@ -64,8 +64,20 @@ msgstr "数据目录"
 msgid "Use an absolute directory path without parent traversal"
 msgstr "请使用不含上级目录跳转的绝对路径"
 
-msgid "Stores the database, certificates and token. Use persistent storage; changing this path does not migrate data."
-msgstr "保存数据库、证书和令牌。请使用持久存储；修改路径不会迁移数据。"
+msgid "Stores ac.db, certificates and token. Use persistent storage; changing this path does not migrate data."
+msgstr "保存 ac.db、证书和令牌。请使用持久存储；修改路径不会迁移数据。"
+
+msgid "History directory"
+msgstr "历史库目录"
+
+msgid "Stores history.db. /tmp loses history on reboot; leave empty to use the data directory. Changing this path does not migrate history."
+msgstr "保存 history.db。/tmp 中的历史在重启后丢失；留空使用数据目录。修改路径不会迁移历史。"
+
+msgid "History limit (MB)"
+msgstr "历史库容量上限（MB）"
+
+msgid "Oldest history is deleted above this limit. For tmpfs, reserve at least 64 MB extra and leave memory for the controller and system."
+msgstr "超限时删除最早的历史。使用 tmpfs 时至少额外预留 64 MB，并为控制器和系统保留内存。"
 
 msgid "Log level"
 msgstr "日志级别"
@@ -153,87 +165,3 @@ msgstr "显示 / 隐藏"
 
 msgid "Close"
 msgstr "关闭"
-
-msgid "Storage"
-msgstr "存储"
-
-msgid "Enable flash protection"
-msgstr "启用闪存保护"
-
-msgid "Uses /tmp for live data and saves snapshots to flash. Reboots or power failures lose data that has not been saved."
-msgstr "运行数据使用系统 /tmp，快照写入闪存。重启或断电会丢失未保存的数据。"
-
-msgid "Auto"
-msgstr "自动"
-
-msgid "Migrating data to RAM"
-msgstr "正在将数据迁入内存"
-
-msgid "The data directory cannot be changed while flash protection is enabled."
-msgstr "启用闪存保护期间不能修改数据目录。"
-
-msgid "Direct mode stores data here. Flash protection migrates from here once; live data stays in RAM and snapshots go to /etc/vc100/flash."
-msgstr "直接模式：数据保存在此目录。闪存保护模式：首次从此目录迁移，运行数据在内存，快照保存在 /etc/vc100/flash。"
-
-msgid "Requires vc100-storage."
-msgstr "需要安装 vc100-storage。"
-
-msgid "Database limit (MiB)"
-msgstr "数据库上限（MiB）"
-
-msgid "Oldest history is pruned only above 100%, then reduced below 75%; checked daily and before snapshots."
-msgstr "仅在占用超过上限（100%）时清理最早历史，压缩到 75% 以下；每日检查一次，保存快照前也会检查。"
-
-msgid "Save snapshot now"
-msgstr "立即保存快照"
-
-msgid "Failed to request snapshot"
-msgstr "无法请求保存快照"
-
-msgid "Snapshot requested"
-msgstr "已请求保存快照"
-
-msgid "Storage status"
-msgstr "存储状态"
-
-msgid "Persistence status"
-msgstr "持久化状态"
-
-msgid "Current revision"
-msgstr "当前配置版本"
-
-msgid "Saved revision"
-msgstr "已保存配置版本"
-
-msgid "Database usage"
-msgstr "数据库占用"
-
-msgid "Last snapshot"
-msgstr "上次快照"
-
-msgid "%s / %s MiB"
-msgstr "%s / %s MiB"
-
-msgid "Restoring"
-msgstr "正在恢复"
-
-msgid "Unsaved changes"
-msgstr "有未保存的更改"
-
-msgid "Saving"
-msgstr "正在保存"
-
-msgid "Synced"
-msgstr "已同步"
-
-msgid "Storage error; check logs"
-msgstr "存储异常，请查看日志"
-
-msgid "RAM disk: %s / %s MiB"
-msgstr "内存盘：%s / %s MiB"
-
-msgid "Last saved: %s"
-msgstr "上次保存：%s"
-
-msgid "Back up the flash data before switching back."
-msgstr "切回前请先备份闪存中的数据。"

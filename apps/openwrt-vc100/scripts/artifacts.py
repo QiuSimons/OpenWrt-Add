@@ -20,11 +20,9 @@ def expected_versions(root):
     version = make_variable(makefile, "PKG_VERSION")
     release = make_variable(makefile, "PKG_RELEASE")
     core = make_variable(root / "vc100/version.mk", "VC100_VERSION")
-    storage = root / "vc100-storage/Makefile"
     core_release = make_variable(root / "vc100/Makefile", "PKG_RELEASE")
     return {
         "vc100": (core, core_release),
-        "vc100-storage": (make_variable(storage, "PKG_VERSION"), make_variable(storage, "PKG_RELEASE")),
         "luci-app-vc100": (version, release),
         "luci-i18n-vc100-zh-cn": (version + "." + release, None),
     }
@@ -43,9 +41,8 @@ def current_artifacts(root, sdk, fmt=None):
                 wanted = name + "-" + version + ("-r" + release if release else "") + ".apk"
                 match = path.name == wanted
             else:
-                # IPK filenames use either -1 or -r1.
-                endings = ("-r" + release, "-" + release) if release else ("",)
-                match = any(path.name.startswith(name + "_" + version + end + "_") for end in endings)
+                wanted = name + "_" + version + ("-" + release if release else "") + "_"
+                match = path.name.startswith(wanted)
             if match:
                 found[path.name] = path
                 missing.discard(name)

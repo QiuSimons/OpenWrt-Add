@@ -34,9 +34,9 @@ async function request(method, data = {}) {
 		throw Object.assign(new Error(messages[result.error] || tr('自检提交失败', 'Could not submit the check')), { code: result.error });
 	}
 	if (!result || result.error)
-		throw Object.assign(new Error(result?.message || tr('读取失败', 'Read failed')), { field: result?.field, code: result?.error });
+		throw Object.assign(new Error(result?.message || tr('数据读取失败，请稍后重试', 'Read failed')), { field: result?.field, code: result?.error });
 	if (method === 'snapshot') {
-		if (!Number.isFinite(result.now)) throw new Error(tr('快照不可用', 'No snapshot'));
+		if (!Number.isFinite(result.now)) throw new Error(tr('无法获取当前运行状态，请稍后刷新重试', 'No snapshot'));
 		if (!result.config?.main || !Array.isArray(result.config.targets)) {
 			result.compatible = false;
 			result.config_error = result.config_error || tr('配置读取失败', 'Configuration unavailable');
@@ -80,15 +80,15 @@ function formula() {
 	modal(tr('统计口径', 'Metrics'), [
 		h('div', 'panel pad', pairs([
 			[tr('相对收益', 'Relative gain'), tr('（随机 RTT − 优选 RTT）÷ 随机 RTT', '(Random RTT − Selected RTT) ÷ Random RTT')],
-			[widgets.guideButton('business', tr('业务收益', 'Traffic gain')), tr('真实优选握手与同期随机对照', 'Live handshakes vs concurrent random probes')],
+			[widgets.guideButton('business', tr('业务收益', 'Traffic gain')), tr('业务优选握手与同期随机对照', 'Live handshakes vs concurrent random probes')],
 			[widgets.guideButton('probe', tr('探测收益', 'Probe gain')), tr('同端口独立复测与同期随机对照', 'Same-port retests vs concurrent random probes')],
-			[tr('优选 RTT', 'Live RTT'), tr('真实优选业务握手（ms）', 'Live selected handshake RTT (ms)')],
-			[widgets.guideButton('hit', tr('命中率', 'Hit rate')), tr('正式发放 ÷（正式发放＋缺货＋未激活）', 'Issued ÷ (issued + empty + inactive)')],
+			[tr('优选 RTT', 'Live RTT'), tr('业务优选握手延迟（ms）', 'Live selected handshake RTT (ms)')],
+			[widgets.guideButton('hit', tr('命中率', 'Hit rate')), tr('优选分配 ÷（优选分配 + 库存不足回退 + 未激活回退）', 'Issued ÷ (issued + empty + inactive)')],
 			[widgets.guideButton('p95', 'P95'), tr('有效 RTT 的第 95 百分位', '95th percentile of valid RTTs')],
-			[tr('正式发放', 'Issued'), tr('发放总数扣除受控验证', 'Assignments excluding pilot traffic')],
+			[tr('优选分配', 'Issued'), tr('分配总数扣除受控验证', 'Assignments excluding pilot traffic')],
 			[tr('分组', 'Group by'), tr('按目标、出口及地址分时配对', 'Target, WAN and addresses in the same time window')],
-			[tr('统计范围', 'Scope'), tr('连接和库存取快照，今日值按设备本地日', 'Current pool and connections. Day starts at router midnight.')],
-			[tr('缺样', 'Missing'), tr('无有效样本或无法合并时留空', 'Unavailable or incompatible samples are blank')]
+			[tr('统计范围', 'Scope'), tr('连接和库存显示当前实时状态，今日数据按设备本地自然日统计。', 'Current pool and connections. Day starts at router midnight.')],
+			[tr('样本缺失', 'Missing'), tr('无有效样本或无法合并时留空', 'Unavailable or incompatible samples are blank')]
 		])),
 		notice(tr('业务收益为同期对照估计。普通回退不作随机对照。', 'Traffic gain uses a concurrent control. Fallbacks are excluded.'), 'info')
 	]);
@@ -114,7 +114,7 @@ function openNext(panel, setup = false) {
 	try { saved = JSON.parse(sessionStorage.getItem('ecmp-optimizer.draft.v1')) } catch {}
 	const edited = panel.root.querySelector('dialog[data-editor][open]')
 	const unsaved = (manager.dirty || manager.conflict) && JSON.stringify(manager.draft) !== JSON.stringify(saved?.config)
-	if ((edited || unsaved) && !window.confirm(tr('放弃未保存的输入？', 'Discard unsaved input?'))) return
+	if ((edited || unsaved) && !window.confirm(tr('当前有未保存的更改，确认放弃吗？', 'Discard unsaved input?'))) return
 	if (setup) {
 		try { sessionStorage.setItem('ecmp-optimizer.setup.v1', JSON.stringify({ revision: panel.snapshot.revision, open: true })) } catch {}
 	}
@@ -138,7 +138,7 @@ function asset(tag, attrs) {
 if (mode() !== 'classic') return view.extend({
 	load() {
 		const styles = asset('link', { rel: 'stylesheet', href: L.resource('ecmp/next-d34f7fa8eaf3c954.css') })
-		const script = asset('script', { src: L.resource('ecmp/next-58dfde39f8e71545.js') })
+		const script = asset('script', { src: L.resource('ecmp/next-a95c059fad3c9f84.js') })
 		this.assets = Promise.all([styles, script]).then(() => true, () => false)
 		return request('snapshot').catch(() => null)
 	},
@@ -153,11 +153,11 @@ if (mode() !== 'classic') return view.extend({
 		const failed = (err, allow) => {
 			console.error('ECMP', err)
 			this.panel?.close()
-			fallback(tr('新版加载失败', 'New UI unavailable'), allow)
+			fallback(tr('新版界面暂无法加载，请刷新页面或切换至经典版。', 'New UI unavailable'), allow)
 		}
 		fallback(tr('加载中', 'Loading'))
 		this.assets.then(ok => {
-			if (!ok || !window.ECMPNext?.mount) return failed(new Error(tr('资源不可用', 'Missing assets')))
+			if (!ok || !window.ECMPNext?.mount) return failed(new Error('Missing assets'))
 			const bridge = { stats, widgets, request, canWrite: () => L.hasViewPermission(), switchUI: classic, failed }
 			this.panel = window.ECMPNext.mount(host, bridge, initial)
 		}).catch(failed)
@@ -310,14 +310,14 @@ class Panel {
 			do {
 				if (document.hidden || this.stopped) throw new Error(tr('读取已暂停', 'Paused'));
 				const page = await request(method, { ...args, to, offset });
-				if (!Array.isArray(page.rows)) throw new Error(tr('数据格式不兼容', 'Incompatible data'));
+				if (!Array.isArray(page.rows)) throw new Error(tr('返回数据异常，请检查核心与面板版本是否一致。', 'Incompatible data'));
 				rows.push(...page.rows);
 				if (page.next == null && !page.cursor) break;
 				const next = page.cursor || { to, offset: page.next };
 				if (!Number.isSafeInteger(next.offset) || next.offset < 0 ||
 					page.cursor && (!Number.isSafeInteger(next.to) || next.to <= args.from || next.to > to) ||
 					next.to === to && next.offset <= offset)
-					throw new Error(tr('分页异常', 'Invalid pagination'));
+					throw new Error(tr('数据加载异常，请刷新后重试。', 'Invalid pagination'));
 				to = next.to;
 				offset = next.offset;
 			} while (true);
@@ -460,26 +460,26 @@ class Panel {
 			warnings.push(notice([message, ' ', widgets.guideButton(topic, tr('排查', 'Diagnose'))], tone));
 		};
 		if (!s.now || this.failure)
-			addWarning(s.now ? tr('刷新失败，保留上次快照', 'Refresh failed. Showing the last snapshot.') : tr('面板接口不可用', 'Dashboard unavailable'), 'err', 'logs');
+			addWarning(s.now ? tr('刷新失败，当前显示上次获取的数据，请稍后重试。', 'Refresh failed. Showing the last snapshot.') : tr('无法连接服务，请检查运行状态后刷新。', 'Dashboard unavailable'), 'err', 'logs');
 		if (s.config_error) addWarning(s.config_error, 'err');
-		if (s.now && this.stale) addWarning(tr('状态已过期 · 暂停写入', 'Stale snapshot · Changes paused'), '', 'logs');
+		if (s.now && this.stale) addWarning(tr('运行状态已过期，暂不可修改配置。', 'Stale snapshot · Changes paused'), '', 'logs');
 		if (s.now && (!this.compatible || !s.features?.manage))
-			addWarning(tr('核心 ', 'Core ') + (s.core || '—') + tr(' · 当前版本仅支持读取', ' · Read only for this version'), 'info');
+			addWarning(tr('核心版本 ', 'Core ') + (s.core || '—') + tr(' 与面板不兼容，当前仅可查看。', ' · Read only for this version'), 'info');
 		else if (s.now && !L.hasViewPermission()) addWarning(tr('当前账号仅可查看', 'View-only account'), 'info');
-		if (s.pending) addWarning(tr('检测到其他未提交配置 · 暂停写入', 'Pending changes · Editing paused'));
-		if (status.guard) addWarning(tr('资源保护已暂停发放 · ', 'Assignments paused · ') + widgets.reason(status.guard), '', 'monitoring');
-		else if (sys.Reduced) addWarning(tr('资源保护已降速 · 并发上限 ', 'Reduced rate · Concurrency limit ') + fmt(status.probe_limit), '', 'monitoring');
-		if (this.manager.conflict) addWarning(tr('配置已更新 · 草稿待核对', 'Configuration changed · Review draft'), '', 'manage');
+		if (s.pending) addWarning(tr('检测到其他未提交的配置，请先处理后再修改。', 'Pending changes · Editing paused'));
+		if (status.guard) addWarning(tr('资源保护已暂停优选端口分配：', 'Assignments paused · ') + widgets.reason(status.guard), '', 'monitoring');
+		else if (sys.Reduced) addWarning(tr('资源保护已降速，当前并发上限为 ', 'Reduced rate · Concurrency limit ') + fmt(status.probe_limit), '', 'monitoring');
+		if (this.manager.conflict) addWarning(tr('配置已在其他位置更新，请核对草稿后再应用。', 'Configuration changed · Review draft'), '', 'manage');
 		if ((this.page === 0 || this.page === 2) && s.now && !s.config_error &&
 			!s.config.targets.length && !this.manager.draft.targets.length)
 			warnings.push(notice(h('div', 'head', tr('尚未添加目标', 'No targets yet'),
 				setupButton(this), widgets.guideButton('first', tr('首次配置', 'First target'))), 'info'));
 		patch(this.notes, warnings, this.manager.dnsNotice(), this.manager.banner());
 		patch(this.footer,
-			h('span', null, tr('插件 CPU　', 'Service CPU '), pct(sys.ServiceCPU)),
-			h('span', null, tr('内存　', 'Memory '), size(sys.ServiceRSSKiB * 1024)),
-			h('span', null, tr('探测　', 'Probes '), fmt(s.probe_rate ?? status.probe_rate, 2, tr(' 次/秒', '/s'))),
-			h('span', null, tr('在途　', 'In flight '), fmt(status.inflight), ' / ', fmt(status.probe_limit)),
+			h('span', null, tr('服务 CPU ', 'Service CPU '), pct(sys.ServiceCPU)),
+			h('span', null, tr('内存 ', 'Memory '), size(sys.ServiceRSSKiB * 1024)),
+			h('span', null, tr('探测 ', 'Probes '), fmt(s.probe_rate ?? status.probe_rate, 2, tr(' 次/秒', '/s'))),
+			h('span', null, tr('进行中 ', 'In flight '), fmt(status.inflight), ' / ', fmt(status.probe_limit)),
 			h('span', 'right', tr('更新于 ', 'Updated '), stamp(status.updated || s.now, true)));
 	}
 
@@ -505,7 +505,7 @@ class Panel {
 			['connect', tr('当前连接', 'Connections'), fmt(s.connections), [tr('近 1 分钟新建', 'New in 1 min'), h('span', 'count', fmt(s.new60s))], 'v',
 				() => sort(10, -1), p => p.connections],
 			['box', tr('可用库存', 'Available ports'), [fmt(s.available), h('small', null, ' / ', fmt(s.stock))],
-				tr('空库 ', 'Empty · ') + s.emptyStations + tr(' 站', ' targets'), 'b', () => sort(9, 1), p => p.available],
+				tr('无可用端口：', 'Empty · ') + s.emptyStations + tr(' 个目标', ' targets'), 'b', () => sort(9, 1), p => p.available],
 			['layers', tr('今日优选', 'Issued today'), fmt(s.today), today, 'v', () => this.route(1, 4), p => p.issued],
 			['arrow', tr('探测流量', 'Probe traffic'), size(s.todayFlow), tr('今日计量覆盖 ', 'Metered today · ') + pct(s.todayCoverage, 1),
 				'b', () => this.route(3, 1), p => p.flow]
@@ -529,7 +529,7 @@ class Panel {
 		const latest = Math.min(this.snapshot.today_through || this.snapshot.now,
 			Math.max(...rows.map(r => r.End || r.At)));
 		const time = unix => stamp(unix, this.period < 2).slice(0, -3);
-		const span = rows.length ? tr('统计 ', 'Range ') + time(earliest) + ' – ' + time(latest) : data.loading ? tr('读取历史中', 'Loading history') : tr('暂无历史', 'No history');
+		const span = rows.length ? tr('统计 ', 'Range ') + time(earliest) + tr(' 至 ', ' – ') + time(latest) : data.loading ? tr('读取历史中', 'Loading history') : tr('暂无历史', 'No history');
 		const plots = this.prefs.plots.map((index, slot) => {
 			const heading = select(tr('图表类型 ', 'Chart type ') + (slot + 1), charts.titles.map((s, i) => [i, s]), index, v => {
 				this.prefs.plots[slot] = +v;
@@ -547,7 +547,7 @@ class Panel {
 		return [
 			h('div', 'head', h('div', 'tools', shellStatus(this.snapshot), this.chooseLine(), this.measure(), h('small', null, span)),
 				h('div', 'tools mobileFull', this.timePick(), this.exportButton())),
-			data.error && notice(tr('历史读取失败 · ', 'History unavailable · ') + data.error, 'err'),
+			data.error && notice(tr('历史数据读取失败：', 'History unavailable: ') + data.error, 'err'),
 			this.cards(stations, history),
 			h('div', 'grid2 chartGrid', plots),
 			targets.list(this, stations, false)

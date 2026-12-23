@@ -33,7 +33,7 @@ const info = computed(() => {
     [
       [tr('核心服务', 'Core service'), statusText.value],
       [tr('核心版本', 'Core version'), core || '—'],
-      [tr('接口版本', 'API version'), num(api)],
+      [tr('协议版本', 'API version'), num(api)],
       [tr('兼容状态', 'Compatibility'), compatible && api === 1 ? tr('兼容', 'Compatible') : tr('只读', 'Read only')],
       [tr('安装来源', 'Source'), tr('本地安装包', 'Local package')],
       [tr('外部通知', 'Notifications'), tr('未接入', 'Not connected')],
@@ -58,8 +58,8 @@ const values = computed(() => {
     [tr('保护状态', 'Protection'), status.guard ? tr('已暂停', 'Paused') : !sys ? '—' : sys.Reduced ? tr('降速中', 'Throttled') : tr('正常', 'Normal')],
     [tr('资源压力', 'Pressure'), widgets.reason(reason)],
     ...(s.expert ? [
-      [tr('核心 CPU', 'Core CPU'), widgets.fmt(sys?.CPU, 2, '%')],
-      [tr('辅助 CPU', 'Helper CPU'), widgets.fmt(sys?.HelperCPU, 2, '%')],
+      [tr('主服务 CPU', 'Core CPU'), widgets.fmt(sys?.CPU, 2, '%')],
+      [tr('辅助进程 CPU', 'Helper CPU'), widgets.fmt(sys?.HelperCPU, 2, '%')],
       [tr('连接跟踪上限', 'Conntrack limit'), num(sys?.Limit)],
     ] : []),
   ]

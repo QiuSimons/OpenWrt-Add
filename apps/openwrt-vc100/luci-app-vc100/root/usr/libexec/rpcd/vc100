@@ -5,16 +5,10 @@
 
 case "$1" in
 	list)
-		echo '{"info":{},"logs":{},"token":{},"reload":{},"save":{}}'
+		echo '{"info":{},"logs":{},"token":{},"reload":{}}'
 		;;
 	call)
 		config_load vc100
-		config_get storage config storage flash
-		ram=/tmp/vc100
-		mounted=0
-		if [ "$storage" = flash ] && [ -d "$ram/data" ] && [ ! -L "$ram/data" ]; then
-			mounted=1
-		fi
 		case "$2" in
 			info)
 				config_get_bool enabled config enabled 0
@@ -24,9 +18,6 @@ case "$1" in
 					running=1
 				fi
 				pid="$(printf '%s' "$state" | jsonfilter -e '@.vc100.instances.instance1.pid' 2>/dev/null)"
-				if [ "$mounted" = 1 ] && [ -f "$ram/pid" ] && [ ! -L "$ram/pid" ]; then
-					read -r pid < "$ram/pid"
-				fi
 				rss=0
 				case "$pid" in
 					''|*[!0-9]*) ;;
@@ -40,45 +31,9 @@ case "$1" in
 				json_add_boolean enabled "$enabled"
 				json_add_boolean running "$running"
 				json_add_int memory_kb "${rss:-0}"
-				available=0
-				if [ -x /usr/libexec/vc100-db ] && [ -x /usr/libexec/vc100-flash ]; then
-					available=1
-				fi
-				json_add_boolean flash_available "$available"
-				if [ -e /etc/vc100/flash/initialized ] || [ -d /etc/vc100/flash/a ] || [ -d /etc/vc100/flash/b ]; then
-					json_add_boolean flash_store 1
-				fi
-				if [ "$mounted" = 1 ]; then
-					if [ -f "$ram/status" ] && [ ! -L "$ram/status" ]; then
-						read -r phase _ < "$ram/status"
-						json_add_string phase "$phase"
-					fi
-					config_get db_limit config db_max_mb auto
-					case "$db_limit" in
-						auto) db_limit=$(awk '/^MemTotal:/ {print int($2 / 4096)}' /proc/meminfo); [ "$db_limit" -ge 32 ] || db_limit=32; [ "$db_limit" -le 512 ] || db_limit=512;;
-						*[!0-9]*|'') db_limit=128;;
-					esac
-					json_add_int db_used_kb "$(du -sk "$ram/data" 2>/dev/null | awk '{print $1+0}')"
-					json_add_int db_limit "$db_limit"
-				fi
-			json_dump
-			;;
-		save)
-			ok=0
-			if [ "$mounted" = 1 ] && [ -f "$ram/supervisor" ] && mkdir "$ram/request"; then
-				read -r supervisor < "$ram/supervisor"
-				case "$supervisor" in
-					''|*[!0-9]*) rmdir "$ram/request";;
-					*)
-						if kill -USR1 "$supervisor"; then ok=1; else rmdir "$ram/request"; fi
-						;;
-				esac
-			fi
-			json_init
-			json_add_boolean ok "$ok"
-			json_dump
-			;;
-		logs)
+				json_dump
+				;;
+			logs)
 				logs="$(logread -e vc100 2>/dev/null | tail -n 150)"
 				json_init
 				json_add_string logs "$logs"
@@ -88,11 +43,7 @@ case "$1" in
 				config_get token config admin_token
 				if [ -z "$token" ]; then
 					config_get data_dir config data_dir /etc/vc100/data
-					if [ "$storage" = flash ]; then
-						data_dir="$ram/data"
-						if [ "$mounted" != 1 ] || [ -L "$data_dir" ]; then data_dir=/dev/null; fi
-					fi
-					if [ -f "$data_dir/admin-token" ] && [ ! -L "$data_dir/admin-token" ]; then
+					if [ -f "$data_dir/admin-token" ]; then
 						token="$(cat "$data_dir/admin-token")"
 					fi
 				fi

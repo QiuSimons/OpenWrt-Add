@@ -58,7 +58,6 @@ def prepare(output, notes, sdks):
     lock = json.loads((ROOT / "vc100/upstream.json").read_text())
     notes.write_text("\n".join([
         "OpenWrt packages for aarch64 and x86-64.", "",
-        "Install vc100, vc100-storage and luci-app-vc100 from the same release.", "",
         "- OpenWrt: " + ", ".join(sdks),
         "- Image: `" + lock["image"] + "@" + lock["digest"] + "`",
         "- Core package version: `" + lock["version"] + "`", "",

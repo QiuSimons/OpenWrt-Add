@@ -30,7 +30,7 @@ fi
 restore() {
 	result=$?
 	trap - EXIT
-	for package in vc100 vc100-storage luci-app-vc100; do
+	for package in vc100 luci-app-vc100; do
 		if [ -f "$backup/$package.link-created" ] &&
 		   [ "$(readlink "$sdk/package/$package")" = "$src/$package" ]; then
 			rm "$sdk/package/$package" || result=1
@@ -49,7 +49,7 @@ trap restore EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-for package in vc100 vc100-storage luci-app-vc100; do
+for package in vc100 luci-app-vc100; do
 	if [ "$(readlink "$sdk/package/$package" 2>/dev/null)" = "$src/$package" ]; then
 		continue
 	fi
@@ -65,9 +65,8 @@ if [ -d "$src/.cache/binaries" ]; then
 	find "$src/.cache/binaries" -maxdepth 1 -name "*.bin" -exec cp {} "$sdk/dl/vc100/" \;
 fi
 cd "$sdk"
-printf "\nCONFIG_PACKAGE_vc100=m\nCONFIG_PACKAGE_vc100-storage=m\nCONFIG_PACKAGE_luci-app-vc100=m\nCONFIG_LUCI_LANG_zh_Hans=y\n" >> .config
+printf "\nCONFIG_PACKAGE_vc100=m\nCONFIG_PACKAGE_luci-app-vc100=m\nCONFIG_LUCI_LANG_zh_Hans=y\n" >> .config
 make defconfig
 make -j"$jobs" package/vc100/compile V=s
-make -j"$jobs" package/vc100-storage/compile V=s
 make -j"$jobs" package/luci-app-vc100/compile V=s
 python3 "$src/scripts/artifacts.py" "$sdk"

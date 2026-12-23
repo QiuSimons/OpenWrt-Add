@@ -9,40 +9,74 @@ fail() {
 	return 1
 }
 
-prepare_flash() {
-	local ram=/tmp/vc100 store=/etc/vc100/flash size
-	if [ ! -x /usr/libexec/vc100-db ] || [ ! -x /usr/libexec/vc100-flash ]; then
-		fail "Install vc100-storage before enabling flash protection"; return 1
-	fi
-	if [ -L "$1" ] || [ -L "$store" ] || [ -L "$ram" ]; then
-		fail "Unsafe flash storage path"; return 1
-	fi
-	config_get size config db_max_mb auto
-	case "$size" in
-		auto)
-			size=$(awk '/^MemTotal:/ { print int($2 / 4096) }' /proc/meminfo)
-			[ "$size" -ge 32 ] || size=32
-			[ "$size" -le 512 ] || size=512
-			[ "${size:-0}" -gt 0 ] || return 1
-			;;
-		32|64|128|256|512) ;;
-		*) fail "Invalid database limit"; return 1;;
+legacy_slot_sequence() {
+	local slot=$1 sequence
+	[ -f "$slot/meta" ] || return 1
+	read -r sequence _ < "$slot/meta" || return 1
+	case "$sequence" in
+		''|*[!0-9]*) return 1;;
 	esac
-	if [ ! -d "$ram/data" ]; then
-		if [ ! -f "$1/ac.db" ]; then
-			fail "Migration source is missing"; return 1
+	printf '%s\n' "$sequence"
+}
+
+restore_legacy_slot() {
+	local slot=$1 staging=$2
+	[ -d "$slot" ] && [ ! -L "$slot" ] || return 1
+	[ -f "$slot/ac.db.gz" ] && [ -f "$slot/sums" ] || return 1
+	( cd "$slot" && sha256sum -c sums >/dev/null 2>&1 ) || return 1
+	gzip -t "$slot/ac.db.gz" || return 1
+	rm -rf "$staging" && mkdir -p "$staging" || return 1
+	gzip -dc "$slot/ac.db.gz" > "$staging/ac.db" || return 1
+	[ -s "$staging/ac.db" ] || return 1
+	for file in dtls-cert.pem dtls-key.pem admin-token; do
+		if [ -e "$slot/$file" ]; then
+			[ -f "$slot/$file" ] && [ ! -L "$slot/$file" ] || return 1
+			cp "$slot/$file" "$staging/$file" || return 1
 		fi
-		previous=$(ubus call service list '{"name":"vc100"}' | jsonfilter -e '@.vc100.instances.instance1.pid')
+	done
+}
+
+migrate_legacy_flash() {
+	local store=/etc/vc100/flash first=a second=b first_seq second_seq staging backup
+	local first_valid=0 second_valid=0
+	[ -e "$store" ] || return 0
+	if [ ! -d "$store" ] || [ -L "$store" ]; then
+		fail "Invalid legacy flash storage"
+		return 1
 	fi
-	awk '$2 == "/tmp" && $3 == "tmpfs" { ok=1 } END { exit !ok }' /proc/mounts || {
-		fail "/tmp is not tmpfs"; return 1
+	[ -d "$store/a" ] || [ -d "$store/b" ] || [ -e "$store/initialized" ] || { fail "Unknown legacy flash storage"; return 1; }
+	if [ -d "$store/a" ]; then first_seq=$(legacy_slot_sequence "$store/a") && first_valid=1; fi
+	if [ -d "$store/b" ]; then second_seq=$(legacy_slot_sequence "$store/b") && second_valid=1; fi
+	if [ "$first_valid" = 0 ] && [ "$second_valid" = 0 ]; then
+		fail "Legacy flash storage has no valid snapshot metadata"; return 1
+	fi
+	if [ "$first_valid" = 1 ] && [ "$second_valid" = 1 ] && [ "$second_seq" -gt "$first_seq" ]; then
+		first=b; second=a
+	fi
+	staging=/tmp/vc100-legacy-restore.$$
+	if ! restore_legacy_slot "$store/$first" "$staging"; then
+		[ "$first" = a ] && second=b || second=a
+		restore_legacy_slot "$store/$second" "$staging" || { rm -rf "$staging"; fail "Legacy flash snapshots are invalid"; return 1; }
+	fi
+	backup="${data_dir}.pre-flash"
+	if [ -e "$data_dir" ]; then
+		if [ ! -d "$data_dir" ] || [ -n "$(ls -A "$data_dir" 2>/dev/null)" ]; then
+			[ ! -e "$backup" ] || { rm -rf "$staging"; fail "Migration backup already exists: $backup"; return 1; }
+			mv "$data_dir" "$backup" || { rm -rf "$staging"; fail "Cannot preserve existing data directory"; return 1; }
+		fi
+	fi
+	mv "$staging" "$data_dir" || { rm -rf "$staging"; fail "Cannot install migrated data directory"; return 1; }
+	chown -R vc100:vc100 "$data_dir" && chmod 700 "$data_dir" || return 1
+	rm -rf "$store" "${store}.migrated" "$backup" || {
+		fail "Data migrated but legacy flash cleanup failed"
+		return 1
 	}
-	mkdir -p "$store" "$ram" && chmod 700 "$store" "$ram" && chown vc100:vc100 "$store" "$ram"
+	logger -t vc100 -- "Migrated VC100 data from legacy flash snapshot and removed legacy storage"
 }
 
 start_service() {
 	local enabled http_host http_port listen_host listen_port advertise
-	local data_dir admin_token log_level metrics port storage previous origin db_max_mb
+	local data_dir history_dir history_max_mb directory admin_token log_level metrics port
 	config_load vc100
 	config_get_bool enabled config enabled 0
 	[ "$enabled" = 1 ] || return 0
@@ -52,12 +86,15 @@ start_service() {
 	config_get listen_port config listen_port 5246
 	config_get advertise config advertise
 	config_get data_dir config data_dir /etc/vc100/data
-	config_get storage config storage flash
+	config_get history_dir config history_dir
+	config_get history_max_mb config history_max_mb 256
 	config_get admin_token config admin_token
 	config_get log_level config log_level info
 	config_get_bool metrics config metrics 0
 
-	case "$data_dir" in
+	[ -n "$history_dir" ] || history_dir=$data_dir
+	for directory in "$data_dir" "$history_dir"; do
+	case "$directory" in
 		/|*/../*|*/..|/proc/*|/sys/*|/dev/*|/etc|/usr|/var|/tmp)
 			fail "Invalid data directory"
 			return 1
@@ -67,6 +104,11 @@ start_service() {
 			fail "Data directory must be absolute"
 			return 1
 			;;
+	esac
+	done
+	migrate_legacy_flash || return 1
+	case "$history_max_mb" in
+		''|*[!0-9]*|0*) fail "History limit must be a positive integer in MB"; return 1;;
 	esac
 	case "$log_level" in
 		debug|info|warn|error) ;;
@@ -94,46 +136,22 @@ start_service() {
 
 	# An existing parent may be private after a backup restore or import.
 	umask 022
-	case "$storage" in
-		flash)
-			case "$data_dir" in
-				/tmp/vc100|/tmp/vc100/*|/tmp/vc100-ram|/tmp/vc100-ram/*|/etc/vc100/flash|/etc/vc100/flash/*)
-					fail "Migration source conflicts with flash storage"; return 1;;
-			esac
-			origin=$data_dir
-			if [ -d /tmp/vc100-ram/data ] && [ ! -d /tmp/vc100/data ]; then origin=/tmp/vc100-ram/data; fi
-			mkdir -p /etc/vc100 && prepare_flash "$origin" || return 1
-			data_dir=/tmp/vc100/data
-			;;
-		direct)
-			if [ -e /etc/vc100/flash/initialized ] || [ -d /etc/vc100/flash/a ] ||
-			   [ -d /etc/vc100/flash/b ] || [ "$data_dir" = /tmp/vc100/data ]; then
-				fail "Export flash data before switching back to direct storage"; return 1
-			fi
-			mkdir -p "$data_dir" && chown vc100:vc100 "$data_dir" && chmod 700 "$data_dir" || return 1
-			;;
-		*) fail "Unknown storage mode"; return 1;;
-	esac
+	mkdir -p "$data_dir" "$history_dir" || return 1
 	if [ -d /etc/vc100 ]; then
 		chmod 755 /etc/vc100 || return 1
 	fi
+	chown vc100:vc100 "$data_dir" "$history_dir" || return 1
+	chmod 700 "$data_dir" "$history_dir" || return 1
 	umask 077
 
 	procd_open_instance
-	if [ "$storage" = flash ]; then
-		procd_set_param command /usr/libexec/vc100-flash /usr/bin/vc100
-		procd_set_param env "VC100_ORIGIN=$origin" "VC100_PREVIOUS=$previous" "VC100_DB_MAX_MB=$db_max_mb"
-		procd_set_param term_timeout 60
-	else
-		procd_set_param command /usr/bin/vc100
-		procd_set_param env
-	fi
-	procd_append_param command \
+	procd_set_param command /usr/bin/vc100 \
 		--listen "$listen_host:$listen_port" --http "$http_host:$http_port" \
-		--data-dir "$data_dir" --log-level "$log_level"
+		--data-dir "$data_dir" --history-dir "$history_dir" \
+		--history-max-mb "$history_max_mb" --log-level "$log_level"
 	[ -z "$advertise" ] || procd_append_param command --advertise "$advertise"
 	[ "$metrics" = 0 ] || procd_append_param command --metrics
-	[ -z "$admin_token" ] || procd_append_param env "AC_ADMIN_TOKEN=$admin_token"
+	[ -z "$admin_token" ] || procd_set_param env "AC_ADMIN_TOKEN=$admin_token"
 	procd_set_param user vc100
 	procd_set_param group vc100
 	procd_set_param respawn 3600 5 5

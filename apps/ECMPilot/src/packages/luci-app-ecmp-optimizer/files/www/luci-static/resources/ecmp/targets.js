@@ -8,8 +8,8 @@
 const { tr } = widgets;
 const { h, action, button, select, toggle, check, table, flag, fmt, gain, diff, pct, stamp,
 	icon, patch, notice, modal, cell, pairs, tabs } = widgets;
-const columns = [tr('目标', 'Target'), tr('线路', 'WAN'), tr('状态', 'State'), tr('算法', 'Method'), tr('随机 RTT', 'Random RTT'), tr('优选 RTT', 'Live RTT'), tr('业务收益', 'Traffic gain'), tr('探测收益', 'Probe gain'), tr('命中率', 'Hit rate'), tr('库存', 'Pool'), tr('连接', 'Open')];
-const states = [tr('优选', 'Live'), tr('观察', 'Observe'), tr('停用', 'Disabled'), tr('学习', 'Learning'), tr('验证', 'Pilot'), tr('暂停', 'Paused'), tr('离线', 'Offline')];
+const columns = [tr('目标', 'Target'), tr('线路', 'WAN'), tr('状态', 'State'), tr('筛选策略', 'Method'), tr('随机 RTT', 'Random RTT'), tr('优选 RTT', 'Live RTT'), tr('业务收益', 'Traffic gain'), tr('探测收益', 'Probe gain'), tr('命中率', 'Hit rate'), tr('库存', 'Pool'), tr('连接', 'Open')];
+const states = [tr('优选', 'Live'), tr('观察', 'Observe'), tr('停用', 'Disabled'), tr('学习', 'Learning'), tr('受控验证', 'Pilot'), tr('保护暂停', 'Paused'), tr('离线', 'Offline')];
 const dnsModes = { fixed: tr('固定 IP', 'Fixed IP'), notify: tr('变更提醒', 'Notify'), auto: tr('自动更新', 'Auto-update') };
 const strategies = { auto: tr('自动', 'Auto'), percentile: tr('百分位', 'Top 20%') };
 const detailPages = [tr('实时状态', 'Status'), tr('收益趋势', 'Trends'), tr('端口库存', 'Port pool'), tr('事件记录', 'Events')];
@@ -56,8 +56,8 @@ function options(app, t, manage) {
 		entry(tr('详情', 'Details'), () => detail(app, t), active),
 		entry(tr('编辑', 'Edit'), () => app.manager.edit(t), app.can()),
 		entry(tr('复测', 'Retest'), () => command('recheck'), active && app.can('commands') && t.enabled),
-		entry(tr('重学', 'Relearn'), () => command('relearn'), active && app.can('commands') && t.enabled),
-		(!t.enabled || t.mode !== 'live') && state('live', tr('启用', 'Enabled')),
+		entry(tr('重新学习', 'Relearn'), () => command('relearn'), active && app.can('commands') && t.enabled),
+		(!t.enabled || t.mode !== 'live') && state('live', tr('优选', 'Enabled')),
 		(!t.enabled || t.mode !== 'observe') && state('observe', tr('观察', 'Observe')),
 		t.enabled && state('off', tr('停用', 'Disabled')),
 		manage && state('delete', tr('删除', 'Delete'))));
@@ -72,7 +72,7 @@ function matching(app, stations, manage) {
 	const query = app.query.trim().toLowerCase();
 	const rows = stations.filter(s => {
 		const t = s.t;
-		const state = manage ? (!t.enabled ? tr('停用', 'Disabled') : t.mode === 'observe' ? tr('观察', 'Observe') : t.mode === 'pilot' ? tr('验证', 'Pilot') : tr('优选', 'Live')) : s.state[0];
+		const state = manage ? (!t.enabled ? tr('停用', 'Disabled') : t.mode === 'observe' ? tr('观察', 'Observe') : t.mode === 'pilot' ? tr('受控验证', 'Pilot') : tr('优选', 'Live')) : s.state[0];
 		return (!app.filter || app.filter === state) &&
 			[t.label, t.name, t.domain, t.address, t.region, t.tags, t.note, s.line].join(' ').toLowerCase().includes(query);
 	});
@@ -124,7 +124,7 @@ function list(app, stations, manage) {
 		const ck = manage && checkbox(tr('选择 ', 'Select ') + s.title, selected(t), [t]);
 		const stock = fmt(live.available) + ' / ' + fmt(s.stock);
 		const state = manage ? (!t.enabled ? [tr('停用', 'Disabled'), 'off'] : t.mode === 'observe' ? [tr('观察', 'Observe'), 'caution'] :
-			t.mode === 'pilot' ? [tr('验证', 'Pilot'), 'caution'] : [tr('优选', 'Live'), '']) : s.state;
+			t.mode === 'pilot' ? [tr('受控验证', 'Pilot'), 'caution'] : [tr('优选', 'Live'), '']) : s.state;
 		const dns = dnsModes[t.dns] || '—';
 		if (mobile) {
 			name.append(h('small', null, s.line + ' · ' + state[0]));
@@ -147,7 +147,7 @@ function list(app, stations, manage) {
 		const visible = matching(app, stations, manage);
 		count.textContent = visible.length + tr(' 个', ' ') + (manage || mobile ? '' : tr(' · RTT 单位 ms', ' · RTT in ms'));
 		const all = manage && checkbox(tr('全选', 'Select all'), visible.length > 0 && visible.every(s => selected(s.t)), visible.map(s => s.t));
-		const headings = manage ? [all, tr('目标', 'Target'), tr('线路', 'WAN'), tr('目标地址', 'Endpoint'), tr('端口', 'port'), tr('地址变更', 'Address change'), tr('策略', 'Method'), tr('库存下限', 'Pool floor'), tr('状态', 'State'), tr('操作', 'Actions')] :
+		const headings = manage ? [all, tr('目标', 'Target'), tr('线路', 'WAN'), tr('目标地址', 'Endpoint'), tr('端口', 'port'), tr('地址策略', 'Address change'), tr('筛选策略', 'Method'), tr('库存下限', 'Pool floor'), tr('状态', 'State'), tr('操作', 'Actions')] :
 			[...prefs.columns.map(i => button(columns[i] + (app.sort === i ? app.dir > 0 ? ' ↑' : ' ↓' : ''),
 				() => sort(i), 'ghost', '', { 'aria-label': columns[i] + tr('排序', ' sort') })), tr('操作', 'Actions')];
 		const groups = prefs.group ? Array.from(stats.groupBy(visible, s => s.t.wan).values()) : [visible];
@@ -182,7 +182,7 @@ function list(app, stations, manage) {
 		patch(rows, block, grid);
 	}
 	render();
-	const filters = manage ? [tr('优选', 'Live'), tr('观察', 'Observe'), tr('停用', 'Disabled'), tr('验证', 'Pilot')] : states;
+	const filters = manage ? [tr('优选', 'Live'), tr('观察', 'Observe'), tr('停用', 'Disabled'), tr('受控验证', 'Pilot')] : states;
 	const tools = h('div', 'tools', search,
 		select(tr('筛选状态', 'Filter by state'), [['', tr('全部状态', 'All states')], ...filters], app.filter, v => { app.filter = v; render(); }),
 		mobile ? toggle([tr('紧凑', 'Compact'), tr('卡片', 'Cards')], +prefs.cards, i => app.preference('cards', !!i)) :
@@ -204,7 +204,7 @@ function handshakeTable(rows, multiple, empty = tr('暂无明细', 'No records')
 	const headers = compact ? [item + tr(' / 时间', ' / Time'), tr('实测 / 复测', 'RTT / Retest'), tr('偏差 / 结果', 'Δ / Result')]
 		: [tr('时间', 'Time'), item, tr('上次复测', 'Last retest'), tr('实测 ms', 'RTT (ms)'), tr('偏差', 'Δ'), tr('结果', 'Result')];
 	const pair = (value, hint) => [h('div', null, value), h('small', null, hint)];
-	return [h('small', 'muted', tr('偏差 = 业务 − 近一小时复测（ms）', 'Δ = live RTT − last valid retest within 1 h (ms)'),
+	return [h('small', 'muted', tr('偏差 = 业务 − 近 1 小时复测（ms）', 'Δ = live RTT − last valid retest within 1 h (ms)'),
 		points.some(r => r.suspected) && tr(' · 疑似重传仅供参考', ' · Timing alone cannot confirm retransmission')),
 		table(headers, points.map(r => {
 			const label = multiple ? fmtPort(r.port) : portEvents[r.kind] || r.kind;
@@ -235,7 +235,7 @@ async function showAnomalies(app, station) {
 		const rows = await app.readRows('history', { kind: 'handshakes', target, from: now - 86400, to: now + 1 });
 		content = handshakeTable(rows, true);
 	} catch {
-		content = notice(tr('明细读取失败', 'Details unavailable'), 'err');
+		content = notice(tr('异常明细加载失败，请稍后重试。', 'Details unavailable'), 'err');
 	}
 	if (dialog.open && !invalidated) {
 		if (current !== scope()) return dialog.update();
@@ -283,7 +283,7 @@ function comparison(app, station) {
 				canView && button(tr('异常明细', 'View anomalies'), () => showAnomalies(app, station))),
 			h('div', 'tools', tr('中位收益 ', 'Median gain '), gain(events.typical.pct), diff(events.typical.delta),
 				h('small', 'muted', tr('同窗配对 ', 'Matched samples · ') + fmt(events.typical.n))),
-			table([tr('异常率', 'Rate'), tr('异常 / 尝试', 'Anomalies / Attempts'), tr('成功 >1秒', 'Success > 1 s'), tr('观测重传', 'Observed retransmissions'), tr('超时', 'Timeouts')], [[
+			table([tr('异常率', 'Rate'), tr('异常 / 尝试', 'Anomalies / Attempts'), tr('成功 > 1 秒', 'Success > 1 s'), tr('观测重传', 'Observed retransmissions'), tr('超时', 'Timeouts')], [[
 				pct(events.rate), fmt(events.abnormal) + ' / ' + fmt(events.attempts), fmt(events.slow),
 				fmt(events.retransmit), fmt(events.timeout)
 			]])),
@@ -293,11 +293,11 @@ function comparison(app, station) {
 		h('section', 'panel pad', pairs([
 			[tr('当前状态', 'Current state'), [flag(...station.state), live.pause && ' · ' + widgets.reason(live.pause)]],
 			[tr('当前连接', 'Connections'), fmt(live.established)],
-			[tr('正式发放', 'Issued'), fmt(station.issuedLive)], [tr('缺货回退', 'Empty pool'), fmt(live.fallback_empty)],
+			[tr('优选分配', 'Issued'), fmt(station.issuedLive)], [tr('库存不足回退', 'Empty pool'), fmt(live.fallback_empty)],
 			[tr('未激活回退', 'Inactive'), fmt(live.fallback_inactive)], [tr('端口冲突', 'Port conflicts'), fmt(live.conflicts)],
-			[tr('当前出口', 'WAN address'), station.line + ' · ' + (live.address || '—')],
+			[tr('出口地址', 'WAN address'), station.line + ' · ' + (live.address || '—')],
 			[tr('最近验证', 'Last verified'), stamp(live.verified_at)], [tr('地址策略', 'DNS policy'), dnsModes[t.dns]],
-			[tr('普通排除', 'Excluded ports'), t.exclude_ports || '—'], [tr('标签', 'Tags'), t.tags?.join('、') || '—'], [tr('备注', 'Notes'), t.note || '—']
+			[tr('普通端口排除', 'Excluded ports'), t.exclude_ports || '—'], [tr('标签', 'Tags'), t.tags?.join('、') || '—'], [tr('备注', 'Notes'), t.note || '—']
 		]))
 	];
 }
@@ -351,7 +351,7 @@ function portDetail(app, station, p) {
 				h('div', 'head', h('h2', null, tr('复测与使用', 'Retests and traffic'))),
 				handshakeTable(detail, false, source.loading ? tr('正在读取', 'Loading') : tr('暂无记录', 'No records'))) : null,
 			daily.length ? h('section', 'panel tablebox', h('div', 'head', h('h2', null, tr('每日汇总', 'Daily summary'))),
-				table([tr('日期', 'Date'), tr('复测', 'Retest'), tr('已连接', 'Connected'), tr('有效数', 'Valid'), tr('均值 (ms)', 'Mean (ms)')], daily.map(r => [
+				table([tr('日期', 'Date'), tr('复测', 'Retest'), tr('已连接', 'Connected'), tr('有效数', 'Valid'), tr('均值（ms）', 'Mean (ms)')], daily.map(r => [
 					stamp(r.at).slice(0, 5), fmt(r.checked ?? 0), fmt(r.connected ?? 0), fmt(r.n),
 					valid(r) ? fmt(r.rtt, 2) : '—'
 				]))) : null);
@@ -401,7 +401,7 @@ function pool(app, station, filter) {
 	}
 	render();
 	return h('div', 'stack pool', source.error && notice(source.error, 'err'),
-		!app.snapshot.features?.ports && notice(tr('当前版本仅显示可发端口', 'Only ready ports are shown on this version'), 'info'), controls, tools, out);
+		!app.snapshot.features?.ports && notice(tr('当前版本仅支持显示可用端口。', 'Only ready ports are shown on this version'), 'info'), controls, tools, out);
 }
 
 function detail(app, target) {
@@ -452,7 +452,7 @@ function detail(app, target) {
 				button(tr('编辑', 'Edit'), () => app.manager.edit(t), '', '', { disabled: !app.can() }),
 				button(tr('复测', 'Retest'), () => app.manager.command('recheck', t), '', '', { disabled: !app.can('commands') || !t.enabled }),
 				action('more', tr('目标操作', 'Target actions'), () => options(app, t, false)))),
-			h('div', 'grid4', cell(tr('线路', 'WAN'), line), cell(tr('算法', 'Method'), method),
+			h('div', 'grid4', cell(tr('线路', 'WAN'), line), cell(tr('筛选策略', 'Method'), method),
 				cell(tr('业务收益', 'Traffic gain'), gain(business.pct), business.delta != null && diff(business.delta)),
 				cell(tr('探测收益', 'Probe gain'), gain(probe.pct), probe.delta != null && diff(probe.delta))));
 		let body;

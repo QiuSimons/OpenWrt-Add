@@ -6,7 +6,7 @@
 const { tr } = widgets;
 const { h, button, select, table, notice, modal, toast, patch, stamp, title } = widgets;
 const dnsModes = [['notify', tr('变更提醒', 'Notify')], ['auto', tr('自动更新', 'Auto-update')], ['fixed', tr('固定 IP', 'Fixed IP')]];
-const issues = { changed: tr('地址变更', 'Address change'), multiple: tr('多地址', 'Multiple IPs'), invalid: tr('地址无效', 'Invalid address'), failed: tr('解析失败', 'DNS failed'),
+const issues = { changed: tr('地址变更', 'Address change'), multiple: tr('多地址', 'Multiple IPs'), invalid: tr('地址不可用', 'Invalid address'), failed: tr('解析失败', 'DNS failed'),
 	conflict: tr('地址冲突', 'Address conflict'), awaiting: tr('待复核', 'Pending'), updated: tr('已更新', 'Updated') };
 const limits = { label: 64, region: 32, note: 256 };
 
@@ -34,8 +34,8 @@ function validPorts(input, preferred, minimum = 96) {
 		const match = /^(\d{1,5})(?:-(\d{1,5}))?$/.exec(part.trim());
 		if (!match) return tr('请用英文逗号分隔端口或区间', 'Separate ports or ranges with commas');
 		const from = +match[1], to = +(match[2] ?? match[1]);
-		if (from < min || to > max || from > to) return tr('端口范围为 ', 'Port range ') + min + '–' + max;
-		if (!preferred && from <= last) return tr('普通端口需升序且不重叠', 'Sort ordinary ports and remove overlaps');
+		if (from < min || to > max || from > to) return tr('端口范围需在 ', 'Port range ') + min + tr(' 至 ', '–') + max + tr(' 之间', '');
+		if (!preferred && from <= last) return tr('普通端口请按从小到大排列，且区间不能重叠', 'Sort ordinary ports and remove overlaps');
 		ranges.push([from, to]);
 		last = to;
 	}
@@ -54,11 +54,11 @@ function validPorts(input, preferred, minimum = 96) {
 function validTarget(t, targets, previous) {
 	const errors = [];
 	if (!t.wan || !t.device) errors.push(['wan', tr('请选择出口线路', 'Select a WAN')]);
-	if (t.domain && !validDomain(t.domain)) errors.push(['domain', tr('域名无效', 'Invalid domain')]);
+	if (t.domain && !validDomain(t.domain)) errors.push(['domain', tr('域名格式不正确，请重新填写', 'Invalid domain')]);
 	if (t.dns !== 'fixed' && !t.domain) errors.push(['domain', tr('请填写域名或选择固定 IP', 'Enter a domain or select Fixed IP')]);
 	if ((t.dns === 'fixed' || t.address) && !isPublic(t.address))
-		errors.push(['address', tr('请填写有效公网 IPv4', 'Enter a public IPv4 address')]);
-	if (!Number.isInteger(t.port) || t.port < 1 || t.port > 65535) errors.push(['port', tr('端口范围为 1–65535', 'Port range 1–65535')]);
+		errors.push(['address', tr('请填写可用的公网 IPv4 地址', 'Enter a public IPv4 address')]);
+	if (!Number.isInteger(t.port) || t.port < 1 || t.port > 65535) errors.push(['port', tr('端口范围需在 1 至 65535 之间', 'Port range 1–65535')]);
 	const omit = validPorts(t.exclude_ports, false);
 	if (omit) errors.push(['exclude_ports', omit]);
 	if (targets.some(x => x !== previous && x.device === t.device && x.port === t.port &&
@@ -66,7 +66,7 @@ function validTarget(t, targets, previous) {
 		errors.push(['port', tr('同一出口的目标和端口重复', 'Duplicate endpoint on this WAN')]);
 	for (const key of Object.keys(limits))
 		if (Array.from(t[key] || '').length > limits[key] || /[\u0000-\u001f\u007f]/.test(t[key]))
-			errors.push([key, tr('限 ', 'Max ') + limits[key] + tr(' 字且不含控制字符', ' characters without control characters')]);
+			errors.push([key, tr('最多 ', 'Max ') + limits[key] + tr(' 字，且不可换行', ' characters without control characters')]);
 	if (t.tags.length > 16 || t.tags.some(tag => Array.from(tag).length > 24 || /[\u0000-\u001f\u007f]/.test(tag)))
 		errors.push(['tags', tr('最多 16 个标签，每项 24 字', 'Up to 16 tags, 24 characters each')]);
 	return errors.concat(Object.entries(anchor.validate(t, targets, previous)));
@@ -145,14 +145,14 @@ function edit(manager, target, error) {
 	const hint = notice('', 'info');
 	const resolve = button(tr('解析', 'Resolve'), async () => {
 		const domain = controls.domain.value.trim().toLowerCase().replace(/\.$/, '');
-		if (!validDomain(domain)) return errors([['domain', tr('域名无效', 'Invalid domain')]]);
+		if (!validDomain(domain)) return errors([['domain', tr('域名格式不正确，请重新填写', 'Invalid domain')]]);
 		if (!manager.guard('dns')) return;
 		resolve.disabled = true;
 		try {
 			const result = await app.call('resolve', { domain });
 			if (!dialog.open || domain !== controls.domain.value.trim().toLowerCase().replace(/\.$/, '')) return;
 			const addresses = (result.addresses || []).filter(isPublic);
-			if (!addresses.length) return errors([['domain', tr('暂无有效解析结果', 'No valid addresses')]]);
+			if (!addresses.length) return errors([['domain', tr('未解析到可用的公网地址', 'No valid addresses')]]);
 			const choose = modal(tr('选择地址', 'Select IP'));
 			choose.inside.append(...addresses.map(address => button(address, () => {
 				controls.address.value = address;
@@ -166,7 +166,7 @@ function edit(manager, target, error) {
 	const modeHint = h('small', 'wide');
 	const mapping = h('div', 'formgrid',
 		wanHint,
-		field(anchor.labels.anchor_enabled, 'anchor_enabled', +!!t.anchor_enabled, [[0, tr('关闭', 'Off')], [1, tr('启用', 'Enabled')]]),
+		field(anchor.labels.anchor_enabled, 'anchor_enabled', +!!t.anchor_enabled, [[0, tr('停用', 'Off')], [1, tr('启用', 'Enabled')]]),
 		field(anchor.labels.anchor_mode, 'anchor_mode', t.anchor_mode || 'idle', Object.entries(anchor.modes)),
 		field(anchor.labels.anchor, 'anchor', t.anchor, 'text', { placeholder: tr('IPv4:端口', 'IPv4:port') }),
 		field(anchor.labels.anchor_check, 'anchor_check', t.anchor_check, 'text', { placeholder: tr('IPv4:端口 · 选填', 'IPv4:port · optional') }),
@@ -176,7 +176,7 @@ function edit(manager, target, error) {
 		field(tr('目标名称', 'Target name'), 'label', t.label || '', 'text', { placeholder: t.name || tr('选填', 'Optional') }),
 		field(tr('出口线路', 'WAN'), 'wan', t.wan, wans),
 		field(tr('域名', 'Domain'), 'domain', t.domain),
-		field(tr('目标端口 · TCP', 'Remote TCP port'), 'port', t.port, 'number', { min: 1, max: 65535 }),
+		field(tr('目标端口（TCP）', 'Remote TCP port'), 'port', t.port, 'number', { min: 1, max: 65535 }),
 		field(tr('地址策略', 'DNS policy'), 'dns', t.dns, dnsModes),
 		h('div', 'lookup', field(tr('目标 IPv4', 'Remote IPv4'), 'address', t.address, 'text', { placeholder: tr('按域名解析', 'Resolve domain') }), resolve),
 		field(tr('运行方式', 'Mode'), 'mode', t.enabled ? t.mode : 'off', mode),
@@ -197,7 +197,7 @@ function edit(manager, target, error) {
 			controls.address.value = domain === t.domain ? t.address || '' : '';
 		previousDomain = domain;
 		hint.textContent = dns === 'fixed' ? tr('固定地址不随域名更新。', 'Pinned IP does not follow DNS.') : dns === 'auto'
-			? tr('连续两次解析一致后更新，多地址需确认。', 'Two consistent answers required. Confirm multiple IPs.')
+			? tr('连续 2 次解析一致后自动更新；返回多个地址时需手动确认。', 'Two consistent answers required. Confirm multiple IPs.')
 			: tr('每 ', 'Check every ') + draft.main.dns_interval + tr(' 分钟检查，仅提醒变更。', ' min. Notify only.');
 	}
 	controls.domain.addEventListener('input', dnsChange);
@@ -271,7 +271,7 @@ function importTargets(manager) {
 			if (!raw.trim()) return;
 			const m = /^([a-z0-9.-]+)(?::(\d+))?(?:@([\d.]+))?$/i.exec(raw.trim());
 			if (!m || isPublic(m[1]) && m[3]) {
-				rows.push([i + 1, raw, tr('格式错误', 'Invalid format')]);
+				rows.push([i + 1, raw, tr('格式有误，请按提示格式填写', 'Invalid format')]);
 				return;
 			}
 			const t = defaults(app, wan.value);

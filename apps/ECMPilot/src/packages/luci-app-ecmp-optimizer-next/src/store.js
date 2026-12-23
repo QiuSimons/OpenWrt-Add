@@ -14,7 +14,7 @@ export const columns = [
   tr('目标', 'Target'),
   tr('线路', 'WAN'),
   tr('状态', 'State'),
-  tr('算法', 'Method'),
+  tr('筛选策略', 'Method'),
   tr('随机 RTT', 'Random RTT'),
   tr('优选 RTT', 'Live RTT'),
   tr('业务收益', 'Traffic gain'),
@@ -192,13 +192,13 @@ export async function readRows(method, args) {
       if (document.hidden || !active) throw new Error(tr('读取已暂停', 'Paused'))
       const page = await request(method, { ...args, to, offset })
       if (version !== generation || route !== identity(method, args.target)) throw new Error(tr('读取范围已变化', 'Range changed'))
-      if (!Array.isArray(page.rows)) throw new Error(tr('数据格式不兼容', 'Incompatible data'))
+      if (!Array.isArray(page.rows)) throw new Error(tr('数据加载异常，请刷新页面或检查版本兼容性。', 'Incompatible data'))
       rows.push(...page.rows)
       if (page.next == null && !page.cursor) return rows
       const next = page.cursor || { to, offset: page.next }
       if (!Number.isSafeInteger(next.offset) || next.offset < 0 ||
           (page.cursor && (!Number.isSafeInteger(next.to) || next.to <= args.from || next.to > to)) ||
-          (next.to === to && next.offset <= offset)) throw new Error(tr('分页异常', 'Invalid pagination'))
+          (next.to === to && next.offset <= offset)) throw new Error(tr('历史数据读取中断，请刷新页面后重试。', 'Invalid pagination'))
       to = next.to
       offset = next.offset
     }
@@ -411,7 +411,7 @@ export function start(api, initial) {
   active = true
   s.writable = !!api.canWrite()
   if (initial?.now) receive(initial)
-  else s.failure = tr('面板接口不可用', 'Dashboard unavailable')
+  else s.failure = tr('无法连接服务，请刷新页面或检查服务状态。', 'Dashboard unavailable')
   schedule()
   timer = setInterval(clock, 500)
   document.addEventListener('visibilitychange', visibility)

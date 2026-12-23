@@ -11,7 +11,6 @@ var reload = rpc.declare({ object: 'vc100', method: 'reload', expect: {} });
 
 return baseclass.extend({
 	info: info,
-	saveSnapshot: rpc.declare({ object: 'vc100', method: 'save', expect: {} }),
 	logs: logs,
 	readOnly: function() { return !L.hasViewPermission(); },
 	reloadService: function() {

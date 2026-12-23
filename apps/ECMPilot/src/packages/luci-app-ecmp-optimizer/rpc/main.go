@@ -55,7 +55,7 @@ func run(args []string, input io.Reader) any {
 	if len(args) == 1 && args[0] == "list" {
 		return methods
 	}
-	invalid := fail("invalid", "请求无效")
+	invalid := fail("invalid", "请求参数有误，请刷新后重试")
 	if len(args) != 2 || args[0] != "call" || methods[args[1]] == nil {
 		return invalid
 	}
@@ -83,7 +83,7 @@ func run(args []string, input io.Reader) any {
 		return state.query(method, data)
 	}
 	if !state.compatible() {
-		return fail("unsupported", "核心版本不兼容")
+		return fail("unsupported", "核心服务与面板版本不兼容，请升级至配套版本")
 	}
 	if method == "command" {
 		return state.command(data)
@@ -216,24 +216,24 @@ func (s live) command(data json.RawMessage) any {
 	}
 	panel, err := management.Snapshot()
 	if err != nil || q.Revision == "" || q.Revision != panel["revision"] || panel["pending"] == true {
-		return fail("conflict", "配置已变更")
+		return fail("conflict", "配置已变更，请刷新后重试")
 	}
 	if s.State != "running" {
-		return fail("offline", "服务未运行")
+		return fail("offline", "核心服务未运行，请先启用服务")
 	}
 	if s.ConfigHash != q.Revision {
-		return fail("conflict", "运行配置已变更")
+		return fail("conflict", "当前运行配置已变更，请刷新后重试")
 	}
 	switch q.Action {
 	case "restart":
 		if q.Target != "" || q.Port != 0 {
-			return fail("invalid", "操作无效")
+			return fail("invalid", "当前操作不可用，请刷新后重试")
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "/etc/init.d/ecmp-optimizer", "restart")
 		if cmd.Run() != nil {
-			return fail("restart", "服务重启失败")
+			return fail("restart", "服务重启失败，请检查系统状态后重试")
 		}
 		for ctx.Err() == nil {
 			time.Sleep(250 * time.Millisecond)
@@ -242,21 +242,21 @@ func (s live) command(data json.RawMessage) any {
 				return object{"ok": true}
 			}
 		}
-		return fail("timeout", "未确认服务恢复")
+		return fail("timeout", "服务重启超时，请稍后刷新确认运行状态")
 	case "clear":
 		if q.Target != "" || q.Port != 0 {
-			return fail("invalid", "操作无效")
+			return fail("invalid", "当前操作不可用，请刷新后重试")
 		}
 	case "recheck", "relearn", "anchor_check":
 		if _, ok := s.Targets[q.Target]; !ok || (q.Port != 0 && (q.Action != "recheck" || q.Port < 61000 || q.Port > 65535)) {
-			return fail("invalid_target", "目标或端口无效")
+			return fail("invalid_target", "目标或端口不存在，请刷新后重试")
 		}
 	default:
-		return fail("invalid", "操作无效")
+		return fail("invalid", "当前操作不可用，请刷新后重试")
 	}
 	b, err := callCore(object{"kind": "command", "target": q.Target, "port": q.Port, "action": q.Action})
 	if err != nil || !json.Valid(b) {
-		return fail("command", "操作失败")
+		return fail("command", "操作未完成，请稍后重试")
 	}
 	return json.RawMessage(b)
 }

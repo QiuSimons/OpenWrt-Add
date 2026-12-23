@@ -33,7 +33,7 @@ func (s live) handshakes(q request, now int64) object {
 	t, ok := s.Targets[q.Target]
 	if !ok || q.WAN != "" || q.Step != 0 || q.Offset != 0 || q.To-q.From > 86401 || q.To > now+2 || q.From < now-7*86400 ||
 		s.State != "running" || !s.compatible() || t.WAN == "" || t.Address == "" || t.Target == "" || t.Port == 0 {
-		return fail("invalid", "明细范围无效")
+		return fail("invalid", "查询范围超出限制，请重新选择")
 	}
 	remote := t.Target + ":" + strconv.Itoa(t.Port)
 	limit := min(q.Limit, 50)
@@ -49,7 +49,7 @@ func (s live) handshakes(q request, now int64) object {
 	deadline := time.Now().Add(5 * time.Second)
 	for hour := start - start%3600 - 3600; hour <= min(q.To+3600, now); hour += 3600 {
 		if time.Now().After(deadline) {
-			return fail("timeout", "明细读取超时")
+			return fail("timeout", "明细读取超时，请稍后重试")
 		}
 		name := strconv.FormatInt(hour, 10) + "-ports.bin"
 		var data []byte
@@ -59,7 +59,7 @@ func (s live) handshakes(q request, now int64) object {
 				continue
 			}
 			if err != nil {
-				return fail("history", "明细读取失败")
+				return fail("history", "明细读取失败，请稍后重试")
 			}
 			data = b
 			break

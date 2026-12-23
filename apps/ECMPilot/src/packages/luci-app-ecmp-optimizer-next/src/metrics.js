@@ -41,7 +41,7 @@ export function history(rows, resource = false, period = s.period) {
   const labels = spans.map(({ start, end }) => {
     const left = widgets.stamp(start / 1000).slice(0, -3)
     const right = widgets.stamp(end / 1000).slice(0, -3)
-    return left + ' – ' + (left.slice(0, 5) === right.slice(0, 5) ? right.slice(6) : right)
+    return left + tr(' 至 ', ' – ') + (left.slice(0, 5) === right.slice(0, 5) ? right.slice(6) : right)
   })
   return { points, spans, labels, step: step * 1000, source }
 }

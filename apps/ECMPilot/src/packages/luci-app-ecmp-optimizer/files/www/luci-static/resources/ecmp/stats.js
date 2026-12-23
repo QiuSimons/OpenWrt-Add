@@ -6,7 +6,7 @@
 const { tr } = widgets;
 const periods = [tr('1 小时', '1 h'), tr('6 小时', '6 h'), tr('24 小时', '24 h'), tr('7 天', '7 d'), tr('30 天', '30 d')];
 const quantiles = ['Mean', 'Median', 'P95'];
-const groups = [tr('随机对照', 'Random control'), tr('独立复测', 'Retests'), tr('真实优选', 'Live traffic')];
+const groups = [tr('随机对照', 'Random control'), tr('独立复测', 'Retests'), tr('业务优选', 'Live traffic')];
 const kinds = ['Control', 'Recheck', 'Optimized'];
 const ageBins = ['0–5', '5–10', '10–15', '15–30', '30–45', '45–60'];
 
@@ -176,13 +176,13 @@ function summary(rows, prefs) {
 
 function stateOf(target, live, enabled) {
 	if (!target.enabled) return [tr('停用', 'Disabled'), 'off'];
-	if (!enabled) return [tr('暂停', 'Paused'), 'off'];
+	if (!enabled) return [tr('保护暂停', 'Paused'), 'off'];
 	switch (live?.state) {
 	case 'wan_down': return [tr('离线', 'Offline'), 'bad'];
-	case 'paused': return [tr('暂停', 'Paused'), 'caution'];
+	case 'paused': return [tr('保护暂停', 'Paused'), 'caution'];
 	case 'warming': return [tr('学习', 'Learning'), 'caution'];
 	case 'observe': return [tr('观察', 'Observe'), 'caution'];
-	case 'pilot': return [tr('验证', 'Pilot'), 'caution'];
+	case 'pilot': return [tr('受控验证', 'Pilot'), 'caution'];
 	case 'live': return [tr('优选', 'Live'), ''];
 	default: return [tr('未知', 'Unknown'), 'off'];
 	}

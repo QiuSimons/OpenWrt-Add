@@ -16,7 +16,7 @@ const labels = {
 const modes = { idle: tr('空闲连接', 'Idle TCP'), echo: 'ECMPilot Anchor' };
 const defaults = { anchor_enabled: false, anchor: '', anchor_mode: 'idle', anchor_check: '', anchor_key: '' };
 const limits = { anchor_limit: { initial: 256, max: 1024 }, anchor_wan_limit: { initial: 128, max: 512 } };
-const clearEcho = tr('切到空闲连接将停用回显认证，并清空密钥文件名和自检端点。继续？',
+const clearEcho = tr('切换为空闲连接后，将停用回显认证，并清空密钥文件名和自检端点。是否继续？',
 	'Switch to idle TCP? This disables echo authentication and clears the key file ID and check endpoint.');
 const keyHint = tr('仅填文件名，不含 .key', 'File ID only, without .key');
 const echoHint = tr('应用后在目标详情手动自检', 'Apply, then run the check in target details.');
@@ -25,7 +25,7 @@ const idleHint = tr('空闲连接仅监测连接状态', 'Idle TCP only reports 
 function limitError(key, value) {
 	const max = limits[key].max;
 	return Number.isInteger(value) && value >= 8 && value <= max ? '' :
-		tr('请输入整数 ', 'Enter an integer from ') + '8–' + max;
+		tr('请输入 8 至 ', 'Enter an integer from 8–') + max + tr(' 之间的整数', '');
 }
 
 function wanAddress(snapshot, target) {
@@ -63,7 +63,7 @@ function validate(t, targets, previous) {
 	if (!active && previous && ['anchor', 'anchor_mode', 'anchor_key', 'anchor_check'].every(k => previous[k] === t[k]))
 		return errors;
 	if (active && t.anchor_mode !== 'echo' && (t.anchor_key || t.anchor_check))
-		errors.anchor_mode = tr('密钥和自检需选回显模式', 'Keys and checks require ECMPilot Anchor mode');
+		errors.anchor_mode = tr('使用密钥或自检需选择 ECMPilot Anchor 模式', 'Keys and checks require ECMPilot Anchor mode');
 	for (const key of ['anchor', 'anchor_check']) {
 		const endpoint = t[key];
 		if (!endpoint && (key === 'anchor_check' || !t.anchor_enabled)) continue;
@@ -74,7 +74,7 @@ function validate(t, targets, previous) {
 	if (t.anchor_check && t.anchor_check === t.anchor)
 		errors.anchor_check = tr('与锚定端点重复', 'Matches the anchor endpoint');
 	if (t.anchor_key && !/^[a-zA-Z0-9_]{1,32}$/.test(t.anchor_key))
-		errors.anchor_key = tr('限 1–32 位字母、数字或下划线', 'Use 1–32 letters, digits or underscores');
+		errors.anchor_key = tr('限 1 至 32 位字母、数字或下划线', 'Use 1–32 letters, digits or underscores');
 	if (!active) return errors;
 	for (const x of others) {
 		if (!x.anchor_enabled) continue;
@@ -132,7 +132,7 @@ function canCheck(snapshot, target, draft) {
 }
 
 const reasons = {
-	capacity: tr('锚定数已达上限', 'Anchor limit reached'), fd: tr('文件描述符不足', 'File descriptor pressure'),
+	capacity: tr('锚定数已达上限', 'Anchor limit reached'), fd: tr('系统连接资源不足', 'File descriptor pressure'),
 	memory: tr('内存不足', 'Memory pressure'), conntrack: tr('连接跟踪压力', 'Conntrack pressure'),
 	endpoint: tr('端点异常', 'Endpoint failure'), key: tr('密钥不可用', 'Key unavailable'),
 	cooldown: tr('冷却中', 'Cooling down'), paused: tr('已暂停', 'Paused'),
@@ -162,7 +162,7 @@ function comparison(a) {
 			return [label, fmt(sample?.samples), valid ? fmt(sample.control_ms, 2) : '—',
 				valid ? fmt(sample.business_ms, 2) : '—', valid && Number.isFinite(sample.gain_pct) ? pct(sample.gain_pct) : unknown];
 		}),
-		note: tr('前后样本仅供参考，无法归因', 'Before and after samples do not establish causation.')
+		note: tr('前后样本仅供参考，不能直接证明锚定效果。', 'Before and after samples do not establish causation.')
 	};
 }
 
@@ -193,7 +193,7 @@ function details(snapshot, t) {
 		[tr('本出口锚定', 'WAN anchors'), usage(a?.wan_open, a?.wan_limit)],
 		[tr('文件描述符', 'File descriptors'), usage(a?.fd_used, a?.fd_limit)],
 		[tr('连接跟踪', 'Conntrack'), usage(a?.conntrack, a?.conntrack_max)],
-		[tr('锚定对象估算', 'Anchor socket objects (est.)'), size(a?.socket_base_bytes)],
+		[tr('锚定连接内存估算', 'Anchor socket objects (est.)'), size(a?.socket_base_bytes)],
 		[tr('整机 TCP 缓冲', 'System TCP buffers'), Number.isFinite(a?.socket_kib) ? size(a.socket_kib * 1024) : '—']
 	];
 	info.test = [[tr('业务映射复用', 'Traffic mapping reuse'), unknown]];

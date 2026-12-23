@@ -8,9 +8,9 @@ import {
 } from './store'
 
 const key = 'ecmp-optimizer.setup.v1'
-const steps = [tr('添加业务', 'Add service'), tr('检查环境', 'Check setup'), tr('验证效果', 'Verify results')]
+const steps = [tr('添加目标', 'Add service'), tr('检查环境', 'Check setup'), tr('验证效果', 'Verify results')]
 const endpointLabel = tr('公网 IPv4 或域名', 'Public IPv4 or domain')
-const portLabel = tr('远端 TCP 端口', 'Remote TCP port')
+const portLabel = tr('目标端口（TCP）', 'Remote TCP port')
 const wanLabel = tr('出口线路', 'WAN')
 const choiceLabel = tr('选择公网 IPv4', 'Choose public IPv4')
 const missing = tr('样本不足', 'Insufficient samples')
@@ -112,7 +112,7 @@ watch(routeKey, () => {
   permitted.value = mapped.value = false
   if (checked.value) {
     checked.value = null
-    warning.value = tr('出口或配置已变，请重新检查', 'WAN or configuration changed. Check again.')
+    warning.value = tr('出口线路或配置已变更，请重新检查。', 'WAN or configuration changed. Check again.')
   }
 })
 
@@ -128,10 +128,10 @@ async function resolve() {
     if (!isActive() || name !== domain.value || !can('dns') || !empty.value) return
     results.value = [...new Set((reply.addresses || []).filter(goodIP))]
     if (!results.value.length) warning.value = tr('未解析到公网 IPv4', 'No public IPv4 found')
-    else if (reply.issue === 'invalid') warning.value = tr('部分记录无效，请核对地址', 'Some records were invalid. Check the addresses.')
+    else if (reply.issue === 'invalid') warning.value = tr('部分解析结果不可用，请核对地址。', 'Some records were invalid. Check the addresses.')
     else if (results.value.length === 1) selectedIP.value = results.value[0]
   } catch {
-    warning.value = tr('解析失败，请核对域名和 DNS', 'Lookup failed. Check the domain and DNS settings.')
+    warning.value = tr('域名解析失败，请检查域名拼写或网络 DNS 设置后重试。', 'Lookup failed. Check the domain and DNS settings.')
   } finally {
     lookup.value = false
   }
@@ -268,16 +268,16 @@ const business = computed(() => {
             [tr('出口 IPv4', 'WAN IPv4'), route?.address],
           ]" />
           <Pairs :items="[
-            [tr('普通源端口', 'Ordinary source ports'), '1024–60999'],
-            [tr('优选源端口', 'Preferred source ports'), '61000–65535'],
-            [tr('优选排除', 'Excluded preferred ports'), config.main.exclude_preferred_ports || tr('无', 'None')],
+            [tr('普通源端口', 'Ordinary source ports'), tr('1024 至 60999', '1024–60999')],
+            [tr('优选源端口', 'Preferred source ports'), tr('61000 至 65535', '61000–65535')],
+            [tr('优选端口排除', 'Excluded preferred ports'), config.main.exclude_preferred_ports || tr('无', 'None')],
           ]" />
         </div>
         <small v-if="stats.anchor.hint(s.snapshot, checked)">{{ stats.anchor.hint(s.snapshot, checked) }}</small>
         <n-alert type="warning">
-          <div>{{ tr('观察会主动探测远端。', 'Observation actively probes the remote service.') }}</div>
-          <div>{{ tr('匹配新连接将改写源 NAT。', 'Source NAT changes for matching new connections.') }}</div>
-          <div>{{ tr('未扫描其他服务的端口冲突。', 'Conflicts with other services are not scanned.') }}</div>
+          <div>{{ tr('观察模式下，系统将主动探测目标服务器。', 'Observation actively probes the remote service.') }}</div>
+          <div>{{ tr('匹配的新连接将调整源端口转发方式。', 'Source NAT changes for matching new connections.') }}</div>
+          <div>{{ tr('系统不会自动检测其他服务的端口占用，请提前确认。', 'Conflicts with other services are not scanned.') }}</div>
         </n-alert>
         <n-checkbox v-model:checked="permitted" :disabled="disabled">{{ tr('已获准定期探测该服务', 'I have permission to probe this service periodically.') }}</n-checkbox>
         <n-checkbox v-model:checked="mapped" :disabled="disabled">{{ tr('已核对出口、转发与端口预留', 'I checked the WAN, NAT rules, forwarding and reserved ports.') }}</n-checkbox>
@@ -298,20 +298,20 @@ const business = computed(() => {
             <Tile :label="tr('冷却中', 'Cooling')" :value="num(current.cooling)" />
             <Tile :label="tr('合格储备', 'Qualified spares')" :value="num(current.spare)" />
             <Tile :label="tr('有效复测', 'Valid retests')" :value="num(current.stats?.recheck?.Valid)" />
-            <Tile :label="tr('可分配', 'Ready')" :value="num(current.available)" />
+            <Tile :label="tr('可用端口', 'Ready')" :value="num(current.available)" />
             <Tile :label="tr('最近探测收益', 'Last probe gain')" :value="probe?.value" :hint="probe?.hint || missing" />
           </div>
           <n-alert v-if="current.conflicts > 0" type="warning">
             {{ tr('端口冲突 ', 'Port conflicts: ') + num(current.conflicts) + tr('，请核对排除项', '. Review exclusions.') }}
           </n-alert>
-          <small v-if="observing">{{ tr('观察时可分配为 0 属正常', 'Zero ready ports is normal during observation.') }}</small>
+          <small v-if="observing">{{ tr('观察模式下，可用端口为 0 属于正常现象。', 'Zero ready ports is normal during observation.') }}</small>
           <template v-else>
             <b>{{ current.available > 0
-              ? tr('新建独立 TCP，核对计数增量', 'Open a fresh TCP connection and check which counters increase.')
-              : tr('有可用端口后另建 TCP 连接', 'Wait for ready ports, then open a fresh TCP connection.') }}</b>
+              ? tr('请新建一条 TCP 连接，并观察下方计数是否增加。', 'Open a fresh TCP connection and check which counters increase.')
+              : tr('请等待出现可用端口后，再新建 TCP 连接进行验证。', 'Wait for ready ports, then open a fresh TCP connection.') }}</b>
             <div class="setup-metrics">
               <Tile :label="tr('优选分配', 'Assignments')" :value="num(current.issued)" />
-              <Tile :label="tr('缺货回退', 'Empty pool')" :value="num(current.fallback_empty)" />
+              <Tile :label="tr('库存不足回退', 'Empty pool')" :value="num(current.fallback_empty)" />
               <Tile :label="tr('未激活回退', 'Inactive fallback')" :value="num(current.fallback_inactive)" />
               <Tile :label="tr('业务收益 · ', 'Traffic gain · ') + periods[s.period]" :value="business?.value" :hint="business?.hint || missing" />
             </div>

@@ -194,7 +194,7 @@ func decodeConfig(rows map[string]section, meta sites) (config, error) {
 		}
 		if raw := row.value("tags"); raw != "" {
 			if err := json.Unmarshal([]byte(raw), &t.Tags); err != nil {
-				return config{}, errors.New("目标标签格式无效")
+				return config{}, errors.New("目标标签格式有误，请检查配置")
 			}
 		}
 		// The deployment manifest only supplies missing metadata for the
@@ -302,7 +302,7 @@ func load() (*snapshot, error) {
 	again, err := os.ReadFile(configPath)
 	rev := digest(raw)
 	if err != nil || digest(again) != rev {
-		return nil, errors.New("配置已变更，请刷新")
+		return nil, errors.New("配置已变更，请刷新后重试")
 	}
 	return &snapshot{Raw: raw, Revision: rev, Pending: pending(), Config: c, Sections: u.Values, Sites: meta, WANs: devices}, nil
 }

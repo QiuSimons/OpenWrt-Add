@@ -38,13 +38,13 @@ function portError(input, preferred, minimum = 1) {
   const max = preferred ? 65535 : 60999
   const intervals = []
   let last = min - 1
-  if (controls.test(input)) return tr('端口列表不能含控制字符', 'Remove control characters')
+  if (controls.test(input)) return tr('端口列表包含无法识别的特殊字符，请检查后重新输入。', 'Remove control characters')
   for (const part of input.split(',')) {
     const m = /^(\d{1,5})(?:-(\d{1,5}))?$/.exec(part.trim())
     if (!m) return tr('请用英文逗号分隔端口或区间', 'Separate ports or ranges with commas')
     const first = +m[1], end = +(m[2] ?? m[1])
-    if (first < min || end > max || first > end) return tr('端口范围为 ', 'Port range ') + min + '–' + max
-    if (!preferred && first <= last) return tr('普通端口需升序且不重叠', 'Sort ordinary ports and remove overlaps')
+    if (first < min || end > max || first > end) return tr('端口范围需在 ', 'Port range ') + min + tr(' 至 ', '–') + max + tr(' 之间', '')
+    if (!preferred && first <= last) return tr('普通端口请按从小到大排列，且区间不能重叠。', 'Sort ordinary ports and remove overlaps')
     intervals.push([first, end])
     last = end
   }
@@ -70,7 +70,7 @@ const modeLabels = { live: tr('优选', 'Live'), observe: tr('观察', 'Observe'
 const dnsLabels = { notify: tr('变更提醒', 'Notify'), auto: tr('自动更新', 'Auto-update'), fixed: tr('固定 IP', 'Fixed IP') }
 const strategyLabels = { auto: tr('自动', 'Auto'), percentile: tr('百分位', 'Top 20%') }
 const issueLabels = {
-  changed: tr('地址变更', 'Address change'), multiple: tr('多地址', 'Multiple IPs'), invalid: tr('地址无效', 'Invalid address'), failed: tr('解析失败', 'DNS failed'),
+  changed: tr('地址变更', 'Address change'), multiple: tr('多地址', 'Multiple IPs'), invalid: tr('地址不可用', 'Invalid address'), failed: tr('解析失败', 'DNS failed'),
   conflict: tr('地址冲突', 'Address conflict'), awaiting: tr('待复核', 'Pending'), updated: tr('已更新', 'Updated'),
 }
 export function changeValue(field, value) {
@@ -102,16 +102,16 @@ function validateTarget(t, targets, previous) {
   if (t.domain && !goodDomain(t.domain)) errors.domain = tr('请输入有效域名', 'Enter a valid domain')
   if (!t.domain && t.dns !== 'fixed') errors.domain = tr('请填写域名或选择固定 IP', 'Enter a domain or select Fixed IP')
   if ((t.dns === 'fixed' || t.address) && !goodIP(t.address)) errors.address = tr('请填写有效公网 IPv4', 'Enter a public IPv4 address')
-  if (!Number.isInteger(t.port) || t.port < 1 || t.port > 65535) errors.port = tr('端口范围为 1–65535', 'Port range 1–65535')
+  if (!Number.isInteger(t.port) || t.port < 1 || t.port > 65535) errors.port = tr('端口范围需在 1 至 65535 之间', 'Port range 1–65535')
   const omit = portError(t.exclude_ports, false)
   if (omit) errors.exclude_ports = omit
   if (targets.some((x) => x !== previous && x.device === t.device && x.port === t.port &&
     (t.address ? x.address === t.address : !x.address && t.domain && x.domain === t.domain)))
     errors.port = tr('同一出口的目标和端口重复', 'Duplicate endpoint on this WAN')
   for (const [key, limit] of Object.entries({ label: 64, region: 32, note: 256 }))
-    if (!validText(t[key], limit)) errors[key] = tr('限 ', 'Max ') + limit + tr(' 字且不含控制字符', ' characters without control characters')
+    if (!validText(t[key], limit)) errors[key] = tr('不超过 ', 'Max ') + limit + tr(' 个字符，且不可换行。', ' characters without control characters')
   if (t.tags.length > 16 || t.tags.some((tag) => !tag.trim() || !validText(tag, 24)))
-    errors.tags = tr('最多 16 个标签，每项 24 字', 'Up to 16 tags, 24 characters each')
+    errors.tags = tr('最多添加 16 个标签，每个不超过 24 个字符。', 'Up to 16 tags, 24 characters each')
   return { ...errors, ...stats.anchor.validate(t, targets, previous) }
 }
 
@@ -136,8 +136,8 @@ export const editorDirty = computed(() => !!s.editor && JSON.stringify(s.editor)
 let stopEditor
 let lookupId = 0
 
-const modeState = (mode) => mode === 'pilot' ? tr('验证', 'Pilot') : modeLabels[mode] || tr('优选', 'Live')
-export const stateOptions = computed(() => s.editor?.raw.mode === 'pilot' ? [...states, tr('验证', 'Pilot')] : states)
+const modeState = (mode) => mode === 'pilot' ? tr('受控验证', 'Pilot') : modeLabels[mode] || tr('优选', 'Live')
+export const stateOptions = computed(() => s.editor?.raw.mode === 'pilot' ? [...states, tr('受控验证', 'Pilot')] : states)
 export const lineOptions = computed(() => {
   const list = (s.snapshot.wans || []).map((w) => ({
     value: lineName(w.wan), label: lineName(w.wan) + ' · ' + w.device,
@@ -314,7 +314,7 @@ function guard(feature = 'manage') {
     return false
   }
   if (can(feature)) return true
-  say(s.snapshot.pending ? tr('存在未提交配置', 'Pending changes') : tr('当前仅可查看', 'Read only'))
+  say(s.snapshot.pending ? tr('系统中有未提交的配置，请先处理后再试。', 'Pending changes') : tr('当前仅可查看', 'Read only'))
   return false
 }
 
@@ -357,7 +357,7 @@ export function beforeSwitch() {
     return false
   }
   const dirty = s.inputDirty || editorDirty.value || serialized() !== persisted
-  return !dirty || window.confirm(tr('放弃未保存的输入？', 'Discard unsaved input?'))
+  return !dirty || window.confirm(tr('当前有未保存的更改，确认放弃吗？', 'Discard unsaved input?'))
 }
 
 export function resetDraft() {
@@ -430,7 +430,7 @@ function formTarget(t) {
     anchor_enabled: !!t.anchor_enabled, anchor: t.anchor.trim(), anchor_mode: t.anchor_mode,
     anchor_key: t.anchor_key.trim(), anchor_check: t.anchor_check.trim(),
     enabled: t.state !== tr('停用', 'Disabled'),
-    mode: t.state === tr('停用', 'Disabled') ? raw.mode : t.state === tr('验证', 'Pilot') ? 'pilot' : t.state === tr('观察', 'Observe') ? 'observe' : 'live',
+    mode: t.state === tr('停用', 'Disabled') ? raw.mode : t.state === tr('受控验证', 'Pilot') ? 'pilot' : t.state === tr('观察', 'Observe') ? 'observe' : 'live',
     strategy: t.method === strategyLabels.percentile ? 'percentile' : 'auto',
     dns: Object.keys(dnsLabels).find((k) => dnsLabels[k] === t.dns),
   }
@@ -460,7 +460,7 @@ export function importRows(text, wan) {
     if (!raw) return
     const match = /^([a-z0-9.-]+)(?::(\d+))?(?:@([\d.]+))?$/i.exec(raw)
     if (!match || (goodIP(match[1]) && match[3])) {
-      rows.push({ index: i + 1, raw, error: tr('格式错误', 'Invalid format') })
+      rows.push({ index: i + 1, raw, error: tr('格式不正确，请按示例填写', 'Invalid format') })
       return
     }
     const [, host, port, fixed] = match
@@ -534,7 +534,7 @@ async function lookup(row) {
     const result = await request('resolve', { domain })
     if (!isActive() || id !== lookupId || !guard('dns') || domain !== domainOf(row.domain)) return
     const values = choices(row, result.addresses)
-    if (!values.length) return fail(tr('暂无有效解析结果', 'No valid addresses'))
+    if (!values.length) return fail(tr('未解析到可用的公网地址', 'No valid addresses'))
     addressSelection.value = { row, choices: values }
     if (editor) s.modal = tr('选择地址', 'Select IP')
   } catch (e) {
@@ -593,7 +593,7 @@ function reportError(error) {
     s.sub = index === 'exclude_preferred_ports' ? 2 : 0
   }
   problem.value = error.message
-  s.modal = tr('操作失败', 'Action failed')
+  s.modal = tr('操作未完成', 'Action failed')
 }
 
 // Keep write actions serialized across preview, confirmation and the forced readback.
@@ -674,10 +674,10 @@ async function openPreview(config, setup) {
   const result = await invoke('preview', { revision, config, setup_ipv4: setup?.address })
   if (!result || !guard() || revision !== baseRevision) return
   if (!result.token || !validConfig(result.config) || !Array.isArray(result.changes))
-    return say(tr('预览结果不完整', 'Incomplete preview'))
+    return say(tr('无法加载完整的变更预览，请重新预览。', 'Incomplete preview'))
   if (!same(input, draftConfig.value)) return say(tr('草稿已更新，请重新预览', 'Draft changed. Review again.'))
   if (setup && (!setup.current() || !matchesSetup(config, result.config)))
-    return say(tr('配置或出口变化，请重新检查', 'Configuration or WAN changed. Check again.'))
+    return say(tr('配置或出口线路已变更，请重新检查。', 'Configuration or WAN changed. Check again.'))
   if (!result.changes.length) return say(tr('没有新更改', 'No changes'))
   preview.value = { ...result, revision, input, setup }
   s.modal = tr('变更预览', 'Review changes')
@@ -710,7 +710,7 @@ export async function openVersions() {
   s.modal = tr('历史配置', 'Saved versions')
   const result = await invoke('versions', {})
   if (result && s.modal === tr('历史配置', 'Saved versions')) {
-    if (!Array.isArray(result.rows)) return reportError(new Error(tr('历史配置无效', 'Saved version is invalid')))
+    if (!Array.isArray(result.rows)) return reportError(new Error(tr('无法读取历史配置，请稍后重试。', 'Saved version is invalid')))
     s.versions = result.rows.slice(0, 10)
   }
 }
@@ -720,24 +720,24 @@ export async function restoreVersion(row) {
   const revision = baseRevision
   const result = await invoke('restore', { id: row.id, revision })
   if (!result || !guard() || revision !== baseRevision || changes.value.length) return
-  if (!validConfig(result.config)) return reportError(new Error(tr('配置版本无效', 'Invalid version')))
+  if (!validConfig(result.config)) return reportError(new Error(tr('该历史版本不可用，请选择其他版本。', 'Invalid version')))
   loadDraft(result.config, revision)
   dismiss()
   await review()
 }
 
 const checkLabel = tr('映射自检', 'Check mapping')
-const commandCodes = { [checkLabel]: 'anchor_check', [tr('复测', 'Retest')]: 'recheck', [tr('重学', 'Relearn')]: 'relearn', [tr('重启', 'Restart')]: 'restart', [tr('清空历史', 'Clear history')]: 'clear' }
+const commandCodes = { [checkLabel]: 'anchor_check', [tr('复测', 'Retest')]: 'recheck', [tr('重新学习', 'Relearn')]: 'relearn', [tr('重启', 'Restart')]: 'restart', [tr('清空历史', 'Clear history')]: 'clear' }
 const explanations = {
-  [checkLabel]: tr('使用已应用的两个回显端点检查映射。结果稍后显示。', 'Check mapping across the two applied echo endpoints. Results will appear shortly.'),
-  [tr('复测', 'Retest')]: tr('按现有探测预算提交复测。', 'Retest within the current probe budget.'),
-  [tr('重学', 'Relearn')]: tr('清除学习结果，重新探索。', 'Clear learned results and restart discovery.'),
+  [checkLabel]: tr('将通过已生效的检测端点验证端口映射，结果稍后显示。', 'Check mapping across the two applied echo endpoints. Results will appear shortly.'),
+  [tr('复测', 'Retest')]: tr('将立即安排复测，并遵循当前的探测速率限制。', 'Retest within the current probe budget.'),
+  [tr('重新学习', 'Relearn')]: tr('清除学习结果，重新探索。', 'Clear learned results and restart discovery.'),
   [tr('重启', 'Restart')]: tr('重启服务，期间暂停优选。', 'Selection pauses during the restart.'),
   [tr('清空历史', 'Clear history')]: tr('永久删除系统、业务和端口历史。', 'Permanently delete service, traffic and port history.'),
-  [tr('优选', 'Live')]: tr('持续优选，低收益时保留。', 'Keep selecting even when gains are small.'),
-  [tr('观察', 'Observe')]: tr('保留探测和隔离，暂停发放优选端口。', 'Keep probing and port isolation. Pause selection.'),
-  [tr('停用', 'Disabled')]: tr('停止探测和隔离，新连接恢复原 NAT。', 'Stop probing and isolation. Restore normal NAT for new connections.'),
-  [tr('删除', 'Delete')]: tr('移除目标并解除隔离。', 'Remove target and stop isolation.'),
+  [tr('优选', 'Live')]: tr('持续启用端口优选。即使延迟改善较小，也会保持启用。', 'Keep selecting even when gains are small.'),
+  [tr('观察', 'Observe')]: tr('继续探测并维护端口池，暂不向新连接分配优选端口。', 'Keep probing and port isolation. Pause selection.'),
+  [tr('停用', 'Disabled')]: tr('停止探测与端口优化。新连接将恢复默认网络转发。', 'Stop probing and isolation. Restore normal NAT for new connections.'),
+  [tr('删除', 'Delete')]: tr('移除该目标，并停止对其执行端口优化。', 'Remove target and stop isolation.'),
 }
 
 export function canCommand(id, label) {
@@ -762,7 +762,7 @@ function commandIdentity(id) {
 export function command(label, id, port) {
   if (!canCommand(id, label) || !commandCodes[label]) return
   const row = s.saved.find((t) => t.id === id)
-  if ((label === checkLabel || label === tr('重学', 'Relearn') || label === tr('复测', 'Retest')) !== !!row) return
+  if ((label === checkLabel || label === tr('重新学习', 'Relearn') || label === tr('复测', 'Retest')) !== !!row) return
   action.value = {
     label, explanation: explanations[label], name: row?.name || tr('全部目标', 'All targets'), id, port,
     identity: commandIdentity(id), revision: baseRevision, final: label === checkLabel || label === tr('复测', 'Retest'),

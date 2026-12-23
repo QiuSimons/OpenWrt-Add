@@ -128,7 +128,7 @@ func (s live) policy(extended bool) object {
 		}
 	}
 	return object{
-		"ports":   [][2]string{{"普通端口", "1024–60999"}, {"优选端口", "61000–65535"}, {"冷却时间", "125 秒"}, {"自动库存", "32 / 64 / 128"}},
+		"ports":   [][2]string{{"普通端口", "1024 至 60999"}, {"优选端口", "61000 至 65535"}, {"冷却时间", "125 秒"}, {"自动库存", "32 / 64 / 128"}},
 		"probe":   append(rates, [][2]string{{"首批探索", "96 个"}, {"追加探索", "32 个"}, {"冷启动上限", "512 个"}, {"常规周期", "15 分钟"}, {"提前复测", "45 分钟"}, {"有效期", "60 分钟"}, {"单轮上限", "128 次"}}...),
 		"limits":  [][2]string{{"插件单核", "5% / 10%"}, {"常驻内存", "24 / 32 MiB"}, {"系统负载", "75% / 90%"}, {"单核软中断", "60% / 80%"}, {"可用内存", memory}, {"连接跟踪", "60% / 80%"}, {"降速条件", "连续 3 次预警"}, {"恢复等待", "每级 5 分钟"}},
 		"storage": history,
@@ -143,7 +143,7 @@ func (s live) snapshot() object {
 		data = object{}
 	}
 	if err != nil {
-		data["config_error"] = "配置读取失败"
+		data["config_error"] = "配置读取失败，请检查配置后刷新"
 	}
 	compatible := err == nil && s.compatible() && (s.State != "running" || s.ConfigHash == data["revision"])
 	ext := s.extended()
@@ -222,7 +222,7 @@ func (s live) oldPorts(q request) object {
 	defer cancel()
 	b, err := exec.CommandContext(ctx, "nft", "-n", "list", "table", "ip", "ecmp_optimizer").Output()
 	if err != nil {
-		return fail("unavailable", "库存暂不可用")
+		return fail("unavailable", "端口库存暂不可用，请稍后刷新重试")
 	}
 	rows := livePorts(q.Target, b)
 	start := min(q.Offset, len(rows))

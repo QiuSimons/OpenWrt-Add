@@ -76,7 +76,7 @@ func Call(method string, data json.RawMessage) any {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if !json.Valid(data) || decoder.Decode(&req) != nil {
-		return failure("invalid", "请求格式无效")
+		return failure("invalid", "提交的数据有误，请刷新页面后重试")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
@@ -86,24 +86,24 @@ func Call(method string, data json.RawMessage) any {
 	case "resolve":
 		name := domainName(req.Domain)
 		if name == "" {
-			return invalid("domain", "域名格式无效")
+			return invalid("domain", "域名格式不正确，请重新填写")
 		}
 		state, err := load()
 		if err != nil {
-			return failure("config", "无法读取配置")
+			return failure("config", "无法读取当前配置，请刷新后重试")
 		}
 		addresses, issue := lookup(ctx, state.Sites.Resolver, name)
 		if len(addresses) == 0 {
-			return failure("dns", "未获得可用的公网 IPv4")
+			return failure("dns", "未解析到可用的公网 IPv4 地址，请检查域名或稍后重试")
 		}
 		return map[string]any{"addresses": addresses, "issue": issue}
 	case "restore", "preview", "apply":
 	default:
-		return failure("invalid", "操作无效")
+		return failure("invalid", "当前操作不可用，请刷新后重试")
 	}
 	s, err := load()
 	if err != nil {
-		return failure("config", "无法读取配置")
+		return failure("config", "无法读取当前配置，请刷新后重试")
 	}
 	if p := check(s, req.Revision); p != nil {
 		return p
@@ -111,12 +111,12 @@ func Call(method string, data json.RawMessage) any {
 	if method == "restore" {
 		v, ok := readVersion(req.ID)
 		if !ok {
-			return failure("not_found", "未找到可恢复的版本")
+			return failure("not_found", "未找到该历史配置，可能已被清理，请刷新列表")
 		}
 		return map[string]any{"config": v.Config}
 	}
 	if req.Config == nil {
-		return invalid("config", "缺少配置")
+		return invalid("config", "配置内容不完整，请刷新后重试")
 	}
 	c := *req.Config
 	// WAN state can change between UI polls without changing the UCI revision.
@@ -126,7 +126,7 @@ func Call(method string, data json.RawMessage) any {
 			t := c.Targets[0]
 			return w.Up && w.WAN == t.WAN && w.Device == t.Device && w.Address == req.SetupIP
 		}) {
-			return failure("wan_changed", "出口已变化，请重新检查")
+			return failure("wan_changed", "出口线路已变更，请重新检查")
 		}
 	}
 	if p := validate(ctx, s, &c, method == "preview"); p != nil {
@@ -135,7 +135,7 @@ func Call(method string, data json.RawMessage) any {
 	if method == "preview" {
 		token, err := proof(s, c, req.SetupIP, strconv.FormatInt(time.Now().Unix(), 10))
 		if err != nil {
-			return failure("storage", "无法保存预览凭证")
+			return failure("storage", "无法生成变更预览，请稍后重试")
 		}
 		return map[string]any{"config": c, "changes": diff(s.Config, c), "token": token}
 	}

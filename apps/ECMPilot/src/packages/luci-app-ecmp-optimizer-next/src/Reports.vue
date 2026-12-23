@@ -39,7 +39,7 @@ const anomalies = computed(() => {
   })
   const headers = isPhone.value
     ? [tr('目标 / 线路', 'Target / WAN'), tr('异常 / 尝试', 'Anomalies / Attempts'), tr('异常率', 'Rate'), tr('占比', 'Share')]
-    : [tr('目标', 'Target'), tr('线路', 'WAN'), tr('异常 / 尝试', 'Anomalies / Attempts'), tr('本站异常率', 'Target rate'), tr('异常占比', 'Share of anomalies')]
+    : [tr('目标', 'Target'), tr('线路', 'WAN'), tr('异常 / 尝试', 'Anomalies / Attempts'), tr('目标异常率', 'Target rate'), tr('异常占比', 'Share of anomalies')]
   return { ...report, headers, table }
 })
 const one = computed(() => rows.value[0])
@@ -120,15 +120,15 @@ const cards = computed(() => {
   const snapshot = s.snapshot
   const current = status.value
   if (s.sub === 0) return [
-    [tr('插件单核 CPU', 'Service CPU'), pct(v.ServiceCPU), warning('插件单核')],
-    [tr('插件常驻内存', 'Service memory'), widgets.size(v.ServiceRSSKiB * 1024), warning('常驻内存')],
+    [tr('服务单核 CPU', 'Service CPU'), pct(v.ServiceCPU), warning('插件单核')],
+    [tr('服务内存占用', 'Service memory'), widgets.size(v.ServiceRSSKiB * 1024), warning('常驻内存')],
     [tr('系统可用内存', 'Available memory'), widgets.size(v.AvailableKiB * 1024), warning('可用内存')],
     [tr('连接跟踪', 'Conntrack'), pct(connectionRate.value, 1), num(v.Conntrack) + ' / ' + num(v.Limit)],
   ]
   return [
     [tr('全局速率', 'Global rate'), num(snapshot.probe_rate, 2), current.probe_spacing_ms > 0
       ? tr('次/秒 · 间隔 ', '/s · interval ') + num(current.probe_spacing_ms) + ' ms' : tr('次/秒', '/s')],
-    [tr('当前并发', 'Concurrency'), num(current.inflight) + ' / ' + num(current.probe_limit), tr('在途 / 上限', 'Active / limit')],
+    [tr('当前并发', 'Concurrency'), num(current.inflight) + ' / ' + num(current.probe_limit), tr('进行中 / 上限', 'Active / limit')],
     [tr('今日流量', 'Traffic today'), widgets.size(sum.value.todayFlow), snapshot.today_partial
       ? tr('截至 ', 'Through ') + widgets.stamp(snapshot.today_through, true).slice(0, 5) : tr('发送及接收', 'Sent and received')],
     [tr('今日计量覆盖', 'Metered today'), pct(sum.value.todayCoverage, 1)],
@@ -145,17 +145,17 @@ const health = computed(() => {
       [tr('核心服务', 'Core service'), !v.state ? '—' : v.state === 'running' ? tr('运行中', 'Running') : tr('已停止', 'Stopped')],
       [tr('资源保护', 'Protection'), guard],
       [tr('配置变更', 'Configuration'), snap.config_error || config],
-      [tr('面板接口', 'API'), snap.api === 1 && snap.compatible ? tr('兼容', 'Compatible') : tr('只读', 'Read only')],
-      [tr('最近快照', 'Last snapshot'), widgets.stamp(v.updated)],
+      [tr('界面兼容', 'API'), snap.api === 1 && snap.compatible ? tr('兼容', 'Compatible') : tr('只读', 'Read only')],
+      [tr('最近更新', 'Last snapshot'), widgets.stamp(v.updated)],
       [tr('启动时间', 'Started'), widgets.stamp(v.started)],
     ]],
     [tr('优选与回退', 'Assignments and fallback'), [
       [tr('端口冲突', 'Port conflicts'), num(stats.sum(targets, 'conflicts'))],
-      [tr('库存用尽', 'Empty pools'), num(targets.filter((t) => t.state === 'live' && t.available === 0).length) + tr(' 站', ' targets')],
+      [tr('库存用尽', 'Empty pools'), num(targets.filter((t) => t.state === 'live' && t.available === 0).length) + tr(' 个目标', ' targets')],
       [tr('可用端口', 'Available ports'), num(stats.sum(targets.filter((t) => t.state === 'live'), 'available'))],
       [tr('库存不足回退', 'Empty pool'), num(stats.sum(targets, 'fallback_empty'))],
       [tr('未激活回退', 'Inactive'), num(stats.sum(targets, 'fallback_inactive'))],
-      [tr('历史写入', 'History storage'), v.history_error || (v.history_error === '' ? tr('正常', 'Normal') : '—')],
+      [tr('历史存储', 'History storage'), v.history_error || (v.history_error === '' ? tr('正常', 'Normal') : '—')],
     ]],
   ]
 })
@@ -184,7 +184,7 @@ function chooseTab(n) {
     </div>
     <div v-else-if="!isPhone" class="row">
       <Flag :label="statusText" />
-      <span class="hint">{{ tr('最近快照', 'Last snapshot') }} {{ time(status.updated * 1000) }}</span>
+      <span class="hint">{{ tr('最近更新', 'Last snapshot') }} {{ time(status.updated * 1000) }}</span>
     </div>
     <div class="row wraprow">
       <Seg v-if="!monitor || s.sub !== 2" v-model="s.period" :options="periods" :index="true" :label="tr('统计时段', 'Time range')" />
@@ -194,7 +194,7 @@ function chooseTab(n) {
     </div>
   </div>
   <n-alert v-if="(!monitor && ![2, 3].includes(s.sub) || monitor && s.sub === 1) && source.error" type="error">
-    {{ tr('历史读取失败 ·', 'History unavailable ·') }}{{ source.error }}
+    {{ tr('历史数据读取失败：', 'History unavailable: ') }}{{ source.error }}
   </n-alert>
   <template v-if="!monitor">
     <template v-if="s.sub === 0">
@@ -289,7 +289,7 @@ function chooseTab(n) {
         <n-alert v-if="decaySource.error" type="error">{{ decaySource.error }}</n-alert>
         <Trend :idx="9" :spec="decaySpec" solo />
         <section class="panel">
-          <Matrix :headers="[tr('间隔（分钟）', 'Age (min)'), tr('业务收益', 'Traffic gain'), tr('探测收益', 'Probe gain'), tr('复测通过率', 'Retest pass rate'), tr('RTT 漂移 (ms)', 'RTT drift (ms)'), tr('复测数', 'Retests')]"
+          <Matrix :headers="[tr('间隔（分钟）', 'Age (min)'), tr('业务收益', 'Traffic gain'), tr('探测收益', 'Probe gain'), tr('复测通过率', 'Retest pass rate'), tr('RTT 漂移（ms）', 'RTT drift (ms)'), tr('复测数', 'Retests')]"
             :rows="decay.map(r => [r.label, gain(r.business.pct), gain(r.probe.pct), pct(r.pass),
               num(r.drift, 2), num(r.checked)])" />
         </section>

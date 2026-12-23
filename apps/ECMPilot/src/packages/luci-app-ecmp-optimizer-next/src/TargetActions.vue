@@ -16,7 +16,7 @@ const options = computed(() => {
     add(tr('编辑', 'Edit'), disabled)
     add(tr('复测', 'Retest'), !canCommand(props.target.id))
   }
-  add(tr('重学', 'Relearn'), !canCommand(props.target.id))
+  add(tr('重新学习', 'Relearn'), !canCommand(props.target.id))
   for (const label of [tr('优选', 'Live'), tr('观察', 'Observe'), tr('停用', 'Disabled')]) {
     if (label !== draft.value?.state) add(label, disabled)
   }
@@ -29,7 +29,7 @@ function choose(key) {
   const id = props.target.id
   if (key === tr('详情', 'Details')) detail(id)
   else if (key === tr('编辑', 'Edit')) edit(draft.value)
-  else if (key === tr('复测', 'Retest') || key === tr('重学', 'Relearn')) command(key, id)
+  else if (key === tr('复测', 'Retest') || key === tr('重新学习', 'Relearn')) command(key, id)
   else stage(key, [id])
 }
 </script>

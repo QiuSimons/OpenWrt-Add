@@ -23,7 +23,7 @@ const anchorFields = computed(() => {
   const t = s.editor
   const labels = anchor.labels
   const fields = [['anchor_enabled', labels.anchor_enabled, [
-    { value: 0, label: tr('关闭', 'Off') }, { value: 1, label: tr('启用', 'Enabled') },
+    { value: 0, label: tr('停用', 'Off') }, { value: 1, label: tr('启用', 'Enabled') },
   ]]]
   if (t.anchor_enabled || t.anchor || t.anchor_key || t.anchor_check) {
     fields.push(['anchor_mode', labels.anchor_mode, Object.entries(anchor.modes).map(([value, label]) => ({ value, label }))],
@@ -46,7 +46,7 @@ const groups = computed(() => [
       ['name', tr('目标名称', 'Target name')],
       ['wan', tr('出口线路', 'WAN'), lineOptions.value],
       ['domain', tr('域名', 'Domain')],
-      ['port', tr('目标端口 · TCP', 'Remote TCP port')],
+      ['port', tr('目标端口（TCP）', 'Remote TCP port')],
       ['dns', tr('地址策略', 'DNS policy'), dns],
       ['ip', tr('目标 IPv4', 'Remote IPv4')],
     ],
@@ -80,7 +80,7 @@ const placeholders = {
 }
 const policy = computed(() => {
   if (s.editor.dns === tr('固定 IP', 'Fixed IP')) return tr('固定地址，不自动更新', 'Fixed address. No automatic updates.')
-  if (s.editor.dns === tr('自动更新', 'Auto-update')) return tr('连续两次一致后更新，多地址需确认', 'Two matching checks required. Confirm multiple answers.')
+  if (s.editor.dns === tr('自动更新', 'Auto-update')) return tr('连续 2 次解析一致后自动更新；返回多个地址时需手动确认。', 'Two matching checks required. Confirm multiple answers.')
   return tr('每 ', 'Check every ') + s.conf.dns + tr(' 分钟检查，仅提醒变更', ' min. Notify only.')
 })
 

@@ -24,7 +24,7 @@ type request struct {
 
 func (s live) query(method string, data json.RawMessage) object {
 	var q request
-	invalid := fail("invalid", "查询范围无效")
+	invalid := fail("invalid", "查询条件有误，请调整后重试")
 	if decodeStrict(data, &q) != nil || q.Offset < 0 || q.Offset > 2000000 || q.Limit < 0 ||
 		q.From < 0 || q.To < 0 || q.Step < 0 || q.Step > 86400 ||
 		q.Target != "" && !nameRE.MatchString(q.Target) || q.WAN != "" && !nameRE.MatchString(q.WAN) {
@@ -69,7 +69,7 @@ func (s live) query(method string, data json.RawMessage) object {
 		}
 		if q.Kind == "timeline" || q.Kind == "ports" {
 			if _, ok := s.Targets[q.Target]; !ok {
-				return fail("invalid_target", "未找到目标")
+				return fail("invalid_target", "未找到该目标，请刷新页面后重试")
 			}
 			if q.Kind == "timeline" && (q.Port < 61000 || q.Port > 65535) {
 				return invalid
@@ -96,10 +96,10 @@ func (s live) query(method string, data json.RawMessage) object {
 		err = base.readOld(result.add)
 	}
 	if err != nil && !errors.Is(err, fullPage) {
-		return fail("history", "数据读取失败")
+		return fail("history", "历史数据读取失败，请稍后重试")
 	}
 	if err = result.flush(); err != nil && !errors.Is(err, fullPage) {
-		return fail("history", "数据读取失败")
+		return fail("history", "历史数据读取失败，请稍后重试")
 	}
 	return result.response()
 }

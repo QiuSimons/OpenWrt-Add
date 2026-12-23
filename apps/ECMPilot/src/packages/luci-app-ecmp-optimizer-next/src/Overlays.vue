@@ -77,7 +77,7 @@ const setupChanged = computed(() => setupPreview.value && !setupPreview.value.cu
 const risky = computed(() => differences.value.some((x) => x.field === 'delete' || x.field === 'enabled' && !x.after))
 const stopping = computed(() => differences.value.some((x) => x.target === 'main' && x.field === 'enabled' && !x.after))
 const costs = computed(() => kind.value === tr('探测开销', 'Probe cost'))
-const confirmDanger = computed(() => [tr('停用', 'Disabled'), tr('删除', 'Delete'), tr('清空历史', 'Clear history'), tr('重启', 'Restart'), tr('重学', 'Relearn')].includes(activeAction.value?.label))
+const confirmDanger = computed(() => [tr('停用', 'Disabled'), tr('删除', 'Delete'), tr('清空历史', 'Clear history'), tr('重启', 'Restart'), tr('重新学习', 'Relearn')].includes(activeAction.value?.label))
 
 function resetColumns() {
   order.value = columns.map((_, i) => i)
@@ -146,18 +146,18 @@ function close() {
     <div class="stack">
       <template v-if="s.modal === tr('统计口径', 'Metrics')">
         <Pairs :items="[
-          [metricLink('business', tr('业务收益', 'Traffic gain')), tr('真实优选握手与同期随机对照', 'Live handshakes vs concurrent random probes')],
+          [metricLink('business', tr('业务收益', 'Traffic gain')), tr('业务优选握手与同期随机对照', 'Live handshakes vs concurrent random probes')],
           [tr('中位收益', 'Median gain'), tr('同窗握手与随机对照的中位数降幅', 'Reduction in paired window medians')],
-          [tr('握手异常', 'Handshake anomalies'), tr('成功超一秒、观测重传或失败，按次去重', 'Successful handshakes over 1 s, observed retransmissions or failures, counted once per attempt')],
+          [tr('握手异常', 'Handshake anomalies'), tr('成功耗时超过 1 秒、观测到重传或失败，按次去重。', 'Successful handshakes over 1 s, observed retransmissions or failures, counted once per attempt')],
           [metricLink('probe', tr('探测收益', 'Probe gain')), tr('同端口独立复测与同期随机对照', 'Same-port retests vs concurrent random probes')],
           [tr('降幅', 'Reduction'), tr('（随机 RTT − 优选 RTT）÷ 随机 RTT', '(Random RTT − Selected RTT) ÷ Random RTT')],
-          [tr('优选 RTT', 'Live RTT'), tr('真实优选业务握手（ms）', 'Live selected handshake RTT (ms)')],
-          [metricLink('hit', tr('命中率', 'Hit rate')), tr('正式发放 ÷（正式发放＋缺货＋未激活）', 'Issued ÷ (issued + empty + inactive)')],
+          [tr('优选 RTT', 'Live RTT'), tr('业务优选握手延迟（ms）', 'Live selected handshake RTT (ms)')],
+          [metricLink('hit', tr('命中率', 'Hit rate')), tr('优选分配 ÷（优选分配 + 库存不足回退 + 未激活回退）', 'Issued ÷ (issued + empty + inactive)')],
           [metricLink('p95', 'P95'), tr('有效 RTT 的第 95 百分位', '95th percentile of valid RTTs')],
-          [tr('正式发放', 'Issued'), tr('发放总数扣除受控验证', 'Assignments excluding pilot traffic')],
+          [tr('优选分配', 'Issued'), tr('分配总数扣除受控验证', 'Assignments excluding pilot traffic')],
           [tr('分组', 'Group by'), tr('按目标、出口及地址分时配对', 'Target, WAN and addresses in the same time window')],
-          [tr('统计范围', 'Scope'), tr('连接和库存取快照，今日值按设备本地日', 'Current pool and connections. Day starts at router midnight.')],
-          [tr('缺样', 'Missing'), tr('无有效样本或无法合并时留空', 'Unavailable or incompatible samples are blank')],
+          [tr('统计范围', 'Scope'), tr('连接数与库存为当前实时状态，今日数据按设备本地自然日统计。', 'Current pool and connections. Day starts at router midnight.')],
+          [tr('样本缺失', 'Missing'), tr('无有效样本或无法合并时留空', 'Unavailable or incompatible samples are blank')],
         ]" />
         <small>{{ tr('业务收益为同期估计，回退连接不计入对照。', 'Traffic gain is an estimate. Fallbacks are excluded from controls.') }}</small>
       </template>
@@ -212,7 +212,7 @@ function close() {
             :disabled="costs || exporting"
             @update:checked="(on) => (fields = on ? [...fields, f] : fields.filter((x) => x !== f))"
           >{{ f }}</n-checkbox>
-          <n-checkbox v-model:checked="redact" :disabled="exporting">{{ tr('隐藏出口 IP', 'Hide WAN IP') }}</n-checkbox>
+          <n-checkbox v-model:checked="redact" :disabled="exporting">{{ tr('隐藏出口地址', 'Hide WAN IP') }}</n-checkbox>
         </div>
         <n-alert v-if="exportError" type="error">{{ exportError }}</n-alert>
         <div class="row end">
@@ -292,15 +292,15 @@ function close() {
       </template>
 
       <template v-if="s.modal === tr('变更预览', 'Review changes') || s.modal === tr('草稿详情', 'Draft')">
-        <n-alert v-if="setupChanged" type="warning">{{ tr('配置或出口变化，请重新检查', 'Configuration or WAN changed. Check again.') }}</n-alert>
+        <n-alert v-if="setupChanged" type="warning">{{ tr('配置或出口线路已变更，请重新检查。', 'Configuration or WAN changed. Check again.') }}</n-alert>
         <n-alert v-else-if="setupPreview?.mode === 'observe'" type="warning">
-          {{ tr('观察会主动探测，并改变匹配新连接的源 NAT。', 'Observation sends active probes and changes source NAT for matching new connections.') }}
+          {{ tr('观察模式下，系统将主动探测目标，并调整匹配新连接的源端口转发方式。', 'Observation sends active probes and changes source NAT for matching new connections.') }}
         </n-alert>
         <n-alert v-else-if="setupPreview?.mode === 'live'" type="info">
           {{ tr('优选只影响匹配的新连接。', 'Selection applies only to matching new connections.') }}
         </n-alert>
-        <n-alert v-if="s.conflict" type="warning">{{ tr('配置已更新，草稿待核对', 'Configuration changed. Review the draft.') }}</n-alert>
-        <n-alert v-if="stopping" type="warning">{{ tr('停止服务仍保留回退规则，停用目标后恢复原 NAT。', 'Stopping preserves fallback rules. Disable the target to restore normal NAT.') }}</n-alert>
+        <n-alert v-if="s.conflict" type="warning">{{ tr('配置已在其他位置更新，请核对草稿后再应用。', 'Configuration changed. Review the draft.') }}</n-alert>
+        <n-alert v-if="stopping" type="warning">{{ tr('停止服务后仍会保留回退规则。如需恢复默认转发，请停用对应目标。', 'Stopping preserves fallback rules. Disable the target to restore normal NAT.') }}</n-alert>
         <n-empty v-if="!differences.length" :description="tr('没有新更改', 'No changes')" />
         <div v-for="(entry, i) in differences.map(changeDetail)" :key="i" class="panel">
           <b style="overflow-wrap: anywhere">{{ entry.title }}</b>
@@ -338,7 +338,7 @@ function close() {
       </template>
 
       <template v-if="s.modal === tr('重置草稿', 'Reset draft') || s.modal === tr('放弃编辑', 'Discard edits')">
-        <span>{{ s.modal === tr('重置草稿', 'Reset draft') ? tr('清除全部未应用的更改？', 'Clear all unapplied changes?') : tr('放弃未保存的输入？', 'Discard unsaved input?') }}</span>
+        <span>{{ s.modal === tr('重置草稿', 'Reset draft') ? tr('清除全部未应用的更改？', 'Clear all unapplied changes?') : tr('当前有未保存的更改，确认放弃吗？', 'Discard unsaved input?') }}</span>
         <div class="row end">
           <n-button @click="dismiss">{{ tr('取消', 'Cancel') }}</n-button>
           <n-button type="error" @click="s.modal === tr('重置草稿', 'Reset draft') ? discardDraft() : (leaveEditor(), dismiss())">{{ tr('放弃', 'Discard') }}</n-button>
@@ -351,11 +351,11 @@ function close() {
         <n-empty v-else-if="!s.versions.length" :description="tr('暂无历史配置', 'No saved versions')" />
         <div class="row between" v-for="v in s.versions" :key="v.id">
           {{ widgets.stamp(v.at) }} · {{ v.count }} {{ tr('个目标', 'targets') }}
-          <n-button :disabled="locked || !!changes.length" @click="restoreVersion(v)">{{ tr('回滚', 'Restore') }}</n-button>
+          <n-button :disabled="locked || !!changes.length" @click="restoreVersion(v)">{{ tr('恢复', 'Restore') }}</n-button>
         </div>
       </template>
 
-      <n-alert v-if="s.modal === tr('操作失败', 'Action failed')" type="error">{{ problem }}</n-alert>
+      <n-alert v-if="s.modal === tr('操作未完成', 'Action failed')" type="error">{{ problem }}</n-alert>
     </div>
   </n-modal>
 </template>

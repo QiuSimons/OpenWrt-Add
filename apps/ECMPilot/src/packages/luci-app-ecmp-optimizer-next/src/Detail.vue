@@ -168,12 +168,12 @@ const latency = computed(() => {
 const activity = computed(() => {
   const { live } = t.value
   return [
-    [tr('正式发放', 'Issued'), num(t.value.station.issuedLive)],
-    [tr('缺货回退', 'Empty pool'), num(live.fallback_empty)],
+    [tr('优选分配', 'Issued'), num(t.value.station.issuedLive)],
+    [tr('库存不足回退', 'Empty pool'), num(live.fallback_empty)],
     [tr('未激活回退', 'Inactive'), num(live.fallback_inactive)],
     [tr('端口冲突', 'Port conflicts'), num(live.conflicts)],
     [tr('最近验证', 'Last verified'), widgets.stamp(live.verified_at)],
-    [tr('当前出口', 'WAN address'), live.address || '—'],
+    [tr('出口地址', 'WAN address'), live.address || '—'],
   ]
 })
 const settings = computed(() => {
@@ -181,7 +181,7 @@ const settings = computed(() => {
   return [
     [tr('筛选策略', 'Selection'), row.method],
     [tr('地址策略', 'DNS policy'), row.dns],
-    [tr('普通排除', 'Excluded ports'), row.omit || '—'],
+    [tr('普通端口排除', 'Excluded ports'), row.omit || '—'],
     [tr('标签', 'Tags'), row.raw.tags?.join('、') || '—'],
     [tr('备注', 'Notes'), row.note || '—'],
   ]
@@ -227,7 +227,7 @@ const settings = computed(() => {
       </template>
       <div ref="outer" class="stack target-detail" :class="{ 'small-drawer': mobile }">
         <section class="panel stack" v-if="t && !fromPort">
-          <n-alert v-if="history.error" type="error">{{ tr('历史读取失败 ·', 'History unavailable ·') }} {{ history.error }}</n-alert>
+          <n-alert v-if="history.error" type="error">{{ tr('历史数据读取失败：', 'History unavailable: ') }}{{ history.error }}</n-alert>
           <small v-else-if="!history.loaded && history.loading" role="status">{{ tr('读取历史中', 'Loading history') }}</small>
           <div class="row between wraprow">
             <div class="target-summary">
@@ -259,7 +259,7 @@ const settings = computed(() => {
         </section>
         <TargetEditor v-if="s.editor" :mobile="mobile" />
         <template v-else-if="t">
-          <n-alert v-if="s.stale || s.failure" type="warning">{{ s.failure || tr('快照已过期', 'Stale snapshot') }}</n-alert>
+          <n-alert v-if="s.stale || s.failure" type="warning">{{ s.failure || tr('当前状态数据已过期，请刷新页面。', 'Stale snapshot') }}</n-alert>
           <n-tabs v-if="!fromPort" v-model:value="s.tab" type="line">
             <n-tab-pane v-for="(label, i) in tabs" :name="i" :tab="label" :key="i" />
           </n-tabs>
@@ -286,7 +286,7 @@ const settings = computed(() => {
               <template v-if="anomalies">
                 <div class="row between wraprow"><h3>{{ tr('异常明细', 'Anomalies') }}</h3><small>{{ tr('近 24 小时 · 最近 50 条', 'Last 24 h · latest 50') }}</small></div>
                 <small v-if="anomalies.loading" role="status">{{ tr('正在读取', 'Loading') }}</small>
-                <n-alert v-else-if="anomalies.error" type="error">{{ tr('明细读取失败', 'Details unavailable') }}</n-alert>
+                <n-alert v-else-if="anomalies.error" type="error">{{ tr('异常明细加载失败，请稍后重试。', 'Details unavailable') }}</n-alert>
                 <HandshakeRows v-else-if="anomalies.rows.length" :rows="anomalies.rows" :compact="mobile" multiple />
                 <n-empty v-else :description="tr('暂无异常明细', 'No anomaly records')" />
               </template>
@@ -305,14 +305,14 @@ const settings = computed(() => {
               </div>
               <div class="four inline-stats">
                 <Tile :label="tr('命中率', 'Hit rate')" :value="pct(t.hit, 1)" />
-                <Tile :label="tr('普通回退', 'Fallbacks')" :value="num(t.fallback)" />
+                <Tile :label="tr('回退', 'Fallbacks')" :value="num(t.fallback)" />
                 <Tile :label="tr('业务样本', 'Traffic samples')" :value="num(t.optimizedN)" />
                 <Tile :label="tr('复测样本', 'Retest samples')" :value="num(t.recheckN)" />
               </div>
             </section>
             <section class="panel stack">
               <div class="row between"><h3>{{ tr('握手对比', 'TCP handshakes') }}</h3><small>{{ tr('最近样本 · ms', 'Recent samples · ms') }}</small></div>
-              <Matrix :headers="[tr('指标', 'Metric'), tr('随机对照', 'Random control'), tr('独立复测', 'Retests'), tr('真实优选', 'Live traffic')]" :rows="comparison" />
+              <Matrix :headers="[tr('指标', 'Metric'), tr('随机对照', 'Random control'), tr('独立复测', 'Retests'), tr('业务优选', 'Live traffic')]" :rows="comparison" />
             </section>
             <section class="panel stack">
               <div class="row between wraprow">

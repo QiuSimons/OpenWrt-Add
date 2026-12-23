@@ -36,7 +36,7 @@ const rows = computed(() => points.value.map(r => {
 
 <template>
   <div class="row between wraprow">
-    <small>{{ tr('偏差 = 业务 − 近一小时复测（ms）', 'Δ = live RTT − last valid retest within 1 h (ms)') }}</small>
+    <small>{{ tr('偏差 = 业务 − 近 1 小时复测（ms）', 'Δ = live RTT − last valid retest within 1 h (ms)') }}</small>
     <small v-if="points.some(row => row.suspected)">{{ tr('疑似重传仅供参考', 'Timing alone cannot confirm retransmission') }}</small>
   </div>
   <Matrix :class="{ 'handshake-compact': compact }" :headers="headers" :rows="rows" :pages="rows.length > 12 ? 12 : 0" />

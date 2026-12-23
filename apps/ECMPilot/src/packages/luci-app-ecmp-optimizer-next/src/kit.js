@@ -137,7 +137,7 @@ export const Flag = defineComponent({
           'flag',
           [tr('优选', 'Live'), tr('运行中', 'Running'), tr('可用', 'Ready'), tr('正常', 'Normal'), tr('通过', 'Passed')].includes(p.label)
             ? 'ok'
-            : [tr('保护降速', 'Throttled'), tr('降速中', 'Throttled'), tr('学习', 'Learning'), tr('观察', 'Observe'), tr('待复测', 'Pending'), tr('验证', 'Pilot')].includes(p.label)
+            : [tr('保护降速', 'Throttled'), tr('降速中', 'Throttled'), tr('学习', 'Learning'), tr('观察', 'Observe'), tr('待复测', 'Pending'), tr('受控验证', 'Pilot')].includes(p.label)
               ? 'warn'
               : [tr('保护暂停', 'Paused'), tr('数据过期', 'Stale'), tr('离线', 'Offline')].includes(p.label) ? 'problem' : 'off',
         ],
@@ -165,8 +165,8 @@ const eventNames = {
   reload: tr('配置重载', 'Reload'), pause: tr('保护暂停', 'Paused'), resume: tr('恢复运行', 'Resumed'), probe_limit: tr('探测限速', 'Rate limit'),
   conflict: tr('端口冲突', 'Port conflicts'), empty: tr('库存用尽', 'Empty pools'), recheck: tr('复测', 'Retest'), relearn: tr('重新学习', 'Relearn'),
   restart: tr('服务重启', 'Restart'), clear: tr('清空历史', 'Clear history'), start: tr('开始运行', 'Started'), stop: tr('停止运行', 'Stopped'),
-  dns: tr('地址检查', 'DNS checks'), apply: tr('配置应用', 'Applied'), history_error: tr('历史写入失败', 'History write failed'), incomplete_accounting: tr('计量不完整', 'Partial accounting'),
-  invalid_config: tr('配置无效', 'Invalid config'), detach: tr('出口变更', 'WAN changed'),
+  dns: tr('地址检查', 'DNS checks'), apply: tr('配置应用', 'Applied'), history_error: tr('历史记录保存失败', 'History write failed'), incomplete_accounting: tr('流量统计不完整', 'Partial accounting'),
+  invalid_config: tr('配置异常', 'Invalid config'), detach: tr('出口变更', 'WAN changed'),
 }
 export const Events = defineComponent({
   props: ['target'],
@@ -232,7 +232,7 @@ export const Storage = defineComponent({
             items: ranges.map(([label, r]) => [
               label,
               r?.since && r?.until
-                ? [h('span', widgets.stamp(r.since)), ' – ', h('span', widgets.stamp(r.until))]
+                ? [h('span', widgets.stamp(r.since)), tr(' 至 ', ' – '), h('span', widgets.stamp(r.until))]
                 : '—',
             ]),
           }),

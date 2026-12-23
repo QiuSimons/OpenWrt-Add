@@ -20,8 +20,8 @@ const expandable = computed(() => props.manage || secondary.value.length > 0)
 const items = computed(() => matchingTargets(props.manage))
 const selected = computed(() => items.value.filter((t) => s.selected.includes(t.id)))
 const states = computed(() => [
-  tr('全部状态', 'All states'), tr('优选', 'Live'), tr('观察', 'Observe'), tr('停用', 'Disabled'), tr('验证', 'Pilot'),
-  ...(props.manage ? [] : [tr('学习', 'Learning'), tr('暂停', 'Paused'), tr('离线', 'Offline'), tr('未知', 'Unknown')]),
+  tr('全部状态', 'All states'), tr('优选', 'Live'), tr('观察', 'Observe'), tr('停用', 'Disabled'), tr('受控验证', 'Pilot'),
+  ...(props.manage ? [] : [tr('学习', 'Learning'), tr('保护暂停', 'Paused'), tr('离线', 'Offline'), tr('未知', 'Unknown')]),
 ])
 const sortOptions = computed(() => [
   { label: tr('默认排序', 'Default'), value: '' },
@@ -107,7 +107,7 @@ function extra(t) {
         ...(isPhone.value ? [[tr('地址', 'Address'), endpoint(t)]] : []),
         [tr('地址策略', 'DNS policy'), t.dns],
         [tr('库存下限', 'Pool floor'), t.stock || tr('继承', 'Inherit')],
-        [tr('策略', 'Method'), t.method],
+        [tr('筛选策略', 'Method'), t.method],
         [tr('地区', 'Region'), t.region],
       ]
     : (isPhone.value ? prefs.cols.filter((i) => i > 2) : secondary.value).map((i) => [columns[i], cell(t, i)])
@@ -394,7 +394,7 @@ const groupTab = (v) => (prefs.group = v === tr('按线路', 'By WAN'))
             <span v-if="prefs.cols.includes(6)">{{ tr('业务', 'Traffic') }} <b :class="r.b < 0 ? 'bad' : 'blue'">{{ gain(r.b) }}</b></span>
             <span v-if="prefs.cols.includes(7)">{{ tr('探测', 'Probes') }} <b :class="r.p < 0 ? 'bad' : 'teal'">{{ gain(r.p) }}</b></span>
             <button v-if="prefs.cols.includes(9)" type="button" @click="detail(r.id, 2)">
-              {{ tr('库存', 'Pool') }}{{ num(r.stockN) }}/{{ num(r.cap) }}
+              {{ tr('库存', 'Pool') }} {{ num(r.stockN) }} / {{ num(r.cap) }}
             </button>
           </div>
           <small v-else>{{ endpoint(r) }}</small>

@@ -82,7 +82,7 @@ func readVersion(id string) (saved, bool) {
 func versions() any {
 	ids, err := versionIDs()
 	if err != nil {
-		return failure("storage", "无法读取历史版本")
+		return failure("storage", "无法读取历史配置，请稍后重试")
 	}
 	rows := []version{}
 	for _, id := range ids {

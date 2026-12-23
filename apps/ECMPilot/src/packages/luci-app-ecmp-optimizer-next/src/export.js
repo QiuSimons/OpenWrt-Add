@@ -27,13 +27,13 @@ export function exportRows(rows, query, options, snapshot, stats, weights) {
       接收字节: total.rx,
       已计量: total.accounted,
       探测次数: total.attempts,
-      '覆盖率(%)': total.coverage,
+      '覆盖率（%）': total.coverage,
     })
     if (fields.includes(tr('收益', 'Gain'))) Object.assign(row, {
-      '业务收益(%)': total.business.pct,
-      '业务收益(ms)': total.business.delta,
-      '探测收益(%)': total.probe.pct,
-      '探测收益(ms)': total.probe.delta,
+      '业务收益（%）': total.business.pct,
+      '业务收益（ms）': total.business.delta,
+      '探测收益（%）': total.probe.pct,
+      '探测收益（ms）': total.probe.delta,
     })
     if (fields.includes(tr('样本', 'Samples'))) Object.assign(row, {
       业务样本: total.business.n,
@@ -43,10 +43,10 @@ export function exportRows(rows, query, options, snapshot, stats, weights) {
       探测覆盖: total.probe.coverage,
     })
     if (fields.includes(tr('发放', 'Assignments'))) Object.assign(row, {
-      正式发放: total.issued,
-      缺货回退: total.empty,
+      优选分配: total.issued,
+      库存不足回退: total.empty,
       未激活回退: total.inactive,
-      '命中率(%)': total.hit,
+      '命中率（%）': total.hit,
     })
     return row
   })

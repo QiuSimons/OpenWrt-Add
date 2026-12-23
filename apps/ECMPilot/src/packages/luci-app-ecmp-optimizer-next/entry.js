@@ -18,7 +18,7 @@ function openNext(panel, setup = false) {
 	try { saved = JSON.parse(sessionStorage.getItem('ecmp-optimizer.draft.v1')) } catch {}
 	const edited = panel.root.querySelector('dialog[data-editor][open]')
 	const unsaved = (manager.dirty || manager.conflict) && JSON.stringify(manager.draft) !== JSON.stringify(saved?.config)
-	if ((edited || unsaved) && !window.confirm(tr('放弃未保存的输入？', 'Discard unsaved input?'))) return
+	if ((edited || unsaved) && !window.confirm(tr('当前有未保存的更改，确认放弃吗？', 'Discard unsaved input?'))) return
 	if (setup) {
 		try { sessionStorage.setItem('ecmp-optimizer.setup.v1', JSON.stringify({ revision: panel.snapshot.revision, open: true })) } catch {}
 	}
@@ -57,11 +57,11 @@ if (mode() !== 'classic') return view.extend({
 		const failed = (err, allow) => {
 			console.error('ECMP', err)
 			this.panel?.close()
-			fallback(tr('新版加载失败', 'New UI unavailable'), allow)
+			fallback(tr('新版界面暂无法加载，请刷新页面或切换至经典版。', 'New UI unavailable'), allow)
 		}
 		fallback(tr('加载中', 'Loading'))
 		this.assets.then(ok => {
-			if (!ok || !window.ECMPNext?.mount) return failed(new Error(tr('资源不可用', 'Missing assets')))
+			if (!ok || !window.ECMPNext?.mount) return failed(new Error('Missing assets'))
 			const bridge = { stats, widgets, request, canWrite: () => L.hasViewPermission(), switchUI: classic, failed }
 			this.panel = window.ECMPNext.mount(host, bridge, initial)
 		}).catch(failed)

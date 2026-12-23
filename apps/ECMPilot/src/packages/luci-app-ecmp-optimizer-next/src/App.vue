@@ -81,19 +81,19 @@ const ticks = [tr('5 秒', '5 s'), tr('10 秒', '10 s'), tr('30 秒', '30 s'), t
 const alerts = computed(() => {
   const snap = s.snapshot
   const messages = []
-  if (s.failure) messages.push(['error', snap.now ? tr('刷新失败，保留上次快照', 'Refresh failed. Showing the last snapshot.') : tr('面板接口不可用', 'Dashboard unavailable'), 'logs'])
+  if (s.failure) messages.push(['error', snap.now ? tr('数据刷新失败，当前显示上次更新的内容，请稍后重试。', 'Refresh failed. Showing the last snapshot.') : tr('无法连接服务，请刷新页面或检查服务状态。', 'Dashboard unavailable'), 'logs'])
   if (!snap.now) return messages
   if (snap.config_error) messages.push(['error', snap.config_error])
-  if (s.stale) messages.push(['warning', tr('状态已过期，暂停写入', 'Stale snapshot. Changes paused.'), 'logs'])
+  if (s.stale) messages.push(['warning', tr('状态数据已过期，暂无法保存更改，请刷新页面后重试。', 'Stale snapshot. Changes paused.'), 'logs'])
   if (snap.api !== 1 || !snap.compatible || !snap.features?.manage)
-    messages.push(['info', tr('核心 ', 'Core ') + (snap.core || '—') + tr(' · 当前版本仅支持读取', ' · Read only for this version')])
+    messages.push(['info', tr('服务版本 ', 'Core ') + (snap.core || '—') + tr('，当前版本仅支持查看。', ' · Read only for this version')])
   else if (!s.writable) messages.push(['info', tr('当前账号仅可查看', 'View-only account')])
-  if (snap.pending) messages.push(['warning', tr('其他配置待提交，暂停写入', 'Pending changes. Editing paused.')])
-  if (s.conflict) messages.push(['warning', tr('配置已更新，草稿待核对', 'Configuration changed. Review the draft.'), 'manage'])
+  if (snap.pending) messages.push(['warning', tr('系统中有其他待提交的配置，暂无法保存更改，请先处理后再试。', 'Pending changes. Editing paused.')])
+  if (s.conflict) messages.push(['warning', tr('配置已在其他位置更新，请核对草稿后再应用。', 'Configuration changed. Review the draft.'), 'manage'])
   const status = snap.status
-  if (status?.guard) messages.push(['warning', tr('资源保护已暂停发放 · ', 'Assignments paused · ') + widgets.reason(status.guard), 'monitoring'])
+  if (status?.guard) messages.push(['warning', tr('资源保护已暂停优选端口分配：', 'Assignments paused · ') + widgets.reason(status.guard), 'monitoring'])
   else if (status?.system?.Reduced)
-    messages.push(['warning', tr('资源保护已降速 · 并发上限 ', 'Reduced rate · Concurrency limit ') + num(status.probe_limit), 'monitoring'])
+    messages.push(['warning', tr('资源保护已降速，当前并发上限为 ', 'Reduced rate · Concurrency limit ') + num(status.probe_limit), 'monitoring'])
   return messages
 })
 const addresses = computed(() => {
@@ -123,7 +123,7 @@ const cards = computed(() => {
     [tr('探测收益', 'Probe gain'), gain(a.p), '', sub(a.pdelta, a.probe), a.probe === 1],
     [tr('优选命中率', 'Hit rate'), pct(a.hit), '', tr('回退 ', 'Fallbacks · ') + num(a.fallback) + tr(' 次', '')],
     [tr('当前连接', 'Connections'), num(a.conn), '', tr('近 1 分钟新增 ', 'New in 1 min · ') + num(a.new60s)],
-    [tr('可用库存', 'Available ports'), num(a.available), '/ ' + num(a.cap), tr('空库 ', 'Empty · ') + a.emptyStations + tr(' 站', ' targets'), a.emptyStations > 0],
+    [tr('可用库存', 'Available ports'), num(a.available), '/ ' + num(a.cap), tr('无可用端口：', 'Empty · ') + a.emptyStations + tr(' 个目标', ' targets'), a.emptyStations > 0],
     [tr('今日优选', 'Issued today'), num(a.today), '', today],
     [tr('探测流量', 'Probe traffic'), flow, unit, tr('今日计量覆盖 ', 'Metered today · ') + pct(a.todayCoverage, 1)],
   ]
@@ -252,7 +252,7 @@ onBeforeUnmount(() => {
         </div>
       </n-alert>
       <FirstSetup />
-      <n-empty v-if="!s.snapshot.now" :description="s.failure ? tr('暂无快照', 'No snapshot') : tr('正在读取', 'Loading')" />
+      <n-empty v-if="!s.snapshot.now" :description="s.failure ? tr('暂无运行数据', 'No snapshot') : tr('正在读取', 'Loading')" />
       <n-empty v-else-if="s.snapshot.config_error && [2, 4].includes(s.page)" :description="tr('配置暂不可用', 'Configuration unavailable')" />
       <template v-else-if="s.page === 0">
         <div class="row between filters">
@@ -269,7 +269,7 @@ onBeforeUnmount(() => {
           </div>
           <HistoryNote v-if="isPhone" />
         </div>
-        <n-alert v-if="historySource.error" type="error">{{ tr('历史读取失败 ·', 'History unavailable ·') }} {{ historySource.error }}</n-alert>
+        <n-alert v-if="historySource.error" type="error">{{ tr('历史数据读取失败：', 'History unavailable: ') }}{{ historySource.error }}</n-alert>
         <n-grid class="metrics" :cols="s.width >= 975 ? 4 : 2" :x-gap="isPhone ? 9 : 14" :y-gap="isPhone ? 9 : 14">
           <n-gi v-for="i in order" :key="i">
             <button type="button" class="metric" :class="'m' + i" @click="onCard(i)">
@@ -314,7 +314,7 @@ onBeforeUnmount(() => {
         <div class="row">
           <n-button :disabled="s.busy" @click="resetDraft()">{{ tr('重置', 'Reset') }}</n-button>
           <n-button :disabled="locked" @click="saveDraft()">{{ tr('保存', 'Save') }}</n-button>
-          <n-button :disabled="locked" type="primary" @click="review()">{{ tr('保存应用', 'Save & apply') }}</n-button>
+          <n-button :disabled="locked" type="primary" @click="review()">{{ tr('保存并应用', 'Save & apply') }}</n-button>
         </div>
       </div>
     </main>

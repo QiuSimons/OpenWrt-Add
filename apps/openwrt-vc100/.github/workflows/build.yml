@@ -16,7 +16,6 @@ on:
     paths:
       - ".github/actions/**"
       - "vc100/**"
-      - "vc100-storage/**"
       - "luci-app-vc100/**"
       - "scripts/**"
       - ".github/workflows/build.yml"
@@ -117,7 +116,7 @@ jobs:
           CONTAINER: docker.io/openwrt/sdk
           ARCH: ${{ matrix.arch }}-${{ matrix.sdk }}
           FEEDNAME: packages_ci
-          PACKAGES: vc100 vc100-storage luci-app-vc100
+          PACKAGES: vc100 luci-app-vc100
           NO_REFRESH_CHECK: true
           NO_SHFMT_CHECK: true
       - name: Build packages (failsafe)
@@ -126,7 +125,7 @@ jobs:
         env:
           SDK_IMAGE: ${{ steps.sdk.outputs.image }}
           FEEDNAME: packages_ci
-          PACKAGES: vc100 vc100-storage luci-app-vc100
+          PACKAGES: vc100 luci-app-vc100
           NO_REFRESH_CHECK: true
           NO_SHFMT_CHECK: true
         run: bash .github/actions/sdk-failsafe/run-upstream-entrypoint.sh

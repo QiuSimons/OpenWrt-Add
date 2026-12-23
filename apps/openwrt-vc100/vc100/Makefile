@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
 PKG_NAME:=vc100
 include $(CURDIR)/version.mk
 PKG_VERSION:=$(VC100_VERSION)
-PKG_RELEASE:=6
+PKG_RELEASE:=1
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
 PKG_LICENSE:=Proprietary
 PKG_FLAGS:=nonshared

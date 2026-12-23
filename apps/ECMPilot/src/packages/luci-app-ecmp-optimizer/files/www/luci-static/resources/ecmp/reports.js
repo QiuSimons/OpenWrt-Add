@@ -15,8 +15,8 @@ const eventNames = {
 	reload: tr('配置重载', 'Reload'), pause: tr('保护暂停', 'Paused'), resume: tr('恢复运行', 'Resumed'), probe_limit: tr('探测限速', 'Rate limit'),
 	conflict: tr('端口冲突', 'Port conflicts'), empty: tr('库存用尽', 'Empty pools'), recheck: tr('复测', 'Retest'), relearn: tr('重新学习', 'Relearn'),
 	restart: tr('服务重启', 'Restart'), clear: tr('清空历史', 'Clear history'), start: tr('开始运行', 'Started'), stop: tr('停止运行', 'Stopped'),
-	dns: tr('地址检查', 'DNS checks'), apply: tr('配置应用', 'Applied'), history_error: tr('历史写入失败', 'History write failed'), incomplete_accounting: tr('计量不完整', 'Partial accounting'),
-	invalid_config: tr('配置无效', 'Invalid config'), detach: tr('出口变更', 'WAN changed')
+	dns: tr('地址检查', 'DNS checks'), apply: tr('配置应用', 'Applied'), history_error: tr('历史记录保存失败', 'History write failed'), incomplete_accounting: tr('流量统计不完整', 'Partial accounting'),
+	invalid_config: tr('配置异常', 'Invalid config'), detach: tr('出口变更', 'WAN changed')
 };
 
 function summaryCard(app, total, probe) {
@@ -33,7 +33,7 @@ function summaryCard(app, total, probe) {
 		h('div', 'head muted',
 			h('span', pair.n === 1 ? 'warn' : '', pair.n
 				? [pair.n === 1 && tr('仅 ', 'Only '), fmt(pair.n), ' / ', fmt(count), probe ? tr(' 次复测', ' retests') : tr(' 次握手', ' handshakes')] : tr('样本不足', 'Too few samples')),
-			h('span', null, tr('覆盖 ', 'WANs · '), pair.coverage, ' / ', total.count, tr(' 站', ' targets'))));
+			h('span', null, tr('覆盖 ', 'WANs · '), pair.coverage, ' / ', total.count, tr(' 个目标', ' targets'))));
 }
 
 function distribution(app, stations) {
@@ -135,7 +135,7 @@ function anomalies(app, stations) {
 		h('div', 'head', h('h2', null, tr('业务握手异常', 'Live handshake anomalies')),
 			report.covered > 0 && h('small', null, fmt(report.count), ' / ', fmt(report.attempts),
 				tr(' · 已统计 ', ' · Targets covered '), report.covered, ' / ', stations.length)),
-		table([tr('目标', 'Target'), tr('线路', 'WAN'), tr('异常占比', 'Share of anomalies'), tr('本站异常率', 'Target rate'),
+		table([tr('目标', 'Target'), tr('线路', 'WAN'), tr('异常占比', 'Share of anomalies'), tr('目标异常率', 'Target rate'),
 			tr('异常 / 尝试', 'Anomalies / Attempts'), tr('成功 > 1 秒', 'Success > 1 s'), tr('观测重传', 'Observed retransmissions'), tr('超时', 'Timeouts')],
 			report.rows.map(r => [
 				button((r.station.t.label || r.station.title) + ':' + r.station.t.port, () => app.openTarget(r.station.t), 'link'), r.station.line,
@@ -169,7 +169,7 @@ function analytics(app) {
 	else body = ranking(app, stations);
 	const error = app.data('target').error;
 	return [tabs(analysisNames, app.analytic, i => { app.analytic = i; app.drawData(true); }), tools,
-		error && notice(tr('历史读取失败 · ', 'History unavailable · ') + error, 'err'), ...[body].flat()];
+		error && notice(tr('历史数据读取失败：', 'History unavailable: ') + error, 'err'), ...[body].flat()];
 }
 
 function bars(entries) {
@@ -193,7 +193,7 @@ function storage(snapshot) {
 		bars(items.map(([label, x]) => [label, stats.ratio(x?.used, x?.cap), x ? size(x.used) + ' / ' + size(x.cap) : '—'])),
 		coverage.length > 0 && h('section', 'archive', h('h3', null, tr('归档范围', 'Retention')),
 			pairs(coverage.map(([label, x]) => [label, x?.since && x?.until
-				? [h('span', null, stamp(x.since)), ' – ', h('span', null, stamp(x.until))] : '—']))));
+				? [h('span', null, stamp(x.since)), ' 至 ', h('span', null, stamp(x.until))] : '—']))));
 }
 
 function resources(app) {
@@ -210,8 +210,8 @@ function resources(app) {
 	if (sys.TotalKiB) load.push([tr('内存占用', 'Memory'), stats.ratio(sys.TotalKiB - sys.AvailableKiB, sys.TotalKiB)]);
 	return [
 		h('div', 'grid4',
-			cell(tr('插件单核 CPU', 'Service CPU'), pct(sys.ServiceCPU)),
-			cell(tr('插件常驻内存', 'Service memory'), size(sys.ServiceRSSKiB * 1024)),
+			cell(tr('服务单核 CPU', 'Service CPU'), pct(sys.ServiceCPU)),
+			cell(tr('服务内存占用', 'Service memory'), size(sys.ServiceRSSKiB * 1024)),
 			cell(tr('系统可用内存', 'Available memory'), size(sys.AvailableKiB * 1024)),
 			cell(tr('连接跟踪', 'Conntrack'), pct(conn, 1), fmt(sys.Conntrack) + ' / ' + fmt(sys.Limit))),
 		error && notice(error, 'err'),
@@ -249,15 +249,15 @@ function health(app) {
 			[tr('核心服务', 'Core service'), status.state === 'running' ? tr('运行中', 'Running') : tr('已停止', 'Stopped')],
 			[tr('资源保护', 'Protection'), status.guard ? widgets.reason(status.guard) + tr(' · 暂停', ' · paused') :
 				!status.system ? '—' : status.system.Reduced ? tr('降速中', 'Throttled') : tr('正常', 'Normal')],
-			[tr('面板接口', 'API'), app.compatible ? tr('兼容', 'Compatible') : tr('只读', 'Read only')],
-			[tr('配置变更', 'Configuration'), config], [tr('最近快照', 'Last snapshot'), stamp(status.updated)], [tr('启动时间', 'Started'), stamp(status.started)]
+			[tr('界面兼容', 'API'), app.compatible ? tr('兼容', 'Compatible') : tr('只读', 'Read only')],
+			[tr('配置变更', 'Configuration'), config], [tr('最近更新', 'Last snapshot'), stamp(status.updated)], [tr('启动时间', 'Started'), stamp(status.started)]
 		])),
 		h('section', 'panel pad', h('h2', null, tr('分配质量', 'Assignment quality')), pairs([
 			[tr('端口冲突', 'Port conflicts'), fmt(stats.sum(live, 'conflicts'))],
-			[tr('缺货回退', 'Empty pool'), fmt(stats.sum(live, 'fallback_empty'))],
+			[tr('库存不足回退', 'Empty pool'), fmt(stats.sum(live, 'fallback_empty'))],
 			[tr('未激活回退', 'Inactive'), fmt(stats.sum(live, 'fallback_inactive'))],
-			[tr('空库目标', 'Empty targets'), fmt(live.filter(t => t.state === 'live' && t.available === 0).length)],
-			[tr('历史写入', 'History storage'), status.history_error || (status.history_error === '' ? tr('正常', 'Normal') : '—')]
+			[tr('无可用端口目标', 'Empty targets'), fmt(live.filter(t => t.state === 'live' && t.available === 0).length)],
+			[tr('历史存储', 'History storage'), status.history_error || (status.history_error === '' ? tr('正常', 'Normal') : '—')]
 		])));
 }
 
@@ -363,13 +363,13 @@ function exportDialog(app) {
 					线路: widgets.line(s, first.WAN), 目标: byTarget ? targetLabel : new Set(items.map(r => r.Target)).size };
 				if (!flags[tr('隐藏出口 IP', 'Hide WAN IP')]) row.出口地址 = [...new Set(items.map(r => r.Address).filter(Boolean))].join(' ');
 				if (!gains) Object.assign(row, { 发送字节: total.tx, 接收字节: total.rx,
-					已计量: total.accounted, 探测次数: total.attempts, '覆盖率(%)': total.coverage });
-				if (gains && flags[tr('收益', 'Gain')]) Object.assign(row, { '业务收益(%)': total.business.pct,
-					'业务收益(ms)': total.business.delta, '探测收益(%)': total.probe.pct, '探测收益(ms)': total.probe.delta });
+					已计量: total.accounted, 探测次数: total.attempts, '覆盖率（%）': total.coverage });
+				if (gains && flags[tr('收益', 'Gain')]) Object.assign(row, { '业务收益（%）': total.business.pct,
+					'业务收益（ms）': total.business.delta, '探测收益（%）': total.probe.pct, '探测收益（ms）': total.probe.delta });
 				if (gains && flags[tr('样本', 'Samples')]) Object.assign(row, { 业务样本: total.business.n, 独立复测: total.probe.n,
 					随机对照: total.controlN, 业务覆盖: total.business.coverage, 探测覆盖: total.probe.coverage });
-				if (gains && flags[tr('发放', 'Assignments')]) Object.assign(row, { 正式发放: total.issued, 缺货回退: total.empty,
-					未激活回退: total.inactive, '命中率(%)': total.hit });
+				if (gains && flags[tr('发放', 'Assignments')]) Object.assign(row, { 优选分配: total.issued, 库存不足回退: total.empty,
+					未激活回退: total.inactive, '命中率（%）': total.hit });
 				return row;
 			});
 			if (!output.length) throw new Error(tr('没有匹配数据', 'No matching data'));

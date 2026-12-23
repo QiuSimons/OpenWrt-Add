@@ -8,16 +8,14 @@
 
 return view.extend({
 	load: function() {
-		return Promise.all([uci.load('vc100'), vc.info()]);
+		return uci.load('vc100');
 	},
-	render: function(data) {
-		var initial = data[1];
+	render: function() {
 		var m = new form.Map('vc100', _('VC100'), _('Standalone wireless controller with its original embedded Web interface.'));
 		var statusSection = m.section(form.TypedSection, '_status');
 		var s = m.section(form.NamedSection, 'config', 'vc100');
 		s.anonymous = true;
 		s.tab('general', _('General settings'));
-		s.tab('storage', _('Storage'));
 		s.tab('advanced', _('Advanced settings'));
 		var o;
 		o = s.taboption('general', form.Flag, 'enabled', _('Enable controller'));
@@ -47,39 +45,33 @@ return view.extend({
 		o.datatype = 'port';
 		o.rmempty = false;
 		o.placeholder = '5246';
-		var current = uci.get('vc100', 'config', 'storage') || 'flash';
-		var mode = s.taboption('storage', form.Flag, 'storage', _('Enable flash protection'));
-		mode.enabled = mode.default = 'flash';
-		mode.disabled = 'direct';
-		mode.rmempty = false;
-		if (!initial.flash_available && current !== 'flash') mode.readonly = true;
-		mode.description = initial.flash_available
-			? _('Uses /tmp for live data and saves snapshots to flash. Reboots or power failures lose data that has not been saved.')
-			: _('Requires vc100-storage.');
-		mode.validate = function(section, value) {
-			if (value === 'direct' && initial.flash_store) return _('Back up the flash data before switching back.');
-			if (value === 'flash' && !initial.flash_available && current !== 'flash') return _('Requires vc100-storage.');
-			return true;
-		};
-		o = s.taboption('storage', form.ListValue, 'db_max_mb', _('Database limit (MiB)'));
-		['32', '64', '128', '256', '512'].forEach(function(size) { o.value(size, size); });
-		o.value('auto', _('Auto'));
-		o.default = 'auto';
-		o.depends('storage', 'flash');
-		o.retain = true;
-		o.description = _('Oldest history is pruned only above 100%, then reduced below 75%; checked daily and before snapshots.');
-		o = s.taboption('storage', form.Value, 'data_dir', _('Data directory'));
+		o = s.taboption('advanced', form.Value, 'data_dir', _('Data directory'));
 		o.rmempty = false;
 		o.placeholder = '/etc/vc100/data';
 		o.validate = function(section, value) {
-			if (mode.formvalue(section) === 'flash' && value !== (uci.get('vc100', section, 'data_dir') || '/etc/vc100/data'))
-				return _('The data directory cannot be changed while flash protection is enabled.');
 			if (value.charAt(0) !== '/' || value === '/' ||
 			    value.split('/').indexOf('..') !== -1 || /[\x00-\x1f]/.test(value))
 				return _('Use an absolute directory path without parent traversal');
 			return true;
 		};
-		o.description = _('Direct mode stores data here. Flash protection migrates from here once; live data stays in RAM and snapshots go to /etc/vc100/flash.');
+		o.description = _('Stores ac.db, certificates and token. Use persistent storage; changing this path does not migrate data.');
+		o = s.taboption('advanced', form.Value, 'history_dir', _('History directory'));
+		o.placeholder = _('Same as data directory');
+		o.rmempty = false;
+		o.cfgvalue = function(section) { return uci.get('vc100', section, 'history_dir') || ''; };
+		o.validate = function(section, value) {
+			if (!value) return true;
+			if (value.charAt(0) !== '/' || value === '/' ||
+			    value.split('/').indexOf('..') !== -1 || /[\x00-\x1f]/.test(value))
+				return _('Use an absolute directory path without parent traversal');
+			return true;
+		};
+		o.description = _('Stores history.db. /tmp loses history on reboot; leave empty to use the data directory. Changing this path does not migrate history.');
+		o = s.taboption('advanced', form.Value, 'history_max_mb', _('History limit (MB)'));
+		o.datatype = 'and(uinteger,min(1))';
+		o.default = '256';
+		o.rmempty = false;
+		o.description = _('Oldest history is deleted above this limit. For tmpfs, reserve at least 64 MB extra and leave memory for the controller and system.');
 		o = s.taboption('advanced', form.ListValue, 'log_level', _('Log level'));
 		['debug', 'info', 'warn', 'error'].forEach(function(level) { o.value(level, level); });
 		o = s.taboption('advanced', form.Flag, 'metrics', _('Enable Prometheus metrics'));
@@ -98,49 +90,21 @@ return view.extend({
 		};
 		var status = E('strong', {}, _('Checking service...'));
 		var memory = E('span', { style: 'font-size:12px;color:var(--text-color-medium,#888)' });
-		var storagePhase = E('strong', {});
-		var storageRam = E('span', {});
-		var save = E('button', { type: 'button', class: 'btn cbi-button-action', disabled: true,
-			click: ui.createHandlerFn(this, function() {
-				return vc.saveSnapshot().then(function(result) {
-					if (!result.ok) throw new Error(_('Failed to request snapshot'));
-					storagePhase.textContent = _('Snapshot requested');
-				}).catch(vc.error);
-			})
-		}, _('Save snapshot now'));
-		var reload = E('button', { type: 'button', class: 'btn cbi-button-action', disabled: vc.readOnly() || null,
-			click: ui.createHandlerFn(this, function() { return vc.reloadService().then(refresh).catch(vc.error); })
-		}, _('Reload service'));
-		var fields = E('div', {}, [
-			E('div', { class: 'cbi-value' }, [
-				E('label', { class: 'cbi-value-title' }, _('Running status')),
-				E('div', { class: 'cbi-value-field', style: 'display:flex;align-items:center;gap:12px;flex-wrap:wrap' }, [E('span', {}, [status, memory]), reload])
-			]),
-			E('div', { class: 'cbi-value' }, [
-				E('label', { class: 'cbi-value-title' }, _('Persistence status')),
-				E('div', { class: 'cbi-value-field', style: 'display:flex;align-items:center;gap:12px;flex-wrap:wrap' }, [storagePhase, save])
-			]),
-			E('div', { class: 'cbi-value' }, [
-				E('label', { class: 'cbi-value-title' }, _('Database usage')),
-				E('div', { class: 'cbi-value-field' }, storageRam)
-			])
-		]);
 		var controls = E('div', { class: 'cbi-section' }, [
 			E('h3', {}, _('Status')),
-			fields
+			E('div', { class: 'cbi-value' }, [
+				E('label', { class: 'cbi-value-title' }, _('Running status')),
+				E('div', { class: 'cbi-value-field', style: 'display:flex;align-items:center;gap:12px;flex-wrap:wrap' }, [
+					E('span', {}, [status, memory]),
+					E('button', { type: 'button', class: 'btn cbi-button-action', disabled: vc.readOnly() || null,
+						click: ui.createHandlerFn(this, function() { return vc.reloadService().then(refresh).catch(vc.error); })
+					}, _('Reload service'))
+				])
+			])
 		]);
 		statusSection.render = function() { return controls; };
 		function refresh() {
 			return vc.info().then(function(info) {
-				initial = info;
-				save.hidden = !info.phase;
-				fields.hidden = !info.phase;
-				var phases = { migrating: _('Migrating data to RAM'), restoring: _('Restoring'), pending: _('Unsaved changes'), saving: _('Saving'),
-					synced: _('Synced'), error: _('Storage error; check logs') };
-				storagePhase.textContent = phases[info.phase] || '';
-				storagePhase.style.color = info.phase === 'error' || info.db_used_kb > info.db_limit * 1024 * 0.85 ? '#c43' : '';
-				storageRam.textContent = info.db_limit ? _('%s / %s MiB').format((info.db_used_kb / 1024).toFixed(1), info.db_limit) : '-';
-				save.disabled = vc.readOnly() || !info.running || !info.phase || ['saving', 'restoring', 'migrating'].indexOf(info.phase) !== -1;
 				if (info.running)
 					status.textContent = _('VC100 is running');
 				else if (info.enabled)
@@ -153,13 +117,11 @@ return view.extend({
 					memory.textContent = ' (' + _('Memory usage: %s MB').format((info.memory_kb / 1024).toFixed(1)) + ')';
 			}).catch(function() {
 				status.textContent = _('Status unavailable');
-				fields.hidden = true;
-				save.disabled = true;
 				status.style.color = '';
 				memory.textContent = '';
 			});
 		}
-		poll.add(refresh, 30);
+		poll.add(refresh, 5);
 		return m.render().then(function(node) { refresh(); return node; });
 	}
 });

@@ -6,7 +6,7 @@
       "uci": ["vc100"]
     },
     "write": {
-      "ubus": { "vc100": ["token", "reload", "save"] },
+      "ubus": { "vc100": ["token", "reload"] },
       "uci": ["vc100"]
     }
   }

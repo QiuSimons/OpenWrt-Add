@@ -29,7 +29,7 @@ function trend(index, history, lines, resources) {
 			add(tr('命中率', 'Hit rate'), 'hit', '%', 'line', true)];
 		break;
 	case 3:
-		data = [add(tr('随机对照', 'Random control'), 'control', 'ms'), add(tr('真实优选', 'Live traffic'), 'optimized', 'ms'),
+		data = [add(tr('随机对照', 'Random control'), 'control', 'ms'), add(tr('业务优选', 'Live traffic'), 'optimized', 'ms'),
 			add(tr('独立复测', 'Retests'), 'recheck', 'ms')];
 		break;
 	case 4:
@@ -196,7 +196,7 @@ function chart(spec, opts = {}) {
 
 	const legend = h('div', 'legend');
 	const plot = h('div', { class: 'plot', tabindex: 0, role: 'group',
-		'aria-label': title + tr('，左右键取值', '. Use arrow keys to inspect values.') });
+		'aria-label': title + tr('，可使用左右方向键查看数值', '. Use arrow keys to inspect values.') });
 	const tip = h('div', { class: 'tip', hidden: true, 'aria-live': 'polite' });
 	const cross = h('div', { class: 'cross', hidden: true });
 	section.append(legend, plot);

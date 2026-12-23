@@ -288,9 +288,9 @@ function lineOptions(snapshot) {
 }
 
 function reason(value) {
-	const labels = { manual: tr('手动', 'Manual'), cpu: tr('插件 CPU', 'Service CPU'), rss: tr('插件内存', 'Service RSS'), system_load: tr('系统负载', 'System load'), memory: tr('可用内存', 'Free memory'),
+	const labels = { manual: tr('手动', 'Manual'), cpu: tr('服务 CPU', 'Service CPU'), rss: tr('服务内存', 'Service RSS'), system_load: tr('系统负载', 'System load'), memory: tr('可用内存', 'Free memory'),
 		conntrack: tr('连接跟踪', 'Conntrack'), insufficient_ports: tr('端口不足', 'Insufficient ports'), probe_failures: tr('连续探测失败', 'Consecutive probe failures'),
-		inflight: tr('在途探测', 'Probes in flight'), probe_close: tr('探测关闭', 'Probes closed'), counters: tr('计数器', 'Counters') };
+		inflight: tr('进行中探测', 'Probes in flight'), probe_close: tr('探测已关闭', 'Probes closed'), counters: tr('统计计数异常', 'Counters') };
 	return labels[value] || value || '—';
 }
 

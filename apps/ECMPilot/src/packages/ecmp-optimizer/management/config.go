@@ -164,7 +164,7 @@ func stage(s *snapshot, c config) ([]byte, error) {
 	cmd.Stdin = strings.NewReader(script.String())
 	out, err := cmd.CombinedOutput()
 	if err != nil || len(bytes.TrimSpace(out)) > 0 {
-		return nil, fmt.Errorf("无法生成配置")
+		return nil, fmt.Errorf("配置保存失败，请检查填写内容后重试")
 	}
 	return os.ReadFile(file)
 }
@@ -259,7 +259,7 @@ func check(s *snapshot, revision string) *problem {
 		return failure("conflict", "配置已变更，请刷新后重试")
 	}
 	if !compatible(s) {
-		return failure("incompatible", "服务版本或运行配置不匹配，当前只读")
+		return failure("incompatible", "核心版本或运行配置不匹配，当前仅可查看")
 	}
 	return nil
 }
@@ -268,15 +268,15 @@ func check(s *snapshot, revision string) *problem {
 // config-hash acknowledgement from the daemon. Never overwrite a later edit.
 func commit(s *snapshot, c config) *problem {
 	if err := os.MkdirAll(runDir, 0700); err != nil {
-		return failure("storage", "无法打开运行目录")
+		return failure("storage", "系统状态异常，暂时无法保存配置，请稍后重试")
 	}
 	lock, err := os.OpenFile(runDir+"/management.lock", os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
-		return failure("storage", "无法读取配置锁")
+		return failure("storage", "系统正忙或状态异常，暂时无法保存配置，请稍后重试")
 	}
 	defer lock.Close()
 	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
-		return failure("busy", "正在应用其他配置")
+		return failure("busy", "其他配置正在应用中，请稍后再试")
 	}
 	if p := check(s, s.Revision); p != nil {
 		return p
@@ -286,11 +286,11 @@ func commit(s *snapshot, c config) *problem {
 	}
 	b, err := stage(s, c)
 	if err != nil || len(b) == 0 || bytes.Equal(b, s.Raw) {
-		return failure("stage", "无法生成配置")
+		return failure("stage", "配置保存失败，请检查填写内容后重试")
 	}
 	id, err := saveVersion(s)
 	if err != nil {
-		return failure("storage", "无法备份当前配置")
+		return failure("storage", "无法备份当前配置，请检查设备剩余空间后重试")
 	}
 	if pending() || !current(s.Revision) {
 		os.Remove(versionPath(id))
@@ -298,7 +298,7 @@ func commit(s *snapshot, c config) *problem {
 	}
 	if err = atomicWrite(configPath, b); err != nil {
 		os.Remove(versionPath(id))
-		return failure("storage", "无法写入配置")
+		return failure("storage", "无法保存配置，请检查设备剩余空间后重试")
 	}
 	hash := digest(b)
 	if !pending() && reload(c.Main.Enabled, hash) && current(hash) {
@@ -306,7 +306,7 @@ func commit(s *snapshot, c config) *problem {
 		return nil
 	}
 	if !current(hash) {
-		return failure("conflict", "配置已被其他操作修改，未覆盖")
+		return failure("conflict", "配置已被其他操作修改，本次更改未生效，请刷新后核对")
 	}
 	if atomicWrite(configPath, s.Raw) != nil || pending() || !reload(s.Config.Main.Enabled, s.Revision) {
 		return failure("rollback_failed", "应用失败，请核查配置和运行状态")
