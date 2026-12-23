@@ -42,7 +42,7 @@ case "$1" in
 			token)
 				config_get token config admin_token
 				if [ -z "$token" ]; then
-					config_get data_dir config data_dir /etc/vc100/data
+					config_get data_dir config data_dir /etc/vc100
 					if [ -f "$data_dir/admin-token" ]; then
 						token="$(cat "$data_dir/admin-token")"
 					fi

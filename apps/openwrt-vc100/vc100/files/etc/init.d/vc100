@@ -59,18 +59,27 @@ migrate_legacy_flash() {
 		restore_legacy_slot "$store/$second" "$staging" || { rm -rf "$staging"; fail "Legacy flash snapshots are invalid"; return 1; }
 	fi
 	backup="${data_dir}.pre-flash"
-	if [ -e "$data_dir" ]; then
-		if [ ! -d "$data_dir" ] || [ -n "$(ls -A "$data_dir" 2>/dev/null)" ]; then
-			[ ! -e "$backup" ] || { rm -rf "$staging"; fail "Migration backup already exists: $backup"; return 1; }
-			mv "$data_dir" "$backup" || { rm -rf "$staging"; fail "Cannot preserve existing data directory"; return 1; }
+	if [ "$data_dir" = /etc/vc100 ]; then
+		backup=
+		cp "$staging"/* "$data_dir/" || { rm -rf "$staging"; fail "Cannot install migrated data files"; return 1; }
+		rm -rf "$staging" || return 1
+	else
+		if [ -e "$data_dir" ]; then
+			if [ ! -d "$data_dir" ] || [ -n "$(ls -A "$data_dir" 2>/dev/null)" ]; then
+				[ ! -e "$backup" ] || { rm -rf "$staging"; fail "Migration backup already exists: $backup"; return 1; }
+				mv "$data_dir" "$backup" || { rm -rf "$staging"; fail "Cannot preserve existing data directory"; return 1; }
+			fi
 		fi
+		mv "$staging" "$data_dir" || { rm -rf "$staging"; fail "Cannot install migrated data directory"; return 1; }
 	fi
-	mv "$staging" "$data_dir" || { rm -rf "$staging"; fail "Cannot install migrated data directory"; return 1; }
 	chown -R vc100:vc100 "$data_dir" && chmod 700 "$data_dir" || return 1
-	rm -rf "$store" "${store}.migrated" "$backup" || {
+	rm -rf "$store" "${store}.migrated" || {
 		fail "Data migrated but legacy flash cleanup failed"
 		return 1
 	}
+	if [ -n "$backup" ]; then
+		rm -rf "$backup" || { fail "Data migrated but migration backup cleanup failed"; return 1; }
+	fi
 	logger -t vc100 -- "Migrated VC100 data from legacy flash snapshot and removed legacy storage"
 }
 
@@ -85,14 +94,14 @@ start_service() {
 	config_get listen_host config listen_host 0.0.0.0
 	config_get listen_port config listen_port 5246
 	config_get advertise config advertise
-	config_get data_dir config data_dir /etc/vc100/data
-	config_get history_dir config history_dir
-	config_get history_max_mb config history_max_mb 256
+	config_get data_dir config data_dir /etc/vc100
+	config_get history_dir config history_dir /tmp/vc100
+	config_get history_max_mb config history_max_mb 64
 	config_get admin_token config admin_token
 	config_get log_level config log_level info
 	config_get_bool metrics config metrics 0
 
-	[ -n "$history_dir" ] || history_dir=$data_dir
+	[ -n "$history_dir" ] || history_dir=/tmp/vc100
 	for directory in "$data_dir" "$history_dir"; do
 	case "$directory" in
 		/|*/../*|*/..|/proc/*|/sys/*|/dev/*|/etc|/usr|/var|/tmp)
@@ -137,7 +146,9 @@ start_service() {
 	# An existing parent may be private after a backup restore or import.
 	umask 022
 	mkdir -p "$data_dir" "$history_dir" || return 1
-	if [ -d /etc/vc100 ]; then
+	if [ "$data_dir" = /etc/vc100 ]; then
+		chmod 700 /etc/vc100 || return 1
+	elif [ -d /etc/vc100 ]; then
 		chmod 755 /etc/vc100 || return 1
 	fi
 	chown vc100:vc100 "$data_dir" "$history_dir" || return 1

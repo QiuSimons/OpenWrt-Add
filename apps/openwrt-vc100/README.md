@@ -25,15 +25,15 @@ HTTPS LuCI 需要 HTTPS 控制台地址，可在设置中填写反向代理地�
 ```sh
 /etc/init.d/vc100 stop
 chmod 600 /root/config.bin
-/usr/bin/vc100 import-stock --file /root/config.bin --data-dir /etc/vc100/data
+/usr/bin/vc100 import-stock --file /root/config.bin --data-dir /etc/vc100
 ```
 
 确认导入成功后，修正数据权限并启动：
 
 ```sh
-chown -R vc100:vc100 /etc/vc100/data
+chown -R vc100:vc100 /etc/vc100
 chmod 755 /etc/vc100
-chmod 700 /etc/vc100/data
+chmod 700 /etc/vc100
 /etc/init.d/vc100 start
 ```
 
@@ -41,9 +41,9 @@ chmod 700 /etc/vc100/data
 
 ## 数据与令牌
 
-默认数据目录为 `/etc/vc100/data`，持久保存业务配置 `ac.db`、证书和自动生成的令牌。历史曲线、事件和漫游记录由上游原生保存到独立的 `history.db`，不再需要 `vc100-storage` 或 A/B 快照。系统运行日志仍由 logd 收集，与历史库不是一回事。
+默认数据目录为 `/etc/vc100`，持久保存业务配置 `ac.db`、证书和自动生成的令牌。历史曲线、事件和漫游记录由上游原生保存到独立的 `history.db`，不再需要 `vc100-storage` 或 A/B 快照。系统运行日志仍由 logd 收集，与历史库不是一回事。
 
-OpenWrt 封装默认让历史库与数据目录相同。可在 LuCI 高级设置或 UCI 中设置 `history_dir`；显式留空表示与数据目录相同。`history_max_mb` 默认 `256` MB，超限时由上游删除最早历史。
+OpenWrt 封装默认将历史库放在 `/tmp/vc100`。上游在该目录中创建 `history.db`；`history_max_mb` 默认 `64` MB，超限时由上游删除最早历史。可在 LuCI 高级设置或 UCI 中更改 `history_dir`。
 
 更改目录不会自动迁移已有数据或历史。
 

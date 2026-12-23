@@ -47,7 +47,7 @@ return view.extend({
 		o.placeholder = '5246';
 		o = s.taboption('advanced', form.Value, 'data_dir', _('Data directory'));
 		o.rmempty = false;
-		o.placeholder = '/etc/vc100/data';
+		o.placeholder = '/etc/vc100';
 		o.validate = function(section, value) {
 			if (value.charAt(0) !== '/' || value === '/' ||
 			    value.split('/').indexOf('..') !== -1 || /[\x00-\x1f]/.test(value))
@@ -56,9 +56,9 @@ return view.extend({
 		};
 		o.description = _('Stores ac.db, certificates and token. Use persistent storage; changing this path does not migrate data.');
 		o = s.taboption('advanced', form.Value, 'history_dir', _('History directory'));
-		o.placeholder = _('Same as data directory');
+		o.placeholder = '/tmp/vc100';
 		o.rmempty = false;
-		o.cfgvalue = function(section) { return uci.get('vc100', section, 'history_dir') || ''; };
+		o.cfgvalue = function(section) { return uci.get('vc100', section, 'history_dir') || '/tmp/vc100'; };
 		o.validate = function(section, value) {
 			if (!value) return true;
 			if (value.charAt(0) !== '/' || value === '/' ||
@@ -66,10 +66,10 @@ return view.extend({
 				return _('Use an absolute directory path without parent traversal');
 			return true;
 		};
-		o.description = _('Stores history.db. /tmp loses history on reboot; leave empty to use the data directory. Changing this path does not migrate history.');
+		o.description = _('Stores history.db in this directory. History in /tmp is cleared on reboot; changing this path does not migrate history.');
 		o = s.taboption('advanced', form.Value, 'history_max_mb', _('History limit (MB)'));
 		o.datatype = 'and(uinteger,min(1))';
-		o.default = '256';
+		o.default = '64';
 		o.rmempty = false;
 		o.description = _('Oldest history is deleted above this limit. For tmpfs, reserve at least 64 MB extra and leave memory for the controller and system.');
 		o = s.taboption('advanced', form.ListValue, 'log_level', _('Log level'));
