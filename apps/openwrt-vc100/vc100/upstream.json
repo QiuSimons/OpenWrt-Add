@@ -2,20 +2,20 @@
   "schema": 1,
   "image": "joaoeraphaela624/vc100",
   "tag": "latest",
-  "digest": "sha256:de5a28df09393e6c332c6436abbcad961b972dfca7a832072ec11d0432e98615",
+  "digest": "sha256:52250a741ab2f97c065a52d35913d817c1f9de360e2a1b4ea42b6b9341b9f275",
   "platforms": {
     "amd64": {
-      "manifest": "sha256:204994ed670ec7b6e51110af6e082835c789ceceb8628c80d86eccb550836927",
+      "manifest": "sha256:200d248e3ca664caee16c58b8aeb0d7508bf8ea83f45dfb192ba35d15c88a0a2",
       "created": "1970-01-01T00:00:00Z",
-      "sha256": "5c800e423a5e5743968ad598ccad6ff6e7d026f103e7ec1cf0c65afb0cfe593c",
+      "sha256": "8159cda43af52644867cae38d152080166e476ceccd743d40298805f55a388cf",
       "size": 14999736
     },
     "arm64": {
-      "manifest": "sha256:d5b7471e9711821cdebc6b7858d38f52a435ed77f651bbe5f9164983df35052d",
+      "manifest": "sha256:674a00ff0147fdfbedd639f5a40a5057cedea60e7497f25c6be1db882415c308",
       "created": "1970-01-01T00:00:00Z",
-      "sha256": "adb18e20eac96bbdca1adb68988b24ab0640254237a944062ec71b5a099f6013",
+      "sha256": "839faa8a5007293b64d326caf35f1f0da4ea20c4da967143b234989b9c56c059",
       "size": 14287032
     }
   },
-  "version": "2026.12.21.043633"
+  "version": "2026.12.23.025002"
 }
