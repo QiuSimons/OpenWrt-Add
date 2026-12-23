@@ -4,14 +4,15 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { load } = require('./luci-stub');
+const { FNode, withFakeDom } = require('./dom-stub');
 const { handleUbus } = require('../dev/e2e/harness');
 
 async function dashboard(scenario, low, run, setup) {
 	const before = { L: global.L, document: global.document, window: global.window };
 	const now = Date.now, start = 1800000000000;
-	const c = { t: 0, low, calls: [], change() {} };
+	const c = { t: 0, driftMs: 0, low, calls: [], change() {} };
 	if (setup) setup(c);
-	Date.now = () => start + c.t * 1000;
+	Date.now = () => start + c.t * 1000 + c.driftMs;
 	global.document = { hidden: false, documentElement: { getAttribute: k => k === 'data-vt-power' && c.low ? 'low' : null } };
 	global.window = { setTimeout: () => 1 };
 	global.L = { env: {}, resolveDefault: (p, d) => p.catch(() => d) };
@@ -52,13 +53,16 @@ async function dashboard(scenario, low, run, setup) {
 		v.ingest(raw);
 		v.el = {};
 		v.inputAt = v.fullAt = Date.now();
-		c.step = async t => {
+		c.tick = async t => {
 			c.t = t;
 			c.calls = [];
 			const jobs = [];
 			if (t % 2 === 0) jobs.push(v.refreshFast(), v.refreshRates());
 			if (t % 5 === 0) jobs.push(v.refresh());
 			await Promise.all(jobs);
+		};
+		c.step = async t => {
+			await c.tick(t);
 			assert.ifError(v.st.lastErr);
 			return c.calls;
 		};
@@ -207,6 +211,70 @@ test('Low-power: a failed check falls back to a sample, a hidden tab makes no ca
 	assert.ok((await c.step(15)).some(r => r.method === 'assoclist'));
 	c.low = false;
 	assert.ok((await c.step(20)).some(r => r.params.name === 'eth1'));
+}));
+
+/* Check the chart the poll actually produces. A gap needs both a band
+   and a new subpath in each direction, including on the radios. */
+function checkChart(v, outage) {
+	const root = global.document.documentElement;
+	withFakeDom(() => {
+		global.document.documentElement = root;
+		v.el = { chartRows: new FNode('div'), chartX: new FNode('div'), chartSub: new FNode('span') };
+		v.paintChart();
+		const rows = v.el.chartRows.find('vt-mult');
+		assert.equal(rows.length, 3, 'uplink and both radios');
+		for (const row of rows) {
+			const bands = row.find('vt-mult-gap'), lines = row.find('vt-series-line');
+			assert.deepEqual(bands.map(b => b.textContent), outage ? [ 'no data' ] : []);
+			assert.equal(lines.length, 2);
+			for (const line of lines)
+				assert.equal((line.getAttribute('d').match(/M/g) || []).length, outage ? 2 : 1);
+		}
+	});
+}
+
+/* A timer just early enough to miss the idle deadline costs a tick. */
+for (const drift of [ -1, 0, 1 ]) test('Low-power: idle deadline ' + drift + ' ms, no false outage', () => dashboard('ap', true, async (c, v) => {
+	const start = Date.now();
+	const samples = [];
+	for (let s = 1; s <= 335; s++) {
+		c.driftMs = s === 330 ? drift : 0;
+		const calls = await c.step(s);
+		if (s < 290) continue;
+		assert.equal(v.idle(), s > 300);
+		if (calls.some(r => r.method === 'assoclist')) samples.push(Date.now() - start);
+		else if (s > 300) assert.deepEqual(calls, [], 'idle tick ' + s);
+	}
+	assert.deepEqual(samples, [ 290000, 300000, drift < 0 ? 335000 : 330000 + drift ]);
+	for (const key of [ 'up:wan', 'radio0', 'radio1' ]) {
+		const history = v.st.hist.net[key];
+		assert.deepEqual(history.slice(-3).map(p => p[0] - start), samples, key);
+	}
+	checkChart(v, false);
+}));
+
+for (const idle of [ false, true ]) test('Low-power: failed polls and recovery while ' + (idle ? 'idle' : 'active'), () => dashboard('ap', true, async (c, v) => {
+	const last = idle ? 330 : 30, back = last + 60;
+	for (let s = 1; s <= last; s++) await c.step(s);
+	assert.equal(v.idle(), idle);
+	const good = Date.now(), history = structuredClone(Object.entries(v.st.hist.net)), failed = [];
+	c.change = () => { throw new Error('test timeout'); };
+	for (let s = last + 1; s < back; s++) {
+		await c.tick(s);
+		if (c.calls.length) failed.push(s);
+		if (failed.length) assert.equal(v.st.lastErr?.message, 'no answer', 'tick ' + s);
+		assert.equal(v.st.lastOk, good);
+	}
+	assert.deepEqual(failed, idle ? [ 360 ] : [ 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85 ]);
+	assert.deepEqual(Object.entries(v.st.hist.net), history, 'failed reads must not add traffic samples');
+	c.change = () => {};
+	await c.step(back);
+	assert.equal(v.st.lastOk, Date.now());
+	for (const key of [ 'up:wan', 'radio0', 'radio1' ]) {
+		const data = v.st.hist.net[key];
+		assert.deepEqual(data.slice(-2).map(p => p[0]), [ good, Date.now() ], key);
+	}
+	checkChart(v, true);
 }));
 
 test('Low-power: one check in flight, switching to Standard during it completes the sample', () => dashboard('ap', true, async (c, v) => {

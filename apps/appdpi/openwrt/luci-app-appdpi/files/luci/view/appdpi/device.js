@@ -451,7 +451,7 @@ return view.extend({
 				E('th', { 'class': 'th' }, [ _('Port') ]),
 				E('th', { 'class': 'th' }, [ _('Application') ]),
 				E('th', { 'class': 'th' }, [ _('Domain') ]),
-				E('th', { 'class': 'th' }, [ _('CDN') ]),
+				E('th', { 'class': 'th' }, [ _('Location') ]),
 				E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
 				E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 				E('th', { 'class': 'th' }, [ _('Duration') ]),
@@ -519,8 +519,8 @@ return view.extend({
 				cell(aui.appCell(doc, names, f.app_id,
 					f.url_name || aui.urlNameForDomain(doc, f.domain) || undefined)),
 				cell(aui.domainCell(doc, f.domain)),
-				/* CDN 归属：没有 CDN 库、或这个域名不属于任何 CDN 时印 "-" */
-				cell(f.cdn || '-'),
+				/* 位置：对端地址的地理归属；没有 GeoIP 库或查不到时印 "-" */
+				cell(f.loc || '-'),
 				aui.num(aui.fmtBytes(f.in_bytes), f.in_bytes),
 				aui.num(aui.fmtBytes(f.out_bytes), f.out_bytes),
 				aui.num(aui.fmtDuration(f.dur_ms), f.dur_ms),
