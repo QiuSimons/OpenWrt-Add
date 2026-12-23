@@ -24,7 +24,7 @@ OpenWrt 透明代理 LuCI 插件，包含两个核心包：**honk**（`honk-core
 │   ├── config.d/
 │   │   ├── node.dae              # 节点、订阅与分组（默认 policy: score）
 │   │   ├── route.dae             # 分流规则
-│   │   ├── dns.dae               # DNS（client_subnet: auto）
+│   │   ├── dns.dae               # DNS（Tier 2 管线，client_subnet: auto）
 │   │   └── api.dae               # experimental.native_api
 │   └── state/                    # 运行状态与 honk.db
 └── dae/                          # dae (kdae) 配置
@@ -38,6 +38,25 @@ OpenWrt 透明代理 LuCI 插件，包含两个核心包：**honk**（`honk-core
         ├── routing.dae
         └── dns.dae
 ```
+
+## Honk DNS（Tier 2）
+
+Honk 默认 DNS 使用上游新版 Tier 2 管线（`cache {}`、`resolver {}` 与平铺 `routing {}`）；`dae (kdae)` 仍使用其兼容的 Tier 0 写法，两套 `dns.dae` 相互独立，不能把 Tier 2 语法直接抄到 dae。
+
+默认行为：
+
+- `qtype(https, svcb)` 返回 `NODATA`；`geosite: gfw` 直接交给 `remote`；`geosite: private` 直接交给本机 `local`（`127.0.0.1:53`，跳过代理）。其余域名走 `smart_cn: fallback(local, remote, accept: resp_ip(geoip: cn))`：先查本地，只有应答包含 `geoip: cn` 地址才接受，否则回退 `remote` 重新解析。
+- 相比旧版 `request`/`response` 两级规则，本地返回 `NXDOMAIN`、`SERVFAIL` 等不可用应答时也会回退 `remote`，因此对本地污染或临时失败更稳；代价是真正的本地否定应答会多一次远端查询。
+- `cache` 显式保留旧配置的隐式默认：`size: 50000`（修改有效容量需重启）与 `ttl: 600`（固定 TTL 600 秒）。新版 `cache {}` 默认 `ttl: 0`，即遵循上游报文 TTL；若更看重 CDN 就近与地址新鲜度，可改为 `ttl: 0`，代价是上游查询量可能增加。
+- `client_subnet: auto` 保持不变：只有最终走直连的解析尝试才追加 ECS，经代理的尝试不注入；客户端自带的 ECS 不会被覆盖。
+- SVCB 与 HTTPS 一同拦截是相对旧模板的有意收紧，用于减少客户端借服务绑定/ECH 记录绕过地址分流；若需完全复刻旧行为，可将该行改回 `qtype(https) -> reject(nodata)`。
+
+可选调优（默认不启用，按线路实测取舍）：
+
+- 抗干扰与连接复用：将 `remote` 改为 `remote: 'https://dns.google/dns-query' -> proxy`（上游推荐的 DoH 写法），可避免明文 53 端口并复用 HTTP/2 连接；会增加 TLS 开销，且要求代理组名为 `proxy`、出口能正常访问 Google。
+- 降低长尾延迟：可在 `fallback` 中给国内解析增加 `wait: 150ms` 的备用上游，或使用 `parallel` 对冲；会增加额外查询，且公共 DNS 看不到 dnsmasq 的本地记录/自定义转发，因此默认仍只把 `local` 作为国内入口。
+
+`dns.dae` 在包的 conffiles 中，升级包不会覆盖设备上已有的自定义配置；已有设备需要手动同步新配置并重载服务（改动 `cache.size` 或 `dns.bind` 时需重启）。
 
 ## 内核需求
 

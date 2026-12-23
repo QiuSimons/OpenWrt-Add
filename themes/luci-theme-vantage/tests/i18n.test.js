@@ -244,19 +244,46 @@ test('i18n: the multipath WAN weight reaches the German LuCI catalogue (#270)', 
 	assert.equal(format.replace('%d', '2'), 'IPv4-Gewicht 2');
 });
 
-test('i18n: navigation actions and icon captions reach all four supported catalogues', () => {
-	for (const lang of [ 'de', 'fa', 'ru', 'zh_Hans' ]) {
-		const messages = pkg => new Map(C.lmoEntries(fs.readFileSync(
-			path.join(ROOT, pkg, 'po', lang, CATALOGS[pkg] + '.po'), 'utf8')));
-		const theme = messages('luci-theme-vantage'), app = messages('luci-app-vantage');
-		const label = key => theme.get(C.sfh('vantage-theme\u0001' + key));
+/* Keep the shipped labels mandatory. New languages can start with one
+   package and leave untranslated labels to LuCI's English fallback. */
+function* uiCatalogues(pkg) {
+	const required = [ 'de', 'fa', 'ru', 'zh_Hans', 'zh_Hant' ];
+	const files = catalogFiles().filter(([ , p, lang ]) => p === pkg && lang);
+	for (const lang of required)
+		assert.ok(files.some(([ , , code ]) => code === lang), pkg + ' missing ' + lang);
+
+	for (const [ rel, , lang ] of files) {
+		const po = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+		const messages = new Map(C.lmoEntries(po));
+		const entries = C.parsePo(po, rel).filter(e => !e.obsolete);
+		const label = (id, context = null) => {
+			const entry = entries.find(e => e.id === id && e.ctxt === context);
+			assert.ok(entry, rel + ': missing ' + id);
+			const key = context ? context + '\u0001' + id : id;
+			const value = messages.get(C.sfh(key));
+			if (required.includes(lang)) assert.ok(value, rel + ': ' + id);
+			assert.equal(value ?? id, entry.str[0] || id, rel + ': ' + id);
+			return value ?? id;
+		};
+		yield [ lang, label ];
+	}
+}
+
+test('i18n: navigation actions stay distinct in each theme catalogue', () => {
+	for (const [ lang, get ] of uiCatalogues('luci-theme-vantage')) {
+		const label = key => get(key, 'vantage-theme');
 		for (const key of [ '%s pages', '%s tabs', 'Pin %s', 'Unpin %s' ])
-			assert.deepEqual(placeholders(label(key) || ''), [ '%s' ], lang + ' ' + key);
-		assert.notEqual(label('Pin %s'), label('Unpin %s'));
+			assert.deepEqual(placeholders(label(key)), [ '%s' ], lang + ' ' + key);
+		assert.notEqual(label('Pin %s'), label('Unpin %s'), lang);
 		assert.ok(label('Pinned'), lang);
+	}
+});
+
+test('i18n: icon captions reach each dashboard catalogue', () => {
+	for (const [ lang, label ] of uiCatalogues('luci-app-vantage')) {
 		for (const id of [ 'phone', 'ap', 'camera', 'device' ])
-			assert.ok(app.get(C.sfh('vantage-icon\u0001' + id)), lang + ' ' + id);
+			assert.ok(label(id, 'vantage-icon'), lang + ' ' + id);
 		for (const title of [ 'Smart plug', 'Network switch', 'Icon' ])
-			assert.ok(app.get(C.sfh(title)), lang + ' ' + title);
+			assert.ok(label(title), lang + ' ' + title);
 	}
 });

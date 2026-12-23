@@ -728,8 +728,12 @@ function checkPluginSource(src) {
 		assert.ok([ '.device', '.vid', '.vlan', '.ports' ].includes(m[1]), `"${m[0]}": a switch_vlan section is read as s.device, s.vid, s.vlan and s.ports only${REWORD}`);
 
 	/* ubus: one connection for the one call, network.wireless status */
-	assert.deepEqual([ ...src.matchAll(/^.*\bconnect\b.*$/gm) ].map(m => m[0].trim()), [ 'import { connect } from \'ubus\';', 'let reply = connect()?.call(\'network.wireless\', \'status\');' ],
-		`"connect" may appear only on its import and the network.wireless status call${REWORD}`);
+	assert.deepEqual([ ...src.matchAll(/^.*\b(connect|conn|disconnect)\b.*$/gm) ].map(m => m[0].trim()), [
+		"import { connect } from 'ubus';",
+		'const conn = connect();',
+		"let reply = conn?.call('network.wireless', 'status');",
+		'conn?.disconnect();'
+	], `the ubus connection may only read network.wireless status and disconnect${REWORD}`);
 	assert.equal([ ...src.matchAll(/\.\s*call\b/g) ].length, 1, 'one .call');
 
 	/* rtnl: three requests, the read-only dump of the bridge forwarding
@@ -819,6 +823,7 @@ test('the plugin source rules catch writes, other configs and calls, and names p
 		'unbounded board read': plugin.replace('readfile(BOARD, BOARD_MAX)', 'readfile(BOARD)'),
 		'shadowed net': plugin.replace('\tlet left = FDB_LIMIT * FDB_ENTRY;', '\tlet left = FDB_LIMIT * FDB_ENTRY;\n\tlet NET = \'/etc\';'),
 		'ubus call in double quotes': add('connect()?.call("uci", "set", {});'),
+		'ubus connection passed on': plugin.replace('conn?.disconnect();', 'let other = conn;\n\t\t\tconn?.disconnect();'),
 		'ubus call on a computed object': add('let o = \'file\'; connect()?.call(o, \'write\', {});'),
 		'process by reference': add('let s = system; s(\'reboot\');'),
 		'builtin call()': add('call(print, null, null, \'x\');'),

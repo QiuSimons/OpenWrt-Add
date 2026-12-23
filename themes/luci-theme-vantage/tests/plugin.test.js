@@ -1338,6 +1338,13 @@ test('stand-in: thermal reads the zones of a fixtures file system, none without 
 	assert.deepEqual(load('vantage.model').temps(ZONES_OUT).map(t => t.name), [ 'tsens_tz_sensor11', 'cpu-thermal', 'thermal_zone1' ]);
 });
 
+test('ucode plugin: wireless closes its connection on each poll, including the config fallback', { skip: NO_UCODE }, () => {
+	const cases = [ { 'network.wireless status': WIRELESS }, {}, false, { 'network.wireless status': WIRELESS } ]
+		.map(ubus => ({ method: 'wireless', ubus, wireless_uci: MTK }));
+	const replies = runUcode(cases).map(r => r.reply);
+	assert.deepEqual(replies, runShim(cases).map(r => r.reply));
+});
+
 /* 'wpa2/tkip+aes': the older separator before the ciphers, which netifd still reads */
 test('ucode plugin: an encryption with a slash before its ciphers is passed on whole, and nothing beyond the mode string', { skip: NO_UCODE }, () => {
 	const ifc = (ifname, encryption) => ({ section: ifname, ifname, config: { mode: 'ap', ssid: 'Home', encryption } });

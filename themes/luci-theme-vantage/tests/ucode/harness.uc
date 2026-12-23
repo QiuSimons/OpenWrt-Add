@@ -63,6 +63,9 @@ for (let c in cases) {
 			reply = m.call({ args: c.args ?? {} });
 	}
 
+	if (global.STUB.bus_open)
+		die(sprintf('ubus stub: %s left a connection open', c.method));
+
 	if (c.override)
 		unlink(OVERRIDE);
 
