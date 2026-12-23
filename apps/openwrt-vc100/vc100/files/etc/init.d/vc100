@@ -40,6 +40,10 @@ migrate_legacy_flash() {
 	local store=/etc/vc100/flash first=a second=b first_seq second_seq staging backup
 	local first_valid=0 second_valid=0
 	[ -e "$store" ] || return 0
+	if pidof vc100 >/dev/null; then
+		fail "Stop the VC100 controller before migrating legacy flash data"
+		return 1
+	fi
 	if [ ! -d "$store" ] || [ -L "$store" ]; then
 		fail "Invalid legacy flash storage"
 		return 1
@@ -61,6 +65,9 @@ migrate_legacy_flash() {
 	backup="${data_dir}.pre-flash"
 	if [ "$data_dir" = /etc/vc100 ]; then
 		backup=
+		rm -f "$data_dir/ac.db-wal" "$data_dir/ac.db-shm" "$data_dir/ac.db-journal" || {
+			rm -rf "$staging"; fail "Cannot remove stale SQLite sidecar files"; return 1
+		}
 		cp "$staging"/* "$data_dir/" || { rm -rf "$staging"; fail "Cannot install migrated data files"; return 1; }
 		rm -rf "$staging" || return 1
 	else
@@ -68,6 +75,8 @@ migrate_legacy_flash() {
 			if [ ! -d "$data_dir" ] || [ -n "$(ls -A "$data_dir" 2>/dev/null)" ]; then
 				[ ! -e "$backup" ] || { rm -rf "$staging"; fail "Migration backup already exists: $backup"; return 1; }
 				mv "$data_dir" "$backup" || { rm -rf "$staging"; fail "Cannot preserve existing data directory"; return 1; }
+			else
+				rmdir "$data_dir" || { rm -rf "$staging"; fail "Cannot remove empty migration target"; return 1; }
 			fi
 		fi
 		mv "$staging" "$data_dir" || { rm -rf "$staging"; fail "Cannot install migrated data directory"; return 1; }
@@ -115,7 +124,6 @@ start_service() {
 			;;
 	esac
 	done
-	migrate_legacy_flash || return 1
 	case "$history_max_mb" in
 		''|*[!0-9]*|0*) fail "History limit must be a positive integer in MB"; return 1;;
 	esac
@@ -142,6 +150,7 @@ start_service() {
 		fail "Administrator token must contain at least 8 characters"
 		return 1
 	fi
+	migrate_legacy_flash || return 1
 
 	# An existing parent may be private after a backup restore or import.
 	umask 022
