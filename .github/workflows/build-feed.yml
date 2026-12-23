@@ -113,7 +113,6 @@ jobs:
             prebuilt-bin-${{ matrix.arch }}-
 
       - name: Set up Go
-        if: steps.prebuilt-cache.outputs.cache-hit != 'true'
         uses: actions/setup-go@v7
         with:
           go-version: 'stable'
@@ -219,6 +218,10 @@ jobs:
         if: steps.prebuilt-cache.outputs.cache-hit != 'true'
         shell: bash
         run: ./core/scripts/prebuild_host.sh "${{ matrix.arch }}" prebuilt
+
+      # Exercise the shared build script on cache hits too, using native fixtures.
+      - name: Test ECMPilot version injection
+        run: python3 -m unittest discover -s core/scripts -p 'test_ecmpilot_versions.py'
 
       - name: Upload prebuilt binaries
         uses: actions/upload-artifact@v7
