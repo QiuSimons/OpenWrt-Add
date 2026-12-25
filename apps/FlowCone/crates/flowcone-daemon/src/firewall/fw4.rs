@@ -5,11 +5,10 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Command;
 
-use super::netlink::NetlinkLivenessClient;
 use super::nft::{
     SET_FWD4, SET_FWD6, SET_V4, SET_V6, generate_forward_rule_v4, generate_forward_rule_v6,
     generate_srcnat_rule_v4, generate_srcnat_rule_v6, nft_apply, nft_output, nft_ruleset_text,
-    nft_table_exists, refresh_table_liveness, set_definitions,
+    set_definitions,
 };
 
 pub(crate) const FW4_USER_PATH: &str = "/etc/firewall4.user";
@@ -494,10 +493,6 @@ flowtable wan {
     assert!(!hardware_offloads_device(rules, "wan0"));
 }
 
-pub(crate) fn has_table_inet_fw4() -> bool {
-    nft_table_exists("inet", "fw4")
-}
-
 #[cfg(test)]
 #[test]
 fn test_wan_devices_follow_vlan_and_bridge_links() {
@@ -885,17 +880,24 @@ pub(crate) fn update_chain_pre_files(
     ok
 }
 
-/// Refreshes element timeouts in `inet fw4` liveness sets.
-pub(crate) fn refresh_fw4_liveness(
-    nl: &mut NetlinkLivenessClient,
-    enable_v4: bool,
-    enable_v6: bool,
-    is_v6_masq: bool,
-    verbose: bool,
-) -> bool {
-    refresh_table_liveness(
-        nl, "inet", "fw4", enable_v4, enable_v4, enable_v6, enable_v6, is_v6_masq, verbose,
+#[cfg(test)]
+#[test]
+#[ignore = "requires an isolated network namespace with nft and no fw4 table"]
+fn remove_fw4_sets_preserves_unrelated_sets() {
+    nft_apply(
+        "create table inet fw4\n\
+         add set inet fw4 flowcone_v4 { type ipv4_addr; }\n\
+         add set inet fw4 flowcone_fwd6 { type ipv6_addr; }\n\
+         add set inet fw4 flowcone_v4_other { type ipv4_addr; }\n",
     )
+    .unwrap();
+    remove_fw4_sets();
+    let table = nft_output(&["list", "table", "inet", "fw4"]).unwrap();
+    assert!(table.contains("set flowcone_v4_other "), "{table}");
+    assert!(!table.contains("set flowcone_v4 "), "{table}");
+    assert!(!table.contains("set flowcone_fwd6 "), "{table}");
+    nft_apply("delete table inet fw4\n").unwrap();
+    remove_fw4_sets();
 }
 
 pub(crate) fn remove_fw4_sets() {

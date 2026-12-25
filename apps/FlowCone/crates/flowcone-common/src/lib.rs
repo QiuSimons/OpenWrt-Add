@@ -207,7 +207,8 @@ pub struct BindingValue6 {
     pub port: u16,
     /// Bit 0: `BINDING_FLAG_SHORT_LIVED`; bits 1..=15: reservation epoch.
     pub meta: u16,
-    pub _pad: u32,
+    /// Unfolded WAN-to-LAN pseudo-header delta, immutable after publication.
+    pub inbound_csum_diff: u32,
     pub last_seen: u32,
     pub lease_state: u32,
 }
@@ -1063,6 +1064,7 @@ mod tests {
         assert_eq!(align_of::<BindingValue6>(), 8);
         assert_eq!(offset_of!(BindingValue6, port), 16);
         assert_eq!(offset_of!(BindingValue6, meta), 18);
+        assert_eq!(offset_of!(BindingValue6, inbound_csum_diff), 20);
         assert_eq!(size_of::<SessionEvent4>(), 12);
         assert_eq!(size_of::<SessionEvent6>(), 24);
         assert_eq!(size_of::<FragKey4>(), 16);
@@ -1282,7 +1284,7 @@ mod tests {
             ip: [0; 16],
             port: 5678,
             meta: pack_binding_meta(true, 10),
-            _pad: 0,
+            inbound_csum_diff: 0,
             last_seen: 200,
             lease_state: LEASE_ACTIVE,
         };

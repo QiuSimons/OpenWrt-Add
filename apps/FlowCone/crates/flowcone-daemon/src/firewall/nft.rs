@@ -131,15 +131,15 @@ pub(crate) fn v6_elements(is_masq: bool) -> &'static str {
     }
 }
 
-pub(crate) fn build_liveness_script(
-    family: &str,
-    table: &str,
-    src_v4: bool,
-    fwd_v4: bool,
-    src_v6: bool,
-    fwd_v6: bool,
-    is_v6_masq: bool,
-) -> String {
+fn build_liveness_script(target: LivenessTable<&str>, is_v6_masq: bool) -> String {
+    let LivenessTable {
+        family,
+        table,
+        src_v4,
+        fwd_v4,
+        src_v6,
+        fwd_v6,
+    } = target;
     let mut script = String::new();
     if src_v4 {
         script.push_str(&format!("flush set {} {} {}\n", family, table, SET_V4));
@@ -178,10 +178,13 @@ pub(crate) fn build_liveness_script(
     script
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct GenericTable {
-    pub family: String,
-    pub table: String,
+/// Own discovered names between syncs; borrow them during periodic renewal.
+pub(crate) type GenericTable = LivenessTable<String>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LivenessTable<S> {
+    pub family: S,
+    pub table: S,
     pub src_v4: bool,
     pub src_v6: bool,
     pub fwd_v4: bool,
@@ -458,24 +461,22 @@ pub(crate) fn generate_standalone_script(cfg: &FirewallConfig<'_>) -> String {
     s
 }
 
-pub(crate) fn generic_liveness_supported(tables: &[GenericTable]) -> bool {
-    !tables.is_empty()
-}
-
 /// Shared liveness refresher using in-process Netlink batching with `nft` CLI
 /// fallback.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn refresh_table_liveness(
     nl: &mut NetlinkLivenessClient,
-    family: &str,
-    table: &str,
-    src_v4: bool,
-    fwd_v4: bool,
-    src_v6: bool,
-    fwd_v6: bool,
+    target: LivenessTable<&str>,
     is_v6_masq: bool,
     verbose: bool,
 ) -> bool {
+    let LivenessTable {
+        family,
+        table,
+        src_v4,
+        fwd_v4,
+        src_v6,
+        fwd_v6,
+    } = target;
     if !(src_v4 || fwd_v4 || src_v6 || fwd_v6) {
         return true;
     }
@@ -499,7 +500,7 @@ pub(crate) fn refresh_table_liveness(
         }
     }
 
-    let script = build_liveness_script(family, table, src_v4, fwd_v4, src_v6, fwd_v6, is_v6_masq);
+    let script = build_liveness_script(target, is_v6_masq);
     match nft_apply(&script) {
         Ok(()) => true,
         Err(e) => {
@@ -512,34 +513,6 @@ pub(crate) fn refresh_table_liveness(
             false
         }
     }
-}
-
-pub(crate) fn refresh_generic_liveness(
-    nl: &mut NetlinkLivenessClient,
-    tables: &[GenericTable],
-    enable_v4: bool,
-    enable_v6: bool,
-    is_v6_masq: bool,
-    verbose: bool,
-) -> bool {
-    if tables.is_empty() {
-        return false;
-    }
-    let mut all_ok = true;
-    for t in tables {
-        all_ok &= refresh_table_liveness(
-            nl,
-            &t.family,
-            &t.table,
-            t.src_v4 && enable_v4,
-            t.fwd_v4 && enable_v4,
-            t.src_v6 && enable_v6,
-            t.fwd_v6 && enable_v6,
-            is_v6_masq,
-            verbose,
-        );
-    }
-    all_ok
 }
 
 pub(crate) fn remove_generic_sets(tables: &[GenericTable], verbose: bool) {
@@ -593,19 +566,6 @@ pub(crate) fn cleanup_obsolete_generic_sets(
     if !obsolete.is_empty() {
         remove_generic_sets(&obsolete, false);
     }
-}
-
-pub(crate) fn refresh_standalone_liveness(
-    nl: &mut NetlinkLivenessClient,
-    enable_v4: bool,
-    enable_v6: bool,
-    is_v6_masq: bool,
-    verbose: bool,
-) -> bool {
-    // The refresh ACK detects missing tables and sets without a separate query.
-    refresh_table_liveness(
-        nl, "inet", "flowcone", enable_v4, enable_v4, enable_v6, enable_v6, is_v6_masq, verbose,
-    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -748,24 +708,32 @@ pub(crate) fn nft_apply(script: &str) -> Result<(), String> {
     if script.trim().is_empty() {
         return Ok(());
     }
+    run_nft_batch(Command::new("nft").args(["-f", "-"]), script)
+}
 
-    let mut child = Command::new("nft")
-        .args(["-f", "-"])
+fn run_nft_batch(command: &mut Command, script: &str) -> Result<(), String> {
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("failed to spawn nft: {e}"))?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(script.as_bytes());
+    // Close stdin before waiting. Even on a broken pipe, reap nft and prefer
+    // its diagnostic if it rejected the transaction.
+    let written = child
+        .stdin
+        .take()
+        .expect("piped nft stdin")
+        .write_all(script.as_bytes());
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("failed to wait for nft: {e}"))?;
+    if !out.status.success() {
+        let diagnostic = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("nft ({}): {}", out.status, diagnostic.trim()));
     }
-
-    match child.wait_with_output() {
-        Ok(out) if out.status.success() => Ok(()),
-        Ok(out) => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
-        Err(e) => Err(format!("failed to wait for nft: {e}")),
-    }
+    written.map_err(|e| format!("failed to write nft transaction: {e}"))
 }
 
 pub(crate) fn nft_output(args: &[&str]) -> Option<String> {
@@ -780,16 +748,6 @@ pub(crate) fn nft_output(args: &[&str]) -> Option<String> {
 /// List rule handles without expanding set elements.
 pub(crate) fn nft_ruleset_text() -> Option<String> {
     nft_output(&["-a", "-t", "list", "ruleset"])
-}
-
-pub(crate) fn nft_table_exists(family: &str, table: &str) -> bool {
-    Command::new("nft")
-        .args(["list", "table", family, table])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
 }
 
 pub(crate) fn build_delete_script(rules: &[RuleToDelete]) -> String {
@@ -863,6 +821,19 @@ pub(crate) fn delete_all_injected_rules(verbose: bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn incomplete_batch_is_not_success() {
+        // Force a broken pipe even if the writer runs before the reader exits.
+        let script = "# comment\n".repeat(200_000);
+        let error = run_nft_batch(&mut Command::new("true"), &script).unwrap_err();
+        assert!(error.contains("write"), "{error}");
+
+        let reject = &mut Command::new("sh");
+        reject.args(["-c", "echo rejected >&2; exit 1"]);
+        let error = run_nft_batch(reject, &script).unwrap_err();
+        assert!(error.contains("rejected"), "{error}");
+    }
+
     #[test]
     fn test_retry_query_failure_never_appends_over_live_rules() {
         use std::cell::Cell;
@@ -1093,11 +1064,25 @@ table ip6 nat { # handle 11
 
         // The rule alone does not bypass NAT: the source set is renewed with
         // finite-lived elements. Disabling IPv6 installs no exemption or renewal.
-        let live = build_liveness_script("ip6", "nat", false, false, true, false, true);
+        let target = LivenessTable {
+            family: "ip6",
+            table: "nat",
+            src_v4: false,
+            fwd_v4: false,
+            src_v6: true,
+            fwd_v6: false,
+        };
+        let live = build_liveness_script(target, true);
         assert!(live.contains(&format!("2000::/3 timeout {}s", LIVENESS_TIMEOUT_SEC)));
         assert!(live.contains(&format!("fc00::/7 timeout {}s", LIVENESS_TIMEOUT_SEC)));
         assert!(live.contains("flush set ip6 nat flowcone_v6"));
-        let disabled = build_liveness_script("ip6", "nat", false, false, false, false, true);
+        let disabled = build_liveness_script(
+            LivenessTable {
+                src_v6: false,
+                ..target
+            },
+            true,
+        );
         assert!(!disabled.contains("add element"));
         assert!(collect_generic_tables(&src, &[], false, false).is_empty());
         assert!(

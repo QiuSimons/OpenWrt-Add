@@ -338,30 +338,32 @@ pub fn fixup_l3_id_v4(ctx: &TcContext, ip_rel: usize, old_id: u16, new_id: u16) 
 /// Update an IPv6 pseudo-header checksum across old and new kernel helpers.
 #[inline(always)]
 pub fn replace_ipv6_pseudo_csum(ctx: &TcContext, offset: usize, diff: u32, flags: u64) -> bool {
-    match ctx.skb.l4_csum_replace(
-        offset,
-        0,
-        diff as u64,
-        flags | BPF_F_PSEUDO_HDR | BPF_F_IPV6,
-    ) {
-        Ok(()) => true,
-        Err(-22) => {
-            // Linux 6.12 rejects BPF_F_IPV6 without changing the checksum.
-            if ctx
-                .skb
-                .l4_csum_replace(offset, 0, diff as u64, flags | BPF_F_PSEUDO_HDR)
-                .is_err()
-            {
-                return false;
-            }
-            // The legacy helper adjusts CHECKSUM_COMPLETE as if this were IPv4.
-            unsafe {
-                aya_ebpf::helpers::bpf_csum_update(ctx.as_ptr().cast(), diff);
-            }
-            true
+    let legacy = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(crate::LEGACY_IPV6_CSUM)) };
+    if legacy == 0 {
+        match ctx.skb.l4_csum_replace(
+            offset,
+            0,
+            diff as u64,
+            flags | BPF_F_PSEUDO_HDR | BPF_F_IPV6,
+        ) {
+            Ok(()) => return true,
+            Err(-22) => {}
+            Err(_) => return false,
         }
-        Err(_) => false,
     }
+    // Linux 6.12 rejects BPF_F_IPV6 without changing the checksum.
+    if ctx
+        .skb
+        .l4_csum_replace(offset, 0, diff as u64, flags | BPF_F_PSEUDO_HDR)
+        .is_err()
+    {
+        return false;
+    }
+    // The legacy helper adjusts CHECKSUM_COMPLETE as if this were IPv4.
+    unsafe {
+        aya_ebpf::helpers::bpf_csum_update(ctx.as_ptr().cast(), diff);
+    }
+    true
 }
 
 /// Preserve CHECKSUM_COMPLETE when updating the IPv6 UDP checksum.
@@ -374,10 +376,19 @@ pub fn fixup_csum_v6(
     old_port: u16,
     new_port: u16,
 ) -> bool {
+    let diff = flowcone_common::ipv6_checksum_diff(old_ip, new_ip);
+    apply_udp6_diff(ctx, udp_rel, diff, old_port, new_port)
+}
+
+#[inline(always)]
+pub fn apply_udp6_diff(
+    ctx: &TcContext,
+    udp_rel: usize,
+    diff: u32,
+    old_port: u16,
+    new_port: u16,
+) -> bool {
     let l4_off = udp_rel + UDP_CSUM_OFFSET;
-    let Some(diff) = ipv6_addr_diff(old_ip, new_ip) else {
-        return false;
-    };
 
     if !replace_ipv6_pseudo_csum(ctx, l4_off, diff, BPF_F_MARK_MANGLED_0) {
         return false;
@@ -481,7 +492,7 @@ impl BindingOps for BindingValue6 {
             copy_ipv6(&mut (*p).ip, ip);
             (*p).port = port;
             (*p).meta = meta;
-            (*p)._pad = 0;
+            (*p).inbound_csum_diff = 0;
             (*p).last_seen = last_seen;
             (*p).lease_state = if meta & BINDING_FLAG_SHORT_LIVED == 0 {
                 LEASE_LONG_LIVED
@@ -693,7 +704,6 @@ impl PortArenaOps for PortArena6 {
                 &mut (*ptr).binding.meta,
                 flowcone_common::update_binding_epoch(value.meta, reserved),
             );
-            core::ptr::write_volatile(&mut (*ptr).binding._pad, 0);
             core::ptr::write_volatile(&mut (*ptr).binding.last_seen, value.last_seen);
             core::ptr::write_volatile(
                 &mut (*ptr).binding.lease_state,
@@ -701,13 +711,18 @@ impl PortArenaOps for PortArena6 {
             );
             copy_ipv6(&mut (*ptr).wan_ip, wan);
             core::ptr::write_volatile(&mut (*ptr).config_identity, 0);
-            core::ptr::write_volatile(&mut (*ptr)._pad, 0);
         }
     }
     #[inline(always)]
     fn set_identity(ptr: *mut Self, identity: u32) {
         unsafe {
             (*ptr).config_identity = identity;
+            // Finish both immutable deltas before publishing the lease and index.
+            // Simply complementing one delta would conflate the two signed zeros.
+            let lan = &(*ptr).binding.ip;
+            let wan = &(*ptr).wan_ip;
+            (*ptr).binding.inbound_csum_diff = flowcone_common::ipv6_checksum_diff(wan, lan);
+            (*ptr).outbound_csum_diff = flowcone_common::ipv6_checksum_diff(lan, wan);
         }
     }
     #[inline(always)]
@@ -752,7 +767,7 @@ fn canonical_binding<A: PortArenaOps, const HELP: bool>(
     cfg: &GlobalConfig,
     token: u64,
     key: Option<&<A::Value as BindingOps>::Key>,
-) -> Option<*mut A::Value> {
+) -> Option<(*mut A::Value, *const A)> {
     if arena_token_phase(token) != ARENA_ACTIVE || arena_token_generation(token) == 0 {
         return None;
     }
@@ -796,7 +811,7 @@ fn canonical_binding<A: PortArenaOps, const HELP: bool>(
     }
     // Callers validate and refresh the lease from one snapshot. The acquired
     // header and reader grace period protect the immutable payload until then.
-    Some(value)
+    Some((value, ptr))
 }
 
 #[inline(always)]
@@ -1395,13 +1410,13 @@ macro_rules! arena_mapping {
             src_port: u16,
             now: impl FnOnce() -> u32,
             is_short_lived: bool,
-        ) -> Option<u16> {
+        ) -> Option<(u16, *const $arena_ty)> {
             let key: $key = $make_key(&src_ip, src_port);
             // Do not retain the recyclable HASH value pointer.
             let token = unsafe { atomic_load_u64($ob.get_ptr(&key)?) };
-            let value = canonical_binding::<_, false>(&$arena, cfg, token, Some(&key))?;
+            let (value, slot) = canonical_binding::<_, false>(&$arena, cfg, token, Some(&key))?;
             refresh_inbound_lease(value, now(), cfg.timeout_sec, !is_short_lived)?;
-            Some(arena_token_index(token).to_be())
+            Some((arena_token_index(token).to_be(), slot))
         }
 
         #[inline(always)]
@@ -1437,7 +1452,7 @@ macro_rules! arena_mapping {
                     let key: $key = $make_key(request.src_ip, source_port);
                     if let Some(existing) = $ob.get_ptr(&key) {
                         let token = unsafe { atomic_load_u64(existing) };
-                        if let Some(value) =
+                        if let Some((value, _)) =
                             canonical_binding::<_, true>(&$arena, cfg, token, Some(&key))
                             && refresh_inbound_lease(value, request.now, cfg.timeout_sec, !short)
                                 .is_some()
@@ -1509,7 +1524,7 @@ macro_rules! arena_mapping {
                         return 0;
                     };
                     let winner = unsafe { atomic_load_u64(owner) };
-                    let Some(value) =
+                    let Some((value, _)) =
                         canonical_binding::<_, true>(&$arena, cfg, winner, Some(&key))
                     else {
                         return 0;

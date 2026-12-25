@@ -814,8 +814,32 @@ fn expiry_reuse_and_stale_release(test: &mut GameGc) {
         assert_eq!(test.release(request), GC_REMOVED);
         assert!(!test.occupied(PUBLIC_PORT));
         assert_eq!(arena_phase(test.snapshot(PUBLIC_PORT).header), ARENA_FREE);
+        if matches!(test.family, Family::V6) {
+            // Same endpoint and WAN each cycle: poison the free slot so a missed
+            // initialization cannot inherit correct deltas from the previous owner.
+            let name = test.arena_name();
+            let index = u32::from(PUBLIC_PORT);
+            let mut slot: PortArena6 = array_get(&test.plane.bpf, &name, index);
+            slot.binding.inbound_csum_diff = 0xdead_beef;
+            slot.outbound_csum_diff = 0xfeed_face;
+            array_set(&mut test.plane.bpf, &name, index, slot);
+        }
         test.packet(false, GAME_PORT);
         test.packet(true, GAME_PORT);
+        if matches!(test.family, Family::V6) {
+            let slot: PortArena6 =
+                array_get(&test.plane.bpf, &test.arena_name(), u32::from(PUBLIC_PORT));
+            let lan = test.family.internal_ip();
+            let wan = test.family.public_ip();
+            assert_eq!(
+                slot.binding.inbound_csum_diff,
+                flowcone_common::ipv6_checksum_diff(&wan, &lan)
+            );
+            assert_eq!(
+                slot.outbound_csum_diff,
+                flowcone_common::ipv6_checksum_diff(&lan, &wan)
+            );
+        }
         let current = test.snapshot(PUBLIC_PORT);
         assert!(arena_generation(current.header) > arena_token_generation(request.token));
         assert_eq!(
@@ -1165,6 +1189,36 @@ fn allocation_backoff_preserves_hits(test: &mut GameGc) {
     eprintln!(
         "PASS {family:?}: actual full-pool backoff, established hits and family epoch recovery"
     );
+}
+
+#[test]
+#[ignore = "requires BPF_PROG_TEST_RUN in a disposable network namespace"]
+fn first_fragment_allocates_mapping() {
+    for family in [Family::V4, Family::V6] {
+        let test = GameGc::new(family);
+        assert!(test.token(INTERNAL_PORT).is_none());
+        let input = test.packet_input(false, GAME_PORT);
+        // Compute the checksum over the complete translated datagram before
+        // splitting it. Only the generated WAN identification is variable.
+        let expected = udp_packet(
+            family,
+            family.public_ip(),
+            family.remote_ip(),
+            PUBLIC_PORT,
+            GAME_PORT,
+        );
+        let (action, first) = test.run_input(false, &udp_fragment(family, &input, 0x1234, false));
+        assert_eq!(action, -1, "{family:?} first fragment");
+        let id = fragment_id(family, &first);
+        assert_eq!(first, udp_fragment(family, &expected, id, false));
+        let token = test.token(INTERNAL_PORT).expect("mapping published");
+        assert_eq!(arena_token_index(token), PUBLIC_PORT);
+        let (action, tail) = test.run_input(false, &udp_fragment(family, &input, 0x1234, true));
+        assert_eq!(action, -1, "{family:?} continuation");
+        assert_eq!(tail, udp_fragment(family, &expected, id, true));
+        test.packet(true, GAME_PORT + 1);
+        assert_eq!(test.token(INTERNAL_PORT), Some(token));
+    }
 }
 
 fn fragment_cache_publication_and_pressure(test: &mut GameGc) {
@@ -1877,6 +1931,168 @@ fn encapsulation_and_packet_bounds() {
 }
 
 #[test]
+#[ignore = "requires root and a disposable network namespace"]
+fn ipv6_checksum_cache_tracks_address_and_slot_generation() {
+    let mut test = GameGc::new(Family::V6);
+    let mut generation = 0;
+    let mut last_deltas = None;
+    for suffix in 2..=5 {
+        let mut lan = Family::V6.internal_ip();
+        lan[15] = suffix;
+        let mut wan = Family::V6.public_ip();
+        // Changing both suffixes by the same amount would keep the delta constant.
+        wan[15] = 3 * suffix + 16;
+        for index in [0, 1] {
+            let mut cfg: GlobalConfig = array_get(&test.plane.bpf, "CONFIG", index);
+            cfg.wan_ip6 = wan;
+            cfg.frag_epoch6 += 1;
+            array_set(&mut test.plane.bpf, "CONFIG", index, cfg);
+        }
+        let request = udp_packet(
+            Family::V6,
+            lan,
+            Family::V6.remote_ip(),
+            INTERNAL_PORT,
+            GAME_PORT,
+        );
+        let expected = udp_packet(
+            Family::V6,
+            wan,
+            Family::V6.remote_ip(),
+            PUBLIC_PORT,
+            GAME_PORT,
+        );
+        for _ in 0..2 {
+            let (action, translated) = test.run_input(false, &request);
+            assert_eq!(action, -1);
+            // Independent whole-packet construction includes UDP checksum.
+            assert_eq!(translated, expected);
+        }
+        let inbound = udp_packet(
+            Family::V6,
+            Family::V6.remote_ip(),
+            wan,
+            GAME_PORT,
+            PUBLIC_PORT,
+        );
+        let expected = udp_packet(
+            Family::V6,
+            Family::V6.remote_ip(),
+            lan,
+            GAME_PORT,
+            INTERNAL_PORT,
+        );
+        let (action, translated) = test.run_input(true, &inbound);
+        assert_eq!(action, -1);
+        assert_eq!(translated, expected);
+        let slot: PortArena6 =
+            array_get(&test.plane.bpf, &test.arena_name(), u32::from(PUBLIC_PORT));
+        assert!(arena_generation(slot.header) > generation);
+        generation = arena_generation(slot.header);
+        let deltas = (slot.binding.inbound_csum_diff, slot.outbound_csum_diff);
+        assert_ne!(last_deltas, Some(deltas));
+        last_deltas = Some(deltas);
+        assert_eq!(
+            slot.binding.inbound_csum_diff,
+            flowcone_common::ipv6_checksum_diff(&wan, &lan)
+        );
+        assert_eq!(
+            slot.outbound_csum_diff,
+            flowcone_common::ipv6_checksum_diff(&lan, &wan)
+        );
+        let now = crate::get_monotonic_coarse_sec();
+        test.age(PUBLIC_PORT, now.wrapping_sub(TIMEOUT + 1));
+        assert_eq!(test.collect(PUBLIC_PORT, now), GC_REMOVED);
+        // Neither direction may inherit these values on the next incarnation.
+        let mut slot: PortArena6 =
+            array_get(&test.plane.bpf, &test.arena_name(), u32::from(PUBLIC_PORT));
+        slot.binding.inbound_csum_diff = 0xdead_beef;
+        slot.outbound_csum_diff = 0xfeed_face;
+        let arena = test.arena_name();
+        array_set(&mut test.plane.bpf, &arena, u32::from(PUBLIC_PORT), slot);
+    }
+}
+
+#[test]
+#[ignore = "requires root and a disposable network namespace"]
+fn preserved_ports_remain_endpoint_independent() {
+    for family in [Family::V4, Family::V6] {
+        let mut test = GameGc::new(family);
+        test.config_range(INTERNAL_PORT);
+        let outbound = test.packet_input(false, GAME_PORT);
+        let (action, translated) = test.run_input(false, &outbound);
+        assert_eq!(action, -1);
+        let udp = if matches!(family, Family::V4) { 34 } else { 54 };
+        assert_eq!(&translated[udp..udp + 2], &INTERNAL_PORT.to_be_bytes());
+        match family {
+            Family::V4 => {
+                let owned: PortArena4 = array_get(
+                    &test.plane.bpf,
+                    &test.arena_name(),
+                    u32::from(INTERNAL_PORT),
+                );
+                assert_eq!(u16::from_be(owned.binding.port), INTERNAL_PORT);
+            }
+            Family::V6 => {
+                let owned: PortArena6 = array_get(
+                    &test.plane.bpf,
+                    &test.arena_name(),
+                    u32::from(INTERNAL_PORT),
+                );
+                assert_eq!(u16::from_be(owned.binding.port), INTERNAL_PORT);
+            }
+        }
+        // Repeated packets retain the same mapping for this endpoint.
+        let (_, again) = test.run_input(false, &outbound);
+        assert_eq!(&again[udp..udp + 2], &INTERNAL_PORT.to_be_bytes());
+        // Another endpoint using this source port must receive its own mapping.
+        let mut other_ip = family.internal_ip();
+        if matches!(family, Family::V4) {
+            other_ip[3] = 3;
+        } else {
+            other_ip[15] = 3;
+        }
+        let alternate = udp_packet(
+            family,
+            other_ip,
+            family.remote_ip(),
+            INTERNAL_PORT,
+            GAME_PORT,
+        );
+        let (action, second) = test.run_input(false, &alternate);
+        assert_eq!(action, -1);
+        let second_port = u16::from_be_bytes(second[udp..udp + 2].try_into().unwrap());
+        assert_ne!(second_port, INTERNAL_PORT);
+        let inbound = udp_packet(
+            family,
+            family.remote_ip(),
+            family.public_ip(),
+            GAME_PORT,
+            second_port,
+        );
+        let (action, restored) = test.run_input(true, &inbound);
+        assert_eq!(action, -1);
+        let (address, port_offset) = if matches!(family, Family::V4) {
+            (30..34, udp + 2)
+        } else {
+            (38..54, udp + 2)
+        };
+        assert_eq!(
+            &restored[address],
+            &other_ip[..if matches!(family, Family::V4) { 4 } else { 16 }]
+        );
+        assert_eq!(
+            &restored[port_offset..port_offset + 2],
+            &INTERNAL_PORT.to_be_bytes()
+        );
+        eprintln!(
+            "PASS {:?}: preserved port remains stable and colliding endpoint maps independently",
+            family
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires root, disposable network namespace and rebuilt embedded BPF"]
 fn embedded_bpf_game_udp_gc_regressions() {
     for family in [Family::V4, Family::V6] {
@@ -2370,6 +2586,11 @@ fn allocation_kernel_cost_benchmark() {
         let plane = crate::load_data_plane_with_read_mode("lo", mode, |mode| {
             Ok(aya::EbpfLoader::new()
                 .override_global("ARENA_READ_MODE", &mode, true)
+                .override_global(
+                    "LEGACY_IPV6_CSUM",
+                    &u32::from(crate::kernel_probe::legacy_ipv6_csum()),
+                    false,
+                )
                 .verifier_log_level(aya::VerifierLogLevel::STATS)
                 .load(&bytes)?)
         })
@@ -2588,6 +2809,39 @@ fn gc_lifecycle_cost_benchmark() {
     }
 }
 
+/// Compare loaded code, not ELF/BTF size. Never attach the programs.
+#[test]
+#[ignore = "requires BPF permissions in a disposable network namespace"]
+fn packet_jit_cost_benchmark() {
+    let path =
+        std::env::var("FLOWCONE_JIT_BPF").expect("set FLOWCONE_JIT_BPF to a trusted benchmark ELF");
+    let bytes = std::fs::read(&path).unwrap();
+    let mode = crate::selected_arena_read_mode();
+    let legacy = u32::from(crate::kernel_probe::legacy_ipv6_csum());
+    let mut bpf = aya::EbpfLoader::new()
+        .override_global("ARENA_READ_MODE", &mode, true)
+        .override_global("LEGACY_IPV6_CSUM", &legacy, false)
+        .load(&bytes)
+        .unwrap();
+    for name in [
+        "flowcone_tcx_ingress_a",
+        "flowcone_tcx_egress_a",
+        "flowcone_ingress_v6",
+        "flowcone_egress_v6",
+        "flowcone_egress_alloc_v6",
+    ] {
+        let program: &mut SchedClassifier = bpf.program_mut(name).unwrap().try_into().unwrap();
+        program.load().unwrap();
+        let info = program.info().unwrap();
+        eprintln!(
+            "JIT elf={path} arena={} requested_legacy={legacy} program={name} translated={} jitted={}",
+            crate::arena_read_mode_name(mode),
+            info.size_translated().unwrap(),
+            info.size_jitted()
+        );
+    }
+}
+
 #[test]
 #[ignore = "requires root, disposable netns and FLOWCONE_BENCH_BPF ELF path"]
 fn packet_kernel_cost_benchmark() {
@@ -2646,6 +2900,11 @@ fn packet_kernel_cost_benchmark() {
         let mut plane = crate::load_data_plane_with_read_mode("lo", mode, |mode| {
             Ok(aya::EbpfLoader::new()
                 .override_global("ARENA_READ_MODE", &mode, false)
+                .override_global(
+                    "LEGACY_IPV6_CSUM",
+                    &u32::from(crate::kernel_probe::legacy_ipv6_csum()),
+                    false,
+                )
                 .verifier_log_level(aya::VerifierLogLevel::DEBUG)
                 .load(&bytes)?)
         })

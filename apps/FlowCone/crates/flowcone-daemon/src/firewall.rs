@@ -24,9 +24,69 @@ pub(crate) struct FirewallConfig<'a> {
     pub verbose: bool,
 }
 
+/// Only installed rules own liveness sets. fw4 may also cover external NAT6 chains.
+enum InstalledRules {
+    Inactive,
+    Fw4 {
+        chain_pre: bool,
+        nat6: Vec<GenericTable>,
+    },
+    Generic(Vec<GenericTable>),
+    Standalone,
+}
+
+impl InstalledRules {
+    fn description(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Inactive => return None,
+            Self::Fw4 {
+                chain_pre: true, ..
+            } => "fw4 chain-pre includes",
+            Self::Fw4 {
+                chain_pre: false, ..
+            } => "live fw4 rules (reload is recovered by SIGHUP)",
+            Self::Generic(_) => "existing nftables chains",
+            Self::Standalone => "standalone table inet flowcone",
+        })
+    }
+
+    fn generic_tables(&self) -> &[GenericTable] {
+        match self {
+            Self::Fw4 { nat6, .. } | Self::Generic(nat6) => nat6,
+            Self::Standalone | Self::Inactive => &[],
+        }
+    }
+
+    // Suspension and renewal must select the same sets in the same tables.
+    fn targets(&self, v4: bool, v6: bool) -> impl Iterator<Item = LivenessTable<&str>> {
+        let primary = match self {
+            Self::Fw4 { .. } => Some("fw4"),
+            Self::Standalone => Some("flowcone"),
+            Self::Generic(_) | Self::Inactive => None,
+        };
+        primary
+            .into_iter()
+            .map(move |table| LivenessTable {
+                family: "inet",
+                table,
+                src_v4: v4,
+                fwd_v4: v4,
+                src_v6: v6,
+                fwd_v6: v6,
+            })
+            .chain(self.generic_tables().iter().map(move |t| LivenessTable {
+                family: t.family.as_str(),
+                table: t.table.as_str(),
+                src_v4: v4 && t.src_v4,
+                fwd_v4: v4 && t.fwd_v4,
+                src_v6: v6 && t.src_v6,
+                fwd_v6: v6 && t.fwd_v6,
+            }))
+    }
+}
+
 pub(crate) struct FirewallManager {
-    generic_tables: Vec<GenericTable>,
-    last_layer: u8,
+    rules: InstalledRules,
     paused_v4: bool,
     paused_v6: bool,
     liveness_nl: netlink::NetlinkLivenessClient,
@@ -35,18 +95,20 @@ pub(crate) struct FirewallManager {
 impl FirewallManager {
     pub(crate) fn new() -> Self {
         Self {
-            generic_tables: Vec::new(),
-            last_layer: u8::MAX,
+            rules: InstalledRules::Inactive,
             paused_v4: false,
             paused_v6: false,
             liveness_nl: netlink::NetlinkLivenessClient::new(),
         }
     }
 
-    fn report_layer(&mut self, layer: u8, name: &str, verbose: bool) {
-        if self.last_layer != layer || verbose {
-            self.last_layer = layer;
-            println!("flowcone: firewall rules persisted via {}", name);
+    fn commit_rules(&mut self, next: InstalledRules, verbose: bool) {
+        let old = std::mem::replace(&mut self.rules, next);
+        cleanup_obsolete_generic_sets(old.generic_tables(), self.rules.generic_tables());
+        if let Some(name) = self.rules.description()
+            && (verbose || old.description() != Some(name))
+        {
+            println!("flowcone: firewall rules persisted via {name}");
         }
     }
 
@@ -83,7 +145,7 @@ impl FirewallManager {
                 return false;
             }
             if !ensure_generic_sets(&generic_tables) {
-                cleanup_obsolete_generic_sets(&generic_tables, &self.generic_tables);
+                cleanup_obsolete_generic_sets(&generic_tables, self.rules.generic_tables());
                 eprintln!("flowcone: error: could not create NAT6 liveness sets");
                 return false;
             }
@@ -101,8 +163,6 @@ impl FirewallManager {
             ));
             let ok = nft_apply_with_fallback(&deletes, &body, "fw4 and NAT6 rule sync");
             if ok {
-                let old_generic = std::mem::replace(&mut self.generic_tables, generic_tables);
-                cleanup_obsolete_generic_sets(&old_generic, &self.generic_tables);
                 let native_includes = use_chain_pre();
                 let set_file_ok = native_includes && write_fw4_set_definitions();
                 let chain_pre_ok = set_file_ok
@@ -115,21 +175,25 @@ impl FirewallManager {
                         bypass_val,
                     );
                 clean_firewall4_user_file();
-                if native_includes && (!set_file_ok || !chain_pre_ok) {
-                    eprintln!("flowcone: error: could not persist fw4 chain-pre rules");
-                }
-                if chain_pre_ok {
-                    self.report_layer(1, "fw4 chain-pre includes", verbose);
-                } else {
+                if !chain_pre_ok {
+                    if native_includes {
+                        eprintln!("flowcone: error: could not persist fw4 chain-pre rules");
+                    }
                     clean_chain_pre_files();
                     clean_fw4_set_definitions();
-                    self.report_layer(2, "live fw4 rules (reload is recovered by SIGHUP)", verbose);
                 }
+                self.commit_rules(
+                    InstalledRules::Fw4 {
+                        chain_pre: chain_pre_ok,
+                        nat6: generic_tables,
+                    },
+                    verbose,
+                );
             } else {
-                cleanup_obsolete_generic_sets(&generic_tables, &self.generic_tables);
+                cleanup_obsolete_generic_sets(&generic_tables, self.rules.generic_tables());
                 eprintln!("flowcone: error: fw4 firewall sync failed");
             }
-            if verbose {
+            if ok && verbose {
                 println!(
                     "flowcone: synced inet fw4 rules (iface {}, v4={}, v6={}, masq6={}, mark {:#x})",
                     iface, enable_v4, enable_v6, is_v6_masq, mark
@@ -172,7 +236,7 @@ impl FirewallManager {
                 enable_v6,
             );
             if !ensure_generic_sets(&generic_tables) {
-                cleanup_obsolete_generic_sets(&generic_tables, &self.generic_tables);
+                cleanup_obsolete_generic_sets(&generic_tables, self.rules.generic_tables());
                 eprintln!("flowcone: error: could not create generic firewall timeout sets");
                 return false;
             }
@@ -190,29 +254,20 @@ impl FirewallManager {
 
         let ok = nft_apply_with_fallback(&deletes, &body, "Linux firewall rule sync");
         if ok {
-            let old_tables = std::mem::take(&mut self.generic_tables);
-            if standalone {
-                cleanup_obsolete_generic_sets(&old_tables, &[]);
-                if enable_v4 || enable_v6 {
-                    self.report_layer(4, "standalone table inet flowcone", verbose);
-                } else {
-                    self.last_layer = u8::MAX;
-                }
+            let rules = if !enable_v4 && !enable_v6 {
+                InstalledRules::Inactive
+            } else if standalone {
+                InstalledRules::Standalone
             } else {
-                cleanup_obsolete_generic_sets(&old_tables, &generic_tables);
-                self.generic_tables = generic_tables;
-                if enable_v4 || enable_v6 {
-                    self.report_layer(3, "existing nftables chains", verbose);
-                } else {
-                    self.last_layer = u8::MAX;
-                }
-            }
+                InstalledRules::Generic(generic_tables)
+            };
+            self.commit_rules(rules, verbose);
         } else {
-            cleanup_obsolete_generic_sets(&generic_tables, &self.generic_tables);
+            cleanup_obsolete_generic_sets(&generic_tables, self.rules.generic_tables());
             eprintln!("flowcone: error: Linux firewall rule sync failed");
         }
 
-        if verbose {
+        if ok && verbose {
             println!(
                 "flowcone: synced Linux firewall rules (iface {}, v4={}, v6={}, srcnat chains={}, forward chains={})",
                 iface,
@@ -238,33 +293,20 @@ impl FirewallManager {
         mut apply: impl FnMut(&str) -> Result<(), String>,
     ) -> bool {
         let mut script = String::new();
-        let mut flush =
-            |family: &str, table: &str, src4: bool, fwd4: bool, src6: bool, fwd6: bool| {
-                for (enabled, name) in [
-                    (v4 && src4, SET_V4),
-                    (v4 && fwd4, SET_FWD4),
-                    (v6 && src6, SET_V6),
-                    (v6 && fwd6, SET_FWD6),
-                ] {
-                    if enabled {
-                        script.push_str(&format!("flush set {family} {table} {name}\n"));
-                    }
+        for target in self.rules.targets(v4, v6) {
+            for (enabled, name) in [
+                (target.src_v4, SET_V4),
+                (target.fwd_v4, SET_FWD4),
+                (target.src_v6, SET_V6),
+                (target.fwd_v6, SET_FWD6),
+            ] {
+                if enabled {
+                    script.push_str(&format!(
+                        "flush set {} {} {name}\n",
+                        target.family, target.table
+                    ));
                 }
-            };
-        match self.last_layer {
-            1 | 2 => flush("inet", "fw4", true, true, true, true),
-            4 => flush("inet", "flowcone", true, true, true, true),
-            _ => {}
-        }
-        for table in &self.generic_tables {
-            flush(
-                &table.family,
-                &table.table,
-                table.src_v4,
-                table.fwd_v4,
-                table.src_v6,
-                table.fwd_v6,
-            );
+            }
         }
         if !script.is_empty()
             && let Err(e) = apply(&script)
@@ -290,58 +332,22 @@ impl FirewallManager {
         is_v6_masq: bool,
         verbose: bool,
     ) -> bool {
-        let enable_v4 = enable_v4 && !self.paused_v4;
-        let enable_v6 = enable_v6 && !self.paused_v6;
-        match self.last_layer {
-            1 | 2 => {
-                let mut ok = refresh_fw4_liveness(
-                    &mut self.liveness_nl,
-                    enable_v4,
-                    enable_v6,
-                    is_v6_masq,
-                    verbose,
-                );
-                if !self.generic_tables.is_empty() {
-                    ok &= refresh_generic_liveness(
-                        &mut self.liveness_nl,
-                        &self.generic_tables,
-                        enable_v4,
-                        enable_v6,
-                        is_v6_masq,
-                        verbose,
-                    );
-                }
-                ok
-            }
-            3 => refresh_generic_liveness(
-                &mut self.liveness_nl,
-                &self.generic_tables,
-                enable_v4,
-                enable_v6,
-                is_v6_masq,
-                verbose,
-            ),
-            4 => refresh_standalone_liveness(
-                &mut self.liveness_nl,
-                enable_v4,
-                enable_v6,
-                is_v6_masq,
-                verbose,
-            ),
-            _ => false,
+        let mut targets = self
+            .rules
+            .targets(enable_v4 && !self.paused_v4, enable_v6 && !self.paused_v6)
+            .peekable();
+        let mut ok = targets.peek().is_some();
+        for target in targets {
+            // A failed primary refresh must not starve the remaining tables.
+            ok &= refresh_table_liveness(&mut self.liveness_nl, target, is_v6_masq, verbose);
         }
+        ok
     }
 
-    pub(crate) fn liveness_supported(&self, enable_v4: bool, enable_v6: bool) -> bool {
-        if !enable_v4 && !enable_v6 {
-            return false;
-        }
-        match self.last_layer {
-            1 | 2 => has_table_inet_fw4(),
-            3 => generic_liveness_supported(&self.generic_tables),
-            4 => nft_table_exists("inet", "flowcone"),
-            _ => false,
-        }
+    /// Decide from the committed rules, not a second table lookup. If a reload
+    /// removed the table, the first refresh must fail so the reactor retries.
+    pub(crate) fn needs_liveness(&self, enable_v4: bool, enable_v6: bool) -> bool {
+        (enable_v4 || enable_v6) && self.rules.targets(enable_v4, enable_v6).next().is_some()
     }
 
     pub(crate) fn remove_rules(&mut self, verbose: bool) {
@@ -350,13 +356,10 @@ impl FirewallManager {
         clean_firewall4_user_file();
         clean_fw4_set_definitions();
         delete_all_injected_rules(verbose);
-        remove_generic_sets(&self.generic_tables, verbose);
-        self.generic_tables.clear();
-        self.last_layer = u8::MAX;
+        remove_generic_sets(self.rules.generic_tables(), verbose);
+        self.rules = InstalledRules::Inactive;
 
-        if has_table_inet_fw4() {
-            remove_fw4_sets();
-        }
+        remove_fw4_sets();
 
         let _ = Command::new("nft")
             .args(["delete", "table", "inet", "flowcone"])
@@ -375,9 +378,73 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires an isolated network namespace with nft and no fw4 table"]
+    fn missing_fw4_does_not_starve_nat6() {
+        nft_apply(
+            "add table ip6 fc_nat6\n\
+             add set ip6 fc_nat6 flowcone_v6 { type ipv6_addr; flags interval,timeout; }\n",
+        )
+        .unwrap();
+        let mut manager = FirewallManager::new();
+        manager.rules = InstalledRules::Fw4 {
+            chain_pre: false,
+            nat6: vec![GenericTable {
+                family: "ip6".into(),
+                table: "fc_nat6".into(),
+                src_v4: false,
+                fwd_v4: false,
+                src_v6: true,
+                fwd_v6: false,
+            }],
+        };
+        assert!(!manager.refresh_liveness(false, true, false, false));
+        let set = nft_output(&["list", "set", "ip6", "fc_nat6", SET_V6]).unwrap();
+        assert!(set.contains("elements ="), "{set}");
+        assert!(manager.suspend_liveness_with(false, true, |script| {
+            assert_eq!(
+                script,
+                "flush set inet fw4 flowcone_v6\n\
+                 flush set inet fw4 flowcone_fwd6\n\
+                 flush set ip6 fc_nat6 flowcone_v6\n"
+            );
+            Ok(())
+        }));
+        nft_apply("delete table ip6 fc_nat6\n").unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires an empty isolated network namespace with nft and CAP_NET_ADMIN"]
+    fn lost_table_after_sync_requires_refresh_and_resync() {
+        assert!(nft_ruleset_text().unwrap().trim().is_empty());
+        let mut manager = FirewallManager::new();
+        let cfg = FirewallConfig {
+            iface: "fc-test",
+            enable_v4: true,
+            enable_v6: true,
+            is_v6_masq: false,
+            mark: flowcone_common::DEFAULT_FLOWCONE_MARK,
+            bypass_mask: 0,
+            bypass_val: 0,
+            verbose: false,
+        };
+        assert!(manager.sync_rules(&cfg));
+        nft_apply("delete table inet flowcone\n").unwrap();
+        // Only an attempted refresh can trigger the reactor's resync timer.
+        assert!(manager.needs_liveness(true, true));
+        assert!(!manager.refresh_liveness(true, true, false, false));
+        assert!(manager.sync_rules(&cfg));
+        assert!(manager.refresh_liveness(true, true, false, false));
+        for set in [SET_V4, SET_V6, SET_FWD4, SET_FWD6] {
+            let text = nft_output(&["list", "set", "inet", "flowcone", set]).unwrap();
+            assert!(text.contains("elements ="), "{text}");
+        }
+        nft_apply("delete table inet flowcone\n").unwrap();
+    }
+
+    #[test]
     fn test_suspend_failure_preserves_pause_state() {
         let mut manager = FirewallManager::new();
-        manager.last_layer = 4;
+        manager.rules = InstalledRules::Standalone;
         manager.paused_v6 = true;
         let mut calls = 0;
         assert!(!manager.suspend_liveness_with(true, false, |script| {
@@ -404,15 +471,14 @@ mod tests {
     fn test_suspend_generic_kernel_transaction_and_refresh_masks() {
         const TABLE: &str = "flowcone_pause_test";
         let mut manager = FirewallManager::new();
-        manager.last_layer = 3;
-        manager.generic_tables.push(GenericTable {
+        manager.rules = InstalledRules::Generic(vec![GenericTable {
             family: "inet".into(),
             table: TABLE.into(),
             src_v4: true,
             fwd_v4: true,
             src_v6: true,
             fwd_v6: true,
-        });
+        }]);
         nft_apply("add table inet flowcone_pause_test\nadd set inet flowcone_pause_test flowcone_v4 { type ipv4_addr; flags interval,timeout; }\nadd set inet flowcone_pause_test flowcone_fwd4 { type ipv4_addr; flags interval,timeout; }\n").unwrap();
         assert!(manager.refresh_liveness(true, false, false, true));
         let set_live = |set: &str| {
@@ -424,7 +490,7 @@ mod tests {
         assert!(!manager.suspend_liveness(true, true));
         assert!(!manager.paused_v4 && !manager.paused_v6);
         assert!(set_live(SET_V4) && set_live(SET_FWD4));
-        assert!(ensure_generic_sets(&manager.generic_tables));
+        assert!(ensure_generic_sets(manager.rules.generic_tables()));
         assert!(manager.refresh_liveness(true, true, false, true));
         assert!(manager.suspend_liveness(true, false));
         assert!(!set_live(SET_V4) && !set_live(SET_FWD4));
@@ -441,15 +507,22 @@ mod tests {
     #[test]
     #[ignore = "requires an isolated network namespace with CAP_NET_ADMIN"]
     fn test_refresh_missing_tables_reports_failure_without_probe() {
-        let mut nl = netlink::NetlinkLivenessClient::new();
-        assert!(!refresh_fw4_liveness(&mut nl, true, false, false, true));
-        assert!(!refresh_standalone_liveness(
-            &mut nl, true, false, false, true
-        ));
-        // No active family means no kernel state is required.
-        assert!(refresh_fw4_liveness(&mut nl, false, false, false, true));
-        assert!(refresh_standalone_liveness(
-            &mut nl, false, false, false, true
-        ));
+        let mut manager = FirewallManager::new();
+        for rules in [
+            InstalledRules::Fw4 {
+                chain_pre: true,
+                nat6: Vec::new(),
+            },
+            InstalledRules::Fw4 {
+                chain_pre: false,
+                nat6: Vec::new(),
+            },
+            InstalledRules::Standalone,
+        ] {
+            manager.rules = rules;
+            assert!(!manager.refresh_liveness(true, false, false, true));
+            // No active family means no kernel state is required.
+            assert!(manager.refresh_liveness(false, false, false, true));
+        }
     }
 }

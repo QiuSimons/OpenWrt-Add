@@ -113,7 +113,8 @@ pub struct PortArena6 {
     pub binding: BindingValue6,
     pub wan_ip: [u8; 16],
     pub config_identity: u32,
-    pub _pad: u32,
+    /// Unfolded LAN-to-WAN pseudo-header delta for this generation.
+    pub outbound_csum_diff: u32,
 }
 
 #[repr(C, align(8))]
@@ -165,7 +166,7 @@ mod tests {
         assert_eq!(offset_of!(PortArena6, binding), 8);
         assert_eq!(offset_of!(PortArena6, wan_ip), 40);
         assert_eq!(offset_of!(PortArena6, config_identity), 56);
-        assert_eq!(offset_of!(PortArena6, _pad), 60);
+        assert_eq!(offset_of!(PortArena6, outbound_csum_diff), 60);
         assert_eq!((size_of::<FragArena4>(), align_of::<FragArena4>()), (48, 8));
         assert_eq!(offset_of!(FragArena4, header), 0);
         assert_eq!(offset_of!(FragArena4, lease), 8);

@@ -429,9 +429,11 @@ impl FamilyBitmap {
 mod arena;
 use arena::ArenaArray;
 use flowcone_common::{
-    ARENA_ACTIVE, ARENA_FREE, ARENA_INITIALIZING, ARENA_RETIRED, FragArena4, FragArena6,
-    GC_OP_RECOVER, GC_OP_RELEASE, GC_OP_RETIRE, GC_RETIRED, LEASE_PUBLISH_DONE, PortArena4,
-    PortArena6, arena_generation, arena_phase, arena_reserved, arena_token,
+    ARENA_ACTIVE, ARENA_FREE, ARENA_INITIALIZING, ARENA_RETIRED, DEFAULT_SHORT_LIVED_TIMEOUT_SEC,
+    FragArena4, FragArena6, GC_FAMILY_FRAG_IN4, GC_FAMILY_FRAG_IN6, GC_FAMILY_FRAG_OUT4,
+    GC_FAMILY_FRAG_OUT6, GC_OP_RECOVER, GC_OP_RELEASE, GC_OP_RETIRE, GC_RETIRED,
+    LEASE_PUBLISH_DONE, PortArena4, PortArena6, arena_generation, arena_phase, arena_reserved,
+    arena_token,
 };
 use std::collections::VecDeque;
 
@@ -461,12 +463,23 @@ impl GcWorkQueue {
         }
     }
 
-    fn retain(&mut self, request: &GcRequest) {
-        // Configuration retries may retain different operations for one token.
-        *self
-            .pending
-            .entry((request.family, request.token))
-            .or_default() += 1;
+    // Failed configuration flushes may revisit a slot before GC drains it.
+    // Only inspect the destination queue on a collision in this failure path.
+    // The same token can require a different operation or grace period.
+    fn retain<'a>(
+        pending: &mut IdentityMap<(u32, u64), usize>,
+        request: &GcRequest,
+        mut stage: impl Iterator<Item = &'a GcRequest>,
+    ) -> bool {
+        let key = (request.family, request.token);
+        let count = pending.entry(key).or_default();
+        if *count != 0
+            && stage.any(|r| (r.family, r.token) == key && r.operation == request.operation)
+        {
+            return false;
+        }
+        *count += 1;
+        true
     }
 
     fn complete(&mut self, request: &GcRequest) {
@@ -480,21 +493,24 @@ impl GcWorkQueue {
     }
 
     fn retain_stage_a(&mut self, request: GcRequest) {
-        self.retain(&request);
-        self.stage_a.push_back(request);
+        if Self::retain(&mut self.pending, &request, self.stage_a.iter()) {
+            self.stage_a.push_back(request);
+        }
     }
 
     fn retain_quarantine(&mut self, requests: &mut Vec<GcRequest>) {
         for request in requests.drain(..) {
-            self.retain(&request);
-            self.quarantine.push(request);
+            if Self::retain(&mut self.pending, &request, self.quarantine.iter()) {
+                self.quarantine.push(request);
+            }
         }
     }
 
     fn retain_ready(&mut self, requests: impl IntoIterator<Item = GcRequest>) {
         for request in requests {
-            self.retain(&request);
-            self.ready.push_back(request);
+            if Self::retain(&mut self.pending, &request, self.ready.iter()) {
+                self.ready.push_back(request);
+            }
         }
     }
 }
@@ -579,6 +595,34 @@ mod gc_work_tests {
         assert_index(&work);
         assert_eq!(work.stage_a.len(), 4);
         assert_eq!(work.stage_a.front().unwrap().operation, GC_OP_RECOVER);
+    }
+
+    #[test]
+    fn repeated_flush_failures_retain_only_distinct_work() {
+        let mut work = GcWorkQueue::default();
+        let retire = request(1000, 1, ARENA_ACTIVE);
+        let mut release = request(1002, 1, ARENA_RETIRED);
+        release.operation = GC_OP_RELEASE;
+        for now in 1..=128 {
+            work.retain_stage_a(GcRequest { now, ..retire });
+            let mut waiting = vec![request(1001, 1, ARENA_RETIRED)];
+            work.retain_quarantine(&mut waiting);
+            assert!(waiting.is_empty());
+            work.retain_ready([release]);
+        }
+        assert_index(&work);
+        assert_eq!(
+            (work.stage_a.len(), work.quarantine.len(), work.ready.len()),
+            (1, 1, 1)
+        );
+        // The same index in another family or generation is independent.
+        work.retain_stage_a(GcRequest {
+            family: 6,
+            ..retire
+        });
+        work.retain_stage_a(request(1000, 2, ARENA_ACTIVE));
+        assert_eq!(work.stage_a.len(), 3);
+        assert_index(&work);
     }
 
     #[test]
@@ -676,6 +720,14 @@ mod gc_work_tests {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum ApplyStatus {
+    Complete,
+    Yielded,
+    Failed,
+}
+
 pub struct SessionManager {
     config_map: Array<MapData, GlobalConfig>,
     active_map: Array<MapData, u32>,
@@ -713,7 +765,6 @@ pub struct SessionManager {
     recovery_cursor: Option<usize>,
     fragment_expiry: Option<u32>,
     flush_cursors: [u32; 6],
-    pub flush_yielded: bool,
     lost_notifications: bool,
     reserved4_ports: Vec<u16>,
     reserved6_ports: Vec<u16>,
@@ -922,7 +973,6 @@ impl SessionManager {
             recovery_cursor: None,
             fragment_expiry: None,
             flush_cursors: [0; 6],
-            flush_yielded: false,
             lost_notifications: false,
             reserved4_ports: Vec::new(),
             reserved6_ports: Vec::new(),
@@ -1713,8 +1763,7 @@ impl SessionManager {
         flush_v6: bool,
         clear_frag4: bool,
         clear_frag6: bool,
-    ) -> bool {
-        self.flush_yielded = false;
+    ) -> ApplyStatus {
         if flush_v4 || flush_v6 {
             let mut disabled = self.published_config;
             if flush_v4 {
@@ -1728,18 +1777,22 @@ impl SessionManager {
                 && !self.set_config(disabled))
                 || !self.wait_for_config_readers()
             {
-                return false;
+                return ApplyStatus::Failed;
             }
-            for (family, needed) in [
+            let families = [
                 (4, flush_v4),
                 (6, flush_v6),
-                (14, flush_v4 && clear_frag4),
-                (24, flush_v4 && clear_frag4),
-                (16, flush_v6 && clear_frag6),
-                (26, flush_v6 && clear_frag6),
-            ] {
-                if needed && !self.flush_family(family) {
-                    return false;
+                (GC_FAMILY_FRAG_IN4, flush_v4 && clear_frag4),
+                (GC_FAMILY_FRAG_OUT4, flush_v4 && clear_frag4),
+                (GC_FAMILY_FRAG_IN6, flush_v6 && clear_frag6),
+                (GC_FAMILY_FRAG_OUT6, flush_v6 && clear_frag6),
+            ];
+            for (cursor, (family, needed)) in families.into_iter().enumerate() {
+                if needed {
+                    let status = self.flush_family(family, cursor);
+                    if status != ApplyStatus::Complete {
+                        return status;
+                    }
                 }
             }
             if flush_v4 {
@@ -1754,10 +1807,10 @@ impl SessionManager {
             }
         }
         if !self.set_config(cfg) {
-            return false;
+            return ApplyStatus::Failed;
         }
         self.flush_cursors = [0; 6];
-        true
+        ApplyStatus::Complete
     }
     fn slot_is_free(&self, family: u32, index: u32) -> bool {
         let header = match family {
@@ -1782,89 +1835,78 @@ impl SessionManager {
             _ => 0,
         }
     }
-    fn flush_family(&mut self, family: u32) -> bool {
-        let cursor_index = match family {
-            4 => 0,
-            6 => 1,
-            14 => 2,
-            24 => 3,
-            16 => 4,
-            26 => 5,
-            _ => return false,
-        };
+
+    fn flush_family(&mut self, family: u32, cursor: usize) -> ApplyStatus {
         let mut requests = std::mem::take(&mut self.batch_requests);
         let mut pending = std::mem::take(&mut self.selected_requests);
+        let status = self.flush_slice(family, cursor, &mut requests, &mut pending);
+        debug_assert!(requests.is_empty() && pending.is_empty());
+        self.batch_requests = requests;
+        self.selected_requests = pending;
+        status
+    }
+
+    fn flush_slice(
+        &mut self,
+        family: u32,
+        cursor: usize,
+        requests: &mut Vec<GcRequest>,
+        pending: &mut Vec<GcRequest>,
+    ) -> ApplyStatus {
         let start = std::time::Instant::now();
         let now = rustix::time::clock_gettime(rustix::time::ClockId::MonotonicCoarse).tv_sec as u32;
-        let mut index = self.flush_cursors[cursor_index];
+        let timeout = self.published_config.timeout_sec;
+        let mut index = self.flush_cursors[cursor];
         let end = self.family_len(family);
         while index < end {
             if index.is_multiple_of(32) && start.elapsed() >= std::time::Duration::from_millis(10) {
-                if !self.flush_retire(&mut requests, &mut pending)
-                    || !self.flush_release(&mut pending)
-                {
-                    self.batch_requests = requests;
-                    self.selected_requests = pending;
-                    return false;
-                }
-                self.flush_cursors[cursor_index] = index;
-                self.flush_yielded = true;
-                self.batch_requests = requests;
-                self.selected_requests = pending;
-                return false;
+                break;
             }
-            if !self.slot_is_free(family, index) {
-                let entry =
-                    match self.read_snapshot(family, index, now, self.published_config.timeout_sec)
-                    {
-                        Ok(value) => value,
-                        Err(e) => {
-                            for request in requests.drain(..) {
-                                self.gc_work.retain_stage_a(request);
-                            }
-                            self.gc_work.retain_quarantine(&mut pending);
-                            eprintln!("flowcone: flush family {family} slot {index}: {e}");
-                            self.batch_requests = requests;
-                            self.selected_requests = pending;
-                            return false;
-                        }
-                    };
-                if let Some((mut request, _, seen)) = entry {
-                    request.now = seen.wrapping_add(
-                        self.published_config
-                            .timeout_sec
-                            .max(FRAG_TIMEOUT_SEC)
-                            .max(5)
-                            + 1,
-                    );
-                    requests.push(request);
-                    if requests.len() == flowcone_common::GC_BATCH_CAPACITY
-                        && !self.flush_retire(&mut requests, &mut pending)
-                    {
-                        self.batch_requests = requests;
-                        self.selected_requests = pending;
-                        return false;
-                    }
-                    if pending.len() >= GC_EXPIRY_MAX_PER_TICK && !self.flush_release(&mut pending)
-                    {
-                        self.batch_requests = requests;
-                        self.selected_requests = pending;
-                        return false;
-                    }
-                }
-            }
+            let slot = index;
             index += 1;
+            if self.slot_is_free(family, slot) {
+                continue;
+            }
+            let (mut request, _, seen) = match self.read_snapshot(family, slot, now, timeout) {
+                Ok(Some(entry)) => entry,
+                Ok(None) => continue,
+                Err(e) => {
+                    for request in requests.drain(..) {
+                        self.gc_work.retain_stage_a(request);
+                    }
+                    self.gc_work.retain_quarantine(pending);
+                    eprintln!("flowcone: flush family {family} slot {slot}: {e}");
+                    return ApplyStatus::Failed;
+                }
+            };
+            request.now = seen.wrapping_add(
+                timeout
+                    .max(FRAG_TIMEOUT_SEC)
+                    .max(DEFAULT_SHORT_LIVED_TIMEOUT_SEC)
+                    + 1,
+            );
+            requests.push(request);
+            if requests.len() == flowcone_common::GC_BATCH_CAPACITY
+                && !self.flush_retire(requests, pending)
+            {
+                return ApplyStatus::Failed;
+            }
+            if pending.len() >= GC_EXPIRY_MAX_PER_TICK && !self.flush_release(pending) {
+                return ApplyStatus::Failed;
+            }
         }
-        if !self.flush_retire(&mut requests, &mut pending) || !self.flush_release(&mut pending) {
-            self.batch_requests = requests;
-            self.selected_requests = pending;
-            return false;
+        // A yielded slice must finish both phases before advancing its cursor.
+        if !self.flush_retire(requests, pending) || !self.flush_release(pending) {
+            return ApplyStatus::Failed;
         }
-        self.flush_cursors[cursor_index] = end;
-        self.batch_requests = requests;
-        self.selected_requests = pending;
-        true
+        self.flush_cursors[cursor] = index;
+        if index == end {
+            ApplyStatus::Complete
+        } else {
+            ApplyStatus::Yielded
+        }
     }
+
     fn flush_retire(
         &mut self,
         requests: &mut Vec<GcRequest>,

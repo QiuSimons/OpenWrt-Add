@@ -10,6 +10,7 @@ mod config;
 mod data_plane;
 mod firewall;
 mod gc;
+mod kernel_probe;
 mod netlink;
 #[cfg(test)]
 mod polling_fallback_tests;
@@ -25,7 +26,7 @@ use flowcone_common::{
     ARENA_READ_CAS, ARENA_READ_STANDARD_ACQUIRE, ARENA_READ_X86_TSO, EndpointKey4, EndpointKey6,
     FragArena4, FragArena6, FragKey4, FragKey6, GlobalConfig, PortArena4, PortArena6,
 };
-use session::{LocalUdpScanner, SessionManager, SessionMaps};
+use session::{ApplyStatus, LocalUdpScanner, SessionManager, SessionMaps};
 use std::io::BufRead;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsFd, OwnedFd};
@@ -152,91 +153,7 @@ fn shrink_disabled_family_maps<'a>(loader: &mut EbpfLoader<'a>, enable_v4: bool,
 
 fn kernel_supports_standard_acquire() -> bool {
     static SUPPORTED: OnceLock<bool> = OnceLock::new();
-    *SUPPORTED.get_or_init(|| probe_standard_acquire().is_some())
-}
-
-fn probe_standard_acquire() -> Option<()> {
-    use aya_obj::generated::{
-        BPF_ADD, BPF_ALU64, BPF_ATOMIC, BPF_CALL, BPF_DW, BPF_EXIT, BPF_IMM, BPF_JEQ, BPF_JMP,
-        BPF_K, BPF_LD, BPF_LOAD_ACQ, BPF_MEM, BPF_MOV, BPF_PSEUDO_MAP_FD, BPF_ST, BPF_STX, BPF_W,
-        BPF_X, bpf_attr, bpf_cmd, bpf_func_id, bpf_insn, bpf_map_type, bpf_prog_info,
-        bpf_prog_type,
-    };
-    use std::mem;
-    use std::os::fd::{AsRawFd, FromRawFd};
-
-    fn instruction(code: u32, dst: u8, src: u8, off: i16, imm: i32) -> bpf_insn {
-        bpf_insn {
-            code: code as u8,
-            _bitfield_1: bpf_insn::new_bitfield_1(dst, src),
-            off,
-            imm,
-        }
-    }
-
-    let definition =
-        aya_obj::Map::new_from_params(bpf_map_type::BPF_MAP_TYPE_ARRAY as u32, 4, 8, 1, 0);
-    let map = MapData::create(definition, "acquire_probe", None).ok()?;
-    let instructions = [
-        instruction(
-            BPF_LD | BPF_DW | BPF_IMM,
-            1,
-            BPF_PSEUDO_MAP_FD as u8,
-            0,
-            map.fd().as_fd().as_raw_fd(),
-        ),
-        instruction(0, 0, 0, 0, 0),
-        instruction(BPF_ALU64 | BPF_MOV | BPF_X, 2, 10, 0, 0),
-        instruction(BPF_ALU64 | BPF_ADD | BPF_K, 2, 0, 0, -4),
-        instruction(BPF_ST | BPF_W | BPF_MEM, 10, 0, -4, 0),
-        instruction(
-            BPF_JMP | BPF_CALL,
-            0,
-            0,
-            0,
-            bpf_func_id::BPF_FUNC_map_lookup_elem as i32,
-        ),
-        instruction(BPF_JMP | BPF_JEQ | BPF_K, 0, 0, 1, 0),
-        instruction(BPF_STX | BPF_DW | BPF_ATOMIC, 0, 0, 0, BPF_LOAD_ACQ as i32),
-        instruction(BPF_JMP | BPF_EXIT, 0, 0, 0, 0),
-    ];
-    // SAFETY: bpf_attr accepts zeroed fields and padding.
-    let mut attr: bpf_attr = unsafe { mem::zeroed() };
-    // SAFETY: select the BPF_PROG_LOAD member; instruction and license storage stays live.
-    let load = unsafe { &mut attr.__bindgen_anon_3 };
-    load.prog_type = bpf_prog_type::BPF_PROG_TYPE_SCHED_CLS as u32;
-    load.insn_cnt = instructions.len() as u32;
-    load.insns = instructions.as_ptr() as u64;
-    load.license = c"GPL".as_ptr() as u64;
-    // SAFETY: attr and all referenced storage remain valid for the synchronous syscall.
-    let fd = unsafe {
-        syscalls::syscall3(
-            syscalls::Sysno::bpf,
-            bpf_cmd::BPF_PROG_LOAD as usize,
-            &attr as *const bpf_attr as usize,
-            mem::size_of::<bpf_attr>(),
-        )
-    }
-    .ok()?;
-    // SAFETY: BPF_PROG_LOAD returned a new descriptor.
-    let fd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
-    // SAFETY: both UAPI structures accept all-zero initialization.
-    let mut info: bpf_prog_info = unsafe { mem::zeroed() };
-    let mut attr: bpf_attr = unsafe { mem::zeroed() };
-    attr.info.bpf_fd = fd.as_raw_fd() as u32;
-    attr.info.info = &mut info as *mut bpf_prog_info as u64;
-    attr.info.info_len = mem::size_of::<bpf_prog_info>() as u32;
-    // SAFETY: the descriptor and writable info buffer remain valid for this syscall.
-    unsafe {
-        syscalls::syscall3(
-            syscalls::Sysno::bpf,
-            bpf_cmd::BPF_OBJ_GET_INFO_BY_FD as usize,
-            &attr as *const bpf_attr as usize,
-            mem::size_of::<bpf_attr>(),
-        )
-    }
-    .ok()?;
-    (info.jited_prog_len > 0).then_some(())
+    *SUPPORTED.get_or_init(|| kernel_probe::probe_standard_acquire().is_some())
 }
 
 // Userspace architecture and uname can describe an emulator rather than the kernel.
@@ -479,8 +396,10 @@ fn load_ebpf_object_with_read_mode(
         ARENA_READ_X86_TSO | ARENA_READ_STANDARD_ACQUIRE => mode,
         _ => ARENA_READ_CAS,
     };
+    let legacy_csum = u32::from(enable_v6 && kernel_probe::legacy_ipv6_csum());
     let mut loader = EbpfLoader::new();
     loader.override_global("ARENA_READ_MODE", &mode, true);
+    loader.override_global("LEGACY_IPV6_CSUM", &legacy_csum, false);
     for (enabled, arena) in [(enable_v4, "PORT_ARENA_V4"), (enable_v6, "PORT_ARENA_V6")] {
         if enabled {
             loader.map_max_entries(arena, u32::from(max_port) + 1);
@@ -537,7 +456,6 @@ struct FlushResume {
     wan_eligible: bool,
     is_v6_masq: bool,
     shrink_staged: bool,
-    guards_ready: bool,
 }
 
 impl FlushResume {
@@ -1370,13 +1288,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         };
                         let had_v4_flush = flush_v4;
                         let had_v6_flush = flush_v6;
-                        let guards_ready = if resume.is_some_and(|r| r.guards_ready) {
-                            true
-                        } else {
-                            !config.manage_nft
-                                || !(had_v4_flush || had_v6_flush)
-                                || firewall_mgr.suspend_liveness(had_v4_flush, had_v6_flush)
-                        };
+                        // A resume token is created only after the guards succeeded.
+                        let guards_ready = resume.is_some()
+                            || !config.manage_nft
+                            || !(had_v4_flush || had_v6_flush)
+                            || firewall_mgr.suspend_liveness(had_v4_flush, had_v6_flush);
                         if guards_ready
                             && resume.is_none()
                             && ((active_v4 && !applied.v4_enabled)
@@ -1388,38 +1304,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 effective_v6 != 0,
                             );
                         }
-                        let set_ok = guards_ready
-                            && session_mgr.apply_config(
+                        let status = if guards_ready {
+                            session_mgr.apply_config(
                                 g_cfg,
                                 had_v4_flush,
                                 had_v6_flush,
                                 clear_frag4,
                                 clear_frag6,
-                            );
-                        if set_ok {
-                            flush_v4 = false;
-                            flush_v6 = false;
-                            clear_frag4 = false;
-                            clear_frag6 = false;
-                            flush_resume = None;
-                        }
-
-                        if !set_ok {
-                            if guards_ready && session_mgr.flush_yielded {
+                            )
+                        } else {
+                            ApplyStatus::Failed
+                        };
+                        match status {
+                            ApplyStatus::Complete => {
+                                flush_v4 = false;
+                                flush_v6 = false;
+                                clear_frag4 = false;
+                                clear_frag6 = false;
+                                flush_resume = None;
+                            }
+                            ApplyStatus::Yielded => {
                                 flush_resume = Some(FlushResume {
                                     started: resume.map_or_else(Instant::now, |r| r.started),
                                     wan_eligible,
                                     is_v6_masq,
                                     shrink_staged: rules_staged,
-                                    guards_ready,
                                 });
                                 retry_deadline = Some(Instant::now() + Duration::from_millis(5));
-                            } else {
+                            }
+                            ApplyStatus::Failed => {
                                 flush_resume = None;
                                 eprintln!("flowcone: could not publish data-plane config");
                                 retry_deadline = Some(Instant::now() + RETRY_INTERVAL);
                             }
-                        } else if config.manage_nft {
+                        }
+                        if status == ApplyStatus::Complete && config.manage_nft {
                             let sync_ok = rules_staged || firewall_mgr.sync_rules(&fw_cfg);
                             if sync_ok {
                                 firewall_mgr.resume_liveness();
@@ -1427,7 +1346,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 applied.effective_v6 = effective_v6;
                                 applied.v6_masq = is_v6_masq;
                                 applied.liveness =
-                                    firewall_mgr.liveness_supported(active_v4, effective_v6 != 0);
+                                    firewall_mgr.needs_liveness(active_v4, effective_v6 != 0);
                                 if applied.liveness {
                                     if !firewall_mgr.refresh_liveness(
                                         active_v4,
@@ -1465,7 +1384,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                                 retry_deadline = Some(Instant::now() + RETRY_INTERVAL);
                             }
-                        } else {
+                        } else if status == ApplyStatus::Complete {
                             applied.v4_enabled = active_v4;
                             applied.effective_v6 = effective_v6;
                             applied.v6_masq = is_v6_masq;
@@ -1861,7 +1780,10 @@ mod tests {
             Array::<_, PortArena4>::try_from(aya::maps::Map::Array(MapData::from_fd(fd)?))?;
         let mut manager =
             SessionManager::new(maps, true, true, quiescence::BpfQuiescence::new()?, gc)?;
-        assert!(manager.apply_config(cfg, true, false, false, false));
+        assert_eq!(
+            manager.apply_config(cfg, true, false, false, false),
+            ApplyStatus::Complete
+        );
         for index in 100..174 {
             let slot = verify.get(&index, 0)?;
             assert_eq!(

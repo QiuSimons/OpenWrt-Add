@@ -1,6 +1,13 @@
 #!/bin/sh
 set -eu
-if [ "${1:-}" != --isolated ]; then exec unshare -nm --propagation private sh "$0" --isolated "$@"; fi
+jumbo=data_plane::game_gc_tests::long_ipv6_extension_offsets
+checksum=data_plane::game_gc_tests::udp_socket_checksum_roundtrip
+if [ "${1:-}" != --isolated ]; then
+    [ "$#" -eq 1 ] || { echo "usage: $0 TEST_BINARY" >&2; exit 2; }
+    binary=$(realpath -- "$1")
+    sh "$(dirname "$0")/check-ignored.sh" "$binary" "$jumbo" "$checksum"
+    exec unshare -nm --propagation private sh "$0" --isolated "$binary"
+fi
 shift
 binary=$1
 mount -t sysfs sysfs /sys
@@ -30,7 +37,7 @@ for dst in 2001:db8:2::7 2001:db8::100; do
     ip -6 route add table 100 "$dst/128" dev "$dev"
 done
 sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.fc-tx.rp_filter=0 net.ipv4.conf.fc-rx.rp_filter=0
-FLOWCONE_TEST_JUMBO_TX=fc-tx FLOWCONE_TEST_JUMBO_RX=fc-rx "$binary" long_ipv6_extension_offsets --ignored --nocapture
+FLOWCONE_TEST_JUMBO_TX=fc-tx FLOWCONE_TEST_JUMBO_RX=fc-rx "$binary" "$jumbo" --exact --ignored --nocapture
 python3 - <<'PY'
 import json,subprocess
 mac=lambda d:json.loads(subprocess.check_output(['ip','-j','link','show',d]))[0]['address']
@@ -38,4 +45,4 @@ for dev,peer,ips in [('fc-tx','fc-rx',['198.51.100.7','2001:db8:2::7']),('fc-rx'
  for ip in ips:subprocess.run(['ip','neigh','replace',ip,'lladdr',mac(peer),'nud','permanent','dev',dev],check=True)
 PY
 sysctl -qw net.ipv4.conf.all.accept_local=1 net.ipv4.conf.fc-tx.accept_local=1 net.ipv4.conf.fc-rx.accept_local=1
-FLOWCONE_TEST_CSUM_TX=fc-tx FLOWCONE_TEST_CSUM_RX=fc-rx "$binary" udp_socket_checksum_roundtrip --ignored --nocapture
+FLOWCONE_TEST_CSUM_TX=fc-tx FLOWCONE_TEST_CSUM_RX=fc-rx "$binary" "$checksum" --exact --ignored --nocapture

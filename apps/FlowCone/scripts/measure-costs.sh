@@ -15,22 +15,34 @@ elf=$(realpath "$2")
 output=$3
 cpu=${FLOWCONE_BENCH_CPU:-2}
 samples=${FLOWCONE_ALLOC_BENCH_SAMPLES:-1024}
+gc=data_plane::game_gc_tests
+packet=$gc::packet_kernel_cost_benchmark
+allocation=$gc::allocation_kernel_cost_benchmark
+batch=$gc::gc_batch_control_cost_benchmark
+lifecycle=$gc::gc_lifecycle_cost_benchmark
+set -- "$gc::packet_paths::protocol_path_cost_benchmark" \
+    tests::recovery_scan_cost_benchmark tests::port_reconcile_cost_benchmark \
+    session::port_parser_tests::udp_scanner_cost_benchmark \
+    session::gc_work_tests::gc_enqueue_cost_benchmark
+sh "$(dirname "$0")/check-ignored.sh" "$binary" "$packet" "$allocation" "$batch" "$lifecycle" "$@"
+elf_hash=$(sha256sum < "$elf")
 mkdir -p "$output"
 {
-    # Keep host identity and absolute build paths out of shareable reports.
     echo "environment=isolated-linux"
-    printf "elf_sha256="
-    sha256sum < "$elf" | cut -d " " -f 1
+    echo "elf_sha256=${elf_hash%% *}"
     echo "cpu=$cpu samples=$samples"
 } > "$output/environment.txt"
-# Each run receives a disposable network namespace. Do not attach to host WAN.
-unshare -n env FLOWCONE_BENCH_BPF="$elf" taskset -c "$cpu" "$binary"     packet_kernel_cost_benchmark --ignored --nocapture > "$output/packet.txt" 2>&1
-unshare -n env FLOWCONE_ALLOC_BENCH_BPF="$elf" FLOWCONE_ALLOC_BENCH_SAMPLES="$samples"     taskset -c "$cpu" "$binary" allocation_kernel_cost_benchmark --ignored --nocapture     > "$output/allocation.txt" 2>&1
-# These two use the ELF embedded when the test binary was built.
-unshare -n taskset -c "$cpu" "$binary" gc_batch_control_cost_benchmark --ignored --nocapture     > "$output/gc-check.txt" 2>&1
-unshare -n taskset -c "$cpu" "$binary" gc_lifecycle_cost_benchmark --ignored --nocapture     > "$output/gc-lifecycle.txt" 2>&1
-for benchmark in protocol_path_cost_benchmark recovery_scan_cost_benchmark port_reconcile_cost_benchmark udp_scanner_cost_benchmark gc_enqueue_cost_benchmark; do
+
+# Only the packet and allocator fixtures use the external ELF.
+unshare -n env FLOWCONE_BENCH_BPF="$elf" taskset -c "$cpu" "$binary" \
+    "$packet" --exact --ignored --nocapture > "$output/packet.txt" 2>&1
+unshare -n env FLOWCONE_ALLOC_BENCH_BPF="$elf" FLOWCONE_ALLOC_BENCH_SAMPLES="$samples" \
+    taskset -c "$cpu" "$binary" "$allocation" --exact --ignored --nocapture > "$output/allocation.txt" 2>&1
+unshare -n taskset -c "$cpu" "$binary" "$batch" --exact --ignored --nocapture > "$output/gc-check.txt" 2>&1
+unshare -n taskset -c "$cpu" "$binary" "$lifecycle" --exact --ignored --nocapture > "$output/gc-lifecycle.txt" 2>&1
+for benchmark do
     # INET_DIAG fixtures bind both loopback families; fresh netns starts lo down.
     # shellcheck disable=SC2016 # Positional arguments belong to the child shell.
-    unshare -n sh -c 'ip link set lo up && exec taskset -c "$1" "$2" "$3" --ignored --nocapture' sh "$cpu" "$binary" "$benchmark" > "$output/$benchmark.txt" 2>&1
+    unshare -n sh -c 'ip link set lo up && exec taskset -c "$1" "$2" "$3" --exact --ignored --nocapture' \
+        sh "$cpu" "$binary" "$benchmark" > "$output/${benchmark##*::}.txt" 2>&1
 done

@@ -818,6 +818,23 @@ impl Drop for DataPlane {
 mod tests {
     use super::*;
 
+    // Exercise the combined stack limit without requiring a TC attachment.
+    // Older kernels account for BPF-to-BPF calls and loop callbacks differently.
+    #[test]
+    #[ignore = "requires BPF program loading in a disposable kernel"]
+    fn egress_allocators_pass_kernel_stack_checks() -> Result<(), Box<dyn std::error::Error>> {
+        let mut bpf = crate::load_ebpf_object(None, true, true, aya::VerifierLogLevel::STATS)?;
+        for name in [
+            "flowcone_frag_v6_egress_alloc",
+            "flowcone_frag_v4_egress_alloc",
+            "flowcone_egress_alloc_v6",
+            "flowcone_egress_alloc_v4",
+        ] {
+            load_classifier(&mut bpf, name)?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn tcx_presence_survives_a_later_classifier_but_not_removal() {
         // A later classifier requires tail rotation, but the old dispatcher

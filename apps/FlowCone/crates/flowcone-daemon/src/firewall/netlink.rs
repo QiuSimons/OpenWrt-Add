@@ -570,44 +570,18 @@ mod tests {
     }
 
     #[test]
-    fn test_refresh_liveness_nonexistent_table_fails_gracefully() {
-        let spec = LivenessRefreshSpec {
-            family_proto: NFPROTO_INET,
-            table: "non_existent_table_xyz",
-            src_v4: true,
-            fwd_v4: true,
-            src_v6: false,
-            fwd_v6: false,
-            is_v6_masq: false,
-        };
-        let res = refresh_liveness_netlink(&spec);
-        assert!(res.is_err());
-    }
-
-    #[test]
+    #[ignore = "requires an isolated network namespace with CAP_NET_ADMIN and nft"]
     fn test_refresh_liveness_atomic_reset() {
-        let setup = std::process::Command::new("nft")
-            .args(["-f", "-"])
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|mut child| {
-                use std::io::Write;
-                if let Some(ref mut stdin) = child.stdin {
-                    let _ = stdin.write_all(
-                        b"add table inet flowcone_nl_test\n\
-                          add set inet flowcone_nl_test flowcone_v4 { type ipv4_addr; flags interval,timeout; }\n\
-                          add set inet flowcone_nl_test flowcone_fwd4 { type ipv4_addr; flags interval,timeout; }\n\
-                          add set inet flowcone_nl_test flowcone_v6 { type ipv6_addr; flags interval,timeout; }\n\
-                          add set inet flowcone_nl_test flowcone_fwd6 { type ipv6_addr; flags interval,timeout; }\n"
-                    );
-                }
-                child.wait()
-            });
+        use super::super::nft::nft_apply;
 
-        let Ok(status) = setup else { return };
-        if !status.success() {
-            return;
-        }
+        nft_apply(
+            "add table inet flowcone_nl_test\n\
+             add set inet flowcone_nl_test flowcone_v4 { type ipv4_addr; flags interval,timeout; }\n\
+             add set inet flowcone_nl_test flowcone_fwd4 { type ipv4_addr; flags interval,timeout; }\n\
+             add set inet flowcone_nl_test flowcone_v6 { type ipv6_addr; flags interval,timeout; }\n\
+             add set inet flowcone_nl_test flowcone_fwd6 { type ipv6_addr; flags interval,timeout; }\n",
+        )
+        .expect("create liveness sets");
 
         let spec = LivenessRefreshSpec {
             family_proto: NFPROTO_INET,
@@ -618,17 +592,16 @@ mod tests {
             fwd_v6: true,
             is_v6_masq: false,
         };
-        let res1 = refresh_liveness_netlink(&spec);
-        assert!(res1.is_ok());
-
+        refresh_liveness_netlink(&spec).expect("initial refresh");
         std::thread::sleep(Duration::from_millis(300));
+        refresh_liveness_netlink(&spec).expect("refresh existing elements");
 
-        let res2 = refresh_liveness_netlink(&spec);
-        assert!(res2.is_ok());
-
-        let _ = std::process::Command::new("nft")
-            .args(["delete", "table", "inet", "flowcone_nl_test"])
-            .output();
+        // A missing table is only meaningful after proving we can update it.
+        nft_apply("delete table inet flowcone_nl_test\n").unwrap();
+        assert_eq!(
+            refresh_liveness_netlink(&spec),
+            Err("netlink batch rejected by kernel")
+        );
     }
 
     // Read the actual NFT_MSG_GETSETELEM reply, including INTERVAL_END and
@@ -768,52 +741,51 @@ mod tests {
                 assert_eq!(socket.recv(&mut buf).unwrap(), 5);
             }
         };
-        probe();
-        let before = nft_output(&["list", "table", "inet", "flowcone_expiry_test"]).unwrap();
-        assert!(
-            before
+        let counters = |table: &str, comment: &str| {
+            let marker = format!("comment \"{comment}\"");
+            let packets: Vec<u64> = table
                 .lines()
-                .filter(|l| l.contains("comment \"fallback\""))
-                .all(|l| l.contains("packets 0")),
-            "{before}"
-        );
-        assert!(
-            before
-                .lines()
-                .filter(|l| l.contains("comment \"live\""))
-                .all(|l| !l.contains("packets 0")),
-            "{before}"
-        );
+                .filter(|line| line.contains(&marker))
+                .map(|line| {
+                    line.split_once("counter packets ")
+                        .expect("missing packet counter")
+                        .1
+                        .split_whitespace()
+                        .next()
+                        .unwrap()
+                        .parse()
+                        .unwrap()
+                })
+                .collect();
+            assert_eq!(
+                packets.len(),
+                4,
+                "expected one {comment} rule per set: {table}"
+            );
+            packets
+        };
+        let snapshot = |active: bool| {
+            probe();
+            let table = nft_output(&["list", "table", "inet", "flowcone_expiry_test"]).unwrap();
+            assert_eq!(table.contains("elements ="), active, "{table}");
+            (counters(&table, "live"), counters(&table, "fallback"))
+        };
+        let (live, fallback) = snapshot(true);
+        assert!(live.iter().all(|&n| n > 0));
+        assert_eq!(fallback, [0; 4]);
+
         std::thread::sleep(Duration::from_secs(16));
         for set in [SET_V4, SET_FWD4, SET_V6, SET_FWD6] {
             eprintln!("after expiry {set}: {:?}", dump_test_elements(set));
         }
-        let expired = nft_output(&["list", "table", "inet", "flowcone_expiry_test"]).unwrap();
-        eprintln!("after expiry list:\n{expired}");
-        assert!(!expired.contains("elements ="), "{expired}");
-        probe();
-        let after = nft_output(&["list", "table", "inet", "flowcone_expiry_test"]).unwrap();
-        assert!(
-            after
-                .lines()
-                .filter(|l| l.contains("comment \"fallback\""))
-                .all(|l| !l.contains("packets 0")),
-            "{after}"
-        );
-        let live = |s: &str| {
-            s.lines()
-                .filter(|l| l.contains("comment \"live\""))
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(live(&before), live(&after));
+        let (expired_live, expired_fallback) = snapshot(false);
+        assert_eq!(expired_live, live);
+        assert!(expired_fallback.iter().all(|&n| n > 0));
+
         refresh_liveness_netlink(&spec).unwrap();
-        probe();
-        assert!(
-            nft_output(&["list", "table", "inet", "flowcone_expiry_test"])
-                .unwrap()
-                .contains("elements =")
-        );
+        let (renewed_live, renewed_fallback) = snapshot(true);
+        assert_eq!(renewed_fallback, expired_fallback);
+        assert!(renewed_live.iter().zip(live).all(|(&new, old)| new > old));
         nft_apply("delete table inet flowcone_expiry_test\n").unwrap();
     }
 }
