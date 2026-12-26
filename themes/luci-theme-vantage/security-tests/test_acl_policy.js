@@ -23,7 +23,8 @@
  *   function libiwinfo has for its NL80211 backend only, so on any other
  *   (MediaTek's mtwifi in the mt798x builds) the call kills rpcd (#124);
  *   the noise floor comes from luci.vantage survey instead;
- * - `file` is limited to the `read` method on /proc/stat: no exec, write,
+ * - the app grants only file.read on /proc/stat. Two aggregate reads
+ *   under LuCI's own status group are pinned separately. No exec, write,
  *   remove, list or stat, no cgi-io;
  * - uci is readable for `vantage` only and writable by nobody: no uci
  *   add/set/delete/commit/... method and no `uci` write list in any group;
@@ -355,7 +356,11 @@ const TILE_HELPER = "var tileCalls = {};\nfunction tileCall(id) {\n\tvar obj = '
 	"\tif (!tileCalls[obj]) tileCalls[obj] = rpc.declare({ object: obj, method: 'status', expect: { '': {} }, reject: true, nobatch: true });\n\treturn tileCalls[obj]();\n}\n";
 const TILE_ACLS = "var callAcls = rpc.declare({ object: 'session', method: 'access', expect: { '': {} } });";
 /* where the ids come from, and the one call: in askTiles and askTile */
-const TILE_FROM_ACL = "\t\tif (!this.tilesMay) this.tilesMay = callAcls().then(tileIds, function() { self.tilesMay = null; return []; });\n";
+const TILE_FROM_ACL = "\t\tif (!this.tilesMay) this.tilesMay = callAcls().then(function(acl) {\n" +
+	"\t\t\tvar status = acl && acl['access-group'] && acl['access-group']['luci-mod-status-index'];\n" +
+	"\t\t\tself.statusRead = Array.isArray(status) && status.indexOf('read') >= 0;\n" +
+	"\t\t\treturn tileIds(acl);\n" +
+	"\t\t}, function() { self.tilesMay = null; return []; });\n";
 const TILE_ASK = '\t\ts.call = tileCall(id).then(';
 /* ...and whole: tileIds reads the ACL's ubus part and nothing else; the
    ids it gives, as they are, are the only ones askTile is called with
@@ -377,6 +382,16 @@ const TILE_ASK_HEAD = TILE_ASK_DEF + "\n\t\tvar self = this, ts = this.tileState
 	"\t\tif (s.off || s.call) return null;\n\t\tif (s.wait && now >= s.wait.from && now < s.wait.until) return null;\n" +
 	"\t\tif (s.answered && this.tileHidden(id)) return null;\n\t\tvar asked = Date.now();\n" + TILE_ASK;
 const READ_FILES = { '/proc/stat': [ 'read' ] };
+/* The app ACL grants neither path. Only this one pair, under the
+   status group read above, may use LuCI's own grants. */
+const STATUS_READS = "\t\treturn Promise.all([\n" +
+	"\t\t\tL.resolveDefault(callRead('/proc/sys/net/netfilter/nf_conntrack_count'), null),\n" +
+	"\t\t\tL.resolveDefault(callRead('/proc/sys/net/netfilter/nf_conntrack_max'), null)\n" +
+	"\t\t]).then(function(r) {";
+const STATUS_GUARD = "\taskConnections: function(now) {\n" +
+	"\t\tvar self = this, age = now - this.connectionAt;\n" +
+	"\t\tif (!this.statusRead || this.hiddenHero || this.connectionBusy) return null;\n" +
+	"\t\tif (age >= 0 && age < (this.connections ? 15000 : 60000)) return null;\n";
 const RDNS_UBUS = { 'network.rrdns': [ 'lookup' ] };
 const WRITE_UBUS = { 'luci.vantage': [ 'set_alias', 'set_port', 'set_quiet' ] };
 const OBJECT_GLOBS = new Set([ 'hostapd.*' ]);
@@ -931,6 +946,12 @@ test('every declared call is granted and every grant is used', () => {
 function callProblems(srcs) {
 	const out = [];
 	for (const { file, text } of srcs) {
+		const dash = file.endsWith('/view/vantage/overview.js');
+		const at = dash ? text.indexOf(STATUS_READS) : -1;
+		if (dash && (at < 0 || !text.includes(TILE_FROM_ACL) || !text.includes(STATUS_GUARD) ||
+			text.indexOf(STATUS_GUARD) > at || text.indexOf('\n\t},', text.indexOf(STATUS_GUARD)) < at ||
+			(text.match(/\bstatusRead\b/g) || []).length !== 2))
+			out.push(file + ': status reads must be guarded by the session read grant');
 		/* a declared function is local to its file: check each file
 		   against its own declarations, read from its own text, so two
 		   files declaring the same name cannot vouch for each other */
@@ -945,7 +966,8 @@ function callProblems(srcs) {
 				const arg = m[2].trim();
 				if (d.obj === 'uci' && arg !== (file.endsWith(FIREWALL_VIEW) ? "'firewall'" : "'vantage'"))
 					out.push(`${file}: ${v}(${arg}) (uci ${d.method})`);
-				if (d.obj === 'file' && !(/^'[^']+'$/.test(arg) && Object.prototype.hasOwnProperty.call(READ_FILES, arg.slice(1, -1))))
+				const status = at >= 0 && v === 'callRead' && m.index > at && m.index < at + STATUS_READS.length;
+				if (d.obj === 'file' && !status && !(/^'[^']+'$/.test(arg) && Object.prototype.hasOwnProperty.call(READ_FILES, arg.slice(1, -1))))
 					out.push(`${file}: ${v}(${arg}) not a literal granted path`);
 			}
 		}
@@ -1020,6 +1042,17 @@ function requireProblems(srcs) {
 
 test('uci calls name the vantage config; file.read names a granted path; declared calls are only called directly', () => {
 	assert.deepEqual(callProblems(sources), []);
+});
+
+test('only the two status aggregates can use LuCI file grants, under the status read group', () => {
+	for (const edit of [
+		s => s.replace('!this.statusRead || ', ''),
+		s => s.replace("['luci-mod-status-index']", "['luci-app-vantage']"),
+		s => s.replace('/proc/sys/net/netfilter/nf_conntrack_count', '/proc/net/nf_conntrack'),
+		s => s.replace('/proc/sys/net/netfilter/nf_conntrack_max', '/proc/sys/net/netfilter/nf_conntrack_acct'),
+		s => s + "\ncallRead('/proc/sys/net/netfilter/nf_conntrack_count');",
+		s => s + '\nthis.statusRead = true;'
+	]) assert.ok(callProblems(mutate('view/vantage/overview.js', edit)).length);
 });
 
 test('the firewall overview requires only its pinned modules; no app file loads other configs through LuCI', () => {
@@ -1349,7 +1382,7 @@ test('negative controls: another form, object, method or argument of the provide
 		[ 'a provider object named elsewhere', add(DASH, "var callT = rpc.declare({ object: 'vantage.tile.dns', method: 'status' });"), /overview\.js: var callT = rpc\.declare\(\{ object: 'vantage\.tile\.dns'/ ],
 		[ 'the ACL asked about an object', edit(TILE_ACLS, TILE_ACLS.replace("method: 'access',", "method: 'access', params: [ 'scope', 'object' ],")), /overview\.js: var callAcls = .*params|0 declares of the session's ACL/ ],
 		[ 'the ACL read twice', add(DASH, 'callAcls();'), /overview\.js: callAcls\(\)/ ],
-		[ 'the ACL with an argument', edit('callAcls().then(tileIds', "callAcls('ubus').then(tileIds"), /overview\.js: callAcls\('ubus'\)/ ],
+		[ 'the ACL with an argument', edit('callAcls().then(function(acl)', "callAcls('ubus').then(function(acl)"), /overview\.js: callAcls\('ubus'\)/ ],
 		[ 'another session method', add(DASH, "var callSess = rpc.declare({ object: 'session', method: 'get' });"), /overview\.js: var callSess = /],
 		[ 'the helper\'s declares filled elsewhere', add(DASH, "tileCalls['vantage' + '.tile.dns'] = callRead;"), /overview\.js: tileCalls used outside the helper/ ],
 		[ 'the id check changed', add(DASH, 'TILE_OBJ.test = function() { return true; };'), /overview\.js: TILE_OBJ\.test = function/ ]
@@ -1417,7 +1450,7 @@ const PORTS_RUN = "function read_port(name) {\n\tlet p = popen(ETHTOOL + ' -S ' 
 const PORTS_DIR = "function dir_ok() {\n\tlet st = lstat(DIR);\n\n\tif (!st) {\n\t\tmkdir(DIR, 0700);\n\t\tst = lstat(DIR);\n\t}\n\n" +
 	"\treturn st?.type == 'directory' && st.uid === 0 && !(st.mode & 0077);\n}";
 /* the lock, taken without waiting before anything is read or started; held elsewhere or not to be had: busy, and nothing started */
-const PORTS_COUNT = "function counters() {\n\tlet t0 = now_ms(), lock = dir_ok() ? open(DIR + '/lock', 'a', 0600) : null;\n\n\tif (!lock || lock.lock('xn') !== true)\n\t\treturn { v: 1, state: 'busy', took: now_ms() - t0, more: false, ports: {} };\n\n\tlet ports = {}, d = dsa_ports();\n\n\tif (!length(d.found)) {\n\t\tlet swl = switch_ports(), switches = {};\n\n\t\tif (!length(swl.found) || !access(SWCONFIG, 'x'))\n\t\t\treturn { v: 1, state: 'none', took: now_ms() - t0, more: false, ports };\n\n\t\tfor (let swp in swl.found) {\n\t\t\tlet at = now_ms();\n\n\t\t\tswitches[swp.sw] ??= {};\n\t\t\tswitches[swp.sw][swp.num + ''] = (at - t0 < BUDGET_MS) ? { ...read_switch_port(swp.sw, swp.num), at } : { error: 'time', at };\n\t\t}\n\n\t\treturn { v: 1, state: 'ok', took: now_ms() - t0, more: swl.more, ports, switches };\n\t}\n\n\tif (!access(ETHTOOL, 'x'))\n\t\treturn { v: 1, state: 'no-ethtool', took: now_ms() - t0, more: d.more, ports };\n\n\tfor (let name in d.found) {\n\t\tlet at = now_ms();\n\n\t\t// no link: its counters cannot have moved, and ethtool would hold\n\t\t// rtnl to read them\n\t\tif (readfile(NET + '/' + name + '/carrier', 2) === '0\\n')\n\t\t\tports[name] = { error: 'no-link', at };\n\t\telse\n\t\t\tports[name] = (at - t0 < BUDGET_MS) ? { ...read_port(name), at } : { error: 'time', at };\n\t}\n\n\treturn { v: 1, state: 'ok', took: now_ms() - t0, more: d.more, ports };\n}";
+const PORTS_COUNT = "function counters() {\n\tlet t0 = now_ms(), lock = dir_ok() ? open(DIR + '/lock', 'a', 0600) : null;\n\n\tif (!lock || lock.lock('xn') !== true)\n\t\treturn { v: 1, state: 'busy', took: now_ms() - t0, more: false, ports: {} };\n\n\tlet ports = {}, d = dsa_ports();\n\t// Rotate the first probe so a slow switch does not starve the\n\t// same ports every poll. Only the order uses the empty lock's age.\n\t// Time limits and sample stamps stay on the monotonic clock.\n\tlet age = time() - (lstat(DIR + '/lock')?.mtime ?? 0);\n\tlet turn = int((age < 0 ? -age : age) / 10);\n\n\tif (!length(d.found)) {\n\t\tlet swl = switch_ports(), switches = {};\n\n\t\tif (!length(swl.found) || !access(SWCONFIG, 'x'))\n\t\t\treturn { v: 1, state: 'none', took: now_ms() - t0, more: false, ports };\n\n\t\tlet i = turn % length(swl.found);\n\t\tswl.found = [ ...slice(swl.found, i), ...slice(swl.found, 0, i) ];\n\t\tfor (let swp in swl.found) {\n\t\t\tlet at = now_ms();\n\n\t\t\tswitches[swp.sw] ??= {};\n\t\t\tswitches[swp.sw][swp.num + ''] = (at - t0 < BUDGET_MS) ? { ...read_switch_port(swp.sw, swp.num), at } : { error: 'time', at };\n\t\t}\n\n\t\treturn { v: 1, state: 'ok', took: now_ms() - t0, more: swl.more, ports, switches };\n\t}\n\n\tif (!access(ETHTOOL, 'x'))\n\t\treturn { v: 1, state: 'no-ethtool', took: now_ms() - t0, more: d.more, ports };\n\n\tlet i = turn % length(d.found);\n\td.found = [ ...slice(d.found, i), ...slice(d.found, 0, i) ];\n\tfor (let name in d.found) {\n\t\tlet at = now_ms();\n\n\t\t// no link: its counters cannot have moved, and ethtool would hold\n\t\t// rtnl to read them\n\t\tif (readfile(NET + '/' + name + '/carrier', 2) === '0\\n')\n\t\t\tports[name] = { error: 'no-link', at };\n\t\telse\n\t\t\tports[name] = (at - t0 < BUDGET_MS) ? { ...read_port(name), at } : { error: 'time', at };\n\t}\n\n\treturn { v: 1, state: 'ok', took: now_ms() - t0, more: d.more, ports };\n}";
 /* a swconfig switch's WAN ports (#166), where the device has no DSA port: the switches of /etc/board.json by a name RE_PORT
    takes, their ports of the role wan (never a CPU port) by an integer from 0 to 63, MAX_PORTS at most */
 const PORTS_SWFIND = "function switch_ports() {\n\tlet text = readfile(BOARD, BOARD_MAX), found = [], more = false;\n\t// json() throws on what it cannot read and nothing here catches: only\n\t// a file read whole that is an object by its ends reaches it\n\tlet whole = type(text) == 'string' && length(text) < BOARD_MAX && substr(ltrim(text), 0, 1) == '{' && substr(rtrim(text), -1) == '}';\n\tlet board = whole ? json(text) : null;\n\tlet sws = (type(board?.switch) == 'object') ? board.switch : {};\n\n\tfor (let sw in sort(keys(sws))) {\n\t\tif (!match(sw, RE_PORT) || type(sws[sw]?.ports) != 'array')\n\t\t\tcontinue;\n\n\t\tfor (let swp in sws[sw].ports) {\n\t\t\tif (type(swp?.num) != 'int' || swp.num < 0 || swp.num > 63 || swp.device != null || swp.role !== 'wan')\n\t\t\t\tcontinue;\n\n\t\t\tif (length(found) >= MAX_PORTS) {\n\t\t\t\tmore = true;\n\t\t\t\tbreak;\n\t\t\t}\n\n\t\t\tpush(found, { sw, num: swp.num });\n\t\t}\n\t}\n\n\treturn { found, more };\n}";
@@ -1461,8 +1494,12 @@ const PORTS_PINS = [
 		'let ports = {}, d = dsa_ports();',
 		'if (!length(d.found)) {',
 		'if (!length(swl.found) || !access(SWCONFIG, \'x\'))',
+		'let i = turn % length(swl.found);',
+		'swl.found = [ ...slice(swl.found, i), ...slice(swl.found, 0, i) ];',
 		'for (let swp in swl.found) {',
 		'return { v: 1, state: \'no-ethtool\', took: now_ms() - t0, more: d.more, ports };',
+		'let i = turn % length(d.found);',
+		'd.found = [ ...slice(d.found, i), ...slice(d.found, 0, i) ];',
 		'for (let name in d.found) {',
 		'if (readfile(NET + \'/\' + name + \'/carrier\', 2) === \'0\\n\')',
 		'ports[name] = { error: \'no-link\', at };',
@@ -1484,6 +1521,8 @@ const PORTS_PINS = [
 		'let p = popen(SWCONFIG + \' dev \' + sw + \' port \' + num + \' get mib\', \'r\');',
 		'let swl = switch_ports(), switches = {};',
 		'if (!length(swl.found) || !access(SWCONFIG, \'x\'))',
+		'let i = turn % length(swl.found);',
+		'swl.found = [ ...slice(swl.found, i), ...slice(swl.found, 0, i) ];',
 		'for (let swp in swl.found) {',
 		'switches[swp.sw] ??= {};',
 		'switches[swp.sw][swp.num + \'\'] = (at - t0 < BUDGET_MS) ? { ...read_switch_port(swp.sw, swp.num), at } : { error: \'time\', at };',
@@ -1500,7 +1539,8 @@ const PORTS_PINS = [
 		'st = lstat(DIR);',
 		'return st?.type == \'directory\' && st.uid === 0 && !(st.mode & 0077);',
 		'let t0 = now_ms(), lock = dir_ok() ? open(DIR + \'/lock\', \'a\', 0600) : null;',
-		'if (!lock || lock.lock(\'xn\') !== true)'
+		'if (!lock || lock.lock(\'xn\') !== true)',
+		'let age = time() - (lstat(DIR + \'/lock\')?.mtime ?? 0);'
 	] ],
 	/* the caps, each used where it bounds */
 	[ '\\b(?:BOARD_MAX|MAX_PORTS|BUDGET_MS|MAX_OUT|MAX_UEVENT)\\b', [
@@ -1570,8 +1610,8 @@ const PORTS_TOP = [
 ];
 const PORTS_NAMES = [
 	'BOARD', 'BOARD_MAX', 'BUDGET_MS', 'COUNTERS', 'DIR', 'DSA_CORE', 'ETHTOOL', 'MAX_OUT', 'MAX_PORTS', 'MAX_UEVENT', 'MIB_COUNTERS', 'NET', 'RE_LINE', 'RE_MIB', 'RE_MIB_ERR', 'RE_PORT', 'SWCONFIG', 'SW_REFUSED',
-	'at', 'bad', 'board', 'c', 'core', 'counters', 'd', 'dir_ok', 'dsa', 'dsa_ports', 'first', 'found', 'got', 'i', 'l', 'lines', 'lock', 'm', 'more', 'n', 'name', 'now_ms', 'num', 'p', 'pair', 'parse',
-	'parse_mib', 'ports', 'rc', 'read_port', 'read_switch_port', 'seen', 'st', 'sw', 'switch_ports', 'switches', 'swl', 'swp', 'sws', 't', 't0', 'table', 'text', 'whole'
+	'age', 'at', 'bad', 'board', 'c', 'core', 'counters', 'd', 'dir_ok', 'dsa', 'dsa_ports', 'first', 'found', 'got', 'i', 'l', 'lines', 'lock', 'm', 'more', 'n', 'name', 'now_ms', 'num', 'p', 'pair', 'parse',
+	'parse_mib', 'ports', 'rc', 'read_port', 'read_switch_port', 'seen', 'st', 'sw', 'switch_ports', 'switches', 'swl', 'swp', 'sws', 't', 't0', 'table', 'text', 'turn', 'whole'
 ];
 /* the top-level statements of `code` (comment lines out), a constant or a function by its head */
 function portsTop(code) {
@@ -1692,6 +1732,8 @@ test('switch counters: the plugin rules catch each breach', () => {
 		'swconfig run without being there': swap('if (!length(swl.found) || !access(SWCONFIG, \'x\'))', 'if (!length(swl.found))'),
 		'swconfig on a device with DSA ports too': swap('\tif (!access(ETHTOOL, \'x\'))\n', '\tread_switch_port(\'switch0\', 1);\n\n\tif (!access(ETHTOOL, \'x\'))\n'),
 		'a found switch port changed': swap('\t\tfor (let swp in swl.found) {\n', '\t\tswl.found[0].sw = \'-x\';\n\n\t\tfor (let swp in swl.found) {\n'),
+		'a device outside the rotated list': swap('...slice(d.found, i)', '\'extra\', ...slice(d.found, i)'),
+		'ordering changes the read budget': swap('at - t0 < BUDGET_MS', 'at - t0 < BUDGET_MS + turn'),
 		'a name from the caller for the switch': swap('let swl = switch_ports(), switches = {};', 'let swl = { found: [ { sw: ARGV[2], num: 1 } ], more: false }, switches = {};'),
 		'the swconfig table changed in place': add('MIB_COUNTERS[0][0] = \'TxByte\';'),
 		'ethtool\'s names taken from swconfig': swap('let got = pair(seen, MIB_COUNTERS);', 'let got = pair(seen, COUNTERS);'),
@@ -2302,7 +2344,7 @@ const REPORT_PINS = [
 		   interface and the MACs iwinfo named, both checked */
 		'let got = (dry && length(macs)) ? ubus.call(\'luci.vantage\', \'stations\', { device: dev, macs })?.stations : null;',
 		'let lan = null, gw = null, dump = ubus.call(\'network.interface\', \'dump\')?.interface;',
-		'let hosts = ubus.call(\'luci.vantage\', \'wired\')?.hosts, uplinks = {}, any = false;',
+		'let table = ubus.call(\'luci.vantage\', \'wired\'), hosts = table?.hosts, uplinks = {}, any = false;',
 		/* the switch chip's counters (#156): the dashboard's plugin runs ethtool, the report only asks */
 		'let hw = nports ? ubus.call(\'luci.vantage.ports\', \'counters\')?.ports : null;'
 	] ],
@@ -2326,7 +2368,7 @@ const REPORT_PINS = [
 	/* one iwinfo call an interface, and no more of them a report than it could list networks and VLAN interfaces */
 	[ '\\bclassified\\b', [
 		'let ssids = [], stations = [], radios = {}, vlans = [], asked = [], listed = {}, classified = 0;',
-		'if (classified >= MAX_SSIDS + MAX_VLANS)',
+		'if (classified >= MAX_SSIDS + MAX_VLANS) {',
 		'classified++;'
 	] ],
 	[ '\\[\\s*[\'"]', [
@@ -2346,6 +2388,8 @@ function checkReportSource(src) {
 		assert.equal([ ...src.matchAll(new RegExp('\\b' + name + '\\s*=(?!=)', 'g')) ].length, 1, name + ' is defined once and never assigned');
 	}
 	checkPins(src, 'the report', REPORT_PINS);
+	assert.ok(src.includes('\n\tif (classified >= MAX_SSIDS + MAX_VLANS) {\n\t\tincomplete = true;\n\t\tcontinue;\n\t}\n\n\tclassified++;\n'),
+		'mark the report and skip the capped device before asking iwinfo');
 	/* the listeners are asked about before any other call, and the answer ends the run before anything is read */
 	assert.ok(src.includes('\nif (!ubus)\n\texit(1);\n'), 'no ubus, no report');
 	assert.ok(src.includes('\nlet services = ubus.call(\'service\', \'list\');\n\nif (type(services?.dropbear?.instances) != \'object\' || vaps.forced_listener(services))\n\texit(1);\n\nlet board = '), 'the listeners first, then the device');
@@ -2395,7 +2439,8 @@ test('add-on: the report reads and prints, and changes nothing but its own lock 
 		'OpenWrt\'s own dropbear service asked about alone': reportSrc.replace('let services = ubus.call(\'service\', \'list\');', 'let services = ubus.call(\'service\', \'list\', { name: \'dropbear\' });'),
 		'procd asked a second time': reportSrc.replace('\nlet board = ubus.call(', '\nlet again = ubus.call(\'service\', \'list\', { name: \'dropbear\' });\nlet board = ubus.call('),
 		'the device read before the listeners': reportSrc.replace('\nlet board = ubus.call(\'system\', \'board\'), info = ubus.call(\'system\', \'info\');\n', '\n').replace('\nlet services = ', '\nlet board = ubus.call(\'system\', \'board\'), info = ubus.call(\'system\', \'info\');\nlet services = '),
-		'no bound on the interfaces asked about': reportSrc.replace('\tif (classified >= MAX_SSIDS + MAX_VLANS)\n\t\tcontinue;\n\n', ''),
+		'no bound on the interfaces asked about': reportSrc.replace('\tif (classified >= MAX_SSIDS + MAX_VLANS) {\n\t\tincomplete = true;\n\t\tcontinue;\n\t}\n\n', ''),
+		'capped interfaces still probed': reportSrc.replace('\t\tincomplete = true;\n\t\tcontinue;', '\t\tincomplete = true;'),
 		'an interface asked about and not counted': reportSrc.replace('\tclassified++;\n\n', ''),
 		'a lock that waits': reportSrc.replace('lock.lock(\'xn\')', 'lock.lock(\'x\')'),
 		'a directory made elsewhere': add('mkdir(\'/etc/vantage-report\', 0700);'),
@@ -2461,7 +2506,7 @@ const COLLECTOR_PINS = [
 		'import { connect } from \'ubus\';',
 		'let aps = [], aps_text = null, st = {}, viewed = null, ticker = null, ubus = null;',
 		'let ifaces = ubus.call(\'network.interface\', \'dump\')?.interface;',
-		'let ifaces = ubus.call(\'network.interface\', \'dump\')?.interface;',
+		'let ifaces = batch.interfaces ??= ubus.call(\'network.interface\', \'dump\')?.interface;',
 		'ubus = connect();',
 		'if (!ubus || !ubus.publish(\'vantage.collector\', {',
 		'call: function(req) {'
@@ -2473,7 +2518,7 @@ const COLLECTOR_PINS = [
 		'let net = a.net ? vaps.network_named(a.net, ifaces) : vaps.network_of(a.addr, ifaces);',
 		'let to = net ? vaps.next_addr(a.mac, s.addr, s.tried, readfile(ARP, MAX_TABLE), leases(), net) : null;',
 		'if (a.net) {',
-		'let ifaces = ubus.call(\'network.interface\', \'dump\')?.interface;',
+		'let ifaces = batch.interfaces ??= ubus.call(\'network.interface\', \'dump\')?.interface;',
 		'let net = vaps.network_named(a.net, ifaces);',
 		'if (net && vaps.net_of(to, ifaces) !== a.net) {',
 		'to = vaps.next_addr(a.mac, s.addr, s.tried, readfile(ARP, MAX_TABLE), leases(), net);'
@@ -2555,6 +2600,13 @@ function checkCollectorSource(src) {
 		assert.equal([ ...src.matchAll(new RegExp('\\b' + name + '\\s*=(?!=)', 'g')) ].length, 1, name + ' is defined once and never assigned');
 	}
 	checkPins(src, 'the collector', COLLECTOR_PINS);
+	assert.deepEqual(linesWith(codeOf(src, 'the collector'), 'batch'), [
+		'function fetch(a, batch) {',
+		'let ifaces = batch.interfaces ??= ubus.call(\'network.interface\', \'dump\')?.interface;',
+		'let batch = {}, left = BATCH;',
+		'fetch(a, batch);'
+	], 'one local list for a batch, never a global interface cache');
+	assert.ok(src.includes('\n\tlet batch = {}, left = BATCH;\n'), 'the cache is local to the tick');
 	/* a report is read up to MAX_OUT bytes, and the shell lets dbclient write just over that (1/16 more), not less */
 	assert.match(src, /\nconst MAX_OUT = 262144;\n/, 'MAX_OUT = 262144');
 	assert.equal([ ...src.matchAll(/\bMAX_OUT\s*=(?!=)/g) ].length, 1, 'MAX_OUT is defined once and never assigned');
@@ -2573,6 +2625,8 @@ test('add-on: the collector pins the host key and runs nothing but dbclient', ()
 	const add = code => collectorSrc.replace(at, at + '\t' + code + '\n');
 	const MUTANTS = {
 		'unknown host keys accepted': collectorSrc.replace('\'StrictHostKeyChecking=yes\'', '\'StrictHostKeyChecking=accept-new\''),
+		'interface list saved between ticks': collectorSrc.replace('let batch = {}, left = BATCH;', 'let batch = st, left = BATCH;'),
+		'interface list from another object in a batch': collectorSrc.replace('batch.interfaces ??= ubus.call(\'network.interface\', \'dump\')', 'batch.interfaces ??= ubus.call(\'luci-rpc\', \'getNetworkDevices\')'),
 		'host key checking off, spelled otherwise': collectorSrc.replace('\'StrictHostKeyChecking=yes\'', '\'stricthostkeychecking=no\''),
 		'-y': collectorSrc.replace('DBCLIENT, \'-T\',', 'DBCLIENT, \'-T\', \'-y\','),
 		'-yy': collectorSrc.replace('DBCLIENT, \'-T\',', 'DBCLIENT, \'-T\', \'-yy\','),
@@ -2813,7 +2867,7 @@ const TRAFFIC_PINS = [
 		'let text = readfile(DIR + \'/state.json\', MAX_STATE + 1), st = null;',
 		'let text = readfile(DIR + \'/answer.json\', MAX_ANSWER), a = null;',
 		'let acct = acct_on(), f = (acct !== false) ? open(TABLE, \'r\') : null;',
-		'let lock = open(DIR + \'/lock\', \'a\', 0600);'
+		'let lock = open(DIR + \'/lock\', \'a+\', 0600);'
 	] ],
 	[ '\\b(?:TABLE|ACCT|THEME|DIR)\\b', [
 		'const TABLE = \'/proc/net/nf_conntrack\';',
@@ -2830,7 +2884,7 @@ const TRAFFIC_PINS = [
 		'let text = readfile(DIR + \'/state.json\', MAX_STATE + 1), st = null;',
 		'let text = readfile(DIR + \'/answer.json\', MAX_ANSWER), a = null;',
 		'let acct = acct_on(), f = (acct !== false) ? open(TABLE, \'r\') : null;',
-		'let lock = open(DIR + \'/lock\', \'a\', 0600);'
+		'let lock = open(DIR + \'/lock\', \'a+\', 0600);'
 	] ],
 	/* the directory: its own (a directory, not a link, root's, closed to others) or none */
 	[ '\\bst(?:\\?)?\\.(?:type|mode|uid)\\b', [ 'return st?.type == \'directory\' && st.uid === 0 && !(st.mode & 0077);' ] ],
@@ -2841,11 +2895,21 @@ const TRAFFIC_PINS = [
 		'let tmp = DIR + \'/\' + name + \'.new\', file = DIR + \'/\' + name;',
 		'if (writefile(tmp, text) == length(text) && lstat(tmp)?.size === length(text) && chmod(tmp, 0600) && rename(tmp, file) === true)',
 		'unlink(tmp);',
-		'return put(\'state.json\', sprintf(\'%J\', { v: 3, at: now, flows, totals }));',
-		'put(\'answer.json\', text);'
+		'return put(\'state.json\', join(\'\', [ { v: 3, at: now, flows, totals } ]));',
+		'if (!r.saved || !put(\'answer.json\', text)) {'
 	] ],
-	/* one read at a time; the lock file 0600 */
-	[ '\\block\\b', [ 'let lock = open(DIR + \'/lock\', \'a\', 0600);', 'if (!lock || lock.lock(\'xn\') !== true)' ] ],
+	/* One read at a time. Only the monotonic start and bounded retry
+	   interval of a failed save can be written to the 0600 lock. */
+	[ '\\b(?:lock|retry|RE_RETRY|truncate|write)\\b', [
+		'const RE_RETRY = /^([0-9]{1,16}) ([0-9]{1,6})\\n$/;',
+		'let lock = open(DIR + \'/lock\', \'a+\', 0600);',
+		'if (!lock || lock.lock(\'xn\') !== true)',
+		'lock.seek(0);',
+		'let retry = match(lock.read(32) ?? \'\', RE_RETRY);',
+		'if (retry && t0 >= int(retry[1]) && t0 - int(retry[1]) < min(int(retry[2]), MAX_EVERY_MS))',
+		'if (lock.seek(0) && lock.truncate(0))',
+		'lock.write(sprintf(\'%d %d\\n\', t0, max(WINDOW_MS, every)));'
+	] ],
 	[ '\\bcursor\\b', [
 		'import { cursor } from \'uci\';',
 		'if (cursor().get(THEME, \'appearance\', \'power\') == \'low\')',
@@ -2920,13 +2984,15 @@ test('traffic: the plugin rules catch each breach', () => {
 		'a link taken': swap('return st?.type == \'directory\' && st.uid === 0 && !(st.mode & 0077);', 'return st?.type != \'file\' && st.uid === 0 && !(st.mode & 0077);'),
 		'another account\'s directory taken': swap('return st?.type == \'directory\' && st.uid === 0 && !(st.mode & 0077);', 'return st?.type == \'directory\' && !(st.mode & 0077);'),
 		'files others may read': swap('chmod(tmp, 0600)', 'chmod(tmp, 0644)'),
-		'a lock file others may read': swap('open(DIR + \'/lock\', \'a\', 0600)', 'open(DIR + \'/lock\', \'a\')'),
+		'a lock file others may read': swap('open(DIR + \'/lock\', \'a+\', 0600)', 'open(DIR + \'/lock\', \'a+\')'),
+		'flow data in the lock': swap('lock.write(sprintf(', 'lock.write(flows);\n\t\tlock.write(sprintf('),
+		'no bound on the retry marker': swap('lock.read(32)', 'lock.read(\'all\')'),
 		'a file written in place': swap('if (writefile(tmp, text) == length(text) && lstat(tmp)?.size === length(text) && chmod(tmp, 0600) && rename(tmp, file) === true)', 'if (writefile(file, text) == length(text) && chmod(file, 0600))'),
 		'a file put in place without its size checked': swap(' && lstat(tmp)?.size === length(text)', ''),
 		'another file removed': add('unlink(DIR + \'/../vantage\');'),
 		'the file removed, not what is beside it': swap('unlink(tmp);', 'unlink(file);'),
-		'a third file': swap('put(\'answer.json\', text);', 'put(\'answer.json\', text);\n\tput(\'flows.json\', sprintf(\'%J\', flows));'),
-		'the entries in the answer file': swap('put(\'answer.json\', text);', 'put(\'answer.json\', sprintf(\'%J\', flows));'),
+		'a third file': swap('if (!r.saved || !put(', 'put(\'flows.json\', sprintf(\'%J\', flows));\n\tif (!r.saved || !put('),
+		'the entries in the answer file': swap('put(\'answer.json\', text)', 'put(\'answer.json\', sprintf(\'%J\', flows))'),
 		'the state read unbounded': swap('readfile(DIR + \'/state.json\', MAX_STATE + 1)', 'readfile(DIR + \'/state.json\')'),
 		'no lock': swap('if (!lock || lock.lock(\'xn\') !== true)', 'if (!lock)'),
 		'the switch read unbounded': swap('readfile(ACCT, 8)', 'readfile(ACCT)'),
@@ -3300,6 +3366,11 @@ function checkUpdaterExec(src, kind) {
 		assert.ok(src.includes("if (action != 'check' && action != 'upgrade')\n"), 'fixed action values');
 		assert.ok(code.includes('prev.plan === updater.snapshot(diff)'), 'worker checks installed versions');
 		assert.ok(code.includes('prev.plan === updater.snapshot(updater.diff_packages(installed, query.available))'), 'worker rechecks cached index');
+		assert.ok(code.includes('const MAX_TARGETS = 42;'), 'bounded to six packages and six translations of each');
+		assert.ok(code.includes('return length(names) <= MAX_TARGETS ? sort(names) : null;'), 'no partial package queries');
+		assert.equal(code.split('let names = checked_names(installed);').length - 1, 2, 'same bound on check and revalidation');
+		assert.ok(code.includes('if (names == null || !length(names))'), 'reject an oversized check');
+		assert.ok(code.includes('let valid = names != null && length(names) > 0 &&'), 'reject an oversized upgrade');
 		assert.ok(src.includes("const APK_WORLD = '/etc/apk/world';\n"), 'fixed APK_WORLD path');
 		assert.ok(src.includes("let targets = slice(filter(diff.targets, n => updater.valid_pkg(n) && installed[n] != null), 0, MAX_TARGETS);\n"), 'upgrade targets checked against allowlist and installed');
 		assert.ok(src.includes("let pinned = updater.apk_pinned_pkgs(readfile(APK_WORLD, MAX_WORLD_BYTES), targets);\n"), 'pinned targets derived only from validated targets');
@@ -3365,6 +3436,9 @@ test('updater: the source rules catch each breach', () => {
 		'changed versions': updaterWorker.replace('prev.plan === updater.snapshot(diff)', 'true'),
 		'changed index': updaterWorker.replace('prev.plan === updater.snapshot(updater.diff_packages(installed, query.available))', 'true'),
 		'worker input': updaterWorker + '\nstdin.read(32);\n',
+		'larger package limit': updaterWorker.replace('const MAX_TARGETS = 42;', 'const MAX_TARGETS = 4096;'),
+		'truncated package list': updaterWorker.replace('length(names) <= MAX_TARGETS ? sort(names) : null', 'slice(sort(names), 0, MAX_TARGETS)'),
+		'unbounded recheck': updaterWorker.replace('names != null && length(names) > 0 &&', 'true &&'),
 		'unchecked targets': updaterWorker.replace("let targets = slice(filter(diff.targets, n => updater.valid_pkg(n) && installed[n] != null), 0, MAX_TARGETS);", 'let targets = diff.targets;'),
 		'unverified post-upgrade': updaterWorker.replace("let upgraded = filter(targets, n => after[n] != null && updater.cmp_ver(after[n], installed[n]) > 0);", 'let upgraded = targets;'),
 		'shell wrapper changed': updaterWorker.replace("const RUN_LOG_SH = 'log=$1; shift; exec \"$@\" >> \"$log\" 2>&1';", "const RUN_LOG_SH = 'eval \"$*\"';"),

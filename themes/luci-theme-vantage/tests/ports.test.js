@@ -485,6 +485,31 @@ test('plugin: a switch name or a port number in board.json that could be read as
 	assert.deepEqual(r.switches, { 'sw_1-a': { 0: { rx_bytes: 5, tx_bytes: 6 } }, switch0: { 1: { rx_bytes: 1, tx_bytes: 2 }, 4: { rx_bytes: 3, tx_bytes: 4 } } });
 });
 
+test('plugin: a slow switch gives every port a turn within the same budget, without saving any counters', { skip: NO_UCODE }, () => {
+	const ids = [ 1, 2, 3, 4, 5 ], ports = Object.fromEntries(ids.map(i => [ 'lan' + i, null ]));
+	for (const sw of [ false, true ]) {
+		const dir = setup(sw ? { step: 400, board: WAN5, mib: Object.fromEntries(ids.map(i => [ 'switch0.' + i, AR8(i, i) ])) } :
+			{ step: 400, ports, out: Object.fromEntries(ids.map(i => [ 'lan' + i, MT7530(i, i) ])) });
+		const lock = path.join(dir, 'run/lock');
+		const turns = [];
+		for (let i = 0; i < 5; i++) {
+			/* Advance only the age of the empty lock. The counter clock
+			   still allows two helpers per call. */
+			if (i) {
+				const at = Math.floor(Date.now() / 1000) - 10 * i - 2;
+				fs.utimesSync(lock, at, at);
+			}
+			const r = exec(dir, [ 'call', 'counters' ]), answer = JSON.parse(r.out);
+			const values = Object.values(sw ? answer.switches.switch0 : answer.ports);
+			assert.equal(values.filter(p => p.error === 'time').length, 3);
+			assert.equal((sw ? r.swcalls : r.calls).length, (i + 1) * 2);
+			turns.push(values.filter(p => !p.error).sort((a, b) => a.at - b.at).map(p => p.rx_bytes));
+			assert.equal(fs.statSync(lock).size, 0);
+		}
+		assert.deepEqual(turns, [ [ 1, 2 ], [ 2, 3 ], [ 3, 4 ], [ 4, 5 ], [ 5, 1 ] ]);
+	}
+});
+
 test('plugin: at most 32 switch ports in all, and none after the time budget', { skip: NO_UCODE }, () => {
 	const many = n => ({ ports: Array.from({ length: n }, (_, i) => ({ num: i, role: 'wan' })) });
 	const mib = {};

@@ -135,6 +135,10 @@ def build(rulepack: Path, strip_orphans: bool = False) -> dict:
     # tools/strip_orphan_apps.py 完全一致：coverage 为 none 且没有任何段
     # 引用它的 app_id。有引用的必须保留，删掉会让那些记录变成孤儿规则。
     if strip_orphans:
+        # 引擎兜底归因的应用（collect.c APP_FB_*）：无静态判据，但引擎
+        # 会把未细分流量归到它们名下——面板必须能看到这些兜底协议，
+        # 不能当孤儿剥掉。
+        engine_fallback = {5, 26, 63, 91}
         ref: set[int] = set()
         for seg in ("rules", "detectors", "exts", "rfcports", "ja3"):
             for r in rows_of(seg):
@@ -145,7 +149,10 @@ def build(rulepack: Path, strip_orphans: bool = False) -> dict:
                 if cell.isdigit():
                     ref.add(int(cell))
         before = len(out_apps)
-        out_apps = [a for a in out_apps if not (a[5] == "none" and a[0] not in ref)]
+        out_apps = [
+            a for a in out_apps
+            if not (a[5] == "none" and a[0] not in ref and a[0] not in engine_fallback)
+        ]
         print(f"去掉无判据且无引用的应用 {before - len(out_apps)} 个")
 
     # 校验：每个应用的 group_id 都要能落到分类上，否则树会丢应用

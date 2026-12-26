@@ -97,7 +97,9 @@ function cell(t, i) {
         h('span', { class: 'hint' }, ' / ' + num(t.cap)),
       ])
     case 10:
-      return num(t.conn)
+      return s.snapshot.features?.connections && t.conn != null
+        ? h('button', { type: 'button', class: 'name-link', 'aria-label': t.name + tr(' 在用连接', ' open connections'), onClick: () => detail(t.id) }, num(t.conn))
+        : num(t.conn)
   }
 }
 function extra(t) {

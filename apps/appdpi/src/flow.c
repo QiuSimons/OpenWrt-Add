@@ -33,6 +33,7 @@ const char *ident_src_name(enum ident_src s)
     case IDENT_IP:      return "ip";
     case IDENT_IPMAP:   return "ipmap";
     case IDENT_QUIC:    return "quic";
+    case IDENT_FALLBACK: return "fallback";
     default:            return "none";
     }
 }

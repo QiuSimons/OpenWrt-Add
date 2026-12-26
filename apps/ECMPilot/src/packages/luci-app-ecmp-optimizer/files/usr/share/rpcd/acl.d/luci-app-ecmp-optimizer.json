@@ -9,6 +9,7 @@
           "distribution",
           "decay",
           "ports",
+          "connections",
           "timeline"
         ]
       }

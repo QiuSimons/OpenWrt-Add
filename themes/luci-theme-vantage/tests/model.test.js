@@ -185,6 +185,12 @@ test('resolveUplink: router prefers wan, DSA offload uses conduit', () => {
 		eth0: { statistics: { rx_bytes: 0, tx_bytes: 1460972661 } }
 	});
 	assert.equal(ipq.statsDev, 'wan', 'blind RX conduit keeps DSA wan counters');
+	for (const statistics of [ undefined, {}, { tx_bytes: 5000 }, { rx_bytes: 100, tx_bytes: -1 }, { rx_bytes: NaN, tx_bytes: 100 } ]) {
+		const port = { devtype: 'dsa', 'hw-tc-offload': true, conduit: 'eth0', statistics: { rx_bytes: 50000, tx_bytes: 12000 } };
+		const mixed = model.resolveUplink(wanIfs, { wan: port, eth0: { statistics } });
+		assert.equal(mixed.statsDev, 'wan', 'an unusable conduit cannot displace two good port counters');
+		assert.deepEqual(mixed.stats, port.statistics);
+	}
 
 	/* symmetric blind TX conduit also keeps DSA wan counters */
 	const blindTx = model.resolveUplink(wanIfs, {
@@ -352,6 +358,33 @@ test('IPv4 route weights require a complete match to distinct live uplinks (#270
 	assert.deepEqual(weights(hops, { dev: 'eth1' }), none);
 	assert.deepEqual(weights(hops, {}, { devs: { eth2: { carrier: false } } }), none);
 	assert.deepEqual(weights(hops, {}, { routes: [] }), none);
+});
+
+test('upstream summary: each routed family keeps its own protocol, addresses, gateway, DNS and uptime (#344)', () => {
+	const v4 = wanIf('wan', 'eth1', 0, { uptime: 600 });
+	const v6 = { interface: 'wan6', l3_device: 'eth1', up: true, proto: 'dhcpv6', uptime: 90,
+		'ipv6-address': [ { address: '2001:db8:1::a', mask: 64 } ],
+		'ipv6-prefix': [ { address: '2001:db8:2::', mask: 56 } ],
+		'dns-server': [ '2001:db8::53' ],
+		route: [ { target: '::', mask: 0, table: 100, nexthop: 'fe80::a' },
+			{ target: '::', mask: 0, metric: 3000, nexthop: 'fe80::b' },
+			{ target: '::', mask: 0, nexthop: 'fe80::1' } ] };
+	const f4 = { family: 4, iface: 'wan', proto: 'dhcp', uptime: 600, metric: 0, addresses: [ '203.0.113.2/29' ],
+		prefixes: [], gateway: '203.0.113.1', dns: [ '203.0.113.53' ] };
+	const f6 = { family: 6, iface: 'wan6', proto: 'dhcpv6', uptime: 90, metric: 1024, addresses: [ '2001:db8:1::a/64' ],
+		prefixes: [ '2001:db8:2::/56' ], gateway: 'fe80::1', dns: [ '2001:db8::53' ] };
+	for (const order of [ [ v4, v6 ], [ v6, v4 ] ]) {
+		const [ main, backup ] = lines([ ...order, LAN, wanIf('cell', 'eth2', 20) ]);
+		assert.deepEqual(main.families, [ f4, f6 ]);
+		assert.deepEqual(backup.families.map(x => [ x.family, x.iface, x.gateway ]), [ [ 4, 'cell', '203.0.113.21' ] ]);
+		assert.deepEqual(main.dns, [ '203.0.113.53', '2001:db8::53' ]);
+	}
+	const dual = { ...v4, 'ipv6-address': v6['ipv6-address'], 'ipv6-prefix': v6['ipv6-prefix'],
+		'dns-server': [ ...f4.dns, ...f6.dns ], route: v4.route.concat(v6.route) };
+	assert.deepEqual(lines([ dual ])[0].families, [ f4, { ...f6, iface: 'wan', proto: 'dhcp', uptime: 600 } ]);
+	assert.deepEqual(lines([ { ...v6, 'ipv6-address': [], route: [ { target: '::', mask: 0 } ] } ])[0].families,
+		[ { ...f6, addresses: [], gateway: null } ], 'a delegated prefix alone is useful');
+	assert.deepEqual(lines([ { ...v6, up: false }, LAN ])[0].families, [], 'no active default route');
 });
 
 test('extraUplinks: two lines with equal metrics (mwan3) are both lines, wan the main one by name', () => {
@@ -1227,6 +1260,47 @@ test('build: a VLAN id the bridge\'s table gives a host still decides its networ
 	/* a bridge with no VLAN device keeps its one network for everyone, as before */
 	const plain = model.build({ ifaces: [ bridgeVlans().ifaces[0], bridgeVlans().ifaces[3] ], devs: bridgeVlans().devs, hints: bridgeVlans().hints, fdb: bridgeVlans().fdb });
 	assert.deepEqual(plain.wiredHosts.map(x => x.network), [ 'lan', 'lan', 'lan', 'lan', 'lan', 'lan' ]);
+});
+
+test('a VLAN with an IPv6-only interface listed first still uses its active IPv4 subnet for wired hosts', () => {
+	const base = bridgeVlans(), mac = '00:00:5e:00:53:03';
+	const alias = { interface: 'guest6', device: 'br-lan.20', l3_device: 'br-lan.20', proto: 'dhcpv6', up: true };
+	const down = { ...base.ifaces[2], interface: 'old', up: false, 'ipv4-address': [ { address: '198.51.100.1', mask: 24 } ] };
+	for (const first of [ [ alias ], [ down ], [ alias, down ] ]) {
+		for (const order of [ [ 1, 20 ], [ 20, 1 ] ]) {
+			const fdb = order.map(vlan => ({ mac, port: 'sfp-lan', bridge: 'br-lan', vlan, seen: 1 }));
+			const [ phone ] = model.build({ ...base, ifaces: first.concat(base.ifaces), fdb }).wiredHosts;
+			assert.deepEqual([ phone.network, phone.vlan, phone.ips ], [ 'guest', 20, [ '203.0.113.30' ] ]);
+		}
+	}
+});
+
+test('build: when a wired MAC ties on age across VLANs on a trunk port, the VLAN holding its address wins (#347)', () => {
+	const base = bridgeVlans();
+	const mac = '00:00:5e:00:53:03'; /* 203.0.113.30, on guest (br-lan.20) */
+	const tied = model.build(Object.assign({}, base, {
+		fdb: [
+			{ mac, port: 'sfp-lan', bridge: 'br-lan', vlan: 1, seen: 0 },
+			{ mac, port: 'sfp-lan', bridge: 'br-lan', vlan: 20, seen: 0 }
+		]
+	}));
+	assert.deepEqual([ tied.wiredHosts[0].network, tied.wiredHosts[0].vlan, tied.wiredHosts[0].ips ], [ 'guest', 20, [ '203.0.113.30' ] ]);
+	/* reverse order still picks guest */
+	const rev = model.build(Object.assign({}, base, {
+		fdb: [
+			{ mac, port: 'sfp-lan', bridge: 'br-lan', vlan: 20, seen: 0 },
+			{ mac, port: 'sfp-lan', bridge: 'br-lan', vlan: 1, seen: 0 }
+		]
+	}));
+	assert.deepEqual([ rev.wiredHosts[0].network, rev.wiredHosts[0].vlan, rev.wiredHosts[0].ips ], [ 'guest', 20, [ '203.0.113.30' ] ]);
+	/* a strictly fresher FDB entry still wins over an older one even if hints lag */
+	const fresher = model.build(Object.assign({}, base, {
+		fdb: [
+			{ mac, port: 'sfp-lan', bridge: 'br-lan', vlan: 20, seen: 30 },
+			{ mac, port: 'sfp-lan', bridge: 'br-lan', vlan: 1, seen: 0 }
+		]
+	}));
+	assert.deepEqual([ fresher.wiredHosts[0].network, fresher.wiredHosts[0].vlan ], [ 'lan', 1 ]);
 });
 
 /* #178: a router whose networks sit on the adapters themselves (lan on
@@ -3322,4 +3396,146 @@ test('paired AP: width and power use only reported values appropriate for the ba
 	}
 	for (const v of [ undefined, null, '23', false, 1.5, -129, 128 ])
 		assert.equal(built('HE80', '5g', v).txpower, undefined);
+});
+
+test('resolveUplink: 802.1Q VLAN over a hw-tc-offload physical device counts on its parent', () => {
+	const devs = {
+		sfp1: { devtype: 'ethernet', up: true, carrier: true, speed: '2500F', 'hw-tc-offload': true, 'link-supported': [ '2500baseX-F' ],
+			statistics: { rx_bytes: 5000000000, tx_bytes: 800000000 } },
+		'sfp1.200': { type: '8021q', devtype: 'vlan', parent: 'sfp1', up: true, carrier: true, speed: '2500F', 'hw-tc-offload': false,
+			statistics: { rx_bytes: 4000000, tx_bytes: 6000000 } }
+	};
+	const wan = { interface: 'wan', up: true, proto: 'dhcp', device: 'sfp1.200', l3_device: 'sfp1.200',
+		'ipv4-address': [ { address: '203.0.113.2', mask: 24 } ], route: [ { target: '0.0.0.0', mask: 0, nexthop: '203.0.113.1' } ] };
+
+	const up = model.resolveUplink([ wan ], devs, []);
+	assert.equal(up.dev, 'sfp1.200');
+	assert.equal(up.statsDev, 'sfp1');
+	assert.equal(up.stats.rx_bytes, 5000000000);
+	assert.equal(up.speed.mbps, 2500);
+
+	/* without hw-tc-offload on the parent, the VLAN keeps its own counters */
+	const noOffload = Object.assign({}, devs, { sfp1: Object.assign({}, devs.sfp1, { 'hw-tc-offload': false }) });
+	assert.equal(model.resolveUplink([ wan ], noOffload, []).statsDev, 'sfp1.200');
+
+	/* blind parent keeps the VLAN's own counters */
+	const blindParent = Object.assign({}, devs, { sfp1: Object.assign({}, devs.sfp1, { statistics: { rx_bytes: 0, tx_bytes: 0 } }) });
+	assert.equal(model.resolveUplink([ wan ], blindParent, []).statsDev, 'sfp1.200');
+	for (const statistics of [ undefined, {}, { tx_bytes: 20 }, { rx_bytes: 1, tx_bytes: -1 }, { rx_bytes: NaN, tx_bytes: 50 } ]) {
+		const partial = { ...devs, sfp1: { ...devs.sfp1, statistics } };
+		const u = model.build({ ifaces: [ wan ], devs: partial }).uplink;
+		assert.equal(u.statsDev, 'sfp1.200', 'an unusable pair of counters cannot replace VLAN readings');
+		assert.deepEqual(u.stats, devs['sfp1.200'].statistics);
+	}
+
+	/* dual-stack wan + wan6 on the same VLAN still counts on the offloaded parent */
+	const wan6 = { interface: 'wan6', up: true, proto: 'dhcpv6', device: 'sfp1.200', l3_device: 'sfp1.200',
+		'ipv6-address': [ { address: '2001:db8::2', mask: 64 } ], route: [] };
+	const dual = model.build({ ifaces: [ wan, wan6 ], devs }).uplink;
+	assert.equal(dual.statsDev, 'sfp1');
+	assert.equal(dual.stats.rx_bytes, 5000000000);
+
+	/* router-on-a-stick (untagged lan on the same parent) keeps the VLAN's own counters */
+	const lan = { interface: 'lan', up: true, proto: 'static', device: 'sfp1', l3_device: 'sfp1',
+		'ipv4-address': [ { address: '192.0.2.1', mask: 24 } ], route: [] };
+	const untagged = model.build({ ifaces: [ lan, wan ], devs }).uplink;
+	assert.equal(untagged.statsDev, 'sfp1.200');
+	assert.equal(untagged.stats.rx_bytes, 4000000);
+
+	/* bridged parent (sfp1 is a member of br-lan) keeps the VLAN's own counters */
+	const bridgedDevs = Object.assign({}, devs, {
+		'br-lan': { type: 'bridge', devtype: 'bridge', up: true, 'bridge-members': [ 'sfp1', 'lan1' ] }
+	});
+	const lanBr = { interface: 'lan', up: true, proto: 'static', device: 'br-lan', l3_device: 'br-lan',
+		'ipv4-address': [ { address: '198.51.100.1', mask: 24 } ], route: [] };
+	const bridgedUp = model.build({ ifaces: [ lanBr, wan ], devs: bridgedDevs }).uplink;
+	assert.equal(bridgedUp.statsDev, 'sfp1.200');
+	assert.equal(bridgedUp.stats.rx_bytes, 4000000);
+
+	/* bridge VLAN filtering over a bridged parent (br-lan.10 on br-lan containing sfp1) */
+	const brVlanDevs = Object.assign({}, bridgedDevs, {
+		'br-lan.10': { type: '8021q', devtype: 'vlan', parent: 'br-lan', up: true }
+	});
+	const lanBrVlan = { interface: 'lan', up: true, proto: 'static', device: 'br-lan.10', l3_device: 'br-lan.10',
+		'ipv4-address': [ { address: '198.51.100.10', mask: 24 } ], route: [] };
+	assert.equal(model.build({ ifaces: [ lanBrVlan, wan ], devs: brVlanDevs }).uplink.statsDev, 'sfp1.200');
+
+	/* sibling VLAN directly on the same offloaded parent keeps the VLAN's own counters */
+	const siblingDevs = Object.assign({}, devs, {
+		'sfp1.10': { type: '8021q', devtype: 'vlan', parent: 'sfp1', up: true, 'hw-tc-offload': false,
+			statistics: { rx_bytes: 100000, tx_bytes: 200000 } }
+	});
+	const lanSib = { interface: 'lan', up: true, proto: 'static', device: 'sfp1.10', l3_device: 'sfp1.10',
+		'ipv4-address': [ { address: '198.51.100.1', mask: 24 } ], route: [] };
+	const sibUp = model.build({ ifaces: [ lanSib, wan ], devs: siblingDevs }).uplink;
+	assert.equal(sibUp.statsDev, 'sfp1.200');
+	assert.equal(sibUp.stats.rx_bytes, 4000000);
+
+	/* sibling VLAN inside br-lan keeps the VLAN's own counters */
+	const brSibDevs = Object.assign({}, siblingDevs, {
+		'br-lan': { type: 'bridge', devtype: 'bridge', up: true, 'bridge-members': [ 'sfp1.10', 'lan1' ] }
+	});
+	const brSibUp = model.build({ ifaces: [ lanBr, wan ], devs: brSibDevs }).uplink;
+	assert.equal(brSibUp.statsDev, 'sfp1.200');
+	assert.equal(brSibUp.stats.rx_bytes, 4000000);
+});
+
+test('offloaded PPPoE lines keep separate VLAN counters before falling back to sessions', () => {
+	const stats = rx_bytes => ({ rx_bytes, tx_bytes: rx_bytes / 2 });
+	const vlan = n => ({ parent: 'sfp1', type: '8021q', devtype: 'vlan', statistics: stats(n) });
+	const devs = {
+		sfp1: { 'hw-tc-offload': true, statistics: stats(12000) },
+		'sfp1.200': vlan(8000), 'sfp1.300': vlan(4000),
+		'pppoe-wan': { statistics: stats(100) }, 'pppoe-backup': { statistics: stats(50) }
+	};
+	const line = (name, device, metric) => ({ interface: name, device, up: true, proto: 'pppoe',
+		l3_device: 'pppoe-' + name, metric, route: [ { target: '0.0.0.0', mask: 0, metric } ] });
+	const wan = line('wan', 'sfp1.200', 10), backup = line('backup', 'sfp1.300', 20);
+	const sources = other => model.build({ ifaces: [ wan, other ], devs }).uplinks.map(u => [ u.statsDev, u.stats.rx_bytes ]);
+	const separate = [ [ 'sfp1.200', 8000 ], [ 'sfp1.300', 4000 ] ];
+	assert.deepEqual(sources(backup), separate);
+	assert.deepEqual(sources({ ...backup, proto: 'dhcp', l3_device: backup.device }), separate);
+	assert.deepEqual(sources({ ...backup, device: wan.device }), [ [ 'pppoe-wan', 100 ], [ 'pppoe-backup', 50 ] ]);
+	assert.equal(model.build({ ifaces: [ wan ], devs }).uplink.statsDev, 'sfp1');
+});
+
+test('resolveUplink: DSA hw-tc-offload uses conduit for statsDev while keeping port boot totals', () => {
+	const devs = {
+		eth0: { devtype: 'ethernet', up: true, carrier: true, speed: '1000F',
+			statistics: { rx_bytes: 9000000000, tx_bytes: 7000000000 } },
+		wan: { devtype: 'dsa', conduit: 'eth0', up: true, carrier: true, speed: '1000F', 'hw-tc-offload': true,
+			statistics: { rx_bytes: 120000000, tx_bytes: 80000000 } }
+	};
+	const wan = { interface: 'wan', up: true, proto: 'dhcp', device: 'wan', l3_device: 'wan',
+		'ipv4-address': [ { address: '203.0.113.2', mask: 24 } ], route: [ { target: '0.0.0.0', mask: 0, nexthop: '203.0.113.1' } ] };
+	const up = model.resolveUplink([ wan ], devs, []);
+	assert.equal(up.statsDev, 'eth0');
+	assert.equal(up.vlanParent, null);
+	assert.equal(up.stats.rx_bytes, 120000000);
+});
+
+test('resolveUplink: ignores USB bus speed on devtype wwan (e.g. 480H)', () => {
+	const devs = {
+		wwan0: { devtype: 'wwan', up: true, carrier: true, speed: '480H',
+			'link-supported': [], 'link-partner-advertising': [] }
+	};
+	const wan = { interface: 'wan_lte', up: true, proto: 'modemmanager', device: 'wwan0', l3_device: 'wwan0',
+		'ipv4-address': [ { address: '198.51.100.2', mask: 24 } ],
+		route: [ { target: '0.0.0.0', mask: 0, nexthop: '198.51.100.1', metric: 20 } ] };
+	const up = model.resolveUplink([ wan ], devs, []);
+	assert.ok(up);
+	assert.equal(up.dev, 'wwan0');
+	assert.equal(up.carrier, true);
+	assert.equal(up.speed, null);
+});
+
+test('resolveUplink: keeps half-duplex speed on wired ethernet', () => {
+	const devs = {
+		eth1: { devtype: 'ethernet', up: true, carrier: true, speed: '100H' }
+	};
+	const wan = { interface: 'wan', up: true, proto: 'dhcp', device: 'eth1', l3_device: 'eth1',
+		'ipv4-address': [ { address: '203.0.113.2', mask: 24 } ],
+		route: [ { target: '0.0.0.0', mask: 0, nexthop: '203.0.113.1', metric: 10 } ] };
+	const up = model.resolveUplink([ wan ], devs, []);
+	assert.deepEqual(up.speed, { mbps: 100, duplex: 'half' });
 });

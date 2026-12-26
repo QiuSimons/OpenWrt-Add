@@ -40,6 +40,9 @@ watch(identity, () => {
   reselect.value = true
   days.value = 0
 })
+watch(() => s.selectedPort, (port) => {
+  if (port != null) reselect.value = false
+})
 const source = computed((previous) => {
   if (!identity.value) return null
   if (s.editor) return previous

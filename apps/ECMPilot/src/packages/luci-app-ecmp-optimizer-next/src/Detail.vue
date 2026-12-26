@@ -10,6 +10,7 @@ import { matchingTargets, targetGroups, endpoint } from './targetRows'
 import TargetActions from './TargetActions.vue'
 import TargetEditor from './TargetEditor.vue'
 import TargetPorts from './TargetPorts.vue'
+import LiveConnections from './LiveConnections.vue'
 import HandshakeRows from './HandshakeRows.vue'
 import Trend from './Trend.vue'
 
@@ -104,6 +105,13 @@ function scrollTo(y) {
   })
 }
 let previousTop = 0, listTop = 0
+async function showPort(port) {
+  s.tab = 2
+  await nextTick()
+  s.selectedPort = port
+  await nextTick()
+  if (side.value) outer.value?.querySelector('.port-area')?.scrollIntoView({ block: 'start' })
+}
 watch(() => s.editor, (editor, lastEditor) => {
   if (editor) {
     previousTop = scroller()?.scrollTop || 0
@@ -169,6 +177,8 @@ const activity = computed(() => {
   const { live } = t.value
   return [
     [tr('优选分配', 'Issued'), num(t.value.station.issuedLive)],
+    [tr('跳空命中', 'Recovered after a gap'), num(live.recovered)],
+    [tr('连续可用', 'Ready before first gap'), num(live.contiguous)],
     [tr('库存不足回退', 'Empty pool'), num(live.fallback_empty)],
     [tr('未激活回退', 'Inactive'), num(live.fallback_inactive)],
     [tr('端口冲突', 'Port conflicts'), num(live.conflicts)],
@@ -263,6 +273,8 @@ const settings = computed(() => {
           <n-tabs v-if="!fromPort" v-model:value="s.tab" type="line">
             <n-tab-pane v-for="(label, i) in tabs" :name="i" :tab="label" :key="i" />
           </n-tabs>
+          <LiveConnections v-if="s.drawer && !fromPort && (s.tab === 0 || s.tab === 2) && s.snapshot.features?.connections"
+            :key="t.id" :target="t" @select="showPort" />
           <div v-if="s.tab === 0" class="stack">
             <section class="panel stack">
               <div class="row between wraprow">

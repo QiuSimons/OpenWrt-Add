@@ -43,14 +43,16 @@ func (d *daemon) routeRule() string {
 	return fmt.Sprintf("add rule %s isolate oifname %q ip daddr %s tcp dport %d jump t_%s\n", table, d.cfg.device, d.cfg.address, d.cfg.port, d.cfg.name)
 }
 
-// The attempted, empty and inactive counters never live on a replaceable
-// cursor or mode selector. Only a miss of the actual lookup reaches empty.
+// All nine lookups jump to the same rule, sharing one atomic sequence.
+// Count a connection once on entry, once on its first miss and once on
+// final fallback. A successful masquerade terminates processing.
 // Lease expiry, pilot bypass and paused targets all take the inactive path.
 // Loose TCP tracking can create a NAT binding on a midstream ACK. Keep it
 // in the ordinary range, outside all handshake and allocation counters.
 func (d *daemon) install() string {
 	c, w := d.cfg, d.link
 	setup, action := d.ordinaryNAT()
+	retries := strings.Repeat(fmt.Sprintf("\nadd rule %s try_%s jump issue_%s", table, c.name, c.name), 7)
 	return setup + fmt.Sprintf(`add set %[1]s live_%[2]s { type ipv4_addr; flags timeout; }
 add map %[1]s ports_%[2]s { typeof numgen inc mod 2147483647 : tcp sport; }
 add chain %[1]s issue_%[2]s
@@ -58,12 +60,13 @@ add chain %[1]s try_%[2]s
 add chain %[1]s select_%[2]s
 add chain %[1]s t_%[2]s
 add rule %[1]s try_%[2]s counter jump issue_%[2]s comment "%[2]s:attempt"
+add rule %[1]s try_%[2]s counter jump issue_%[2]s comment "%[2]s:retry"%[7]s
 add rule %[1]s try_%[2]s meta l4proto tcp counter %[6]s comment "%[2]s:empty"
 add rule %[1]s t_%[2]s tcp flags & (syn | ack | rst | fin) != syn counter %[6]s comment "%[2]s:non_initial"
 add rule %[1]s t_%[2]s meta iif 0 meta mark %[3]d ip saddr %[4]s meta l4proto tcp counter snat to %[4]s : tcp sport comment "%[2]s:probe"
 add rule %[1]s t_%[2]s meta oif %[5]d ip daddr @live_%[2]s jump select_%[2]s
 add rule %[1]s t_%[2]s meta l4proto tcp counter %[6]s comment "%[2]s:inactive"
-`, table, c.name, probeMark, w.ip, w.index, action) + issueRule(c.name) + d.dispatch()
+`, table, c.name, probeMark, w.ip, w.index, action, retries) + issueRule(c.name) + d.dispatch()
 }
 
 func (d *daemon) uninstall() string {
@@ -102,10 +105,12 @@ func issueRule(name string) string {
 }
 
 type counters struct {
-	Cursor, Attempt, Empty, Inactive, Probe, NonInitial int
+	Cursor, Attempt, Retry, Empty, Inactive, Probe, NonInitial int
 }
 
-var counterPattern = regexp.MustCompile(`counter packets ([0-9]+) bytes [0-9]+ [^\n]*comment "([a-zA-Z0-9_]+):(cursor|attempt|empty|inactive|probe|non_initial)"`)
+func (c counters) recovered() int { return max(0, c.Retry-c.Empty) }
+
+var counterPattern = regexp.MustCompile(`counter packets ([0-9]+) bytes [0-9]+ [^\n]*comment "([a-zA-Z0-9_]+):(cursor|attempt|retry|empty|inactive|probe|non_initial)"`)
 
 func readCounters() (map[string]counters, error) {
 	text, err := command("", "nft", "-nt", "list", "table", "ip", "ecmp_optimizer")
@@ -121,10 +126,10 @@ func readCounters() (map[string]counters, error) {
 	}
 	out := map[string]counters{}
 	for name, v := range vals {
-		if len(v) != 6 {
+		if len(v) != 7 {
 			return nil, fmt.Errorf("incomplete nft counters for %s", name)
 		}
-		out[name] = counters{v["cursor"], v["attempt"], v["empty"], v["inactive"], v["probe"], v["non_initial"]}
+		out[name] = counters{v["cursor"], v["attempt"], v["retry"], v["empty"], v["inactive"], v["probe"], v["non_initial"]}
 	}
 	return out, nil
 }

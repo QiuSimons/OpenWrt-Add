@@ -9,6 +9,8 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const tiles = require('../replay/tiles');
+const { routes, kernelLookup, survey } = require('../replay/vantage-plugin');
+const { NONE } = require('../replay/dsa');
 
 const ROOT = path.join(__dirname, '..', '..');
 const APP_STATIC = path.join(ROOT, 'luci-app-vantage', 'htdocs', 'luci-static');
@@ -127,6 +129,14 @@ function makeFixtures(state, opts) {
 		'phy2-ap0': { devtype: 'wlan', up: true, carrier: true, statistics: { rx_bytes: rx(60000000, 320000), tx_bytes: rx(110000000, 740000) } }
 	};
 	const switches = {}, switchState = {};
+	if (opts.scenario === 'summary') {
+		ifaces[0]['ipv6-address'] = [];
+		ifaces.push({ interface: 'wan6', l3_device: 'eth1', up: true, proto: 'dhcpv6', uptime: 121 + tick * 5,
+			'ipv6-address': [ { address: '2001:db8:1::10', mask: 64 } ],
+			'ipv6-prefix': [ { address: '2001:db8:2::', mask: 56 } ],
+			route: [ { target: '::', mask: 0, nexthop: 'fe80::1' } ],
+			'dns-server': [ '2001:db8::53' ] });
+	}
 	if (opts.scenario === 'multiwan' || opts.scenario === 'weighted' || opts.scenario === 'failover') {
 		ifaces.push({
 			'interface': 'wanb', up: true, proto: 'dhcp', l3_device: 'eth2.30', device: 'eth2.30',
@@ -364,12 +374,17 @@ function handleUbus(calls, state, opts) {
 		if (obj === 'session' && method === 'access') {
 			if (!args.object) res = { 'access-group': { 'luci-app-vantage': [ 'read' ] }, ubus: {} };
 			else res = { access: true };
+			if (!args.object && opts.scenario === 'summary') res['access-group']['luci-mod-status-index'] = [ 'read' ];
 			/* four providers of tiles (#308), the replay's */
 			if (!args.object && opts.scenario === 'providers')
 				for (const g of Object.values(tiles.acl(true))) Object.assign(res.ubus, g.read.ubus);
 		} else if (obj === 'system' && method === 'board') res = fx.board;
 		else if (obj === 'system' && method === 'info') res = fx.info;
-		else if (obj === 'file' && method === 'read') res = { data: fx.stat };
+		else if (obj === 'file' && method === 'read') {
+			if (args.path === '/proc/stat') res = { data: fx.stat };
+			else if (opts.scenario === 'summary' && args.path === '/proc/sys/net/netfilter/nf_conntrack_count') res = { data: '412\n' };
+			else if (opts.scenario === 'summary' && args.path === '/proc/sys/net/netfilter/nf_conntrack_max') res = { data: '4096\n' };
+		}
 		else if (obj === 'network.interface' && method === 'dump') res = { 'interface': fx.ifaces };
 		else if (obj === 'network.device' && method === 'status') res = args.name ? (fx.devs[args.name] || {}) : fx.devs;
 		else if (obj === 'luci.vantage' && method === 'wireless') {
@@ -387,10 +402,12 @@ function handleUbus(calls, state, opts) {
 			res = { routes: [ fx.ifaces[0].up ? { family: 4, dev: 'eth1', metric: 0 } : { family: 4, dev: 'eth2.30', metric: 20 } ] };
 		else if (obj === 'luci.vantage' && method === 'routes' && opts.scenario === 'weighted')
 			res = { routes: [ { family: 4, dev: null, metric: 0, multipath: [ { dev: 'eth2.30', weight: 1 }, { dev: 'eth1', weight: 2 } ] } ] };
-		else if (obj === 'luci.vantage' && method === 'routes') res = { routes: { ipv4: { dev: opts.scenario === 'sibling' ? 'br-lan' : 'eth1' } } };
-		else if (obj === 'luci.vantage' && method === 'survey') res = { results: [ { frequency: 2437, noise: -92 }, { frequency: 5180, noise: -94 }, { frequency: 6135, noise: -95 } ] };
+		else if (obj === 'luci.vantage' && method === 'routes') res = { routes: routes(kernelLookup(fx.ifaces)) };
+		else if (obj === 'luci.vantage' && method === 'survey') res = { results: survey(args.device, [
+			{ frequency: 2437, noise: -92 }, { frequency: 5180, noise: -94 }, { frequency: 6135, noise: -95 }
+		].map(survey_info => ({ survey_info })), name => !!fx.iwinfo[name]) };
 		else if (obj === 'luci.vantage' && method === 'stations') res = { stations: {} };
-		else if (obj === 'luci.vantage.ports' && method === 'counters') res = {};
+		else if (obj === 'luci.vantage.ports' && method === 'counters') res = { ...NONE, ports: {} };
 		else if (obj === 'vantage.collector' && method === 'report') res = { aps: fx.aps };
 		else if (obj === 'luci.wireguard' && method === 'getWgInstances') res = fx.wg;
 		else if (obj === 'luci.upnp' && method === 'get_status') res = fx.upnp;

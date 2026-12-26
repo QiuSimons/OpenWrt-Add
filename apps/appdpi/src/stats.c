@@ -12,6 +12,9 @@
 #include <string.h>
 #include <time.h>
 
+/* 疑似分发节点池容量（P2-⑨）：4096 槽，与 ipmap 同量级 */
+#define PCDN_POOL_CAP 4096
+
 #define APP_SLOTS    2048u
 #define DOMAIN_SLOTS 4096u
 #define PEER_SLOTS   8192u
@@ -112,6 +115,11 @@ struct stats {
     /* 「是否本网设备」的注入判据，见 stats_set_local_fn */
     stats_local_fn local_fn;
     void          *local_ud;
+
+    /* 疑似分发节点池（P2-⑨）：开放寻址，键=(ipver,addr16)。只在
+     * stats_pcdn_recount（快照前重算路径）写入，热路径零接触。 */
+    struct pcdn_node { uint8_t ipver; uint8_t addr[16]; uint32_t hits; uint64_t bytes; int64_t last; } *pcdn_pool;
+    uint32_t pcdn_pool_cap, pcdn_pool_n;
 };
 
 /* 速率窗口推进：把中间缺失的秒桶清零 */
@@ -389,6 +397,8 @@ struct stats *stats_new(uint32_t max_devices)
         cap <<= 1;
     s->dev_cap = cap;
     s->devs = calloc(cap, sizeof(*s->devs));
+    s->pcdn_pool = calloc(PCDN_POOL_CAP, sizeof(*s->pcdn_pool));
+    s->pcdn_pool_cap = s->pcdn_pool ? PCDN_POOL_CAP : 0;
     s->dev_bit_words = (cap + 63u) / 64u;
     s->dev_bit = calloc(s->dev_bit_words, sizeof(*s->dev_bit));
     s->app_cap = APP_SLOTS;
@@ -474,6 +484,7 @@ void stats_free(struct stats *s)
         free(s->doms[i].devs);
     }
     free(s->devs);
+    free(s->pcdn_pool);
     free(s->dev_bit);
     free(s->apps);
     free(s->doms);
@@ -725,6 +736,16 @@ void stats_clear_live(struct stats *dst)
 }
 
 /* ---------------- 记账 ---------------- */
+
+void stats_dev_syn_ttl(struct stats *s, uint8_t ipver, const void *addr,
+                       uint8_t ttl, int64_t now)
+{
+    struct dev_stat *d = dev_get(s, ipver, addr, now);
+    if (!d)
+        return;
+    d->syn_ttl_n++;
+    d->syn_ttl_sum += ttl;
+}
 
 void stats_dev_account(struct stats *s, uint8_t ipver, const void *addr,
                        int dir, uint32_t bytes, int64_t now)
@@ -1309,6 +1330,196 @@ void stats_peer_settle(struct stats *s, const struct flow *f)
     p->flows++;
     if (f->app_id && (!p->app_id || f->app_id == p->app_id))
         p->app_id = f->app_id;
+}
+
+/* ---------------- PCDN/转发型节点行为兜底（v1） ----------------
+ *
+ * 背景：参照系统对 PCDN 家族（pcdn_douyin 2278-2302 区间等）的判据是
+ * 云端 IP 集 + 行为，静态特征库对它零判据——活系统实测 pcdn_douyin
+ * 12.14 GB / 29.9 GB（40.6%）全靠云端识别。这里做行为面的离线兜底：
+ * 一台终端同时与大量公网对端连接、且流量以向上（给网友分发内容）为主。
+ *
+ * v1 只打设备级 pcdn_like 疑似标志，不改写应用归属。理由是误报代价与
+ * 收益的落差：
+ *   - 行为判据的天生误报源是"多对端的上行业务"——BT 做种、网盘上传、
+ *     相册备份、视频会议上行。误报一旦落进应用归属，那台设备的全部
+ *     流量都会被算到错误的应用名下，面板、应用榜、外发报表整体污染；
+ *   - 落在独立标志上，误报代价只是面板上多一条"待复核"提示，而收益
+ *     （40.6% 的流量盲区可见化）不打折。归属化等误报评估之后再做
+ *     （v2，另立项）。
+ *
+ * 口径：
+ *   - 只统计未识别流（app_id==0）的对端行。peer_stat.app_id 在该对端上
+ *     只要结算过一条识别出的流就非 0（见 stats_peer_settle），所以
+ *     app_id==0 ≈「这个对端上全是认不出的流量」——正常应用的多对端
+ *     流量不进这个口径，最常见的多对端误报在记账层就已经避开。
+ *   - out_bytes 是设备→对端（结算按客户端方向记账，client=本网设备），
+ *     即上行；in_bytes 是对端→设备。占比 = up / (up + down)。
+ *   - 只在快照发布前的重算阶段调用（与实时连接数同一次重算），整扫
+ *     peer 表 8192 槽 + 设备位图，无分配、无热路径改动。表都是累计表
+ *     且不会中途删行，所以每轮整扫的结果只进不退，重复计算是幂等的。 */
+#define PCDN_MIN_PEERS_DEF 16u
+#define PCDN_RATIO_DEF     7000u   /* 0.7，万分比 */
+
+/* 阈值读取（首调缓存，与 dbg_peer 的 getenv 缓存写法一致）。
+ * APPDFI_PCDN_RATIO 以小数给（0~1），内部统一成万分比比较，避免浮点
+ * 参与判定。非法值静默忽略、用默认——这是调试旋钮，不值得为它加日志。 */
+static void pcdn_thresholds(uint32_t *min_peers, uint32_t *ratio_perm)
+{
+    static int cached;
+    static uint32_t c_peers = PCDN_MIN_PEERS_DEF;
+    static uint32_t c_ratio = PCDN_RATIO_DEF;
+
+    if (!cached) {
+        cached = 1;
+        const char *e = getenv("APPDFI_PCDN_MIN_PEERS");
+        if (e && *e) {
+            char *end = NULL;
+            long v = strtol(e, &end, 10);
+            if (end != e && *end == '\0' && v > 0)
+                c_peers = (uint32_t)v;
+        }
+        e = getenv("APPDFI_PCDN_RATIO");
+        if (e && *e) {
+            char *end = NULL;
+            double v = strtod(e, &end);
+            if (end != e && *end == '\0' && v > 0.0 && v <= 1.0)
+                c_ratio = (uint32_t)(v * 10000.0 + 0.5);
+        }
+    }
+    *min_peers = c_peers;
+    *ratio_perm = c_ratio;
+}
+
+uint32_t stats_pcdn_pool_count(const struct stats *s)
+{
+    return s ? s->pcdn_pool_n : 0;
+}
+
+void stats_pcdn_recount(struct stats *s)
+{
+    if (!s || !s->peers || !s->devs)
+        return;
+    uint32_t min_peers, ratio_perm;
+    pcdn_thresholds(&min_peers, &ratio_perm);
+
+    /* 先清掉上一轮的结果再算：设备表是"只增不删"的累计表，不清的话
+     * 阈值收紧（或某天口径变化）之后，旧设备会永远挂着过期标志。 */
+    for (uint32_t w = 0; w < s->dev_bit_words; w++) {
+        uint64_t bits = s->dev_bit[w];
+
+        while (bits) {
+            uint32_t b = (uint32_t)__builtin_ctzll(bits);
+            uint32_t i = w * 64u + b;
+
+            bits &= bits - 1;
+            if (i >= s->dev_cap)
+                continue;
+            struct dev_stat *d = &s->devs[i];
+            d->pcdn_like = 0;
+            d->pcdn_peers = 0;
+            d->pcdn_up = 0;
+            d->pcdn_up_bytes = 0;
+            d->pcdn_all_bytes = 0;
+        }
+    }
+
+    /* 按设备累计"未识别对端"的上/总字节与对端数。实时路径（live_note /
+     * flow_sync）建 peer 行时没有像 settle 那样先判本网设备，所以这里
+     * 与 settle 用同一个 stats_is_local 把口径对齐。 */
+    for (uint32_t i = 0; i < s->peer_cap; i++) {
+        const struct peer_stat *p = &s->peers[i];
+
+        if (!p->ipver || p->app_id)
+            continue;
+        if (!stats_is_local(s, p->ipver, p->dev))
+            continue;
+        struct dev_stat *d = dev_find(s, p->ipver, p->dev);
+        if (!d)
+            continue;
+        /* 只有带流量证据的对端行才计数：live 路径先建行（bytes 全 0）、
+         * 流结算才写字节。未结算的长活流对端会以 0 字节行混进来，若计入
+         * peers 又因 tot==0 走"对端数达标即疑似"的兜底，长活 P2P 设备
+         * 会立即误报（实机 .199/网关行实测复现）。 */
+        if (p->out_bytes == 0 && p->in_bytes == 0)
+            continue;
+        d->pcdn_peers++;
+        d->pcdn_up_bytes += p->out_bytes;
+        d->pcdn_all_bytes += p->out_bytes + p->in_bytes;
+    }
+
+    /* 疑似分发节点池（P2-⑨）：疑似设备（pcdn_like）的未识别对端进池。
+     * hits 口径 = 出现在疑似设备上的次数（不是严格去重设备数）——严格
+     * 去重要为每个对端维护 seen 设备集合，4096 槽 × 1000 设备装不下，
+     * 而复判语义（多次出现在分发行为里的对端更可信）用计数已经足够。
+     * 上一轮的池整体清空重建，与设备标志同一口径。 */
+    if (s->pcdn_pool_cap) {
+        memset(s->pcdn_pool, 0, sizeof(*s->pcdn_pool) * s->pcdn_pool_cap);
+        s->pcdn_pool_n = 0;
+    }
+    for (uint32_t i = 0; i < s->peer_cap; i++) {
+        const struct peer_stat *p = &s->peers[i];
+        if (!p->ipver || p->app_id)
+            continue;
+        struct dev_stat *d = dev_find(s, p->ipver, p->dev);
+        if (!d || !d->pcdn_like)
+            continue;
+        uint32_t h = 2166136261u;
+        for (int b = 0; b < 16; b++) {
+            h ^= p->peer[b];
+            h *= 16777619u;
+        }
+        h ^= p->ipver;
+        h *= 16777619u;
+        for (uint32_t probe = 0; probe < PCDN_POOL_CAP; probe++) {
+            struct pcdn_node *n = &s->pcdn_pool[(h + probe) & (PCDN_POOL_CAP - 1)];
+            if (!n->ipver) {
+                if (s->pcdn_pool_n >= PCDN_POOL_CAP)
+                    break;                     /* 池满：本轮剩余丢弃 */
+                n->ipver = p->ipver;
+                memcpy(n->addr, p->peer, 16);
+                n->hits = 1;
+                n->bytes = p->in_bytes + p->out_bytes;
+                n->last = p->last_seen;
+                s->pcdn_pool_n++;
+                break;
+            }
+            if (n->ipver == p->ipver && memcmp(n->addr, p->peer, 16) == 0) {
+                n->hits++;
+                n->bytes += p->in_bytes + p->out_bytes;
+                if (p->last_seen > n->last)
+                    n->last = p->last_seen;
+                break;
+            }
+        }
+    }
+
+    /* 两道门都过才置标志：对端数（扇出）与上行占比（分发为主）。
+     * 占比乘法用 uint64：up ≤ 数 TB（1e14）时 up*10000 ≈ 1e18，
+     * 还在 64 位范围内；比率内部用整数，不给浮点留位置。 */
+    for (uint32_t w = 0; w < s->dev_bit_words; w++) {
+        uint64_t bits = s->dev_bit[w];
+
+        while (bits) {
+            uint32_t b = (uint32_t)__builtin_ctzll(bits);
+            uint32_t i = w * 64u + b;
+
+            bits &= bits - 1;
+            if (i >= s->dev_cap)
+                continue;
+            struct dev_stat *d = &s->devs[i];
+            if (d->pcdn_peers < min_peers)
+                continue;
+            uint64_t up = d->pcdn_up_bytes;
+            uint64_t tot = d->pcdn_all_bytes;
+            /* tot==0 到不了这里：对端行已按"带流量证据"过滤，peers≥16
+             * 时必然 tot>0。占比不过线就不是疑似。 */
+            if (up * 10000u < (uint64_t)ratio_perm * tot)
+                continue;
+            d->pcdn_up = (uint16_t)(up * 10000u / tot);
+            d->pcdn_like = 1;
+        }
+    }
 }
 
 /* ---------------- 设备 x 应用表 ---------------- */
@@ -2012,9 +2223,9 @@ const struct port_stat *stats_port_get(const struct stats *s, uint16_t port)
 /* 速率口径说明（写在实现之前，避免后人误以为是沿用外部实现）：
  *
  * 1s / 5s / 60s 三个滑动窗口与"取最近 N 个秒级桶再折算 bps"这套算法是
- * 我们的实现选择。侧能读到的只有 appos 内按 app_id 维护的 bps 字段
- * 与 appobj default_ttl=1800，具体怎么平滑、窗口多长，没有可校验的对象
- * （在闭源主程序里），docs/architecture.md 里这条结论标的是【推断】。
+ * 我们的实现选择。商业引擎能读到的速率字段只有整型 bps 与固定对象
+ * TTL，具体怎么平滑、窗口多长没有可校验的对象，docs/architecture.md
+ * 里这条结论标的是【推断】。
  *
  * 三个窗口的用途：1s 给实时曲线，5s 给设备榜单里的速率列（抖动小一些），
  * 60s 给趋势判断。要改窗口只动这里，不要引入新的聚合层。 */

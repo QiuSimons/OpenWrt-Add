@@ -138,6 +138,10 @@
 #ecmp-panel .empty { color: var(--mut); padding: 37px 14px; text-align: center; }
 #ecmp-panel .scroll { overflow: auto; max-width: 100%; scrollbar-width: thin; }
 #ecmp-panel .tablebox { overflow: hidden; }
+#ecmp-panel .flows .scroll { max-height: 340px; }
+#ecmp-panel .flows small { display: block; }
+#ecmp-panel .flows td { white-space: normal; overflow-wrap: anywhere; }
+#ecmp-panel .flows td:nth-child(2) { min-width: 68px; }
 #ecmp-panel .tablebox>.head { padding: 13px 16px; }
 #ecmp-panel .tablebox>.head .tools { gap: 7px; }
 #ecmp-panel table { border-collapse: collapse; width: 100%; white-space: nowrap; font-size: 13px; text-align: right; }
@@ -391,9 +395,10 @@ body:has(#ecmp-panel dialog[open]) { overflow: hidden; }
 @media (max-width: 700px) {
 	#ecmp-panel .ep-title { padding: 5px 12px; gap: 4px; }
 	#ecmp-panel .ep-title h1 { font-size: 15px; letter-spacing: 0; }
+	#ecmp-panel .ep-title h1 small { display: block; }
 	#ecmp-panel .ep-title .tools { gap: 0; }
 	#ecmp-panel .ep-title select { padding-inline: 4px; }
-	#ecmp-panel .ep-title .meta:not(.warn) { display: none; }
+	#ecmp-panel .ep-title .tools .meta:not(.warn) { display: none; }
 	#ecmp-panel .field select, #ecmp-panel .search input { font-size: 16px; }
 	#ecmp-panel .legend { margin-bottom: 3px; }
 	#ecmp-panel .legend button { white-space: normal; }

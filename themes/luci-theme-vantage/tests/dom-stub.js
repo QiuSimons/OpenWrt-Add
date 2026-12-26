@@ -167,7 +167,8 @@ function makeE(useTextNodes, skipEmptyText) {
 }
 
 function withFakeDom(fn) {
-	const saved = { E: global.E, document: global.document, window: global.window };
+	const saved = { E: global.E, document: global.document, window: global.window, L: global.L };
+	global.L = { url: (...p) => '/cgi-bin/luci/' + p.join('/'), ...saved.L };
 	global.E = makeE(false, false);
 	global.document = {
 		createElementNS: (ns, tag) => new FNode(tag),

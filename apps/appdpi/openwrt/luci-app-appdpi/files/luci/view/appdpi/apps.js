@@ -845,6 +845,8 @@ function appTable(apps, limit) {
 	const SOURCE = {
 		rules: _('Rule table'),
 		hooker: _('Code signature'),
+		hooker_medium: _('Medium-confidence signature'),
+		magic: _('Content magic'),
 		engine: _('Built-in'),
 		exts: _('URL suffix'),
 		rfcports: _('Port'),
@@ -854,13 +856,13 @@ function appTable(apps, limit) {
 		 * 依据不在静态规则库里——协议栈伪应用由内核直接赋值，长尾应用
 		 * 靠行为特征，还有一批判据是中等置信度、未纳入规则包。
 		 * 写「无」会让用户以为提取漏了。 */
-		none: _('No static signature')
+		none: _('Not covered by static rules')
 	};
 	/* coverage 可能是多值（逗号分隔）：一个应用常常同时靠域名、端口与
 	 * JA3 识别。逐个翻译再用斜杠连接，未知取值原样透出。 */
 	const sourceOf = function(v) {
 		if (!v)
-			return _('No static signature');
+			return _('Not covered by static rules');
 		return String(v).split(',').map(function (k) {
 			const key = k.trim();
 			return SOURCE[key] || key;
@@ -897,7 +899,7 @@ function appTable(apps, limit) {
 			/* 条数点开是判据本身：判据才是"复用了 规则库"的实际内容，
 			 * 光看条数没法判断某个应用是靠域名、URL 还是代码特征认出来的 */
 			rulesTd,
-			/* 悬停说明「无静态特征」是什么意思：不解释的话用户会以为
+			/* 悬停说明「静态规则未覆盖」是什么意思：不解释的话用户会以为
 			 * 这个应用识别不了，而实际上它可能靠协议栈或行为特征识别。 */
 			E('td', {
 				'class': 'td',
@@ -1070,7 +1072,8 @@ return view.extend({
 
 
 			/* 用原生 details：折叠状态由浏览器维护，不需要自己记。
-			 * 第一层默认展开，再深就折叠，否则打开页面会铺开整棵树。 */
+			 * 顶层分类初始折叠；子分类直接带 open，父节点展开时整棵子树
+			 * 自动全部展开，不用逐层再点一次（应用表也在父层完整渲染）。 */
 			const renderNode = function(cid, depth) {
 				const own = (byCat[cid] || []).slice().sort(function(x, y) {
 					return x.id - y.id;
@@ -1106,7 +1109,9 @@ return view.extend({
 
 				return E('details', {
 					'class': 'appdpi-appcat',
-					
+					/* 子分类默认带 open：父分类一展开，应用与子分类都完整
+					 * 可见。顶层不带，避免打开页面就铺开整棵树。 */
+					'open': depth > 0 ? '' : null,
 					'style': categoryNodeStyle(depth)
 				}, [
 					E('summary', { 'style': CATEGORY_SUMMARY_STYLE }, [

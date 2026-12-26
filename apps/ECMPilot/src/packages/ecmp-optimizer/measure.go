@@ -102,6 +102,7 @@ func (d *daemon) packet(s segment) {
 			return
 		}
 		if a == nil {
+			delete(d.flowSamples, s.port)
 			kind := ordinary
 			if s.port >= lowPort {
 				kind = business
@@ -168,6 +169,16 @@ func (d *daemon) finish(now time.Time) error {
 			continue
 		}
 		delete(d.pending, port)
+		if !probe && a.success && !a.syn.at.IsZero() && a.syn.at.Unix() > d.window.clearedAt {
+			if d.flowSamples == nil {
+				d.flowSamples = make(map[int]liveConnection)
+			}
+			sample := liveConnection{At: a.syn.at.Unix(), Retransmit: a.repeated}
+			if !a.repeated && a.ms > 0 {
+				sample.RTT = round(a.ms)
+			}
+			d.flowSamples[port] = sample
+		}
 		samples := []*sample{d.totals[a.Kind]}
 		if probe {
 			if d.studying && !d.excluded.has(port) {

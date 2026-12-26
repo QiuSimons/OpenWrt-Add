@@ -43,6 +43,16 @@ struct collect_counters {
     uint64_t parse_fail;
     uint64_t identified;
     uint64_t unknown;
+    /* 未识别原因桶（unknown 的细分，流结算时归桶，P2-⑫）：
+     *  - no_payload：全程 0 载荷（纯握手/ACK 流）——没有可判的东西；
+     *  - encrypted：见过 TLS/QUIC 结构但没有域名线索（SNI 加密/QUIC 无 SNI）；
+     *  - dpi_timeout：载荷超阈值仍不认识（FLOW_DPI_FAILED）；
+     *  - no_signal：有明文载荷但所有判据都不中。
+     * 四桶之和 == unknown；排障时先看占比，再决定补哪类判据。 */
+    uint32_t unk_no_payload;
+    uint32_t unk_encrypted;
+    uint32_t unk_dpi_timeout;
+    uint32_t unk_no_signal;
     /* 识别出应用之后补判策略的次数（载荷识别与关联继承两条路都算）。
      * 带 --app 的规则在首包那一刻永远匹配不上，只能靠这一判生效；这个
      * 计数长期为零就说明补判链断了，表现为「按应用限速/阻断配了没反应」。 */

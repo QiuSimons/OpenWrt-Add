@@ -675,6 +675,56 @@ test('traffic plugin: every entry the read before saw is kept, at the most entri
 	assert.ok(sum(e, 'rx') - sum(d, 'rx') > 16384 * 4000000000, 'the second, no longer kept, counts whole again: what the cap costs');
 });
 
+test('traffic plugin: reserve space for misses only when a read can exceed the retention limit', { skip: NO_UCODE }, () => {
+	const src = fs.readFileSync(PLUGIN, 'utf8');
+	/* Count full passes over the combined map, independent of host speed. */
+	const wrapped = src.replace('function feed(', 'function scanned(o) { warn("flow pass\\n"); return o; }\nfunction feed(')
+		.replaceAll(' in flows)', ' in scanned(flows))');
+	assert.ok(wrapped.includes('in scanned(flows)'));
+	const dir = setup(wrapped), neigh = neighOf(4);
+	function read(now, n, base) {
+		fs.writeFileSync(path.join(dir, 'nf_conntrack'), table(n, 4, 1, base).join('\n') + '\n');
+		const r = exec(dir, [ 'call', 'hosts' ], { now, neigh });
+		assert.equal(r.status, 0, r.stderr);
+		assert.equal(JSON.parse(r.out).entries, n);
+		return (r.stderr.match(/flow pass/g) || []).length;
+	}
+	assert.equal(read(5000, 100, 0), 0, 'the first read has nothing to age');
+	assert.equal(read(10000, 100, 0), 1, 'one aging pass on a stable table');
+	assert.equal(read(15000, 16384, 0), 1, 'the limit itself fits');
+	assert.equal(read(20000, 16384, 16384), 2, 'reserve room before pruning a full turnover');
+});
+
+test('traffic plugin: large v3 snapshots decode in blocks, retain exact bytes and reject a damaged tail', { skip: NO_UCODE }, () => {
+	const source = fs.readFileSync(PLUGIN, 'utf8');
+	/* Instrument the native decoder in the executable copy. A second,
+	   whole table in json-c was the peak allocation on a steady read. */
+	const checked = source.replace(/\bjson\(/g, 'bounded_json(').replace("'use strict';", "'use strict';\n" +
+		'function bounded_json(s) { if (length(s) > 262144) die("oversize decode"); return json(s); }');
+	const dir = setup(checked), state = path.join(dir, 'state/state.json');
+	const neigh = neighOf(100), table1 = table(5000, 100, 1), table2 = table(5000, 100, 2);
+	const [ first ] = calls([ call(table1, 0, { neigh }) ], dir);
+	const text = fs.readFileSync(state, 'utf8');
+	assert.ok(text.length > 262144);
+	const [ gap, next ] = calls([ call([], 5000, { neigh }), call(table2, 10000, { neigh }) ], dir);
+	assert.equal(sum(gap, 'rx'), sum(first, 'rx'), 'all hosts survive a missed read');
+	assert.deepEqual([ sum(next, 'rx') - sum(first, 'rx'), sum(next, 'tx') - sum(first, 'tx') ], [ 500000, 5000000 ]);
+	const old = source.replace("join('', [ { v: 3, at: now, flows, totals } ])", "sprintf('%J', { v: 3, at: now, flows, totals })");
+	assert.notEqual(old, source, 'the old writer was substituted');
+	const legacy = setup(old);
+	calls([ call(table1, 0, { neigh }) ], legacy);
+	assert.deepEqual(fs.readFileSync(path.join(legacy, 'state/state.json'), 'utf8'), text, 'same v3 writer output');
+	const tail = text.lastIndexOf(' ], "', text.indexOf(' }, "totals": {'));
+	assert.ok(tail > 262144);
+	let now = 10000;
+	for (const bad of [ text.slice(0, -3), text.slice(0, tail) + ', -1' + text.slice(tail), text.slice(0, tail) + '?' + text.slice(tail) ]) {
+		fs.writeFileSync(state, bad);
+		const [ cleared ] = calls([ call([], now += 5000, { neigh }) ], dir);
+		assert.deepEqual(cleared.reply.hosts, [], 'all or nothing');
+		assert.equal(Object.keys(JSON.parse(fs.readFileSync(state, 'utf8')).flows).length, 0);
+	}
+});
+
 test('traffic plugin: the largest state it can write is within MAX_STATE, and read back whole', { skip: NO_UCODE }, () => {
 	const { MAX_STATE, MAX_ENTRIES, MAX_HOSTS } = limits();
 	const dir = setup(), r = exec(dir, [ 'test-largest' ]);
@@ -802,6 +852,22 @@ test('traffic plugin: one read at a time; a call while one runs gets the last an
 	assert.equal(next.reply.at, 9000);
 });
 
+test('traffic plugin: accounting off or a missing table clears counters without loading the old flow map', { skip: NO_UCODE }, () => {
+	const read = "let text = readfile(DIR + '/state.json', MAX_STATE + 1), st = null;";
+	const src = fs.readFileSync(PLUGIN, 'utf8');
+	assert.ok(src.includes(read));
+	const watch = src.replace(read, "if (global.NOW == 5000) die('read old state');\n\t" + read);
+	const t = [ line(at(OUT, { ob: 1, rb: 2 })) ];
+	for (const missing of [ call(t, 5000, { acct: '0\n' }), call(null, 5000) ]) {
+		const dir = setup(watch);
+		assert.ok(calls([ call(t, 0) ], dir)[0].reply.hosts.length);
+		const [ cleared ] = calls([ missing ], dir);
+		assert.deepEqual(cleared.reply.hosts, []);
+		const next = JSON.parse(fs.readFileSync(path.join(dir, 'state/state.json'), 'utf8'));
+		assert.deepEqual([ next.flows, next.totals ], [ {}, {} ]);
+	}
+});
+
 test('traffic plugin: no answer without the state it comes from, and nothing left beside a file it could not write', { skip: NO_UCODE }, () => {
 	const dir = setup(), state = path.join(dir, 'state');
 	/* state.json a directory: its text written, then not put in its place */
@@ -854,6 +920,35 @@ test('traffic plugin: a file that did not reach the disk whole does not take the
 	assert.deepEqual(of(next, M1), { mac: M1, rx: 2300, tx: 7400 });
 });
 
+test('traffic plugin: a short write backs off all viewers for one bounded window', { skip: NO_UCODE }, () => {
+	const write = 'writefile(tmp, text) == length(text)', src = fs.readFileSync(PLUGIN, 'utf8');
+	assert.ok(src.includes(write));
+	const fault = src.replace(write, '(global.STUB.short == name ? writefile(tmp, substr(text, 0, 20)) : writefile(tmp, text)) == length(text)');
+	const t = table(120, 3, 1);
+	for (const short of [ 'state.json', 'answer.json' ]) {
+		for (const [ power, rates, interval ] of [ [ null, null, 5000 ], [ 'low', null, 30000 ], [ null, '2', 5000 ] ]) {
+			const dir = setup(fault), state = path.join(dir, 'state'), rows = [];
+			for (let cycle = 0; cycle < 3; cycle++)
+				for (const delay of [ 0, 1000, 2000 ]) rows.push(call(t, cycle * interval + delay, { power, rates, short }));
+			const replies = calls(rows, dir);
+			assert.deepEqual(replies.map(r => r.dumps), [ 2, 0, 0, 2, 0, 0, 2, 0, 0 ], short + ' ' + interval);
+			assert.deepEqual(replies.map(r => r.reply.at ?? null), short === 'state.json' ? Array(9).fill(null) :
+				[ 0, null, null, interval, null, null, 2 * interval, null, null ], 'never present a failed read as current');
+			const lock = path.join(state, 'lock');
+			assert.ok(fs.statSync(lock).size <= 32);
+			assert.equal(fs.statSync(lock).mode & 0o777, 0o600);
+			assert.equal(calls([ call(t, interval * 3, { power, rates }) ], dir)[0].reply.at, interval * 3);
+		}
+	}
+	for (const marker of [ '1 5000', '20000 5000\n', 'x 5000\n', '1 5000\ninvalid', '0 999999\n' ]) {
+		const dir = setup(), state = path.join(dir, 'state');
+		fs.mkdirSync(state, { mode: 0o700 });
+		fs.writeFileSync(path.join(state, 'lock'), marker, { mode: 0o600 });
+		const now = marker.startsWith('0 ') ? 120001 : 500;
+		assert.equal(calls([ call(t, now) ], dir)[0].reply.at, now, 'ignore a torn, future or expired marker');
+	}
+});
+
 test('traffic plugin: a module that cannot load ends the call with no answer and no state, in its own process', { skip: NO_UCODE }, () => {
 	const dir = setup(), stubs = mkTmp('vantage-trafficmods-');
 	fs.copyFileSync(path.join(STUBS, 'uci.uc'), path.join(stubs, 'uci.uc'));
@@ -892,7 +987,7 @@ test('traffic benchmark: its counting and state code is the plugin\'s, byte for 
 		assert.ok(m, name);
 		return m[0];
 	};
-	for (const name of [ 'now_ms', 'count', 'kv', 'zone', 'parse', 'parse_slow', 'norm', 'add', 'feed', 'put', 'entry_ok', 'load_state', 'save_state' ]) assert.equal(block(bench, name), block(plugin, name), name);
+	for (const name of [ 'now_ms', 'count', 'kv', 'zone', 'parse', 'parse_slow', 'norm', 'add', 'feed', 'put', 'entry_ok', 'decode_state', 'load_state', 'save_state' ]) assert.equal(block(bench, name), block(plugin, name), name);
 	for (const c of [ 'MAX_ENTRIES', 'MAX_HOSTS', 'MAX_KEY', 'MAX_STATE', 'STOP_MS', 'CHECK_EVERY', 'KEEP_MS', 'KEEP_BYTES', 'SEEN_MS', 'PROTO', 'RE_MAC' ])
 		assert.equal(new RegExp('^const ' + c + ' = [^\\n]*(\\n\\t[^\\n]*)*', 'm').exec(bench)[0], new RegExp('^const ' + c + ' = [^\\n]*(\\n\\t[^\\n]*)*', 'm').exec(plugin)[0], c);
 	assert.doesNotMatch(bench, /^import .*'(rtnl|uci|ubus)'/m, 'only what a stock OpenWrt has: ucode and its fs module');

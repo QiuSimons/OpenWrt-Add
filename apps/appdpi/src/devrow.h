@@ -35,9 +35,19 @@ struct dev_row {
      * rtt_n 为 0 表示这台设备没有可用的握手样本，面板显示「-」而不是 0 ms。 */
     uint64_t rtt_sum_us, clnt_sum_us;
     uint32_t rtt_n, clnt_n, retrans;
+    /* 客户端 SYN 的 TTL 多数投票（诊断列，P2-⑪）：n 为 0 不输出。
+     * mode = 四舍五入(sum/n)。 */
+    uint32_t syn_ttl_n;
+    uint64_t syn_ttl_sum;
     uint32_t mss_sum, mss_n;
     int64_t online_ms;
     int64_t last_seen;              /* 毫秒时间戳，面板显示"最近活动" */
+    /* PCDN/转发型节点行为兜底（v1）：行为面疑似标志，不改应用归属。
+     * 口径见 stats.h 的 dev_stat 注释与 private/doc/ops/pcdn-detection.md。
+     * pcdn_like 为 0 时输出层不写任何字段（与 identities 同规则）。 */
+    uint16_t pcdn_peers;            /* 未识别流的对端数 */
+    uint16_t pcdn_up;               /* 上行占比，万分比 */
+    uint8_t  pcdn_like;
     /* 离线设备最后一次在线时拥有的地址（v4 + v6）。在线时为空——那时
      * addrs 就是当前地址，不需要另一份。
      *

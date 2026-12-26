@@ -274,6 +274,52 @@ async function runSuite(driver, baseUrl) {
 		console.log(`  ✔ [${driver.name}] ${name} (${Date.now() - t0}ms)`);
 	}
 
+	await run('loader: both LuCI startup frames keep a single status and release the skeleton', async () => {
+		const page = await driver.newPage({ viewport: { width: 1024, height: 768 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=router');
+			await waitReady(page);
+			const seen = await page.evaluate(() => {
+				const tabs = E('div', { id: 'vt-tabs', 'class': 'vt-tabs', hidden: 'hidden' });
+				const spinner = E('div', { 'class': 'spinning' });
+				const view = E('div', { id: 'view' }, [ spinner ]);
+				const status = E('div', { 'class': 'vt-view-loading', role: 'status' }, [ 'Loading' ]);
+				const skeleton = E('div', { 'class': 'vt-skeleton', 'aria-hidden': 'true' });
+				const main = E('main', { 'class': 'vt-main' }, [ view, status, skeleton ]);
+				document.body.appendChild(tabs);
+				document.body.appendChild(main);
+				const display = n => getComputedStyle(n).display;
+				const sample = () => [ display(spinner), display(status), display(skeleton) ];
+				const only = sample();
+				const script = E('script', { type: 'application/json' });
+				view.appendChild(script);
+				const withScript = sample();
+				document.documentElement.setAttribute('data-vt-power', 'low');
+				const low = [ ...sample(), getComputedStyle(skeleton).animationName ];
+				document.documentElement.removeAttribute('data-vt-power');
+				script.remove();
+				spinner.classList.add('small');
+				const local = sample();
+				spinner.classList.remove('small');
+				view.appendChild(E('div'));
+				const alongside = sample();
+				spinner.remove();
+				const loaded = [ display(status), display(skeleton) ];
+				view.replaceChildren(spinner);
+				skeleton.remove();
+				const plain = [ display(spinner), display(status) ];
+				status.remove();
+				const fallback = display(spinner);
+				main.remove(); tabs.remove();
+				return { only, withScript, low, local, alongside, loaded, plain, fallback };
+			});
+			const pending = [ 'none', 'flex', 'flex' ], inline = [ 'flex', 'none', 'none' ];
+			assert.deepEqual(seen, { only: pending, withScript: pending, low: pending.concat('none'), local: inline,
+				alongside: inline, loaded: [ 'none', 'none' ], plain: [ 'none', 'flex' ], fallback: 'flex' });
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+
 	await run('clients: a row focused from the keyboard draws a ring of its own', async () => {
 		const page = await driver.newPage({ viewport: { width: 1440, height: 900 } });
 		try {
@@ -659,6 +705,37 @@ async function runSuite(driver, baseUrl) {
 			});
 			await checkGeometry(page, 'after chart fold/unfold 1024x768');
 
+			await page.setViewport(390, 844);
+			await waitLayout(page);
+			const folded = await page.evaluate(async () => {
+				const v = window.__vantageView;
+				if (!v.folds.chart) v.toggleFold('chart');
+				await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+				window.foldedRow = v.el.chartRows.firstElementChild;
+				const first = v.chartSeries()[0];
+				v.st.hist.net[first.key] = [ [ Date.now(), 123000, 55000 ] ];
+				v.paintChart();
+				return [ v.el.plot.offsetWidth, v.el.chartRows.firstElementChild === window.foldedRow ];
+			});
+			assert.deepEqual(folded, [ 0, true ], 'a folded phone chart should not rebuild SVGs during polling');
+			await page.setViewport(1024, 768);
+			await waitLayout(page);
+			const revealed = await page.evaluate(() => {
+				const v = window.__vantageView;
+				return [ v.el.plot.offsetWidth > 0, v.el.chartRows.firstElementChild !== window.foldedRow,
+					v.chartMeta.rows[0].d.slice(-1)[0][1] ];
+			});
+			assert.deepEqual(revealed, [ true, true, 123000 ], 'resizing to desktop restores the latest sample even with the fold saved');
+			await page.setViewport(390, 844);
+			await waitLayout(page);
+			assert.equal(await page.evaluate(() => {
+				const v = window.__vantageView, first = v.chartSeries()[0];
+				v.st.hist.net[first.key] = [ [ Date.now(), 77000, 33000 ] ];
+				v.paintChart();
+				v.toggleFold('chart');
+				return v.chartMeta.rows[0].d.slice(-1)[0][1];
+			}), 77000, 'unfolding on the phone catches up immediately');
+
 			for (const [ w, h ] of [ [ 700, 900 ], [ 700.5, 900 ], [ 320, 667 ], [ 1024, 768 ] ]) {
 				await page.setViewport(w, h);
 				await waitLayout(page);
@@ -975,6 +1052,168 @@ async function runSuite(driver, baseUrl) {
 			assert.deepEqual(page.pageErrors, []);
 		} finally { await page.close(); }
 	});
+
+	await run('Network path keeps both address families and one global connection count, including on phones (#344)', async () => {
+		for (const [ width, suffix ] of [ [ 1440, '' ], [ 360, '' ], [ 360, '&theme=bootstrap' ], [ 390, '&text=200' ] ]) {
+			const page = await driver.newPage({ viewport: { width, height: 900 } });
+			try {
+				await page.goto(baseUrl + '/?scenario=summary' + suffix);
+				await waitReady(page);
+				const report = await page.evaluate(async () => {
+					const v = window.__vantageView;
+					document.querySelector('.vt-folded.vt-hero .vt-fold-btn')?.click();
+					await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+					const rows = Array.from(document.querySelectorAll('.vt-upstream')), meter = document.querySelector('.vt-connections');
+					const shown = rows.map(r => r.innerText);
+					const usage = meter.innerText;
+					const fits = () => [ ...rows, meter ].every(el => el.getClientRects().length && el.scrollWidth <= el.clientWidth + 1 &&
+						el.getBoundingClientRect().right <= innerWidth + 1);
+					const layout = fits();
+					document.querySelector('.vt-private-btn').click();
+					await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+					const masked = rows.every(r => Array.from(r.querySelectorAll('.vt-sens')).every(el => {
+						const s = getComputedStyle(el);
+						return s.color === 'rgba(0, 0, 0, 0)' && s.backgroundColor !== 'rgba(0, 0, 0, 0)' && !el.title;
+					}));
+					const plain = rows.map(r => {
+						const copy = r.cloneNode(true);
+						copy.querySelectorAll('.vt-sens').forEach(el => el.remove());
+						return copy.textContent;
+					});
+					document.querySelector('.vt-private-btn').click();
+					v.m.uplinks[0].families[1].addresses = [ '2001:0db8:ffff:ffff:ffff:ffff:ffff:ffff/128' ];
+					v.paintUpstreams();
+					return { shown, usage, layout, masked, plain, long: fits() };
+				});
+				assert.equal(report.shown.length, 2);
+				assert.match(report.shown[0], /203\.0\.113\.10\/24/);
+				assert.match(report.shown[1], /2001:db8:1::10\/64/);
+				assert.match(report.shown[1], /2001:db8:2::\/56/);
+				assert.match(report.shown[1], /fe80::1/);
+				assert.match(report.usage, /412 \/ 4096/);
+				assert.doesNotMatch(report.plain.join(' '), /203\.|2001:|fe80:/);
+				assert.ok(report.layout && report.long && report.masked, width + suffix + ' ' + JSON.stringify(report));
+				assert.deepEqual(page.pageErrors, []);
+			} finally { await page.close(); }
+		}
+	});
+
+	await run('walk module: failed and late requests leave other drawers usable', async () => {
+		const page = await driver.newPage({ viewport: { width: 390, height: 844 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=router');
+			await waitReady(page);
+			const result = await page.evaluate(async () => {
+				const v = window.__vantageView, original = L.require, mac = v.m.clients[0].mac;
+				let attempts = 0, release;
+				try {
+					L.require = function(name) {
+						if (name !== 'vantage.walk') return original.call(this, name);
+						if (++attempts === 1) return Promise.reject(new Error('offline'));
+						return new Promise(resolve => { release = () => resolve(original.call(this, name)); });
+					};
+					v.openDrawer('walk', mac);
+					await v.walkLoad;
+					const failed = v.el.drawerBody.textContent.includes('Could not load the walk test');
+					v.paintDrawer();
+					/* LuCI can cache a failed module promise for the life of this page. */
+					const reload = Array.from(v.el.drawerBody.querySelectorAll('button')).some(b => b.textContent === 'Reload page');
+					v.el.drawerBody.querySelector('button').click();
+					const back = v.ui.drawer.kind;
+					v.openDrawer('walk', mac);
+					const loading = v.walkLoad;
+					await Promise.resolve();
+					v.openDrawer('device', '');
+					const previous = v.el.drawerTitle.textContent;
+					release();
+					await loading;
+					const intact = previous === v.el.drawerTitle.textContent && !v.el.drawerBody.querySelector('.vt-walk');
+					v.openDrawer('walk', mac);
+					return { attempts, failed, reload, back, intact, open: !!v.el.drawerBody.querySelector('.vt-walk'), running: !!v.walk?.running };
+				} finally { L.require = original; }
+			});
+			assert.deepEqual(result, { attempts: 2, failed: true, reload: true, back: 'client', intact: true, open: true, running: false });
+			assert.deepEqual(page.consoleErrors, []);
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+
+	const walkTest = (query, theme) => run('walk test on a phone, ' + theme + ': rooms by thumb, Hide details covers the client, a reload offers to resume, finishing clears the tab', async () => {
+		const page = await driver.newPage({ viewport: { width: 360, height: 740 } });
+		const mac = '00:00:5e:00:53:03';
+		try {
+			await page.goto(baseUrl + '/?' + query);
+			await waitReady(page);
+			const walked = await page.evaluate(async mac => {
+				const v = window.__vantageView, frame = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+				const press = label => Array.from(document.querySelectorAll('.vt-drawer button')).find(b => b.textContent.trim() === label).click();
+				if (v.paintWalk) throw new Error('walk loaded on initial dashboard');
+				v.openDrawer('client', mac);
+				if (v.paintWalk || v.walkLoad) throw new Error('walk loaded on client details with no saved session');
+				press('Walk test');
+				if (!v.walkLoad || !await v.walkLoad) throw new Error('walk module not loaded on entry');
+				press('Start the walk');
+				await window.__vantageTriggerPoll();
+				const kitchen = Array.from(document.querySelectorAll('.vt-walk-room')).find(b => b.textContent === 'Kitchen');
+				kitchen.click();
+				const input = document.querySelector('.vt-walk-add input');
+				input.value = 'Attic';
+				/* two readings of this router's lists are 2 s apart at least */
+				await new Promise(r => setTimeout(r, 2100));
+				await window.__vantageTriggerPoll();
+				await frame();
+				const typed = document.querySelector('.vt-walk-add input') === input && input.value === 'Attic';
+				/* Hide details for screenshots: the client's name and address covered, none of them in plain text */
+				const priv = document.querySelector('.vt-private-btn');
+				priv.click();
+				await frame();
+				const covered = Array.from(document.querySelectorAll('.vt-drawer .vt-sens')).filter(el => el.getClientRects().length && el.textContent.trim());
+				const plain = document.querySelector('.vt-drawer').cloneNode(true);
+				plain.querySelectorAll('.vt-sens').forEach(el => el.remove());
+				const client = v.m.clients.find(x => x.mac === mac);
+				const hidden = { covered: covered.length > 0, shown: covered.filter(el => { const s = getComputedStyle(el); return s.color !== 'rgba(0, 0, 0, 0)' || s.backgroundColor === 'rgba(0, 0, 0, 0)'; }).length,
+					plain: [ mac, mac.toUpperCase(), client && client.name ].filter(x => x && plain.textContent.includes(x)),
+					tips: document.querySelectorAll('.vt-drawer .vt-sens[title], .vt-drawer [data-vt-tip="sens"][title]').length };
+				priv.click();
+				try { localStorage.removeItem('vantage.private.v1'); } catch (e) {}
+				const body = document.querySelector('.vt-drawer-body'), rooms = Array.from(document.querySelectorAll('.vt-walk-room'));
+				return { typed, hidden, samples: v.walk.samples.length, hash: location.hash, stored: !!sessionStorage.getItem('vantage.walk.v1'),
+					small: rooms.filter(b => b.getBoundingClientRect().height < 44).length,
+					fits: body.scrollWidth <= body.clientWidth + 1,
+					pressed: Array.from(document.querySelectorAll('.vt-walk-room[aria-pressed="true"]')).map(b => b.textContent),
+					room: document.querySelector('.vt-walk-sumroom').textContent };
+			}, mac);
+			assert.match(walked.room, /^Kitchen5 GHzmedian −\d+ dBm, weakest −\d+ dBm/);
+			delete walked.room;
+			assert.deepEqual(walked, { typed: true, hidden: { covered: true, shown: 0, plain: [], tips: 0 }, samples: 2, hash: '#walk=' + encodeURIComponent(mac), stored: true, small: 0, fits: true, pressed: [ 'Kitchen' ] });
+
+			await page.evaluate(() => { location.reload(); });
+			await new Promise(r => setTimeout(r, 500));
+			await waitReady(page);
+			const after = await page.evaluate(async () => {
+				const v = window.__vantageView, labels = () => Array.from(document.querySelectorAll('.vt-walk button')).map(b => b.textContent.trim());
+				if (v.walkLoad) await v.walkLoad;
+				const press = label => Array.from(document.querySelectorAll('.vt-drawer button')).find(b => b.textContent.trim() === label).click();
+				await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+				const offered = labels().includes('Resume'), running = v.walk.running;
+				press('Resume');
+				const waiting = document.querySelector('.vt-walk-now').textContent;
+				/* a poll that was already out when the walk resumed is no fresh reading: until the next one's */
+				for (let i = 0; i < 20 && v.walk.samples.length < 3; i++) {
+					await window.__vantageTriggerPoll();
+					await new Promise(r => setTimeout(r, 50));
+				}
+				const out = { offered, running, waiting, samples: v.walk.samples.length, gaps: v.walk.gaps.map(g => g[2]), drawn: document.querySelectorAll('.vt-walk-gap').length };
+				press('Finish');
+				return Object.assign(out, { stored: sessionStorage.getItem('vantage.walk.v1'), done: labels().includes('Export as JSON') });
+			});
+			assert.deepEqual(after, { offered: true, running: false, waiting: '—The walk was interruptedWaiting for a fresh reading', samples: 3, gaps: [ 'paused' ], drawn: 1, stored: null, done: true });
+			assert.deepEqual(page.consoleErrors.filter(e => theme !== 'Bootstrap' || !/404 \(Not Found\)/.test(e)), []);
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+	await walkTest('scenario=router', 'Vantage');
+	await walkTest('scenario=router&theme=bootstrap', 'Bootstrap');
 
 	await run('Multi-WAN: a custom-named second line keeps its own address through failover', async () => {
 		const page = await driver.newPage({ viewport: { width: 1440, height: 900 } });

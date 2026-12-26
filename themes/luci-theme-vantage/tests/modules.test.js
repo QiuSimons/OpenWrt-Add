@@ -9,9 +9,9 @@ const fs = require('fs');
 const path = require('path');
 const { load, RES } = require('./luci-stub');
 
-const FEATURE_MODULES = [ 'vantage.grid', 'vantage.hero', 'vantage.chart', 'vantage.clients', 'vantage.drawer' ];
+const FEATURE_MODULES = [ 'vantage.grid', 'vantage.hero', 'vantage.chart', 'vantage.clients', 'vantage.drawer', 'vantage.walk' ];
 
-test('extracted modules: baseclass prototype model, plain .methods maps, zero method-name collisions', () => {
+test('extracted modules: baseclass prototype model, plain .methods maps, zero method-name collisions', async () => {
 	const kit = load('vantage.kit');
 	assert.equal(Object.keys(kit).length, 0, 'baseclass.extend() puts exports on prototype, matching real LuCI');
 	assert.equal(typeof kit.icon, 'function');
@@ -46,6 +46,15 @@ test('extracted modules: baseclass prototype model, plain .methods maps, zero me
 		values.push(Object.prototype.hasOwnProperty.call(stubs, m[1]) ? stubs[m[1]] : load(m[1]));
 	}
 	const view = new Function(...params, src)(...values);
+	assert.doesNotMatch(src, /^'require vantage\.walk\b/m, 'a page with no walk does not fetch its module');
+	for (const [ k, modName ] of seen)
+		if (modName === 'vantage.walk') assert.ok(!(k in view), k + ' has no eager implementation');
+	const saved = global.L, calls = [];
+	try {
+		global.L = { require(name) { calls.push(name); return Promise.resolve(load(name)); } };
+		assert.equal(await view.loadWalk(), true);
+		assert.deepEqual(calls, [ 'vantage.walk' ]);
+	} finally { global.L = saved; }
 	for (const [ k, modName ] of seen) {
 		assert.equal(view[k], load(modName).methods[k], `overview.js exposes ${modName}.methods.${k}`);
 	}
@@ -54,6 +63,37 @@ test('extracted modules: baseclass prototype model, plain .methods maps, zero me
 		const re = new RegExp(`^\\t${k}:\\s*function`, 'm');
 		assert.doesNotMatch(src, re, `overview.js must not duplicate ${modName}.methods.${k}`);
 	}
+});
+
+test('walk module: share one pending request, retry a failed load and keep a late reply out of another drawer', async () => {
+	const saved = global.L;
+	const v = load('view.vantage.overview', { view: { extend: x => x }, rpc: { declare: () => () => null }, poll: {}, ui: {} });
+	const self = Object.create(v), calls = [];
+	let finish;
+	try {
+		global.L = { require(n) {
+			calls.push(n);
+			return calls.length === 1 ? Promise.reject(new Error('offline')) : new Promise(resolve => { finish = resolve; });
+		} };
+		assert.equal(await self.loadWalk(), false);
+		assert.equal(self.paintWalk, undefined);
+		const d = { kind: 'walk', id: '00:00:5e:00:53:01' };
+		self.ui = { drawer: d };
+		let paints = 0;
+		self.paintDrawer = () => { paints++; };
+		const a = self.loadWalk(), b = self.loadWalk();
+		await Promise.resolve();
+		assert.deepEqual(calls, [ 'vantage.walk', 'vantage.walk' ]);
+		self.ui.drawer = { kind: 'device' };
+		finish(load('vantage.walk'));
+		assert.deepEqual(await Promise.all([ a, b ]), [ true, true ]);
+		assert.equal(paints, 0);
+		assert.equal(self.ui.drawer.kind, 'device');
+		assert.equal(self.walk, undefined, 'loading alone never starts a walk');
+		assert.equal(await self.loadWalk(), true);
+		assert.equal(calls.length, 2);
+		assert.equal(v.paintWalk, undefined, 'mix into this view instance only');
+	} finally { global.L = saved; }
 });
 
 /* the split left a constant behind in kit.js (1.3.4): a listener named it, and threw at every call */

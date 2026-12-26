@@ -366,6 +366,71 @@ exit 1
 	};
 }
 
+/* Use the package verifier's names, including the language suffixes
+   selected by LuCI. Unlike opkg list, apk query returns only the names
+   it was asked for. Simulate an upgrade only for its actual arguments. */
+const { parseLuciLanguages, sourcePackages } = require('../security-tests/verify_built_apk');
+const languages = parseLuciLanguages(fs.readFileSync(path.join(ROOT, 'dev/i18n/luci-languages.mk'), 'utf8'), 'luci-languages.mk');
+const shipped = Array.from(sourcePackages(ROOT, languages).keys()).sort();
+
+function packageSet(mgr, names) {
+	const sb = setupSandbox(mgr);
+	const db = path.join(sb.dir, 'db', mgr === 'apk' ? 'installed' : 'status');
+	const stanza = mgr === 'apk'
+		? (n, v) => 'P:' + n + '\nV:' + v + '\n\n'
+		: (n, v) => 'Package: ' + n + '\nVersion: ' + v + '\nStatus: install ok installed\n\n';
+	fs.writeFileSync(db, names.map(n => stanza(n, '1.4.0-r1')).join(''));
+	fs.writeFileSync(path.join(sb.dir, 'bin', mgr), `#!/usr/bin/env node
+'use strict';
+const fs = require('node:fs'), args = process.argv.slice(2);
+const names = ${JSON.stringify(names)}, stanza = ${stanza};
+fs.appendFileSync(${JSON.stringify(sb.callsLog)}, JSON.stringify(args) + '\\n');
+if (args[0] === 'query')
+	console.log(JSON.stringify(names.filter(n => args.includes(n)).map(name => ({ name, version: '1.4.1-r1' }))));
+else if (args[0] === 'list')
+	for (const n of names) console.log(n + ' - 1.4.1-r1 - Package');
+else if (args[0] === 'upgrade')
+	fs.writeFileSync(${JSON.stringify(db)}, names.map(n => stanza(n, args.includes(n) ? '1.4.1-r1' : '1.4.0-r1')).join(''));
+else if (args[0] !== 'update')
+	process.exit(1);
+`, { mode: 0o755 });
+	return sb;
+}
+
+for (const mgr of [ 'apk', 'opkg' ]) {
+	test('updater ' + mgr + ': check and upgrade every shipped package, including all translations', { skip: NO_UCODE }, async () => {
+		assert.ok(shipped.length > 32);
+		const sb = packageSet(mgr, shipped);
+		try {
+			assert.ok(sb.call('call', 'check').ok);
+			const checked = await sb.waitDone();
+			assert.equal(checked.status, 'done');
+			assert.equal(checked.upgradable, shipped.length);
+			assert.ok(sb.call('call', 'upgrade', { confirmation: checked.confirmation }).ok);
+			const result = await sb.waitDone();
+			assert.equal(result.status, 'done');
+			assert.deepEqual(result.upgraded.slice().sort(), shipped);
+			const calls = fs.readFileSync(sb.callsLog, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+			assert.deepEqual(calls.map(c => c[0]), mgr === 'apk' ? [ 'update', 'query', 'query', 'upgrade' ] : [ 'update', 'list', 'list', 'upgrade' ]);
+			if (mgr === 'apk') for (const q of calls.slice(1, 3)) assert.deepEqual(q.slice(q.indexOf('--') + 1), shipped);
+			assert.deepEqual(calls.at(-1).slice(mgr === 'apk' ? 2 : 1).sort(), shipped);
+		} finally { sb.cleanup(); }
+	});
+
+	test('updater ' + mgr + ': never offer a truncated plan above the package limit', { skip: NO_UCODE }, async () => {
+		const sb = packageSet(mgr, shipped.concat('luci-i18n-vantage-example'));
+		try {
+			assert.ok(sb.call('call', 'check').ok);
+			const checked = await sb.waitDone();
+			assert.equal(checked.status, 'failed');
+			assert.equal(checked.error, 'query_failed');
+			assert.ok(!checked.confirmation);
+			assert.equal(checked.upgradable, 0);
+			assert.ok(!fs.existsSync(sb.callsLog), 'refuse before invoking either package manager');
+		} finally { sb.cleanup(); }
+	});
+}
+
 test('updater e2e: a second check cannot change the packages confirmed by a stale tab', { skip: NO_UCODE }, async () => {
 	const theme = 'luci-theme-vantage - 1.3.9-r1 - Theme\n';
 	const sb = setupSandbox('opkg', { listOut: theme });

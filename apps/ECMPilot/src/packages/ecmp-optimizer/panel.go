@@ -45,7 +45,7 @@ func (q panelRequest) valid() bool {
 		return q == (panelRequest{Kind: "version"})
 	case "target", "daily", "resource", "event":
 		return q.Port == 0
-	case "ports":
+	case "ports", "connections":
 		return q.Target != "" && q.Port == 0
 	case "timeline":
 		return q.Target != "" && q.Port != 0
@@ -249,6 +249,8 @@ func panelCLI(in io.Reader, out io.Writer, legacy bool) {
 		switch q.Kind {
 		case "command":
 			enc.Encode(map[string]bool{"ok": true})
+		case "connections":
+			enc.Encode(r)
 		case "ports":
 			for _, row := range r.Ports {
 				if enc.Encode(row) != nil {
@@ -328,12 +330,14 @@ func (d *daemon) portViews(now int64) []portView {
 }
 
 type panelReply struct {
-	Error    string
-	Scope    portScope
-	Hour     int64
-	Ports    []portView
-	Timeline []timelinePoint
-	done     chan error
+	Error       string
+	Scope       portScope
+	Hour        int64
+	Ports       []portView
+	Connections []liveConnection
+	Total       int
+	Timeline    []timelinePoint
+	done        chan error
 }
 type panelCallIn struct {
 	q     panelRequest
@@ -377,7 +381,7 @@ func servePanel(c net.Conn, calls chan<- panelCallIn) {
 	c.SetDeadline(deadline)
 	q, err := decodePanel(c)
 	enc := json.NewEncoder(c)
-	if err != nil || !slices.Contains([]string{"command", "ports", "timeline"}, q.Kind) {
+	if err != nil || !slices.Contains([]string{"command", "ports", "timeline", "connections"}, q.Kind) {
 		enc.Encode(panelReply{Error: "invalid_request"})
 		return
 	}
@@ -418,6 +422,8 @@ func (e *engine) panelAction(q panelRequest, now int64) panelReply {
 			continue
 		}
 		switch q.Kind {
+		case "connections":
+			return panelReply{Scope: d.scope(), Connections: d.connections, Total: d.established}
 		case "ports":
 			return panelReply{Ports: d.portViews(now)}
 		case "timeline":
@@ -461,6 +467,7 @@ func (e *engine) clearHistory(now int64) panelReply {
 	for _, d := range e.targets {
 		d.window = window{start: now, prev: d.totalsForHistory(), pause: d.pause, lastMiss: d.last.Empty, lastConflict: d.conflicts, clearedAt: now}
 		d.observations, d.anchors = nil, nil
+		d.flowSamples, d.connections = nil, nil
 		d.anchoring.before = nil
 	}
 	j.add(now, "", "clear", "manual")

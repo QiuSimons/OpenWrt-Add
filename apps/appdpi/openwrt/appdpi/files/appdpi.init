@@ -67,6 +67,7 @@ start_service() {
 	local pdir traffic_keep series_keep series_interval block_mode block_to block_table
 	local log_ip log_flow log_syslog log_dir log_keep log_arg
 	local linklocal linklocal_arg
+	local medium_hookers medium_hookers_arg
 	local log_app log_domain log_peer log_dns
 	local log_ip_enabled log_flow_enabled log_app_enabled
 	local log_domain_enabled log_peer_enabled log_dns_enabled
@@ -105,6 +106,11 @@ start_service() {
 	config_get_bool linklocal main linklocal 0
 	linklocal_arg=""
 	[ "$linklocal" = "1" ] && linklocal_arg="--linklocal"
+	# 中置信 hooker（[hookers_medium] 段）。默认关：低置信判据可能归错
+	# 应用，按应用的阻断/限速会波及正常流量。保存/重载后生效。
+	config_get_bool medium_hookers main medium_hookers 0
+	medium_hookers_arg=""
+	[ "$medium_hookers" = "1" ] && medium_hookers_arg="--medium-hookers"
 	# 流表容量：0 交给引擎按可用内存自动定（见 flow_auto_max）。不在 shell 里
 	# 另算一遍——内存口径只该有一个来源，两份实现必然漂移。
 	config_get max_flows main max_flows '0'
@@ -341,7 +347,7 @@ start_service() {
 		--block-timeout '$block_to' \
 		--nft-table '$block_table' \
 		--out '$output' $log_arg $geo_arg $cdn_arg $userpack_arg $urlpack_arg \
-		$lease_arg $linklocal_arg"
+		$lease_arg $linklocal_arg $medium_hookers_arg"
 	# 数据面程序：崩溃后立即重启，但不无限重启（60 秒内超过 5 次就停）
 	procd_set_param respawn 3600 5 5
 	procd_set_param stdout 1

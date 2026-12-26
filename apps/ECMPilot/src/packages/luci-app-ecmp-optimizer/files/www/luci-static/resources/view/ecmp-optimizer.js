@@ -16,7 +16,7 @@ const glyphs = ['grid', 'bars', 'target', 'pulse', 'gear'];
 const intervals = [[5, tr('5 秒', '5 s')], [10, tr('10 秒', '10 s')], [30, tr('30 秒', '30 s')], [60, tr('60 秒', '60 s')], [0, tr('暂停', 'Paused')]];
 const prefKey = 'ecmp-optimizer.ui.v1';
 const methods = {};
-for (const method of ['snapshot', 'history', 'distribution', 'decay', 'ports', 'timeline',
+for (const method of ['snapshot', 'history', 'distribution', 'decay', 'ports', 'connections', 'timeline',
 	'preview', 'apply', 'versions', 'restore', 'command', 'resolve'])
 	methods[method] = rpc.declare({ object: 'luci.ecmp_optimizer', method, params: ['data'] });
 
@@ -86,6 +86,8 @@ function formula() {
 			[widgets.guideButton('hit', tr('命中率', 'Hit rate')), tr('优选分配 ÷（优选分配 + 库存不足回退 + 未激活回退）', 'Issued ÷ (issued + empty + inactive)')],
 			[widgets.guideButton('p95', 'P95'), tr('有效 RTT 的第 95 百分位', '95th percentile of valid RTTs')],
 			[tr('优选分配', 'Issued'), tr('分配总数扣除受控验证', 'Assignments excluding pilot traffic')],
+			[tr('跳空命中', 'Recovered after a gap'), tr('跳过空位后成功分配的连接数', 'Connections assigned after skipping gaps')],
+			[tr('连续可用', 'Ready before first gap'), tr('首个空位前可发的端口数', 'Ready ports before the next gap')],
 			[tr('分组', 'Group by'), tr('按目标、出口及地址分时配对', 'Target, WAN and addresses in the same time window')],
 			[tr('统计范围', 'Scope'), tr('连接和库存显示当前实时状态，今日数据按设备本地自然日统计。', 'Current pool and connections. Day starts at router midnight.')],
 			[tr('样本缺失', 'Missing'), tr('无有效样本或无法合并时留空', 'Unavailable or incompatible samples are blank')]
@@ -220,9 +222,9 @@ class Panel {
 	}
 
 	portIdentity(method, target) {
-		if (method !== 'ports' && method !== 'timeline') return null;
+		if (!['ports', 'connections', 'timeline'].includes(method)) return null;
 		const live = this.snapshot.status?.targets?.[target];
-		return [live?.wan, live?.address, live?.target, live?.port];
+		return [live?.wan, live?.device, live?.address, live?.target, live?.port, this.snapshot.status?.started];
 	}
 
 	async readRows(method, args) {
@@ -264,9 +266,9 @@ class Panel {
 			if (kind === 'resource') query.step = 300;
 		}
 		const historical = ['target', 'resource', 'event', 'daily'].includes(kind);
-		const args = kind === 'ports' ? filters : { ...query, ...filters };
+		const args = kind === 'ports' || kind === 'connections' ? filters : { ...query, ...filters };
 		if (historical) args.kind = kind;
-		const ttl = { event: 30000, ports: 15000, timeline: 30000, resource: 60000 }[kind] || 180000;
+		const ttl = { event: 30000, ports: 15000, connections: 4000, timeline: 30000, resource: 60000 }[kind] || 180000;
 		let entry = this.cache.get(key);
 		if (!entry) {
 			entry = { rows: [], query, due: 0 };
@@ -369,7 +371,7 @@ class Panel {
 		this.wasStale = this.stale;
 		this.root.classList.toggle('dark', this.prefs.dark);
 		this.root.classList.toggle('compact', this.prefs.compact);
-		patch(this.title, h('h1', null, 'ECMPilot'),
+		patch(this.title, h('h1', null, 'ECMPilot', !this.stale && s.running_version && h('small', 'meta', ' ' + s.running_version)),
 			h('div', 'tools', h('span', this.stale ? 'warn meta' : 'meta',
 				this.stale ? tr('数据已过期', 'Stale snapshot') : stamp(status.updated || s.now, true)),
 			widgets.guideButton(widgets.pageGuide(this.page, this.page === 3 ? this.monitor : this.settings), tr('帮助', 'Help')),

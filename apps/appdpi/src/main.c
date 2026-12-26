@@ -13,6 +13,7 @@
 #include "geoip.h"
 #include "cdn.h"
 #include "hostinfo.h"
+#include "identity.h"
 #include "ipmap.h"
 #include "netseg.h"
 #include "rate.h"
@@ -141,8 +142,7 @@ static struct logx *g_logx;
 /* 流量日志。声明要放在前面：每秒节拍里的 trafficlog_prune 在 1300 行附近，
  * 而它原来定义在 3000 行之后，直接用会报 undeclared。 */
 static struct trafficlog *g_tlog;
-/* 发 IP 快照时要读设备速率与接口名，两者都在采集上下文里 */
-static struct stats *g_logx_st;
+/* 发 IP 快照时要读接口名，在采集上下文里 */
 static const char *g_logx_iface;
 static const char *g_logx_iface_name;
 #include "series.h"
@@ -164,6 +164,9 @@ static const char *g_logx_iface_name;
  * 所以放在文件靠前的位置（两个使用点：parse_args 与 collect_dev）。 */
 static int g_addr_hold_s = 300;
 static int g_linklocal;
+/* 规则包 [hookers_medium] 段：低置信候选，默认不加载。声明的资源只有
+ * 规则包一个文件，开关只影响识别结果，所以放在命令行全局，不走配置结构。 */
+static int g_medium_hookers;
 /* 在线判定的两道门（秒）：60 秒内有流量才算"在用"，连续 180 秒没流量才
  * 转离线。中间维持上一次的状态——单阈值会把"两包间隔 61 秒"的设备判成
  * 每分钟上下线一次（真机上确实有这样的 PC）。 */
@@ -243,6 +246,9 @@ static void usage(const char *prog)
             "  --live-hold <秒>   判为在线所需的最近流量窗口（默认 60）\n"
             "  --live-grace <秒>  连续多久没有流量才转离线（默认 180）\n"
             "  --linklocal        允许 fe80:: 作为内网地址显示（默认关闭）\n"
+            "  --medium-hookers   加载规则包 [hookers_medium] 段（默认关闭）。\n"
+            "                     低置信判据可能把流量归错应用，进而影响按应用\n"
+            "                     的阻断/限速，请确认后再开启\n"
             "  --leases <文件>    DHCP 租约（默认 /tmp/dhcp.leases 与 /etc/dhcp.leases）\n"
             "  --geoip <xdb>      地理库，给对端 IP 附上位置（可选）\n"
             "  --urlpack <库>     域名库（appdpi.urlpack），规则库判不出应用时\n"
@@ -569,6 +575,8 @@ static int parse_args(int argc, char **argv, struct collector_opts *o,
             g_live_grace_s = atoi(v) > 0 ? atoi(v) : 180;
         else if (!strcmp(a, "--linklocal"))
             g_linklocal = 1;
+        else if (!strcmp(a, "--medium-hookers"))
+            g_medium_hookers = 1;
         else if (!strcmp(a, "--leases"))
             *lease_path = v;
         else if (!strcmp(a, "--persist"))
@@ -666,7 +674,9 @@ static uint32_t g_live_devs, g_live_devs4, g_live_devs6;
  * 0（它们由设备段输出维护），这一拍不写用户字段——写 0 会在图上留一个
  * "用户掉到 0"的假点，缺字段才是诚实的"还没有数据"。 */
 static int g_live_seeded;
-static struct stats *g_st;
+/* 采集线程的活统计表指针：主线程在启动采集前赋值、停掉采集后清零。
+ * 日志填充只从它读设备 MAC，控制线程写快照不再改写这个全局。 */
+static struct stats *g_live_st;
 
 /* 上行面（采集网卡 ingress）的打标器挂上了没有。
  *
@@ -719,11 +729,11 @@ static int filter_match(uint8_t ipver, const uint8_t *addr)
 /* 解析一个源地址的 MAC，顺序与设备行一致：进程内的记忆值优先（邻居条目
  * 过期后仍然稳定）→ 邻居表/租约 → IPv6 的 EUI-64 反推。
  * 命中返回 out，都拿不到返回 NULL。 */
-static const char *dev_mac_str(uint8_t ipver, const void *addr, char *out,
-                               size_t cap)
+static const char *dev_mac_str(struct stats *st, uint8_t ipver,
+                               const void *addr, char *out, size_t cap)
 {
     uint8_t mb[6];
-    if (g_st && stats_dev_mac_of(g_st, ipver, addr, mb) == 0) {
+    if (st && stats_dev_mac_of(st, ipver, addr, mb) == 0) {
         snprintf(out, cap, "%02x:%02x:%02x:%02x:%02x:%02x", mb[0], mb[1],
                  mb[2], mb[3], mb[4], mb[5]);
         return out;
@@ -770,9 +780,16 @@ static int mac_str_to_bytes(const char *s, uint8_t out[6])
     return 0;
 }
 
+/* 设备段采集：计数指针与统计表随回调参数显式传入，不再读全局。 */
+struct dev_collect_ctx {
+    uint32_t *n;
+    struct stats *st;
+};
+
 static void collect_dev(const struct dev_stat *d, void *arg)
 {
-    uint32_t *n = arg;
+    struct dev_collect_ctx *ctx = arg;
+    uint32_t *n = ctx->n;
     if (!filter_match(d->ipver, d->addr))
         return;
     struct dev_row *r = &g_devrows[*n];
@@ -793,6 +810,13 @@ static void collect_dev(const struct dev_stat *d, void *arg)
     r->mss_sum = d->mss_sum;
     r->mss_n = d->mss_n;
     r->retrans = d->retrans;
+    r->syn_ttl_n = d->syn_ttl_n;
+    r->syn_ttl_sum = d->syn_ttl_sum;
+    /* PCDN 行为兜底（v1）：重算发生在发布前（live_recount →
+     * stats_pcdn_recount），这里只搬运，不算 */
+    r->pcdn_like = d->pcdn_like;
+    r->pcdn_peers = d->pcdn_peers;
+    r->pcdn_up = d->pcdn_up;
     r->online_ms = d->last_seen - d->first_seen;
     r->last_seen = d->last_seen;
     /* 在用的判定：邻居表/租约里还有这一条，或这个地址在回看窗口内产生过
@@ -826,9 +850,10 @@ static void collect_dev(const struct dev_stat *d, void *arg)
         int hit = traffic && ident_ok;
         int expired = d->last_seen <= 0 ||
                       now_ref - d->last_seen > (int64_t)g_live_grace_s * 1000;
-        r->live = g_st ? (uint8_t)stats_dev_live(g_st, d->ipver, d->addr,
-                                                 hit, expired)
-                       : (uint8_t)(hit ? 1 : 0);
+        r->live = ctx->st
+                      ? (uint8_t)stats_dev_live(ctx->st, d->ipver, d->addr,
+                                                hit, expired)
+                      : (uint8_t)(hit ? 1 : 0);
     }
     if (fresh) {
         r->n_addrs = 1;
@@ -885,10 +910,10 @@ static void collect_dev(const struct dev_stat *d, void *arg)
     /* MAC 从邻居表拿：同一台机器的 v4 与 v6 会查到同一个值，聚合就靠它。
      * 查不到（外部地址、本机）就留空，那种行按 IP 单独成组。 */
     /* 自己解析出来的 MAC（本机网卡那条路）也记下来，下次查不到时顶上 */
-    if (g_st && r->mac[0]) {
+    if (ctx->st && r->mac[0]) {
         uint8_t mb[6];
         if (mac_str_to_bytes(r->mac, mb) == 0)
-            stats_dev_note_mac(g_st, d->ipver, d->addr, mb);
+            stats_dev_note_mac(ctx->st, d->ipver, d->addr, mb);
     }
     if (g_hi && !r->mac[0]) {
         char ebuf[18];
@@ -901,22 +926,22 @@ static void collect_dev(const struct dev_stat *d, void *arg)
         if (m && m[0]) {
             uint8_t mb[6];
             snprintf(r->mac, sizeof(r->mac), "%s", m);
-            if (g_st && mac_str_to_bytes(r->mac, mb) == 0)
-                stats_dev_note_mac(g_st, d->ipver, d->addr, mb);
+            if (ctx->st && mac_str_to_bytes(r->mac, mb) == 0)
+                stats_dev_note_mac(ctx->st, d->ipver, d->addr, mb);
         }
     }
     /* 都没查到就用记忆值：邻居条目过期、地址里也没有 EUI-64 时，同一台机器
      * 的 v4 行与 v6 行只能靠它并在一起（否则面板上多出一台幽灵设备）。 */
-    if (!r->mac[0] && g_st) {
+    if (!r->mac[0] && ctx->st) {
         uint8_t mb[6];
-        if (stats_dev_mac_of(g_st, d->ipver, d->addr, mb) == 0)
+        if (stats_dev_mac_of(ctx->st, d->ipver, d->addr, mb) == 0)
             snprintf(r->mac, sizeof(r->mac),
                      "%02x:%02x:%02x:%02x:%02x:%02x", mb[0], mb[1], mb[2],
                      mb[3], mb[4], mb[5]);
     }
-    if (g_st) {
+    if (ctx->st) {
         struct dev_rate dr;
-        if (stats_dev_rate_get(g_st, d->ipver, d->addr, &dr) == 0) {
+        if (stats_dev_rate_get(ctx->st, d->ipver, d->addr, &dr) == 0) {
             r->in_rate = dr.in_5s;
             r->out_rate = dr.out_5s;
         }
@@ -992,10 +1017,10 @@ static void last_addr_take_cb(const struct dev_stat *d, void *arg)
     snprintf(sc->v6_addr[c], sizeof(sc->v6_addr[c]), "%s", ab);
 }
 
-static void fill_last_addrs(struct dev_row *r)
+static void fill_last_addrs(struct stats *st, struct dev_row *r)
 {
     r->n_last_addrs = 0;
-    if (r->live || !r->mac[0] || !g_st)
+    if (r->live || !r->mac[0] || !st)
         return;
     uint8_t mb[6];
     if (sscanf(r->mac, "%hhx:%hhx:%hhx:%hhx:%hhx:%hhx",
@@ -1004,7 +1029,7 @@ static void fill_last_addrs(struct dev_row *r)
     struct last_addr_scan sc;
     memset(&sc, 0, sizeof(sc));
     sc.mac = mb;
-    stats_foreach_dev(g_st, last_addr_take_cb, &sc);
+    stats_foreach_dev(st, last_addr_take_cb, &sc);
     /* 先 v4 后 v6：面板按这个顺序显示，与设备行的主地址（恒为 v4）一致 */
     if (sc.v4_seen > 0 && sc.v4_addr[0]) {
         snprintf(r->last_addrs[r->n_last_addrs],
@@ -1142,6 +1167,8 @@ static void merge_devs_by_mac(struct dev_row *rows, uint32_t *pn)
             rows[i].mss_sum += rows[j].mss_sum;
             rows[i].mss_n += rows[j].mss_n;
             rows[i].retrans += rows[j].retrans;
+            rows[i].syn_ttl_n += rows[j].syn_ttl_n;
+            rows[i].syn_ttl_sum += rows[j].syn_ttl_sum;
             if (rows[j].online_ms > rows[i].online_ms)
                 rows[i].online_ms = rows[j].online_ms;
             if (rows[j].last_seen > rows[i].last_seen)
@@ -1151,6 +1178,15 @@ static void merge_devs_by_mac(struct dev_row *rows, uint32_t *pn)
             if (rows[j].in_bytes + rows[j].out_bytes >
                 rows[i].in_bytes + rows[i].out_bytes)
                 rows[i].top_app = rows[j].top_app;
+            /* 行为疑似标志按地址 OR：任一地址判为疑似，这台设备就算。
+             * 证据字段取两行里更强的一份（对端数、上行占比都是"越高越
+             * 可疑"，直接取大）。 */
+            if (rows[j].pcdn_like)
+                rows[i].pcdn_like = 1;
+            if (rows[j].pcdn_peers > rows[i].pcdn_peers)
+                rows[i].pcdn_peers = rows[j].pcdn_peers;
+            if (rows[j].pcdn_up > rows[i].pcdn_up)
+                rows[i].pcdn_up = rows[j].pcdn_up;
             /* 地址并集：两行都是"在用地址"的列表（collect_dev 已经筛过），
              * 本机的 v4 行与 v6 行各自都把整张网卡的地址收进来了，所以要先
              * 去重。总数与分族计数在 dev_row_display 里统一重算，这里只并
@@ -1229,7 +1265,7 @@ static void dev_app_sift_down(uint32_t i)
  * 路由器上不能这么用。 */
 static void collect_dev_app_row(const struct dev_app_stat *a, void *arg)
 {
-    (void)arg;
+    struct stats *st = arg;
     if (!filter_match(a->ipver, a->dev))
         return;
 
@@ -1237,7 +1273,7 @@ static void collect_dev_app_row(const struct dev_app_stat *a, void *arg)
     int fam = a->ipver == 4 ? AF_INET : AF_INET6;
     if (!inet_ntop(fam, a->dev, row.dev, sizeof(row.dev)))
         return;
-    if (!dev_mac_str(a->ipver, a->dev, row.mac, sizeof(row.mac)))
+    if (!dev_mac_str(st, a->ipver, a->dev, row.mac, sizeof(row.mac)))
         row.mac[0] = '\0';
     row.app_id = a->app_id;
     row.flows = a->flows;
@@ -1393,7 +1429,7 @@ static void collect_peer(const struct peer_stat *p, void *arg)
     struct peer_row *r = &c->rows[(*c->n)++];
     stats_addr_str(p->ipver, p->dev, r->dev, sizeof(r->dev));
     stats_addr_str(p->ipver, p->peer, r->peer, sizeof(r->peer));
-    if (!dev_mac_str(p->ipver, p->dev, r->mac, sizeof(r->mac)))
+    if (!dev_mac_str(c->st, p->ipver, p->dev, r->mac, sizeof(r->mac)))
         r->mac[0] = '\0';
     r->app = p->app_id;
     r->flows = p->flows;
@@ -1635,17 +1671,23 @@ struct conn_row {
     char loc_c[64], loc_p[64];
     const char *loc_src;
 };
+/* 连接段采集：计数指针与统计表随回调参数显式传入，不再读全局。 */
+struct conn_collect_ctx {
+    uint32_t *n;
+    struct stats *st;
+};
 static struct conn_row *g_connrows;
 static void collect_conn(const struct conn_stat *c, void *arg)
 {
-    uint32_t *n = arg;
+    struct conn_collect_ctx *ctx = arg;
+    uint32_t *n = ctx->n;
     if (!filter_match(c->ipver, c->dev))
         return;
     struct conn_row *r = &g_connrows[*n];
     stats_addr_str(c->ipver, c->dev, r->dev, sizeof(r->dev));
     stats_addr_str(c->ipver, c->peer, r->peer, sizeof(r->peer));
     memcpy(r->domain, c->domain, sizeof(r->domain));
-    if (!dev_mac_str(c->ipver, c->dev, r->mac, sizeof(r->mac)))
+    if (!dev_mac_str(ctx->st, c->ipver, c->dev, r->mac, sizeof(r->mac)))
         r->mac[0] = '\0';
     r->sport = c->sport; r->dport = c->dport; r->app = c->app_id;
     r->proto = c->proto;
@@ -2111,7 +2153,7 @@ static void ip_emit_one(const struct dev_stat *d, void *arg)
     unsigned long long in_1s = 0, out_1s = 0, in_60s = 0, out_60s = 0;
     unsigned rate_1s_valid = 0, rate_60s_valid = 0;
     char rate_1s[96] = "", rate_60s[96] = "", peak[128] = "";
-    if (stats_dev_rate_get(g_logx_st, d->ipver, d->addr, &dr) == 0) {
+    if (stats_dev_rate_get(ctx->st, d->ipver, d->addr, &dr) == 0) {
         in_rate = (unsigned long long)dr.in_5s;
         out_rate = (unsigned long long)dr.out_5s;
         in_1s = (unsigned long long)dr.in_1s;
@@ -2466,7 +2508,6 @@ static void emit_ip_snapshot(struct stats *st)
 
     if (!st || !g_logx)
         return;
-    g_logx_st = st;
     g_logx_iface = g_logx_iface_name;
     /* IP 外发不经过 report_fp，必须自己刷新身份表；否则 hostname/mac
      * 会一直是启动时的空表。 */
@@ -2560,6 +2601,9 @@ static void live_count_flow(struct flow *f, void *arg)
 
 static void live_recount(struct stats *st, struct flow_table *ft)
 {
+    /* PCDN 行为兜底重算：只依赖累计的 peer 表，与流表无关，放在最前面
+     * ——ft 为空（尚未建表）时也不能漏掉这一轮。 */
+    stats_pcdn_recount(st);
     if (!ft)
         return;
     /* 实时连接 top-N 是每拍的投影，不是跨拍累积的窗口。原先没有清空，
@@ -2605,6 +2649,7 @@ static void report_tick(void *ud)
         static long long last_ipmap_flush;
         if (now_ms - last_ipmap_flush >= 60000) {
             ipmap_flush((uint64_t)now_ms);
+            idpool_flush(now_ms);
             last_ipmap_flush = now_ms;
         }
     }
@@ -3004,6 +3049,87 @@ done:
     free(grp);
 }
 
+/* ---- 设备行的虚拟身份（[identity] 段的展示端） ------------------------
+ *
+ * 采集侧把「载荷里出现 uin=/vuin= 这类账号参数」记到客户端地址名下
+ * （identity.c 的池），这里在 devices 段的每行设备上按主地址查出来追加
+ * 输出。身份是地址的属性，设备行可能按 MAC 合并了多个地址——只查主地址
+ * r->ip，与面板"这台终端是谁"的口径一致；合并进来的其它地址在 ips 段
+ * 有各自的行，那里不重复这份字段。
+ *
+ * ctl/报告路径，不是热路径：地址在 dev_row 里只有字符串形式，解析回
+ * 二进制走 inet_pton。查询与输出都在栈上，不分配。 */
+#define DEV_IDENTITIES_MAX 8
+
+/* 一条待输出的身份。idpool 的槽位会被采集线程并发改写（put 原地更新
+ * last_ms、池满时淘汰重写），指针不能跨查询保存——回调里把值拷进本地
+ * 定长缓冲，输出用的永远是这份快照。 */
+struct dev_ident {
+    char     kind[IDPOOL_KIND_MAX];
+    char     val[IDPOOL_VAL_MAX];
+    uint16_t app;
+    int64_t  last_ms;
+};
+
+struct dev_ident_bag {
+    struct dev_ident e[DEV_IDENTITIES_MAX];
+    int n;
+};
+
+/* idpool_query 的收集回调：查询已按 last_ms 从新到旧交，装满 8 条就停 */
+static int dev_ident_collect(const char *kind, const char *val, uint16_t app,
+                             int64_t first_ms, int64_t last_ms, void *ud)
+{
+    (void)first_ms;
+    struct dev_ident_bag *bag = ud;
+    if (bag->n >= DEV_IDENTITIES_MAX)
+        return 1;                       /* 截断：只要最近活跃的几条 */
+    struct dev_ident *d = &bag->e[bag->n++];
+    snprintf(d->kind, sizeof(d->kind), "%s", kind);
+    snprintf(d->val, sizeof(d->val), "%s", val);
+    d->app = app;
+    d->last_ms = last_ms;
+    return 0;
+}
+
+/* 把主地址解析成 idpool 的键形态（16 字节）。池的键是 pkt_info 里
+ * src/dst 联合体的 16 字节视图：v4 只占前 4 字节（pkt_parse 对整个
+ * pkt_info 先 memset，其余 12 字节恒为 0），v6 占满 16 字节。这里
+ * memset 后按族填入，两边才能对上。 */
+static int dev_ident_key(const struct dev_row *r, uint8_t ipver, uint8_t out[16])
+{
+    memset(out, 0, 16);
+    if (ipver == 4)
+        return inet_pton(AF_INET, r->ip, out) == 1;
+    if (ipver == 6)
+        return inet_pton(AF_INET6, r->ip, out) == 1;
+    return 0;
+}
+
+/* 在设备行对象收尾处追加 "identities":[...]。没有身份时什么都不输出——
+ * 面板与旧读端按缺字段处理，空数组只会让每行多 16 字节。 */
+static void dev_identities_emit(FILE *f, const struct dev_row *r)
+{
+    uint8_t key[16];
+    if (!r->ip[0] || !dev_ident_key(r, r->ipver, key))
+        return;
+    struct dev_ident_bag bag;
+    memset(&bag, 0, sizeof(bag));
+    idpool_query(r->ipver, key, dev_ident_collect, &bag);
+    if (!bag.n)
+        return;
+    fprintf(f, ",\"identities\":[");
+    for (int i = 0; i < bag.n; i++) {
+        fprintf(f, "%s{\"kind\":", i ? "," : "");
+        jsonq_puts(f, bag.e[i].kind);
+        fprintf(f, ",\"val\":");
+        jsonq_puts(f, bag.e[i].val);
+        fprintf(f, ",\"app\":%u,\"last_ms\":%lld}",
+                (unsigned)bag.e[i].app, (long long)bag.e[i].last_ms);
+    }
+    fputc(']', f);
+}
+
 static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                       int doc, int *first)
 {
@@ -3017,7 +3143,6 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
         (!what || !strcmp(what, "all") || !strcmp(what, "devices")))) {
         if (!only_ips)
             sec_open(f, "devices", doc, first);
-        g_st = st;
         /* 按地址的副本：声明在 devices 段外层，段收尾后还要用它写 ips 段 */
         struct dev_row *iprows = NULL;
         uint32_t niprows = 0;
@@ -3026,7 +3151,8 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
         g_devrows = calloc(g_ndev ? g_ndev : 1, sizeof(*g_devrows));
         if (g_devrows) {
             uint32_t n = 0;
-            stats_foreach_dev(st, collect_dev, &n);
+            struct dev_collect_ctx dctx = { .n = &n, .st = st };
+            stats_foreach_dev(st, collect_dev, &dctx);
             ndev_seen = n;
             /* 在线用户数：与 devices.json 里的 live 标记同源。在按 MAC
              * 合并之前数，一行一个地址（双栈终端在设备表里本来就是两行，
@@ -3081,7 +3207,7 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                  * 没有在用地址时把 ip 清空（不能拿已回收的地址充数），
                  * 面板据此显示「离线设备」。但详情页要能按 MAC 追溯，
                  * 所以另存一份历史地址。 */
-                fill_last_addrs(&g_devrows[i]);
+                fill_last_addrs(st, &g_devrows[i]);
             }
             /* 丢掉没有任何身份的离线行：既没有 MAC、也没有在用地址
              * （dev_row_display 已把 ip 清空）、连历史地址都没有。这类行
@@ -3145,6 +3271,22 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                 jsonq_puts(f, mac);
                 fprintf(f, ",\"hostname\":");
                 jsonq_puts(f, hn);
+                /* OS 家族与厂商：从 DHCP 主机名推断（各平台默认主机名规范：
+                 * Android-<hash>/DESKTOP-<7位>/iPhone/…），主机名判不出厂商
+                 * 时 MAC OUI 兜底。判不出 OS 不写字段（与 hostname 同规则）。 */
+                char osbuf[16], vbuf[24];
+                if (hn && hostinfo_os_from_name(hn, osbuf, sizeof(osbuf),
+                                                vbuf, sizeof(vbuf))) {
+                    fprintf(f, ",\"os\":");
+                    jsonq_puts(f, osbuf);
+                    /* 主机名没带出厂商时用 MAC OUI 兜底补一次 */
+                    if (!vbuf[0] && mac)
+                        hostinfo_vendor_from_mac(mac, vbuf, sizeof(vbuf));
+                    if (vbuf[0]) {
+                        fprintf(f, ",\"vendor\":");
+                        jsonq_puts(f, vbuf);
+                    }
+                }
                 /* 分族累计：面板的设备详情按"IPv4 累计 / IPv6 累计"两行显示，
                  * 不变式 v4_bytes + v6_bytes == in_bytes + out_bytes 由两者
                  * 同源保证（同一个记账点按 ipver 分流）。 */
@@ -3206,7 +3348,26 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                             r->clnt_n);
                 if (r->mss_n)
                     fprintf(f, ",\"mss\":%u", r->mss_sum / r->mss_n);
-                fprintf(f, ",\"retrans\":%u}", r->retrans);
+                fprintf(f, ",\"retrans\":%u", r->retrans);
+                /* 客户端 SYN TTL 多数投票（诊断列）：面板据此对照 OS 家族
+                 * （Linux 64 / Windows 128 / 嵌入式 255）。只诊断不参与归属。 */
+                if (r->syn_ttl_n)
+                    fprintf(f, ",\"syn_ttl\":%u",
+                            (unsigned)((r->syn_ttl_sum + r->syn_ttl_n / 2) /
+                                       r->syn_ttl_n));
+                /* PCDN/转发型节点行为兜底（v1）：设备级疑似标志 + 证据。
+                 * 只在判为疑似时输出——绝大多数设备没有这个字段，行宽
+                 * 不为它买单（与 identities 的"无数据不出字段"同一规则）。
+                 * up_ratio 是小数（万分比换算），读端只做展示/复核用，
+                 * v1 不参与归属。 */
+                if (r->pcdn_like)
+                    fprintf(f, ",\"pcdn_like\":{\"peers\":%u,\"up_ratio\":%.2f}",
+                            (unsigned)r->pcdn_peers,
+                            (double)r->pcdn_up / 10000.0);
+                /* 虚拟身份：这台终端最近用过的账号（[identity] 段提取，
+                 * identity.c 落池）。放在行尾，读端按缺字段兼容。 */
+                dev_identities_emit(f, r);
+                fputc('}', f);
             }
             free(g_devrows);
             g_devrows = NULL;
@@ -3284,7 +3445,7 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
         g_darows = calloc(DEV_APPS_OUT_MAX, sizeof(*g_darows));
         g_dan = 0;
         if (g_darows) {
-            stats_foreach_dev_app(st, collect_dev_app_row, NULL);
+            stats_foreach_dev_app(st, collect_dev_app_row, st);
             uint32_t nd = g_dan;
             qsort(g_darows, nd, sizeof(*g_darows), cmp_dev_app);
             sec_open(f, "traffic_dev_apps", doc, first);
@@ -3528,9 +3689,10 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
             g_connrows = calloc(ln, sizeof(*g_connrows));
             if (g_connrows) {
                 uint32_t n = 0;
+                struct conn_collect_ctx cctx = { .n = &n, .st = st };
 
                 for (uint32_t i = 0; i < ln; i++)
-                    collect_conn(stats_live_flow_at(st, i), &n);
+                    collect_conn(stats_live_flow_at(st, i), &cctx);
                 qsort(g_connrows, n, sizeof(*g_connrows), cmp_conn_last);
                 sec_open(f, "traffic_live_flows", doc, first);
                 uint32_t tlim = (uint32_t)g_total_max < n
@@ -3737,11 +3899,13 @@ static int facts_path_next_to(const char *out, char *buf, size_t len)
 
 struct fact_write_ctx {
     FILE *f;
+    struct stats *st;
     uint32_t written;
     uint32_t filtered;
 };
 
-static void write_fact_json(FILE *f, const struct fact *x, int first)
+static void write_fact_json(FILE *f, struct stats *st, const struct fact *x,
+                            int first)
 {
     char dev[64], peer[64], loc[96], lc[64], lp[64], isp[64];
     char mac[24];
@@ -3753,7 +3917,7 @@ static void write_fact_json(FILE *f, const struct fact *x, int first)
     stats_addr_str(x->ipver, x->peer, peer, sizeof(peer));
     peer_loc(x->ipver, x->peer, loc, sizeof(loc), &loc_src,
              lc, sizeof(lc), lp, sizeof(lp), isp, sizeof(isp));
-    if (!dev_mac_str(x->ipver, x->dev, mac, sizeof(mac)))
+    if (!dev_mac_str(st, x->ipver, x->dev, mac, sizeof(mac)))
         mac[0] = '\0';
     if (g_cdn && x->domain[0])
         cdn = cdn_lookup(g_cdn, x->domain);
@@ -3828,7 +3992,7 @@ static void write_fact_cb(const struct fact *x, void *arg)
 
     if (!x || !filter_match(x->ipver, x->dev))
         return;
-    write_fact_json(c->f, x, 1);
+    write_fact_json(c->f, c->st, x, 1);
     c->written++;
 }
 
@@ -3856,7 +4020,7 @@ static int write_facts_file(const char *out_path, struct stats *st, uint64_t seq
             (unsigned long long)seq, count,
             fs ? facts_capacity(fs) : 0,
             (unsigned long long)(fs ? facts_evicted(fs) : 0));
-    struct fact_write_ctx ctx = { .f = f, .written = 0 };
+    struct fact_write_ctx ctx = { .f = f, .st = st, .written = 0 };
     if (fs)
         facts_foreach(fs, write_fact_cb, &ctx);
     /* 第一行是元信息，facts 行不需要 JSON 数组逗号；write_fact_json 的
@@ -8480,7 +8644,8 @@ static void log_fill_common(struct traffic_rec *r, const struct tuple *k,
 
     /* 设备侧：MAC 用 dev_mac_str（邻居表 + EUI-64 + 本机网卡三种来源），
      * 主机名走 hostinfo。都查不到就留空，面板显示 "-" */
-    if (!dev_mac_str(k->ipver, addr_a, r->src_mac, sizeof(r->src_mac)))
+    if (!dev_mac_str(g_live_st, k->ipver, addr_a, r->src_mac,
+                     sizeof(r->src_mac)))
         r->src_mac[0] = '\0';
     if (g_hi) {
         const char *hn = hostinfo_hostname(g_hi, k->ipver, addr_a);
@@ -10185,8 +10350,11 @@ int main(int argc, char **argv)
     struct rule_set *rs = NULL;
     if (rulepack_path || rules_path) {
         rs = rules_new();
-        int lerr = rulepack_path ? rules_load_rulepack(rs, rulepack_path)
-                                 : rules_load_file(rs, rules_path);
+        int lerr = rulepack_path
+                        ? rules_load_rulepack_opts(
+                              rs, rulepack_path,
+                              g_medium_hookers ? RULES_LOAD_MEDIUM_HOOKERS : 0)
+                        : rules_load_file(rs, rules_path);
         if (!rs || lerr != 0) {
             LOGE("加载规则失败: %s",
                  rulepack_path ? rulepack_path : rules_path);
@@ -10312,6 +10480,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "内存不足\n");
         return 1;
     }
+    /* 采集线程从这里开始通过 g_live_st 读设备 MAC；退出前在 stats_free 前清零 */
+    g_live_st = st;
     stats_set_urlpack(st, g_url);
     /* 设备表只收内网段的地址：NAS 上的 Docker 容器、tailscale / wireguard 这类
      * 组网软件的地址会随流量出现在统计里，但它们不是用户要看的终端。判据是内核
@@ -10739,12 +10909,16 @@ int main(int argc, char **argv)
 
     struct collect_counters cc;
     collector_counters(c, &cc);
-    LOGI("\n采集完成: 包 %llu, 字节 %llu, 识别 %llu, 未识别 %llu, 解析失败 %llu, 补判 %llu",
+    LOGI("\n采集完成: 包 %llu, 字节 %llu, 识别 %llu, 未识别 %llu"
+         "（无载荷 %u, 加密 %u, 超时 %u, 无信号 %u）, 解析失败 %llu, 补判 %llu",
             (unsigned long long)cc.pkts, (unsigned long long)cc.bytes,
             (unsigned long long)cc.identified, (unsigned long long)cc.unknown,
+            cc.unk_no_payload, cc.unk_encrypted, cc.unk_dpi_timeout,
+            cc.unk_no_signal,
             (unsigned long long)cc.parse_fail, (unsigned long long)cc.rejudged);
-    LOGI("设备 %u, 应用 %u, 域名 %u", stats_device_count(st),
-            stats_app_count(st), stats_domain_count(st));
+    LOGI("设备 %u, 应用 %u, 域名 %u, 疑似分发节点 %u", stats_device_count(st),
+            stats_app_count(st), stats_domain_count(st),
+            stats_pcdn_pool_count(st));
 
     /* 离线回放没有每秒回调，写一个代表整段的点：速率取整段平均，
      * 时间取回放结束时刻。这样 --persist 在回放里也能验证到文件格式
@@ -10841,10 +11015,14 @@ int main(int argc, char **argv)
          * "三无行"之后更明显：整段 devices 直接空掉，裸 IP 链路用例就是
          * 这么红的）。 */
         g_report_now_ms = collector_last_ts(c);
+        /* stdout 路径没有"发布"这一步，重算（含 PCDN 行为兜底）在这里补，
+         * 与 --out / 控制线程两条路的口径保持一致 */
+        live_recount(st, collector_flow_table(c));
         report(st, show, topn, json);
     }
 
     collector_free(c);
+    g_live_st = NULL;
     stats_free(st);
     if (g_exec) {
         /* 收尾时把队列里还没下发的元素补上：ctl_stop 之后没有消费者了，

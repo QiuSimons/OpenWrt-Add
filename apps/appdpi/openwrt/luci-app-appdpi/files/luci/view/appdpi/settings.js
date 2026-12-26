@@ -75,6 +75,11 @@ const ENGINE = [
 	 * 服务本身的行为，其余几项才是采集参数。紧跟总开关放，用户找开关时
 	 * 不用在引擎参数里翻。 */
 	[ 'main', 'linklocal', '0', _('Show fe80:: addresses too. Off by default: a link-local address never leaves the local link, so it says little about which device this is. When on, they are listed after the device global and ULA addresses. It has no effect on traffic accounting.'), false, null, 'bool' ],
+	/* 中置信判据开关：默认关。帮助文字必须把收益与代价都写清——打开后
+	 * 能多认一些应用，但低置信判据可能归错应用，按应用的阻断/限速会
+	 * 波及正常流量，部分原本计入 PCDN 行为检测的流量也会被命名而移出
+	 * 该统计。保存/重载（服务重启）后生效。 */
+	[ 'main', 'medium_hookers', '0', _('Enable medium-confidence signatures from the rule pack. Off by default: only high-confidence signatures are loaded. When on, more applications can be recognized, but these signatures were extracted with lower confidence and may attribute traffic to the wrong application. If you use per-application blocking or rate limiting, such a misattribution can affect normal traffic. Some traffic currently counted under PCDN behaviour detection may also be named and drop out of that statistic. Takes effect after saving/reloading.'), false, null, 'bool' ],
 	/* 域名库补判：只在库文件存在时才出现（渲染前按 fs.stat 过滤）。
 	 * 默认开着——装了域名库就是想用它补判，关掉是例外而不是常态。 */
 	[ 'main', 'url_lib', '1', _('When on, the domain library supplements the signature library when no application is identified, raising the recognition rate. Matching is by main-domain suffix, so accuracy is limited and traffic may be attributed incorrectly.'), false, null, 'bool' ],
@@ -468,6 +473,7 @@ return view.extend({
 					: it[1] === 'output' ? _('Status Snapshot Directory')
 					: it[1] === 'rulepack' ? _('Rulepack Path')
 					: it[1] === 'linklocal' ? _('Show fe80:: Addresses')
+					: it[1] === 'medium_hookers' ? _('Enable Medium-Confidence Signatures')
 					: it[1] === 'url_lib' ? _('Enable Domain Library')
 					: it[1] === 'iface' ? _('Capture Interface')
 					: it[1] === 'timeout' ? _('Block Timeout (seconds)')

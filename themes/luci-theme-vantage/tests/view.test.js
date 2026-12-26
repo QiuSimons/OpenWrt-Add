@@ -1256,6 +1256,29 @@ test('health: the theme\'s tab title hears how many checks warn or err, with the
 	assert.ok(theme.includes("attributeFilter: [ 'data-vt-alert', 'data-vt-alert-count' ]"));
 });
 
+test('live pill: hidden age is idle, visible ages still update under either theme', () => {
+	const saved = { L: global.L, document: global.document, now: Date.now };
+	const api = Object.create(view);
+	let now = 1800000000000;
+	Date.now = () => now;
+	global.document = { hidden: false, documentElement: { setAttribute() {} } };
+	global.L = { env: { media: '/luci-static/vantage' } };
+	api.st = { lastOk: now - 10000 };
+	api.el = { live: { setAttribute(k, v) { this[k] = v; } }, liveText: { textContent: '' } };
+	const render = () => { now += 1000; api.paintLive(); return [ api.el.liveText.textContent, api.el.live.title ]; };
+	try {
+		assert.deepEqual(render(), render(), 'no hidden one-second changes');
+		assert.ok(api.el.live.hidden);
+		api.st.lastErr = new Error('test');
+		assert.notDeepEqual(render(), render(), 'reconnecting shows elapsed time');
+		assert.equal(api.el.live.hidden, false);
+		api.st.lastErr = null;
+		global.L.env.media = '/luci-static/bootstrap';
+		assert.notDeepEqual(render(), render(), 'Bootstrap shows elapsed time');
+		assert.equal(api.el.live.hidden, false);
+	} finally { global.L = saved.L; global.document = saved.document; Date.now = saved.now; }
+});
+
 test('live pill: under the Vantage theme only when not live; under another theme always', () => {
 	const saved = { L: global.L, document: global.document };
 	const pill = () => ({ className: '', hidden: false, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } });
@@ -1559,7 +1582,8 @@ test('deep links: moving from an open drawer to a client names the client', () =
 
 /* a tree of { tag, attrs, children } from E() stubs, as text and classes */
 function withDom(fn) {
-	const saved = { E: global.E, document: global.document };
+	const saved = { E: global.E, document: global.document, L: global.L };
+	global.L = { url: (...p) => '/cgi-bin/luci/' + p.join('/'), ...saved.L };
 	const node = () => ({ setAttribute() {}, appendChild() {}, style: { setProperty() {} } });
 	global.document = { createElementNS: node };
 	global.E = (tag, attrs, children) => ({ tag, attrs: attrs || {}, children: [].concat(children == null ? [] : children), style: { setProperty() {} },
@@ -1568,6 +1592,7 @@ function withDom(fn) {
 	finally {
 		if (saved.E === undefined) delete global.E; else global.E = saved.E;
 		if (saved.document === undefined) delete global.document; else global.document = saved.document;
+		if (saved.L === undefined) delete global.L; else global.L = saved.L;
 	}
 }
 const texts = n => n == null || n === '' ? [] : typeof n === 'string' ? [ n ] : n.children ? n.children.flatMap(texts) : [];
@@ -1894,6 +1919,18 @@ test('other lines: the uplink drawer shows the line asked for, its rates and rou
 		assert.ok(!texts({ children: self.drawerUplink('').body }).includes('Route metric'));
 	});
 });
+
+test('uplink drawer: neither family hides the other gateway or route metric on a dual-stack line (#344)', () => withDom(() => {
+	const self = Object.create(view);
+	const wan = LINE('wan', 'eth1', 10);
+	wan.gateway = '203.0.113.1';
+	wan.families = [ { family: 4, gateway: wan.gateway, metric: 10 }, { family: 6, gateway: 'fe80::1', metric: 1024 } ];
+	self.m = { uplink: wan, uplinks: [ wan, LINE('backup', 'eth2', 20) ] };
+	self.st = { uplinkRate: null, devRates: {}, hist: { net: {} } };
+	const shown = texts({ children: self.drawerUplink('').body });
+	assert.ok(shown.includes('fe80::1') && shown.includes(wan.gateway), 'both gateways');
+	assert.ok(shown.some(x => /IPv4 10.*IPv6 1024/.test(x)), 'both route preferences');
+}));
 
 test('uplink drawer: the delegated IPv6 prefix among the addresses, as text; no row where there is none', () => {
 	const self = Object.create(view);
@@ -3162,6 +3199,107 @@ const hall = (extra, report) => Object.assign({ id: AP_ID, name: 'ap-hall', addr
 	ssids: [ { ifname: 'phy1-ap0', bssid: '02:00:5e:10:00:11', ssid: 'Hall', freq: 5180, channel: 36, band: '5g' } ],
 	stations: [ { mac: '00:00:5e:00:53:21', ifname: 'phy1-ap0', signal: -88, rxRate: 72200, txRate: 144400, rx: 8000, tx: 64000, connected: 60 } ],
 	wired: [ { mac: '00:00:5e:00:53:31', port: 'lan2', speed: 1000 }, { mac: '00:00:5e:00:53:41', port: 'lan3', speed: 100, rx: 4000, tx: 9000 } ] }, report) }, extra);
+
+test('paired access points: repeat reports keep one observation and lost coverage does not disconnect a named client', () => withFakeDom(() => {
+	const old = Date.now, saved = global.L, start = 1800000000000;
+	const mac = '00:00:5e:00:53:21', host = '00:00:5e:00:53:31', local = '00:00:5e:00:53:05';
+	const self = Object.assign(Object.create(dview), { resolveMore() {}, saveStore() {}, aliases: {
+		[mac]: { name: 'Phone' }, [host]: { name: 'Printer' }, [local]: { name: 'Local' }
+	} });
+	let tick = start;
+	Date.now = () => tick;
+	global.L = { env: {}, url: (...p) => '/' + p.join('/') };
+	function poll(ms, ap, took = ms, asked = took) {
+		tick = start + ms;
+		return self.ingest({ at: tick, started: tick, info: { uptime: 100 + ms / 1000 },
+			collector: ap ? { aps: [ ap ] } : null, collectorAt: start + took, collectorAsked: start + asked, wifi: {}, assoc: {}, devs: {}, ifaces: [] });
+	}
+	try {
+		self.initState({ raw: {} });
+		poll(0, hall({ age: 0 }));
+		poll(5000, hall({ age: 0 }), 0);
+		poll(8500, hall({ age: 5 }), 8500, 5000);
+		poll(30150, hall({ age: 30, error: 'timeout' }));
+		poll(60000, hall({ age: 60, error: 'timeout' }));
+		assert.deepEqual(self.st.clientHist[mac].map(p => p[0]), [ start ], 'the same report, including subsecond jitter');
+		assert.deepEqual([ self.st.named[mac].at, self.st.named[host].at ], [ start, start ]);
+		const gone = poll(65000, hall({ age: 65, state: 'offline', error: 'timeout', report: null }));
+		assert.deepEqual(gone.offline.map(c => c.mac), [ local ], 'keep ordinary local offline entries');
+		assert.equal(gone.clientsPartial, true);
+		assert.doesNotMatch(self.drawerClient(mac).body[0].textContent, /Not connected|not associated/);
+		assert.deepEqual(poll(70000, null).offline.map(c => c.mac), [ local ]);
+		const partial = poll(75000, hall({ age: 1 }, { incomplete: true, stations: [] }));
+		assert.ok(!partial.offline.some(c => c.mac === mac));
+		assert.equal(self.st.named[host].at, start + 74000);
+		const clipped = poll(80000, hall({ age: 0 }, { wiredIncomplete: true, stations: [], wired: [] }));
+		assert.ok(!clipped.offline.some(c => c.mac === host), 'missing wired coverage');
+		assert.ok(clipped.offline.some(c => c.mac === mac), 'complete Wi-Fi list');
+		const fresh = poll(85000, hall({ age: 2 }, { stations: [] }));
+		assert.equal(fresh.offline.find(c => c.mac === mac).lastSeen, start);
+		assert.equal(fresh.clientsPartial, false);
+		poll(95000, hall({ age: 1 }));
+		assert.equal(self.st.clientHist[mac].at(-1)[0], start + 94000);
+		assert.equal(self.st.named[mac].at, start + 94000);
+	} finally { Date.now = old; global.L = saved; }
+}));
+
+test('paired access points: an unnamed client drawer waits for complete coverage of its own list', () => withFakeDom(() => {
+	const old = Date.now, saved = global.L, start = 1800000000000;
+	let tick = start;
+	Date.now = () => tick;
+	global.L = { env: {}, url: (...p) => '/' + p.join('/') };
+	try {
+		for (const wired of [ false, true ]) {
+			const mac = wired ? '00:00:5e:00:53:31' : '00:00:5e:00:53:21';
+			const self = Object.assign(Object.create(dview), { resolveMore() {}, saveStore() {}, el: {}, aliases: {} });
+			self.initState({ raw: {} });
+			function poll(ms, ap) {
+				tick = start + ms;
+				self.ingest({ at: tick, started: tick, info: { uptime: 100 + ms / 1000 },
+					collector: ap ? { aps: [ ap ] } : null, collectorAt: tick, collectorAsked: tick, wifi: {}, assoc: {}, devs: {}, ifaces: [] });
+			}
+			poll(0, hall({ age: 0 }));
+			self.ui.drawer = { kind: 'client', id: mac };
+			self.drawerClient(mac);
+			const status = () => self.drawerClient(mac).body[0].textContent;
+			poll(10000, null);
+			assert.match(status(), /Client list incomplete/);
+			assert.deepEqual(Object.keys(self.st.named), [], 'viewing a device adds no entry to the named history');
+			assert.equal(self.m.clientsPartial, false, 'no blanket warning for unrelated local clients');
+			poll(20000, hall({ age: 0 }, { wiredIncomplete: wired, incomplete: !wired, stations: [], wired: [] }));
+			assert.match(status(), /Client list incomplete/);
+			poll(30000, hall({ age: 0 }, { wiredIncomplete: !wired, incomplete: wired, stations: [], wired: [] }));
+			assert.match(status(), /Not connected/);
+		}
+	} finally { Date.now = old; global.L = saved; }
+}));
+
+test('network path: visible family facts stay tied to their link and all identifiers are sensitive (#344)', () => withFakeDom(() => {
+	const self = Object.create(dview);
+	const line = { iface: 'fiber', families: [
+		{ family: 4, iface: 'fiber', addresses: [ '203.0.113.2/24' ], prefixes: [], gateway: '203.0.113.1', dns: [ '192.0.2.53' ], proto: 'dhcp', uptime: 125 },
+		{ family: 6, iface: 'fiber6', addresses: [ '2001:db8:1::a/64' ], prefixes: [ '2001:db8:2::/56' ], gateway: 'fe80::1', dns: [ '2001:db8::53' ], proto: 'dhcpv6', uptime: 67 }
+	] };
+	const e = self.el = { upstream: new FNode('div'), connections: new FNode('span'), connectionValue: new FNode('b'), connectionBar: new FNode('span') };
+	self.m = { uplinks: [ line, { iface: 'backup', families: [ { ...line.families[0], iface: 'backup', addresses: [ '198.51.100.1/24' ] } ] } ] };
+	self.connections = { count: 225, max: 200 };
+	self.paintUpstreams();
+	const rows = e.upstream.find('vt-upstream');
+	assert.equal(rows.length, 3);
+	assert.match(rows[0].textContent, /IPv4.*203\.0\.113\.2\/24/);
+	assert.match(rows[1].textContent, /IPv6.*2001:db8:1::a\/64.*2001:db8:2::\/56/);
+	assert.match(rows[2].textContent, /backup.*198\.51\.100\.1/);
+	for (const text of [ 'fiber', 'fiber6', 'backup', '203.0.113.2', '2001:db8:1::a', '2001:db8:2::', 'fe80::1', '192.0.2.53', '2001:db8::53' ])
+		assert.ok(e.upstream.find('vt-sens').some(n => n.textContent.includes(text)), text);
+	assert.equal(e.connectionValue.textContent, '225 / 200');
+	assert.equal(e.connectionBar.style.width, '100.00%');
+	self.connections = null;
+	self.m.uplinks = [];
+	self.paintUpstreams();
+	assert.equal(e.connections.hidden, true);
+	assert.equal(e.upstream.hidden, true);
+	assert.equal(e.upstream.textContent, '');
+}));
 
 function hero(m) {
 	const self = Object.create(dview);
@@ -7165,6 +7303,53 @@ test('clients: live polls mutate keyed Wi-Fi, wired and group rows in place with
 	assert.equal(gtr.find('vt-group-name')[0], gname, 'same group name span');
 	assert.equal(gtr.find('vt-group-n')[0], gn, 'same group count span');
 	assert.equal(gn.textContent, '3 devices');
+}));
+
+test('chart reuses tooltip rows between samples and refreshes the same point after a new poll', () => withFakeDom(() => {
+	const now = Date.now(), points = [ [ now - 5000, 1000, 500 ], [ now, 2000, 250 ] ];
+	const nodes = [ 'chartRows', 'chartX', 'chartSub', 'chartOver', 'chartCursor', 'chartTip', 'chartLive' ];
+	const p = Object.assign(Object.create(dview), { m: { uplink: null, uplinks: [], radios: [] },
+		st: { hist: { net: { uplink: points } } }, ui: {}, chartStyle: 'overlay',
+		el: Object.fromEntries(nodes.map(k => [ k, new FNode('div') ])) });
+	p.paintChart();
+	p.chartShow({ t: now });
+	const tip = p.el.chartTip, first = tip.find('vt-tip-link')[0], spoken = p.el.chartLive.textContent;
+	assert.ok(first && spoken);
+	p.chartShow({ t: now - 5000 });
+	assert.equal(tip.find('vt-tip-link')[0] === first, true, 'keep the row');
+	assert.notEqual(spoken, p.el.chartLive.textContent, 'keyboard announces a different reading');
+	assert.match(first.textContent, /1 kbit\/s/);
+	p.chartHide();
+	points[0] = [ now - 5000, 3000, 500 ];
+	p.paintChart();
+	p.chartShow({ t: now - 5000 });
+	assert.equal(tip.hidden, false);
+	assert.match(tip.textContent, /3 kbit\/s/);
+	assert.match(p.el.chartLive.textContent, /3 kbit\/s/);
+	p.chartShow({ x: 0.1 });
+	assert.ok(tip.hidden, 'no tooltip over a gap');
+}));
+
+test('chart pointer moves share one frame and leaving cancels a queued tooltip', () => withFakeDom(() => {
+	const now = Date.now(), queue = new Map(), nodes = [ 'chartRows', 'chartX', 'chartSub', 'chartOver', 'chartCursor', 'chartTip', 'chartLive' ];
+	const p = Object.assign(Object.create(dview), { m: { uplink: null, uplinks: [], radios: [] },
+		st: { hist: { net: { uplink: [ [ now - 5000, 1000, 500 ], [ now, 2000, 250 ] ] } } }, ui: {}, chartStyle: 'overlay',
+		el: Object.fromEntries(nodes.map(k => [ k, new FNode('div') ])) });
+	p.paintChart();
+	let measures = 0;
+	p.el.chartOver.getBoundingClientRect = () => { measures++; return { width: 300, left: 10 }; };
+	window.requestAnimationFrame = fn => { queue.set(1, fn); return 1; };
+	window.cancelAnimationFrame = id => queue.delete(id);
+	for (const clientX of [ 10, 305, 310 ]) p.chartPointer({ clientX });
+	assert.equal(measures, 0);
+	assert.equal(queue.size, 1);
+	queue.get(1)(); queue.clear();
+	assert.equal(measures, 1);
+	assert.match(p.el.chartTip.textContent, /2 kbit\/s/);
+	p.chartPointer({ clientX: 305 });
+	p.chartHide();
+	assert.equal(queue.size, 0);
+	assert.equal(p.el.chartTip.hidden, true);
 }));
 
 test('Low-power chart allows jitter around ten-second samples without changing normal freshness', () => withFakeDom(() => {

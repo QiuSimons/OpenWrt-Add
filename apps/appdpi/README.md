@@ -2,8 +2,9 @@
 
 `appdpi` 是一个面向 Linux 与 OpenWrt 的应用识别与流量统计引擎。核心采用纯 C 实现，提供命令行工具、OpenWrt 软件包、LuCI 管理面板以及文本格式的规则库和域名库。
 
-- 应用识别：域名、TLS SNI、HTTP Host、URL、User-Agent、Referer、TLS 证书、JA3/JA3S、QUIC、载荷特征、IP/端口、协议特征与自定义规则
+- 应用识别：域名、TLS SNI、HTTP Host、URL、User-Agent、Referer、TLS 证书、JA3/JA3S、QUIC、载荷特征、IP/端口、协议特征与自定义规则；可选中置信特征（`[hookers_medium]`，默认关闭）以识别更多应用
 - 流量统计：按设备、应用、域名、对端聚合，支持历史趋势与流量日志
+- 虚拟身份：从 HTTP 明文参数（如 uin=/vuin=）提取终端使用的账号，随设备视图输出
 - 策略与限速：策略规则、时段、对象组、带宽通道与 tc/HTB 限速
 - 控制能力：nftables 阻断、eBPF/tc 分类器、DNS/连接日志外发（syslog、JSON Lines、HTTP 批量投递）
 - 数据增强：可选 CDN 服务商库与地理库（ip2region、纯真库、IPv6 库等）

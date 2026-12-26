@@ -384,13 +384,40 @@ test('vantage.aps normalize: names and SSIDs are well-formed UTF-8 without contr
 	assert.deepEqual(r.map(x => x.ssids[0].ssid), [ 'Café', '', '', 'x'.repeat(32), '', '\u{1F4FA}' ]);
 });
 
+test('vantage.aps view: increasing counters need the same boot, station and exclusive wired host', { skip: NO_UCODE }, () => {
+	const report = (uptime, connected, bytes) => ({ uptime, mac: MAC(15), ssids: [ { ifname: 'w0', bssid: MAC(16) } ],
+		stations: [ { mac: MAC(17), ifname: 'w0', connected, rx_bytes: bytes, tx_bytes: bytes } ],
+		ports: { lan1: { rx_bytes: bytes, tx_bytes: bytes, hosts: 1 } }, wired: [ { mac: MAC(18), port: 'lan1' } ] });
+	const old = report(300, 100, 1000), now = report(310, 110, 5000);
+	const inputs = [
+		[ now, old ], [ { ...now, uptime: 5 }, old ], [ { ...now, mac: MAC(1) }, old ],
+		[ { ...now, stations: [ { ...now.stations[0], ifname: 'w1' } ], ssids: [ { ifname: 'w1' } ] }, old ],
+		[ { ...now, ssids: [ { ifname: 'w0', bssid: MAC(1) } ] }, old ],
+		[ report(310, 1, 5000), old ],
+		[ now, { ...old, wired: [ { mac: MAC(4), port: 'lan1' } ] } ],
+		[ now, { ...old, ports: { lan1: { ...old.ports.lan1, hosts: 2 } } } ],
+		[ now, { ...old, wired: [] } ], [ now, { ...old, stations: [] } ]
+	];
+	const output = runModule(inputs.map(pair => [ 'view', ...pair, 10 ]));
+	const both = [ 3200, 3200 ], none = [ null, null ];
+	assert.deepEqual(output.map(v => [ v.stations[0].rx, v.stations[0].tx ]),
+		[ both, none, none, none, none, none, both, both, both, none ]);
+	assert.deepEqual(output.map(v => [ v.wired[0].rx, v.wired[0].tx ]),
+		[ both, none, none, both, both, both, none, none, none, both ]);
+	const conflict = { ...old, wired: old.wired.concat({ mac: MAC(19), port: 'lan1' }) };
+	const disputed = runModule([ [ 'view', now, conflict, 10 ], [ 'view', { ...now, wired: conflict.wired }, old, 10 ] ]);
+	assert.deepEqual(disputed.map(v => v.wired.map(c => [ c.rx, c.tx ])), [ [ none ], [ none, none ] ]);
+});
+
 test('vantage.aps view: rates from two reports, none across a reset or on a shared port', { skip: NO_UCODE }, () => {
 	const cur = { name: 'ap', model: '', uptime: 1, mac: null, ssids: [ { ifname: 'w0', bssid: null, ssid: 's', freq: 5180, channel: 36 } ],
 		stations: [ { mac: MAC(32), ifname: 'w0', signal: -50, rx_rate: 1, tx_rate: 2, rx_bytes: 2000, tx_bytes: 1000, connected: 3,
 			rx_phy: { mhz: 80, mcs: 9, nss: 2, ht: false, vht: true, he: false, eht: false, sgi: true }, tx_phy: null } ],
 		ports: { lan2: { speed: 100, rx_bytes: 500, tx_bytes: 600, hosts: 1 }, lan3: { speed: null, rx_bytes: 900, tx_bytes: 900, hosts: 2 } },
 		wired: [ { mac: MAC(48), port: 'lan2' }, { mac: MAC(49), port: 'lan3' }, { mac: MAC(50), port: 'lan3' } ] };
-	const prev = { stations: [ { mac: MAC(32), rx_bytes: 1000, tx_bytes: 2000 } ], ports: { lan2: { rx_bytes: 0, tx_bytes: 100 }, lan3: { rx_bytes: 0, tx_bytes: 0 } } };
+	/* Both normalized reports identify the interface and the owners of the ports. */
+	const prev = { stations: [ { mac: MAC(32), ifname: 'w0', rx_bytes: 1000, tx_bytes: 2000 } ], wired: cur.wired,
+		ports: { lan2: { hosts: 1, rx_bytes: 0, tx_bytes: 100 }, lan3: { hosts: 2, rx_bytes: 0, tx_bytes: 0 } } };
 	const [ v, first ] = runModule([ [ 'view', cur, prev, 10 ], [ 'view', cur, null, 0 ] ]);
 	const [ links ] = runModule([ [ 'view', { ...cur, ssids: [ { freq: 6250, channel: 60 }, { freq: 5975, channel: 5 }, { freq: 5935, channel: 2 } ] }, null, 0 ] ]);
 	assert.deepEqual(links.ssids.map(n => [ n.freq, n.band ]), [ [ null, null ], [ 5975, '6g' ], [ 5935, '6g' ] ]);
@@ -405,7 +432,7 @@ test('vantage.aps view: rates from two reports, none across a reset or on a shar
 	assert.deepEqual(runModule([ [ 'view', Object.assign({ macs: [ MAC(1), MAC(2) ] }, cur), null, 0 ] ])[0].macs, [ MAC(1), MAC(2) ]);
 	/* counters a terabyte apart, or near the top of 64 bits: no rate, and no wrapped number */
 	const huge = Object.assign({}, cur, { stations: [ Object.assign({}, cur.stations[0], { rx_bytes: 9223372036854775807, tx_bytes: 1000 + 1099511627776 }) ] });
-	const [ h ] = runModule([ [ 'view', huge, { stations: [ { mac: MAC(32), rx_bytes: 1000, tx_bytes: 1000 } ], ports: {} }, 10 ] ]);
+	const [ h ] = runModule([ [ 'view', huge, { stations: [ { mac: MAC(32), ifname: 'w0', rx_bytes: 1000, tx_bytes: 1000 } ], ports: {} }, 10 ] ]);
 	assert.deepEqual([ h.stations[0].rx, h.stations[0].tx ], [ null, 879609302220 ]);
 });
 
@@ -996,7 +1023,7 @@ function reportRun(o) {
 	const made = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [];
 	if (o.refused) return { status: r.status, stdout: r.stdout, calls: made };
 	assert.equal(r.status, 0, r.stderr);
-	return { out: JSON.parse(r.stdout), calls: made };
+	return { out: JSON.parse(r.stdout), calls: made, stdout: r.stdout };
 }
 
 const REPORT_UBUS = {
@@ -1029,6 +1056,42 @@ const REPORT_UBUS = {
 };
 /* and the switch chip's counters (#156): the dashboard's plugin runs ethtool for them, the report only asks */
 const REPORT_CALLS = [ 'service list', 'system board', 'system info', 'iwinfo devices', 'iwinfo info', 'iwinfo assoclist', 'network.interface dump', 'luci.vantage wired', 'luci.vantage.ports counters' ];
+
+test('report: unavailable radios, failed station lists and capped results cannot prove absence', { skip: NO_UCODE }, () => {
+	const read = changes => reportRun({ ubus: { ...REPORT_UBUS, ...changes }, arp: [ [ '192.0.2.1', '0x1', '0x2', MAC(64), '*', 'br-lan' ] ] }).out;
+	const none = read({ 'iwinfo devices': { devices: [] } });
+	assert.equal(none.incomplete, undefined, 'no Wi-Fi interfaces is a valid observation');
+	const crowd = Array.from({ length: 257 }, (_, i) => ({ mac: '02:00:5e:00:' + (i >> 8).toString(16).padStart(2, '0') + ':' + (i & 255).toString(16).padStart(2, '0') }));
+	for (const [ change, count ] of [
+		[ { 'iwinfo devices': null }, 0 ], [ { 'iwinfo info ra0': null }, 2 ],
+		[ { 'iwinfo assoclist ra0': {} }, 2 ], [ { 'iwinfo assoclist ra0': { results: crowd } }, 256 ]
+	]) {
+		const out = read(change);
+		assert.equal(out.incomplete, true);
+		const [ r ] = runModule([ [ 'normalize', out ] ]);
+		const [ v ] = runModule([ [ 'view', r, null, 0 ] ]);
+		assert.deepEqual([ r.incomplete, v.incomplete, v.stations.length ], [ true, true, count ]);
+	}
+	assert.equal(runModule([ [ 'normalize', { ...none, incomplete: 'yes' } ] ])[0].incomplete, undefined);
+});
+
+test('paired wired hosts: a partial forwarding table cannot prove a port has one host', { skip: NO_UCODE }, () => {
+	const read = (wired, arp = [ [ '192.0.2.1', '0x1', '0x2', MAC(64), '*', 'br-lan' ] ]) =>
+		reportRun({ ubus: { ...REPORT_UBUS, 'luci.vantage wired': wired }, arp }).out;
+	const rows = REPORT_UBUS['luci.vantage wired'], ok = read(rows);
+	assert.equal(ok.wired_incomplete, undefined);
+	const crowd = Array.from({ length: 129 }, (_, i) => ({ mac: '02:00:5e:00:40:' + i.toString(16).padStart(2, '0'), port: 'lan2' }));
+	for (const out of [ read(null), read(rows, []), read({ ...rows, crowded: true }),
+		read({ ...rows, truncated: true }), read({ hosts: [ rows.hosts[0], ...crowd ] }) ]) {
+		assert.equal(out.wired_incomplete, true);
+		assert.equal(out.incomplete, undefined, 'the radio lists still stand');
+	}
+	const [ a, b ] = runModule([ [ 'normalize', ok ], [ 'normalize', read({ ...rows, truncated: true }) ] ]);
+	const withByte = (x, v) => ({ ...x, ports: { ...x.ports, lan2: { ...x.ports.lan2, rx_bytes: v, tx_bytes: v } } });
+	const seen = runModule([ [ a, a ], [ a, b ], [ b, a ] ].map(([ next, prev ]) => [ 'view', withByte(next, 4000), withByte(prev, 1000), 10 ]));
+	assert.equal(seen[2].wiredIncomplete, true);
+	assert.deepEqual(seen.map(r => [ r.wired[0].rx, r.wired[0].tx ]), [ [ 2400, 2400 ], [ null, null ], [ null, null ] ]);
+});
 
 test('report: SSIDs, stations, and the wired hosts past the uplink', { skip: NO_UCODE }, () => {
 	const { out, calls } = reportRun({ ubus: REPORT_UBUS, arp: [ [ '192.0.2.1', '0x1', '0x2', MAC(64), '*', 'br-lan' ], [ '192.0.2.99', '0x1', '0x0', MAC(65), '*', 'br-lan' ] ] });
@@ -1507,7 +1570,8 @@ function runCollector(o, steps) {
 	fs.writeFileSync(script, src);
 	fs.writeFileSync(file, JSON.stringify(steps.map(s => s.write ? { write: [ p(s.write[0]), s.write[1] ] } : s.block ? { block: p(s.block) } : s)));
 	fs.writeFileSync(stub, JSON.stringify({ ubus: { 'network.interface dump': o.dump ?? DUMP } }));
-	const r = spawnSync(UCODE, ucodeArgs().concat([ '-D', 'CASES=' + file, '-D', 'SANDBOX=' + dir, '-D', 'STUBFILE=' + stub, script ]), { encoding: 'utf8', timeout: 60000 });
+	const r = spawnSync(UCODE, ucodeArgs().concat([ '-D', 'CASES=' + file, '-D', 'SANDBOX=' + dir, '-D', 'STUBFILE=' + stub,
+		'-D', 'CALLSFILE=' + p('calls.log'), script ]), { encoding: 'utf8', timeout: 60000 });
 	assert.equal(r.status, 0, r.error ? 'the collector did not end: ' + r.error.message : r.stderr);
 	const log = fs.existsSync(p('dbclient.log')) ? fs.readFileSync(p('dbclient.log'), 'utf8').trim().split('\n') : [];
 	return { results: JSON.parse(r.stdout), log, calls: log.filter(l => l.startsWith('argv: ')), sb: { dir, p } };
@@ -1541,6 +1605,31 @@ test('collector: nothing runs without a viewer; a viewer gets one fetch per acce
 	/* after the pause the last report stands until the next fetch has ended */
 	assert.equal(results[4].aps[0].state, 'ok');
 	assert.ok(results[4].aps[0].age >= 58, 'age ' + results[4].aps[0].age);
+});
+
+test('collector: stagger large sites, share interface checks only within a tick and keep each AP on its schedule', { skip: NO_UCODE }, () => {
+	const aps = Array.from({ length: 16 }, (_, i) => ({ id: (0xb0 + i).toString(16).padStart(16, '0'),
+		name: 'ap' + i, key: key(60 + i), addr: '192.0.2.' + (20 + i), port: 22, mac: MAC(0x70 + i), net: 'lan' }));
+	const hosts = Object.fromEntries(aps.map((a, i) => [ a.addr, { out: apReport(i, 1000) } ]));
+	const stats = runCollector({ aps, hosts }, [ ASK, wait(1), ASK, wait(2), ASK, wait(2), ASK, wait(2), ASK, wait(52) ]);
+	assert.deepEqual(stats.results.filter(Boolean).map(r => r.aps.filter(a => a.report).length), [ 0, 5, 10, 15, 16 ]);
+	for (const a of aps)
+		assert.equal(stats.calls.filter(l => l.includes('root@' + a.addr + ' ')).length, 6, a.name + ' read every 10 s');
+	const dumps = r => fs.readFileSync(r.sb.p('calls.log'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+	assert.deepEqual(dumps(stats), Array(24).fill('network.interface dump'));
+	const faults = { ...hosts, [aps[0].addr]: { hang: '' } };
+	delete faults[aps[5].addr];
+	const degraded = runCollector({ aps, hosts: faults }, [ ASK, wait(59), ASK ]);
+	for (const a of aps.slice(1).filter(a => a !== aps[5]))
+		assert.equal(degraded.calls.filter(l => l.includes('root@' + a.addr + ' ')).length, 6, 'healthy peer ' + a.name);
+	const current = degraded.results.at(-1).aps;
+	assert.equal(current.filter(a => a.state === 'ok').length, 14);
+	assert.equal(current[0].error, 'timeout');
+	assert.equal(current[5].state, 'offline');
+	const moved = runCollector({ aps: aps.slice(0, 2), hosts, dump: { __seq: [ { interface: [ LAN_IF ] }, { interface: [ LAN_MOVED ] } ] } },
+		[ ASK, wait(12), ASK ]);
+	assert.equal(moved.calls.length, 2, 'both addresses checked against the new network before the second round');
+	assert.equal(dumps(moved).length, 2, 'no interface cache across ticks');
 });
 
 /* OpenWrt's uloop holds a timer until it is cancelled, fired or not (the double does too): an
@@ -1871,6 +1960,8 @@ test('collector: the paired list is read again when it changes, even within a se
 	const { results } = runCollector({ aps, hosts }, [ ASK, wait(2), ASK, { write: [ 'etc/vantage/aps.json', JSON.stringify(aps.slice(1)) ] }, ASK,
 		{ write: [ 'etc/vantage/aps.json', JSON.stringify(aps.slice(1).concat([ AP2 ])) ] }, ASK ]);
 	assert.deepEqual(results[2].aps.map(a => a.report.stations.length), [ 256, 256, 256, 256, 0 ], '1024 in all, the first access points first');
+	assert.equal(results[2].aps[4].report.incomplete, true, 'the collector cut this list');
+	assert.equal(results[4].aps[3].report.stations.length, 256, 'the same report is intact when the budget frees up');
 	assert.deepEqual(results[4].aps.map(a => a.name), [ 'ap1', 'ap2', 'ap3', 'ap4' ], 'removed at once');
 	assert.deepEqual(results[6].aps.map(a => a.name), [ 'ap1', 'ap2', 'ap3', 'ap4', 'ap-den' ], 'and added, in the same second');
 	assert.equal(results[6].aps[4].state, 'waiting');
@@ -1966,7 +2057,59 @@ test('collector: a report over 128 KiB is read, a field an access point may add 
 	}
 });
 
-/* The fullest report since each station carries its link (#155) and each port the switch's counters (#156): 256 stations
+test('report: large sites fit the AP wire budget with native ucode spacing and keep every link', { skip: NO_UCODE }, () => {
+	const bytes = Number.MAX_SAFE_INTEGER;
+	const radio = { rate: 100000000, bytes, mhz: 160, mcs: 11, nss: 16, vht: true, short_gi: true,
+		packets: 4294967295, retries: 4294967295, failed: 4294967295 };
+	const mac = i => '02:00:5e:10:' + [ i >> 8, i & 255 ].map(v => v.toString(16).padStart(2, '0')).join(':');
+	const devices = Array.from({ length: 16 }, (_, i) => 'radio' + String(i).padStart(10, '0'));
+	const ports = Array.from({ length: 32 }, (_, i) => 'port' + String(i).padStart(11, '0'));
+	const devs = Object.fromEntries(ports.map((p, i) => [ p, { address: mac(500 + i), speed: '1000000',
+		'statistics/rx_bytes': String(bytes), 'statistics/tx_bytes': String(bytes) } ]));
+	for (let i = 0; i < 32; i++) devs['own' + i] = mac(600 + i);
+	const hosts = Array.from({ length: 128 }, (_, i) => ({ mac: mac(300 + i), port: ports[i % 32] }));
+	const ubus = { ...REPORT_UBUS, 'system board': { model: ','.repeat(64) }, 'system info': { uptime: 2147483647 },
+		'iwinfo devices': { devices }, 'luci.vantage wired': { truncated: true, hosts: [ { mac: MAC(64), port: 'lan1' }, ...hosts ] },
+		'luci.vantage.ports counters': { ports: Object.fromEntries(ports.map(p => [ p, { rx_bytes: bytes, tx_bytes: bytes } ])) } };
+	for (const [ i, dev ] of devices.entries()) {
+		ubus['iwinfo info ' + dev] = { mode: 'Master', bssid: mac(800 + i), ssid: ','.repeat(32), frequency: 5180, channel: 36, htmode: 'VHT80+80', txpower: 23 };
+		ubus['iwinfo assoclist ' + dev] = { results: Array.from({ length: i === 15 ? 17 : 16 }, (_, j) =>
+			({ mac: mac(16 * i + j), signal: -120, connected_time: 2147483647, rx: radio, tx: radio })) };
+	}
+	const read = data => reportRun({ ubus: data, devs, arp: HW_ARP, hostname: ','.repeat(63) });
+	for (const n of [ 104, 105 ]) {
+		const partial = { ...ubus, 'iwinfo devices': { devices: devices.concat('extra') },
+			'iwinfo info extra': { mode: 'Master', ssid: 'Extra', bssid: mac(900) } };
+		for (const [ i, dev ] of devices.entries()) {
+			const key = 'iwinfo assoclist ' + dev;
+			partial[key] = { results: ubus[key].results.slice(0, Math.max(0, n - i * 16)) };
+		}
+		const { stdout, out } = read(partial);
+		assert.deepEqual([ out.stations.length, out.incomplete, out.wired_incomplete ], [ n, true, true ]);
+		assert.ok(stdout.match(/,/g).length <= 4096, n + ' stations fit the 1.1 comma limit');
+		assert.ok(Buffer.byteLength(stdout) <= 131072);
+		assert.equal(out.stations[0].rx_phy.ht, n === 104 ? false : undefined);
+		assert.equal(out.stations[0].tx_phy.sgi, true);
+	}
+	const { stdout, out } = read(ubus);
+	assert.deepEqual([ out.ssids.length, out.stations.length, out.wired.length, Object.keys(out.ports).length, out.macs.length ], [ 16, 256, 128, 32, 64 ]);
+	assert.deepEqual([ out.incomplete, out.wired_incomplete ], [ true, true ]);
+	assert.ok(Buffer.byteLength(stdout) <= 131072, Buffer.byteLength(stdout) + ' bytes on the wire');
+	assert.ok(stdout.match(/,/g).length <= 8192);
+	const actual = runCollector({ hosts: { '192.0.2.10': { out: stdout } } }, [ ASK, wait(2), ASK ]).results[2].aps[0];
+	assert.deepEqual([ actual.state, actual.report.stations.length, actual.report.wired.length ], [ 'ok', 256, 128 ]);
+	const [ received ] = runModule([ [ 'normalize', out ] ]);
+	assert.equal(received.stations.length, 256);
+	for (const s of received.stations) {
+		assert.equal(s.tx_failed, 4294967295);
+		assert.equal(s.rx_bytes, bytes);
+		for (const link of [ s.rx_phy, s.tx_phy ])
+			assert.deepEqual(link, { mhz: 160, mcs: 11, nss: 16, ht: false, vht: true, he: false, eht: false, sgi: true });
+	}
+});
+
+/* Keep accepting the dense representation from older reports, even with both coverage flags.
+   The fullest report since each station carries its link (#155) and each port the switch's counters (#156): 256 stations
    with rx_phy and tx_phy, 32 ports with hw_rx_bytes and hw_tx_bytes, 16 SSIDs, 128 wired hosts, every number at its
    longest, and the free text (name, model, SSIDs) full of braces or commas, which the counts take as they stand */
 test('collector: the fullest report an access point can make now passes the counts, whatever its free text holds', { skip: NO_UCODE }, () => {
@@ -2000,6 +2143,15 @@ test('collector: the fullest report an access point can make now passes the coun
 	assert.equal(withPower.state, 'ok');
 	assert.equal(withPower.report.ssids[15].txpower, 23);
 	assert.equal(withPower.report.stations[255].txFailed, 4294967295);
+	const marked = JSON.stringify({ ...max, incomplete: true });
+	assert.equal(marked.match(/,/g).length, 8180, 'one optional bit still fits the v1 envelope');
+	const flagged = runCollector({ hosts: { '192.0.2.10': { out: marked } } }, [ ASK, wait(2), ASK ]).results[2].aps[0];
+	assert.deepEqual([ flagged.state, flagged.report.incomplete, flagged.report.stations.length ], [ 'ok', true, 256 ]);
+	const both = JSON.stringify({ ...max, incomplete: true, wired_incomplete: true });
+	assert.equal(both.match(/,/g).length, 8181);
+	assert.ok(Buffer.byteLength(both) <= 131072, 'legacy collector byte budget');
+	const covered = runCollector({ hosts: { '192.0.2.10': { out: both } } }, [ ASK, wait(2), ASK ]).results[2].aps[0];
+	assert.deepEqual([ covered.state, covered.report.incomplete, covered.report.wiredIncomplete ], [ 'ok', true, true ]);
 	for (const fill of [ 'x', '{', '[', ',' ]) {
 		const out = full(fill);
 		const { results } = runCollector({ hosts: { '192.0.2.10': { out } } }, [ ASK, wait(2), ASK ]);

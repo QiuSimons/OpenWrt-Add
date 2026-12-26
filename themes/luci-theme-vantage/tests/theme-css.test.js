@@ -828,6 +828,13 @@ test('navigation: keep focus inside the row, leave room for loading, and reveal 
 	for (const r of snapshots) assert.match(r.media, /prefers-reduced-motion: no-preference/);
 });
 
+test('loading state never makes a dashboard ancestor a :has() dependency of another element', () => {
+	for (const r of themeRules) for (const s of r.sel) {
+		if (!/(?:#view|\.vt-main|\.vt-frame):has\(/.test(s)) continue;
+		assert.doesNotMatch(s, /:has\([^)]*\)\s+(?:[~>+]|#|\.)/, s);
+	}
+});
+
 test('page loader: one delayed status spans both LuCI startup frames and leaves small spinners alone', () => {
 	const ring = themeRules.find(r => r.sel.includes('.vt-view-loading > .spinning::before'));
 	assert.ok(ring);
@@ -835,7 +842,14 @@ test('page loader: one delayed status spans both LuCI startup frames and leaves 
 	assert.match(ring.body, /border-width:\s*\.25rem;/);
 	const base = themeRules.find(r => r.sel.includes('.vt-view-loading') && !r.media);
 	assert.match(base.body, /display:\s*none/);
-	const reveal = themeRules.find(r => r.sel.some(s => s.endsWith('~ .vt-view-loading')) && r.body.includes('display: flex'));
+	const reveal = themeRules.find(r => r.sel.some(s => s.startsWith('.vt-main:has(> .vt-view-loading):has(')) && r.body.includes('--vt-pending: flex'));
+	assert.ok(reveal);
+	assert.match(reveal.body, /--vt-core-spinner:\s*none/);
+	for (const sel of [ '.vt-main > .vt-view-loading', '.vt-main > .vt-skeleton' ])
+		assert.ok(themeRules.some(r => r.sel.includes(sel) && /display:\s*var\(--vt-pending, none\)/.test(r.body)), sel);
+	assert.ok(themeRules.some(r => r.sel.includes('#view > div[class="spinning"]:first-child') && /display:\s*var\(--vt-core-spinner, flex\)/.test(r.body)));
+	assert.match(reveal.sel.join(','), /> #view > div\[class="spinning"\]:only-child/);
+	assert.match(reveal.sel.join(','), /> #view > div\[class="spinning"\]:first-child \+ script:last-child/);
 	assert.match(reveal.sel.join(','), /:only-child/);
 	assert.match(reveal.sel.join(','), /\+ script:last-child/);
 	const delay = themeRules.find(r => r.sel.includes('.vt-view-loading') && /vt-load-in/.test(r.body));

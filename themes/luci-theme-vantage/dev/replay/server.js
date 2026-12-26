@@ -539,6 +539,10 @@ for (const d of appDirs.concat(themeDir ? [ path.resolve(themeDir, '../../..') ]
 }
 if (opts.tiles) grantGroups(tiles.acl(opts.tiles === 'four'));
 if (opts.traffic) grantGroups(traffic.acl());
+/* LuCI grants these aggregate counters to its own status group. */
+const statusGroup = 'luci-mod-status-index';
+if (fs.existsSync(path.join(rootfs, 'usr/share/rpcd/acl.d', statusGroup + '.json')))
+	ACL_GROUPS[statusGroup] = [ 'read' ];
 
 /* ucode environment the templates see */
 function templateEnv(req, resolved, loggedIn, form) {
@@ -685,6 +689,10 @@ function ubusReply(msg) {
 		if (!anonAllowed(object, method)) return Object.assign(reply, { error: { code: -32002, message: 'Access denied' } });
 		if (object === 'session' && method === 'access')
 			return Object.assign(reply, { result: [ 0, { access: !!(args && args.scope === 'ubus' && anonAllowed(args.object, args.function)) } ] });
+	}
+	if (opts.demo && sid === SID && ACL_GROUPS[statusGroup] && object === 'file' && method === 'read') {
+		if (args?.path === '/proc/sys/net/netfilter/nf_conntrack_count') return Object.assign(reply, { result: [ 0, { data: '412\n' } ] });
+		if (args?.path === '/proc/sys/net/netfilter/nf_conntrack_max') return Object.assign(reply, { result: [ 0, { data: '4096\n' } ] });
 	}
 	/* one device by name, as netifd answers it: that device's entry in
 	   the (transformed) dump, which is what the recording has */

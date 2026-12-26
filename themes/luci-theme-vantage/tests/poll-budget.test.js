@@ -22,22 +22,20 @@ async function dashboard(scenario, low, run, setup) {
 		c.calls.push({ object, method, params });
 		/* No add-ons, an AP with two radios and three networks, or a
 		   router with a switch and a second WAN. */
-		if (object === 'session') return params.object ? false : { ubus: {} };
+		if (object === 'session' && (params.object || scenario !== 'summary')) return params.object ? false : { ubus: {} };
 		const req = { params: [ '', object, method, params ] };
 		const poll = 1 + c.t / 5;
 		const state = { baseS: start / 1000 - 5, tick: poll };
 		const { result } = handleUbus(req, state, { scenario, poll });
 		let answer = result.length === 1 ? result[0] : result[1];
-		if (object === 'file') answer = { data: 'cpu  ' + (5000 + c.t * 25) + ' 0 0 ' + (8000 + c.t * 75) + ' 0 0 0 0\n' };
+		if (object === 'file' && params.path === '/proc/stat') answer = { data: 'cpu  ' + (5000 + c.t * 25) + ' 0 0 ' + (8000 + c.t * 75) + ' 0 0 0 0\n' };
 		if (object.startsWith('hostapd.'))
 			answer = method === 'get_clients' ? { clients: {} } : { bssid: '02:00:5e:10:00:01' };
 		if (scenario === 'ap' && method === 'wireless') {
 			answer.radio0.interfaces.push(answer.radio2.interfaces[0]);
 			delete answer.radio2;
 		}
-		if (object === 'luci.vantage.ports') answer = { v: 1, state: 'none', ports: {} };
-		if (method === 'routes' && scenario !== 'weighted') answer = { routes: [ { family: 4, dev: 'eth1', metric: 0 } ] };
-		await c.change(object, method, answer);
+		await c.change(object, method, answer, params);
 		if (o.expect) {
 			const [ key, fallback ] = Object.entries(o.expect)[0];
 			if (key) answer = answer?.[key];
@@ -87,6 +85,113 @@ test('poll budget: active two-radio dashboard, measured CPU and uplink, no fast 
 		assert.equal(calls.length, low ? 106 : 264);
 	});
 });
+
+test('network summary: connection reads follow the full scheduler and stop for hidden paths (#344)', async () => {
+	for (const low of [ false, true ]) await dashboard('summary', low, async (c, v) => {
+		const reads = [], counts = [ 'count', 'max' ].map(x => '/proc/sys/net/netfilter/nf_conntrack_' + x);
+		assert.deepEqual(v.connections, { count: 412, max: 4096 });
+		for (let s = 1; s <= 150; s++) {
+			v.hiddenHero = s > 60 && s <= 120;
+			const calls = await c.step(s);
+			const paths = calls.filter(r => r.object === 'file' && r.params.path !== '/proc/stat').map(r => r.params.path);
+			if (paths.length) {
+				assert.deepEqual(paths, counts);
+				reads.push(s);
+			}
+		}
+		assert.deepEqual(reads, low ? [ 30, 60, 150 ] : [ 15, 30, 45, 60, 125, 140 ]);
+	});
+});
+
+for (const failing of [ 'thermal', 'wired', 'wireless', 'truncated', 'assoclist' ])
+	test('Low-power: retry ' + failing + ' independently, bound persistent faults and recover', () => dashboard('ap', true, async (c, v) => {
+		const observed = [];
+		c.change = (object, method, data) => {
+			if (c.t < 30 || c.t >= 150) return;
+			if (method === failing) throw new Error('test timeout');
+			if (method === 'wired' && failing === 'truncated') data.truncated = true;
+		};
+		for (let s = 5; s <= 150; s += 5) {
+			const calls = await c.step(s);
+			observed.push(...calls.map(q => [ s, q.method ]));
+			if (s >= 30 && s < 150) {
+				if (failing === 'thermal') assert.deepEqual(v.lastRaw.thermal, []);
+				else assert.equal(v.lastRaw.clientsPartial, true, 'absence is inconclusive while ' + failing + ' is down');
+			}
+		}
+		const ticks = m => [ ...new Set(observed.filter(([, method ]) => m === method).map(([ at ]) => at)) ];
+		const failed = failing === 'truncated' ? 'wired' : failing;
+		assert.ok(ticks(failed).includes(35), 'retry on the next five-second tick');
+		for (const method of [ 'thermal', 'wired', 'wireless' ]) {
+			if (method !== failed) assert.deepEqual(ticks(method), [ 30, 60, 90, 120, 150 ], method);
+			else assert.ok(ticks(method).length <= 7, method + ' backed off');
+		}
+		assert.equal(ticks('dump').length, 30, 'link checks remain every five seconds');
+		assert.equal(ticks('read').filter(s => s > 60 && s <= 120).length, 6, 'regular CPU ticks');
+		assert.equal(v.lastRaw.clientsPartial, false);
+		assert.ok(v.lastRaw.thermal.length);
+	}));
+
+test('Low-power: a new wired host cannot keep failed hint lookups hot indefinitely', () => dashboard('ap', true, async (c, v) => {
+	const mac = '02:00:5e:13:00:99', calls = [];
+	c.change = (object, method, data) => {
+		if (c.t < 30) return;
+		if (method === 'wired') data.hosts.push({ mac, port: 'lan1', bridge: 'br-lan', seen: 1 });
+		if (method === 'getHostHints') {
+			if (c.t < 150) throw new Error('test timeout');
+			data[mac] = { name: 'study', ipaddrs: [] };
+		}
+	};
+	for (let s = 5; s <= 165; s += 5) calls.push(...(await c.step(s)).map(x => [ s, x.method ]));
+	const ticks = m => calls.filter(([, method ]) => method === m).map(([ at ]) => at);
+	assert.deepEqual(ticks('getHostHints').filter(t => t <= 120), [ 30, 35, 60, 90, 120 ]);
+	assert.equal(ticks('read').filter(s => s > 60 && s <= 120).length, 6);
+	assert.equal(v.lastRaw.hints[mac].name, 'study');
+	assert.deepEqual(ticks('getHostHints').filter(t => t >= 150), [ 150, 155, 160 ], 'resume all three successful lookups');
+}));
+
+const vlanBudgets = [ [ 4, 150, 12 ], [ 15, 480, 12 ], [ 16, 0, 36 ], [ 32, 0, 36 ] ];
+for (const [ count, named, snapshots ] of vlanBudgets) test('uplink subtracts all ' + count + ' VLANs without exceeding the fast read budget', () =>
+	dashboard('router', false, async (c, v) => {
+		const reads = [];
+		for (let s = 1; s <= 60; s++) {
+			const calls = await c.step(s);
+			const devices = calls.filter(r => r.object === 'network.device');
+			assert.ok(devices.filter(d => d.params.name).length <= 16, 'bounded even on a wide trunk');
+			assert.ok(devices.filter(d => !d.params.name).length <= 1, 'one snapshot on a shared poll tick');
+			reads.push(...devices);
+		}
+		assert.equal(v.m.uplink.minus.length, count);
+		assert.equal(reads.filter(r => r.params.name).length, named);
+		assert.equal(reads.filter(r => !r.params.name).length, snapshots);
+		const expected = { rx: 3520000 - count * 8000, tx: 928000 - count * 8000 };
+		assert.deepEqual(v.st.uplinkRate, expected);
+		const last = () => v.st.hist.net['up:' + v.m.uplink.iface].at(-1)[0];
+		const at = last();
+		await c.step(62);
+		assert.equal(last(), at, 'one partial pair cannot produce a rate');
+		assert.equal(v.st.uplinkRate, null, 'no stale display while subtraction is incomplete');
+		await c.step(64);
+		assert.equal(last(), at, 'do not subtract a delta from a fabricated zero');
+		assert.equal(v.st.uplinkRate, null, 'wait for a fresh interval');
+		await c.step(65);
+		await c.step(66);
+		assert.ok(last() > at);
+		assert.deepEqual(v.st.uplinkRate, expected);
+	}, c => {
+		c.change = (object, method, data, params) => {
+			for (let i = 0; i < count; i++) {
+				const name = 'eth1.' + (10 + i);
+				if (object === 'network.interface') data.interface.push({ interface: 'vl' + i, up: true, device: name, l3_device: name, proto: 'static' });
+				if (object !== 'network.device') continue;
+				const vlan = { up: true, parent: 'eth1', type: '8021q', statistics: { rx_bytes: c.t * 1000, tx_bytes: c.t * 1000 } };
+				if (i === count - 1 && c.t === 62) delete vlan.statistics.rx_bytes;
+				const requested = params.name;
+				if (!requested) data[name] = vlan;
+				else if (requested === name) Object.assign(data, vlan);
+			}
+		};
+	}));
 
 test('Low-power: flapping addresses use the same three reads once and stay within the five-second budget', () => dashboard('ap', true, async (c, v) => {
 	c.change = (object, method, reply) => {
@@ -399,6 +504,25 @@ test('Low-power: an empty route list is a valid probe result', () => dashboard('
 	assert.deepEqual(v.lastRaw.routes, []);
 	assert.deepEqual(v.m.uplinks.map(x => x.routeWeight), [ undefined, undefined ]);
 }));
+
+test('Low-power: retry a busy switch once after success and return to normal cadence through a long outage', () =>
+	dashboard('router', true, async (c, v) => {
+		const reads = [];
+		for (let s = 5; s <= 150; s += 5) {
+			const batch = await c.step(s);
+			if (batch.some(r => r.method === 'counters')) reads.push(s);
+			if (s === 30 || s === 150) assert.equal(v.st.devRates.lan1.rx, 16e6);
+		}
+		assert.ok(reads.includes(45), 'retry the first missed reply');
+		assert.deepEqual(reads.filter(s => s > 60 && s <= 120), [ 70, 80, 90, 100, 110, 120 ]);
+	}, c => {
+		dsaPorts(() => false)(c);
+		const healthy = c.change;
+		c.change = (object, method, data) => {
+			if (method === 'counters' && c.t >= 40 && c.t <= 120) data.state = 'busy';
+			else healthy(object, method, data);
+		};
+	}));
 
 test('Low-power: one permanently missing port cannot force full polls every five seconds', () =>
 	dashboard('router', true, async (c, v) => {

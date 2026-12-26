@@ -12,6 +12,8 @@
   * 有引用的必须保留。删掉会让那些记录变成孤儿规则（app_id 不在 [apps]
     里），引擎加载时会报错或静默丢弃。这类应用在面板上仍然显示「无静态
     特征」——它确实没有静态判据，只是被别的段引用着。
+  * 引擎兜底归因的 {5, 26, 63, 91} 即使无判据、无引用也必须保留，
+    否则面板按 app_id 查不到名字会显示成 #26 这类编号。
   * 应用号保持原值不重排。重排会让所有规则、策略、日志里的 app_id 全部
     失效，且与官方号对不上。
 
@@ -40,6 +42,11 @@ _SEC = re.compile(
 
 # 这些段的首列是 app_id，算「引用」。hookers / port_watchers 单独处理。
 _REF_SECTIONS = ("rules", "detectors", "exts", "rfcports", "ja3")
+
+# 引擎会把部分没有静态判据的流量归到这几个兜底应用号（collect.c 的
+# APP_FB_* / APP_FB_HTTPS）。它们必须留在 [apps] 里：删掉后引擎仍会按
+# app_id 记流量，面板查不到名字就显示成 #5 / #26 / #63 / #91。
+ENGINE_FALLBACK = {5, 26, 63, 91}
 
 
 def _norm_name(s: str) -> str:
@@ -100,7 +107,7 @@ def collect_referenced(text: str, name2id: dict[str, int] | None = None) -> set[
                     aid = name2id.get(_norm_name(f[2]))
                     if aid:
                         ref.add(aid)
-        elif name == "hookers":
+        elif name in ("hookers", "hookers_medium", "magic"):
             for ln in body.split("\n"):
                 s = ln.strip()
                 if s.startswith("app "):
@@ -140,7 +147,7 @@ def strip(text: str) -> tuple[str, int, int]:
             if len(f) >= 9 and f[0].isdigit():
                 aid = int(f[0])
                 if f[8] == "none":
-                    if aid not in ref:
+                    if aid not in ref and aid not in ENGINE_FALLBACK:
                         dropped += 1
                         continue
                     kept_none += 1

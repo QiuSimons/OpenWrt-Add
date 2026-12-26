@@ -9,7 +9,9 @@ const { tr } = widgets;
 const { h, button, toggle, tabs, pairs, table, fmt, stamp, title, modal, notice, toast, patch } = widgets;
 const settingsNames = [tr('基础设置', 'General'), tr('探测策略', 'Probes'), tr('端口管理', 'Ports'), tr('资源保护', 'Protection'), tr('数据存储', 'Storage'), tr('维护管理', 'Maintenance')];
 const modeNames = { live: tr('优选', 'Enabled'), observe: tr('观察', 'Observe'), off: tr('停用', 'Disabled'), delete: tr('删除', 'Delete') };
-const commandNames = { anchor_check: tr('映射自检', 'Check mapping'), recheck: tr('复测', 'Retest'), relearn: tr('重新学习', 'Relearn'), restart: tr('重启', 'Restart'), clear: tr('清空历史', 'Clear history') };
+const commandNames = {
+	updates_on: tr('自动更新', 'Enable auto-update'), updates_off: tr('关闭更新', 'Disable auto-update'),
+	anchor_check: tr('映射自检', 'Check mapping'), recheck: tr('复测', 'Retest'), relearn: tr('重新学习', 'Relearn'), restart: tr('重启', 'Restart'), clear: tr('清空历史', 'Clear history') };
 const draftKey = 'ecmp-optimizer.draft.v1';
 const labels = { ...anchor.labels, high_performance: tr('高性能模式', 'High performance'), main: tr('全局设置', 'Settings'), name: tr('标识', 'ID'), label: tr('名称', 'Name'), enabled: tr('启用', 'Enabled'), mode: tr('运行方式', 'Mode'), domain: tr('域名', 'Domain'),
 	address: tr('目标地址', 'Endpoint'), port: tr('端口', 'port'), wan: tr('线路', 'WAN'), device: tr('设备', 'Device'), strategy: tr('筛选策略', 'Method'), stock: tr('库存下限', 'Pool floor'),
@@ -164,8 +166,8 @@ class Manager {
 		const sections = [
 			[[tr('转发范围', 'Scope'), tr('本机及下游', 'Local and forwarded')], [tr('线路匹配', 'WAN match'), tr('实际出口设备', 'Actual egress device')], [tr('默认端口', 'Default port'), 'TCP 443'], [tr('低收益目标', 'Low gains'), tr('持续优选', 'Keep selecting')]],
 			widgets.policy(policy.probe) || [], widgets.policy(policy.ports) || [], widgets.policy(policy.limits) || [], widgets.policy(policy.storage) || [],
-			[[tr('核心版本', 'Core version'), s.core || '—'], [tr('协议版本', 'API version'), fmt(s.api)], [tr('兼容状态', 'Compatibility'), app.compatible ? tr('兼容', 'Compatible') : tr('只读', 'Read only')],
-				[tr('安装来源', 'Source'), tr('本地安装包', 'Local package')], [tr('外部通知', 'Notifications'), tr('未接入', 'Not connected')]]
+			[[tr('已装核心', 'Installed core'), s.core || '—'], [tr('协议版本', 'API version'), fmt(s.api)], [tr('兼容状态', 'Compatibility'), app.compatible ? tr('兼容', 'Compatible') : tr('只读', 'Read only')],
+				[tr('自动更新', 'Auto-update'), s.auto_update == null ? '—' : s.auto_update ? tr('已开启', 'On') : tr('已关闭', 'Off')]]
 		];
 		const body = [];
 		if (index === 0) body.push(h('div', 'formgrid',
@@ -192,6 +194,8 @@ class Manager {
 		]));
 		if (index === 4) body.push(reports.storage(s));
 		if (index === 5) body.push(h('div', 'tools',
+			s.auto_update != null && button(commandNames[s.auto_update ? 'updates_off' : 'updates_on'],
+				() => this.command(s.auto_update ? 'updates_off' : 'updates_on'), '', '', locked),
 			button(tr('历史配置', 'Saved versions'), () => this.versions(), '', '', { disabled: !app.can() }),
 			button(tr('重启', 'Restart'), () => this.command('restart'), '', '', { disabled: !app.can('commands') }),
 			button(tr('清空历史', 'Clear history'), () => this.command('clear'), 'neg', '', { disabled: !app.can('commands') })));
@@ -352,13 +356,17 @@ class Manager {
 	}
 
 	command(action, target) {
-		if (!this.guard('commands')) return;
+		const updating = action === 'updates_on' || action === 'updates_off';
+		const feature = updating ? 'manage' : 'commands';
+		if (!this.guard(feature)) return;
 		if (target) {
 			target = this.app.snapshot.config.targets.find(t => t.name === target.name);
 			if (!target?.enabled) return toast(tr('该目标尚未启用', 'Target disabled'));
 		}
 		if (action === 'anchor_check' && !this.canCheck(target)) return;
 		const description = {
+			updates_on: tr('每日凌晨四点检查并安装官网正式版。更新期间服务可能重启，面板可能需要重新登录。', 'Check and install stable releases from the official site daily at 04:00. Updates may restart the service and sign you out.'),
+			updates_off: tr('停止定时更新，正在安装的版本将继续完成。', 'Stop scheduled updates. An installation in progress will finish.'),
 			anchor_check: tr('将通过已生效的检测端点验证端口映射，结果稍后显示。', 'Check mapping across the two applied echo endpoints. Results will appear shortly.'),
 			recheck: tr('按当前探测配额提交复测。', 'Retest within the current probe budget.'), relearn: tr('清除该目标的学习结果并重新探索。', 'Clear this target and restart discovery.'),
 			clear: tr('永久删除系统、业务和端口历史。', 'Permanently delete service, traffic and port history.'), restart: tr('重启优选服务，期间暂停优选。', 'Restart the service. Selection pauses temporarily.')
@@ -366,7 +374,7 @@ class Manager {
 		const name = commandNames[action];
 		const data = { action, target: target?.name, confirm: true, revision: this.revision };
 		const run = async dialog => {
-			if (!this.guard('commands') || data.revision !== this.revision) return;
+			if (!this.guard(feature) || data.revision !== this.revision) return;
 			if (action === 'anchor_check' && !this.canCheck(target)) {
 				dialog.close();
 				return toast(tr('当前无法自检', 'Check unavailable'));
@@ -384,7 +392,7 @@ class Manager {
 		};
 		const immediate = [target && h('strong', null, title(target)), notice(description[action]),
 			h('small', null, tr('立即执行，不随草稿撤销。', 'Immediate action. Resetting the draft cannot undo it.'))];
-		if (action === 'recheck' || action === 'anchor_check') return confirm(name, immediate, name, run);
+		if (updating || action === 'recheck' || action === 'anchor_check') return confirm(name, immediate, name, run);
 		confirm(name, immediate, tr('继续', 'Continue'), dialog => {
 			dialog.close();
 			confirm(tr('确认', 'Confirm ') + name, notice(description[action], 'err'), tr('确认', 'Confirm'), run, true);

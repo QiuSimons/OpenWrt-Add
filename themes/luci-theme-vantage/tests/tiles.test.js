@@ -268,6 +268,52 @@ test('a session that may ask no provider asks rpcd for its ACL once, and nothing
 	assert.deepEqual(c.calls, []);
 }));
 
+test('upstream summary: use the existing status group for two aggregate reads, never the connection table (#344)', () => tilePolls(async c => {
+	const paths = [ 'count', 'max' ].map(x => '/proc/sys/net/netfilter/nf_conntrack_' + x);
+	const calls = [];
+	let counts = [ '0\n', '16384\n' ];
+	REPLIES['file read'] = (o, path) => {
+		calls.push(path);
+		const x = counts[paths.indexOf(path)];
+		return x == null ? Promise.reject(new Error('unavailable')) : Promise.resolve(x);
+	};
+	const grants = c.acl['access-group'];
+	for (const bad of [ undefined, 'read', [], [ 'write' ] ]) {
+		grants['luci-mod-status-index'] = bad;
+		c.fresh();
+		await c.poll();
+		assert.equal(calls.length, 0, 'restricted login');
+	}
+	grants['luci-mod-status-index'] = [ 'read' ];
+	c.fresh();
+	await c.poll();
+	assert.deepEqual(calls, paths);
+	assert.deepEqual(c.self.connections, { count: 0, max: 16384 });
+	await c.poll(5000); await c.poll(5000);
+	assert.deepEqual(calls, paths, 'the count has its own budget');
+	counts = [ '17321', '16384' ];
+	await c.poll(5000);
+	assert.deepEqual(c.self.connections, { count: 17321, max: 16384 }, 'keep the actual count when the limit is lowered');
+	assert.equal(c.asked('acl'), 5, 'one ACL read per page, shared with providers');
+	c.self.hiddenHero = true;
+	await c.poll(15000);
+	assert.equal(calls.length, 4, 'no new read for a hidden network path');
+	c.self.hiddenHero = false;
+	counts = [ '17', null ];
+	await c.poll(5000);
+	assert.equal(c.self.connections, null, 'a lost read clears the previous count');
+	await c.poll(15000);
+	assert.equal(calls.length, 6, 'unavailable counters back off for a minute');
+	counts = [ '6', '1500' ];
+	await c.poll(45000);
+	assert.deepEqual(c.self.connections, { count: 6, max: 1500 });
+	for (counts of [ [ '-1', '20' ], [ '3.2', '20' ], [ '42', '0' ], [ '7', null ], [ '7', '20\n30' ], [ '', '4' ], [ '4294967296', '1' ] ]) {
+		c.fresh();
+		await c.poll();
+		assert.equal(c.self.connections, null);
+	}
+}));
+
 test('the providers a session may ask: named exactly and granted status in its ACL, the first three by id; each asked without arguments, in a request of its own', () => tilePolls(async c => {
 	c.acl = dump({ 'vantage.tile.zzz': [ 'status' ], 'vantage.tile.modem': [ 'status' ], 'vantage.tile.dns': [ 'status', 'other' ], 'vantage.tile.abc': [ 'status' ] });
 	c.answer = { dns: () => Promise.resolve(DNS()), abc: () => Promise.resolve({ v: 1, title: 'A' }), modem: () => Promise.resolve(tiles.modemStatus(c.t / 1000)) };

@@ -608,6 +608,12 @@ msgstr "握手时延"
 
 msgid "Handshake Trend"
 msgstr "建连趋势"
+msgid "Identities"
+msgstr "身份（账号参数提取）"
+msgid "OS / Vendor"
+msgstr "操作系统 / 厂商"
+msgid "SYN TTL"
+msgstr "SYN TTL（OS 家族对照）"
 
 msgid "Historical Trends"
 msgstr "历史趋势"
@@ -1299,6 +1305,9 @@ msgstr "保留天数必须是非负整数："
 msgid "Retransmissions"
 msgstr "重传"
 
+msgid "Suspected relay node"
+msgstr "疑似转发节点（行为统计，非确认）"
+
 msgid "Rolled back to the previous file: the engine loaded no rules after the restart."
 msgstr "已还原成更新前的文件：重启后引擎没有载出任何规则。"
 
@@ -1803,8 +1812,8 @@ msgstr "查看详情"
 msgid "Save and Apply"
 msgstr "保存并应用"
 
-msgid "No static signature"
-msgstr "无静态特征"
+msgid "Not covered by static rules"
+msgstr "静态规则未覆盖"
 
 msgid "This application has no static signature in the library. It may still be identified by the protocol stack (e.g. ARP, OSPF, GRE) or by behavioural patterns (e.g. games), which are not expressible as static rules."
 msgstr "该应用在规则库里没有静态判据。它仍可能由协议栈（如 ARP、OSPF、GRE）或行为特征（如游戏）识别，这类依据无法表达成静态规则。"
@@ -2511,3 +2520,15 @@ msgstr "流量详情"
 msgid "Category"
 msgstr "类别"
 
+
+msgid "Enable Medium-Confidence Signatures"
+msgstr "启用中置信特征"
+
+msgid "Enable medium-confidence signatures from the rule pack. Off by default: only high-confidence signatures are loaded. When on, more applications can be recognized, but these signatures were extracted with lower confidence and may attribute traffic to the wrong application. If you use per-application blocking or rate limiting, such a misattribution can affect normal traffic. Some traffic currently counted under PCDN behaviour detection may also be named and drop out of that statistic. Takes effect after saving/reloading."
+msgstr "加载规则包中的中置信特征。默认关闭：只加载高置信特征。开启后能识别更多应用，但这些特征提取时置信度较低，可能把流量归到错误的应用；若按应用配置了阻断或限速，误归属可能波及正常流量。部分原本计入 PCDN 行为检测的流量也会被命名，从而移出该统计。保存/重载后生效。"
+
+msgid "Medium-confidence signature"
+msgstr "中置信特征"
+
+msgid "Content magic"
+msgstr "内容魔数"

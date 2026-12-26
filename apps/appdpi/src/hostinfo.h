@@ -52,4 +52,21 @@ const char *hostinfo_hostname(const struct hostinfo *h, uint8_t ipver,
 const char *hostinfo_mac_eui64(uint8_t ipver, const void *addr, char *out,
                                size_t cap);
 
+/* 从 DHCP 主机名推断设备 OS 家族；判不出返回 NULL。
+ *
+ * 输入是租约文件里的 hostname（"Android-xxxxxxxx"、"iPhone"、"DESKTOP-XXXXXXX"、
+ * "Xiaomi-..." 这类厂商命名习惯）。只做保守的前缀/子串匹配——判据来自各
+ * 平台的默认主机名规范（Android 用 Android-<hash>、Windows 用 DESKTOP-<7位>、
+ * Apple 设备上报 "iPhone"/"iPad"/"MacBook"…），错判代价是面板上一列显示
+ * 错误的 OS 标签，所以只认特征明确的形态，认不出就空着。
+ *
+ * out 返回归一化名（"Android"/"iOS"/"iPadOS"/"macOS"/"Windows"/"Linux"，
+ * 厂商标签单独给 vendor：Xiaomi/Huawei/HONOR/OPPO/vivo…），cap 至少 16。
+ * 返回 NULL 表示未知，调用方不写字段。 */
+const char *hostinfo_os_from_name(const char *hostname, char *out, size_t cap,
+                                  char *vendor_out, size_t vcap);
+
+/* MAC OUI 厂商标签（主机名判不出厂商时的补充证据）。查不到返回 NULL。 */
+const char *hostinfo_vendor_from_mac(const char *mac, char *out, size_t cap);
+
 #endif

@@ -40,6 +40,8 @@ type daemon struct {
 	cold, active           bool
 	last                   counters
 	conflicts, established int
+	connections            []liveConnection
+	flowSamples            map[int]liveConnection
 	pause                  string
 	startup                int64
 	waitingStart           bool
@@ -148,6 +150,7 @@ func (d *daemon) status(now int64) map[string]any {
 		"state": state, "mode": d.cfg.mode, "strategy": d.cfg.strategy, "method": method, "candidates": len(d.rank.waiting), "reason": reason, "pause": d.pause,
 		"wan": d.cfg.wan, "device": d.cfg.device, "address": d.link.ip, "target": d.cfg.address, "port": d.cfg.port,
 		"stock": d.stock.Target, "restored": d.restored, "available": available, "spare": spare, "cooling": cooling,
+		"contiguous": d.contiguous(), "recovered": d.last.recovered(),
 		"busy": len(d.busy), "established": d.established, "new_60s": minute, "conflicts": d.conflicts,
 		"fallback_empty": d.last.Empty, "fallback_inactive": d.last.Inactive, "non_initial": d.last.NonInitial,
 		"ordinary": d.last.Inactive + d.last.Empty, "probe_nat": d.last.Probe, "issued": d.last.Attempt - d.last.Empty,
@@ -174,7 +177,7 @@ func (d *daemon) status(now int64) map[string]any {
 
 func (d *daemon) update(now int64, m mapping, count counters, guard string) (string, error) {
 	if count.Empty < d.last.Empty || count.Inactive < d.last.Inactive || count.Attempt < d.last.Attempt ||
-		count.Probe < d.last.Probe || count.NonInitial < d.last.NonInitial {
+		count.Retry < d.last.Retry || count.Probe < d.last.Probe || count.NonInitial < d.last.NonInitial {
 		return "", fmt.Errorf("counters reset")
 	}
 	if err := d.reconcile(now, m.busy, count.Cursor); err != nil {
@@ -361,7 +364,7 @@ func (e *engine) settle(ds []*daemon) bool {
 	final, err := readCounters()
 	for _, d := range ds {
 		c, ok := final[d.id]
-		if err != nil || !ok || c.Attempt < d.last.Attempt || c.Empty < d.last.Empty || c.Inactive < d.last.Inactive {
+		if err != nil || !ok || c.Attempt < d.last.Attempt || c.Retry < d.last.Retry || c.Empty < d.last.Empty || c.Inactive < d.last.Inactive {
 			complete = false
 			e.history.targetEvent(now, d, "incomplete_accounting", "counters")
 			continue
@@ -626,6 +629,7 @@ func (e *engine) tick(now int64) error {
 		if !ok {
 			return fmt.Errorf("%s: missing counters", d.id)
 		}
+		d.syncConnections(ct[d])
 		var b string
 		if incoming != nil {
 			if saved, ok := incoming.Targets[d.id]; ok {
@@ -703,7 +707,8 @@ func run(key []byte, incoming *upgradeState, hadMarker bool) (outgoing *upgradeS
 	e.history.startWriter()
 	defer e.history.stopWriter()
 	e.history.open(e.started, historyDir, stateDir+"/history")
-	_, err = readCounters()
+	// Older tables lack the retry counter but still require a cold-start fence.
+	_, err = command("", "nft", "-nt", "list", "table", "ip", "ecmp_optimizer")
 	e.restoring = err == nil || hadMarker
 	normalStop := false
 	sig := make(chan os.Signal, 4)

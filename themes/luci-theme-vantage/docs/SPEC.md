@@ -691,6 +691,66 @@ percent smaller than the text around it so it looks the same size.
   a line to the internet (link, proto, addresses, counters, rates) and
   the device (model, firmware, uptime, load). The device's other
   interfaces (its own networks, a VPN) have no inspector.
+- **Wi-Fi walk test** (#306, `walk.js`). LuCI loads the module on first
+  use, including a direct link or a client drawer with a saved walk in
+  this tab. Loading the module starts no measurement. The test is a view
+  of the details drawer,
+  opened from a Wi-Fi client's details (`#walk=<mac>`), for carrying that
+  client from room to room. It makes no call of its own kind and changes
+  no ACL.
+  - **Readings** come from the full poll's samples, every 5 s, every
+    10 s on a stable Low-power dashboard (#331), every 30 s on one left
+    idle: iwinfo's station lists
+    for this router, the collector's reports for paired access points
+    (asked every 30 s on a Low-power router). A report counts once, by its
+    own time (the answer's less its `age`). Every 2 s is a choice for a
+    client on this router's own radios: `iwinfo assoclist` of its
+    interfaces, 16 at most, one call at a time, ten times as long a wait
+    after a slow answer. Never on a Low-power router. Where Client rates
+    is every 2 s too, its lane reads these lists in the same call. The
+    2 s lane leaves a tick to a full poll that is out or due then, so the
+    walk reads no list twice in a tick, and two readings of this router
+    are 2 s apart at least (less a quarter second of timer drift).
+    Nothing is taken while the tab is hidden, also a reply to a call made
+    before; shown again, a reading asked since ends the gap.
+  - **Which list has the client.** An access point can list a station for
+    minutes after it left. Where several lists hold it, the association
+    that began last counts, by `connected`. Two that began within 3 s, or
+    one that does not say, give no reading. Once the list the client was
+    on is missing or has dropped it, an older association on another list
+    is one left from before: a gap, not a move. This router's own lists are
+    read together, so there the stronger link counts (Wi-Fi 7). Where the
+    client is is the full poll's to decide, from the lists alone, not from
+    the time of the last reading: once it found the client on an access
+    point, the 2 s lane takes nothing from this router's lists, which may
+    still hold it. A report of the move made before the last reading
+    here opens a gap until the next report, since when it moved is not
+    known.
+  - **Gaps.** None of the lists has the client, a list could not be read,
+    no fresh reading for 15 s (on a Low-power router 30 s, or 40 s where
+    the page was idle since the last one: an idle poll and two ticks, so a
+    poll a tick late is no gap; an access point: 35 s, on a Low-power
+    router 95 s), lists that cannot be told apart, a
+    hidden tab, or an interrupted walk. A gap ends with the first reading made after it and
+    is drawn as a field without a line.
+  - **Rooms** are marked with buttons of at least 44 px. A reading belongs
+    to the room marked before the reading was made. A room shows the
+    median and the weakest signal for each band, the access points seen
+    and their changes. With 2.4 GHz alone it says "5 GHz not observed
+    here", which is not that there is none. A change across a gap is
+    counted, but in no room.
+  - **Kept** in the tab's `sessionStorage` (`vantage.walk.v1`) while it is
+    unfinished: 2,000 readings, 300 gaps, 200 marks and 24 rooms at most;
+    a full walk stops, whichever limit it reached. The six usual rooms
+    keep their places, the ones added follow them. It comes back paused and offers to resume. Another
+    LuCI session discards it, as does the Vantage login page. Finishing or
+    discarding clears it. Without storage it works in memory. Closing the
+    view pauses it.
+  - **Export** is a JSON file made in the browser. It names rooms and
+    access points. The client's MAC and name and the SSIDs are left out
+    unless the box for them is ticked, which a new or discarded walk
+    clears. Hide details for screenshots covers the client's name and
+    address and the access points' names in the view.
 - **Client names**: every client gets a human label, resolved in order:
   user alias (rename in the inspector, stored in `/etc/config/vantage`),
   reverse DNS (`network.rrdns`, optional grant; an answer is kept with
@@ -907,7 +967,11 @@ percent smaller than the text around it so it looks the same size.
   that holds the route ordinary traffic takes is a full tunnel, drawn as a
   pipe on the line it leaves by, and is not a line of its own. PPPoE counts
   on the port under the session, since flow offloading takes downloads past
-  the session's own counters; lines sharing a port keep their own. A
+  the session's own counters. A VLAN on a dedicated offloaded port can
+  use the parent when it supplies both counters. On a shared trunk, use
+  each line's VLAN first. Only sessions sharing that VLAN fall back to
+  their own counters. Changing line, counter device or set of VLANs to
+  subtract starts a fresh measurement, including for a late reply. A
   line counted on a device that also carries VLANs of this device's own
   networks (an untagged WAN on `eth0` beside `eth0.3`: a switch's CPU
   port, or one port for everything) has those VLANs' rates taken off its
@@ -1205,6 +1269,17 @@ percent smaller than the text around it so it looks the same size.
   rate shows it ↓ and ↑ (a radio and the Wired node too, as a port and
   an access point do), "idle" when nothing moves and a dash before the
   first counters.
+- **Network path, upstream summary** (#344). Below the diagram, list
+  the address, delegated IPv6 prefix, protocol, uptime, gateway and
+  DNS servers available for each routed address family on each line.
+  Keep the IPv6 companion's own settings. The gateway node opens
+  details. The Uplink health card goes to Network → Interfaces.
+  The heading shows the device's active connections and limit once,
+  even on multi-WAN. The slow poll reads both at most every 15 seconds
+  (30 seconds in Low-power mode), skips hidden paths after layout and
+  backs off a minute when either counter is unavailable. Omit the
+  count without the grant or a valid pair. Hide details covers the
+  interface names, addresses, prefixes, gateways and DNS servers.
 - **Network path, compact** (#157): under "Customize", beside the chart
   style, "Network path" picks Full (the default: the path's cards as
   they are) or "Compact, one line each", saved as the chart style
@@ -1364,7 +1439,10 @@ percent smaller than the text around it so it looks the same size.
 - Polling via `poll.add` with sane intervals; pauses when the tab is hidden.
   By default the full poll runs every 5 s. Uplink traffic and CPU have a lane of
   their own every 2 s (`/proc/stat` and the uplink device's counters,
-  about 3 KB a reply), with their own previous samples. While that lane
+  about 3 KB a reply), with their own previous samples. If the line
+  and its routed VLANs need more than 16 counters, a single netifd
+  snapshot supplies the whole set. The full poll shares that read
+  when it starts on the same tick. While that lane
   answers, the full poll leaves both to it; if it stops, the full poll
   samples them again. The page's own load is not a reading (#101): the
   2 s lane is registered first, so the poll loop does not run the full
@@ -1468,7 +1546,11 @@ percent smaller than the text around it so it looks the same size.
   reusing the successful reads. Counters, uptime and lease countdowns
   do not trigger it. The dashboard samples again after 5 s to establish
   a DSA port's first rate or recover from a missed switch reading.
-  A port that stays unavailable does not keep the faster polling active.
+  A port or switch that stays unavailable does not keep the faster polling active.
+  A missing sensor, wireless configuration or wired list gets an independent
+  retry on the next tick and the next sample. Persistent failures wait for
+  the 30 s poll. Failed host hints also back off after one retry and retain
+  their remaining attempts for the next successful answer.
   Wi-Fi state, the radios' `iwinfo`, client capabilities, temperatures and
   wired hosts keep their 30 s interval. There is no backdrop
   (the dot grid stays; the pick is kept for when it is off), no flow dots
@@ -1517,7 +1599,11 @@ percent smaller than the text around it so it looks the same size.
   runs `swconfig dev <switch> show`, the switch name quoted; the view asks
   at most every 30 s for a switch used by an uplink or with hosts behind
   it); no
-  `file.exec`.
+  `file.exec`. For active connections the dashboard checks the
+  session's `luci-mod-status-index` read group before using LuCI's
+  grants for `/proc/sys/net/netfilter/nf_conntrack_count` and
+  `/proc/sys/net/netfilter/nf_conntrack_max`. The app grants neither
+  file. The browser does not request the connection table.
   `luci-app-vantage-rdns` (read, optional): `network.rrdns lookup`, kept
   apart because its caller chooses the DNS server and port; the view
   checks the grant and skips reverse DNS without it.
@@ -1577,8 +1663,13 @@ percent smaller than the text around it so it looks the same size.
   stand for 30 s as well, so that addresses made up past 512 cannot make
   every call of every open dashboard dump the table in rpcd either (below
   512, a new address is a moved host and dumps, as any arrival does).
-  Under 512 entries it dumps every call when one MAC sits on two ports of
-  a bridge (each row's time since heard is the dump's own). brforward's byte order is
+  At up to 512 entries a MAC on two ports or VLANs of a bridge needs
+  the dump's own ages. Once two consecutive dumps agree on the mapping,
+  viewers with identical brforward records in the same monotonic second
+  can share that dump. A tagged row heard again on a bridge with a
+  numbered VLAN device also prompts a recheck after at least 5 s, since
+  brforward cannot show a move between VLANs on one port. Other moves
+  invisible to brforward remain subject to the 30 s limit. Its byte order is
   the host's, learned from the first dump. The bridge forgets a host
   after about five minutes without traffic. A network without a bridge
   (`lan` set on `eth0` itself, #178) has no forwarding database: for
@@ -1780,7 +1871,11 @@ percent smaller than the text around it so it looks the same size.
   lists the device's DSA ports,
   the entries of `/sys/class/net` whose `uevent` says `DEVTYPE=dsa`, by
   a name of letters, digits, `_` and `-` (not first, 15 at most), 32 at
-  most in name order; where there is none it looks for a swconfig
+  most in name order. Within that set (also for swconfig), the first
+  probe advances every ten seconds so a slow switch gives later ports
+  a turn. Only the order depends on the empty lock's age. The read
+  budget and sample timestamps use the monotonic clock.
+  Where there is none it looks for a swconfig
   switch (next), and without one of those either, or with DSA ports and
   no `/usr/sbin/ethtool` (not a dependency), it starts nothing and says
   so (`state` `none`, `no-ethtool`). On a device without a DSA port
@@ -2064,13 +2159,29 @@ dashboard package itself stays read-only.
   key from pairing, so another device at that address is refused. It
   fetches only while someone looks: each `vantage.collector report` call
   (the dashboard's slow poll, the pairing page) keeps it fetching for
-  60 s, at most every 10 s per access point, each fetch killed after 15 s
+  60 s, at most every 10 s per access point. The collector starts up to
+  five fetches per two-second tick and shares the live interface list
+  only among checks in that tick. Each fetch is killed after 15 s
   and its output capped by the shell (`ulimit -f`, just above the 256 KiB
-  a report may have: the files are in RAM). That is twice what the
-  fullest report takes now (about 130,500 bytes), so that a field an
-  access point adds later is not refused; a router of 1.1.0 or 1.1.1
-  refuses a report over 131,072 bytes, so what an access point sends
-  must stay under that while such routers are about. The call takes nothing from
+  a report may have: the files are in RAM). A router running 1.1.0 or
+  1.1.1 requires both a report within 131,072 bytes and the smaller
+  structural limits below. The wire test uses the report command's
+  own JSON, including spaces, with 256 stations and 128 wired hosts.
+  An optional
+  `wired_incomplete: true` marks a missing uplink or an incomplete
+  forwarding table, so one reported host cannot claim a port's traffic.
+  Separately, the optional
+  `incomplete: true` marks a failed radio or station read or a capped
+  station list. The collector also marks full legacy lists and any list
+  it clips to the 1,024-station response limit. A missing or incomplete
+  report cannot mark a named client last seen there offline. An open
+  client drawer remembers its own source even for an unnamed device
+  until the drawer closes, without adding it to name history. Repeating
+  a cached AP report adds no history point and keeps its observation
+  time for Last seen. Rates use consecutive readings on the same station
+  interface or the same exclusively owned wired port, with no known
+  reboot or association reset between them.
+  The call takes nothing from
   its caller: the method names one field, the session rpcd adds to a
   request that comes from a browser (ucode's ubus turns away a call that
   carries a field its method does not name), and never reads it.
@@ -2131,11 +2242,16 @@ dashboard package itself stays read-only.
   text is counted before it is
   parsed (at most 2048 objects and arrays and 8192 commas): `json()`
   builds every value before a check can drop one, and 128 KiB of empty
-  objects took 66 MB. The fullest report has 950 objects and arrays and
-  7540 commas including the 64 addresses, radio modes, power and delivery counts.
-  Free text can add 639 to either. Routers of 1.1.0 and 1.1.1 refuse
-  more than 1280 and 4096, so an access point with more than about 150
-  stations has its reports refused by them. After a pause in looking, the last report stands
+  objects took 66 MB. The dense form has at most 950 objects and arrays
+  and 7542 commas including 64 addresses, radio modes, power, delivery
+  counts and both coverage flags. Free text can add 639 to either.
+  Routers running 1.1.0 or 1.1.1 refuse more than 1280 and 4096.
+  At 105 stations even the comma limit can be reached (1269 fixed
+  and up to 27 per station). From there the AP omits false PHY flags.
+  Collectors since 1.2 restore those flags as false and earlier ones
+  ignore PHY fields. Large reports can still exceed the 1.1 limits.
+  Update the collector first on those networks.
+  After a pause in looking, the last report stands
   until the next fetch has ended or could not be started; an access
   point whose fetch before the pause had failed waits for that fetch.
   An upgrade restarts the collector: the init script
@@ -2516,13 +2632,22 @@ measured on few devices so far.
   bytes, read at ] }, totals: { mac: [ rx, tx, counted at ] } }`, `at`
   when the read that wrote it began; about 100 bytes an entry, 1.5 MiB
   at 16,384 entries), `answer.json` (the last answer) and a lock file,
-  0600 too. `v` is 3 since 1.2.2 (the keys hold the zone); a state of
+  0600 too. If a save fails, the held lock can record the scan's
+  monotonic start and retry interval. All viewers then wait one window
+  (at least five seconds, at most two minutes) for another scan. No
+  flow or host data goes into this marker. When accounting is off or
+  the table is unreadable, clearing state skips the old flow map.
+  `v` is 3 since 1.2.2 (the keys hold the zone); a state of
   another version is not used and the counting starts over. Both files
   are written 0600 beside the one they replace, checked to be all there,
   then put in its place, so a call rpcd kills leaves the last whole one;
   a write that fails leaves nothing beside it, and the answer is written
   only after the state it comes from (without it the call gets `{}`, and
   the next read counts from the state the last answer came from). The
+  reader decodes large flow maps from the v3 writer in blocks at
+  entry boundaries. A malformed block invalidates the whole snapshot.
+  At cleanup it reserves space for the previous read's entries before
+  pruning older ones in place. The v3 file format stays the same. The
   largest state the plugin can write is its bound for reading one back,
   `MAX_STATE`, about 7.4 MiB: 2 × 16,384 entries with keys of 160
   characters (the table's are 115 at most; a longer one is not counted)
@@ -2807,7 +2932,11 @@ measured on few devices so far.
   root-only). The worker only invokes `/usr/bin/apk` or `/bin/opkg`
   (never `--allow-untrusted` or `--force-*`) for already-installed
   packages matching `^luci-(theme|app|i18n)-vantage(-[a-z0-9]+)*$`, with
-  zero caller input reaching any command line. An upgrade requires a
+  zero caller input reaching any command line. Check and revalidation
+  both cover at most 42 installed Vantage packages (six packages and
+  six translations each). Above the limit the worker refuses the set
+  before running a package manager. It never checks a truncated list.
+  An upgrade requires a
   successful check within the last 30 minutes. Only `upgrade` takes an
   argument, a confirmation ID generated on the device for that check.
   Under the job lock the plugin matches the ID and the installed versions,

@@ -32,6 +32,72 @@
 #ecmp-next .target-detail .target-summary {
   min-width: 0;
 }
+#ecmp-next .live-connections .n-input {
+  width: 164px;
+}
+#ecmp-next .flow-list {
+  overflow: auto;
+  max-height: 324px;
+  scrollbar-width: thin;
+}
+#ecmp-next .flow-row {
+  display: grid;
+  grid-template-columns: 1.65fr 1fr 0.9fr 1.45fr 1.22fr;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--line);
+}
+#ecmp-next .flow-row > :nth-child(n+4) {
+  text-align: right;
+}
+#ecmp-next .flow-source {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+#ecmp-next .flow-source svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+#ecmp-next .flow-row button.blue {
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+#ecmp-next .flow-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 12px;
+}
+#ecmp-next .flow-row:not(.flow-head):hover {
+  background: var(--hover);
+}
+#ecmp-next .small-drawer .flow-row {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  padding-inline: 2px;
+  gap: 3px 8px;
+}
+#ecmp-next .small-drawer .flow-time {
+  grid-area: 2 / 1;
+  text-align: left;
+}
+#ecmp-next .small-drawer .flow-delay {
+  grid-area: 2 / 2 / 3 / 4;
+}
+#ecmp-next .small-drawer .flow-delay b::before {
+  content: 'RTT ';
+  color: var(--muted);
+  font-weight: 400;
+}
+#ecmp-next .small-drawer .flow-head > :nth-child(n+4) {
+  display: none;
+}
 #ecmp-next .target-detail .full-field {
   grid-column: 1 / -1;
 }

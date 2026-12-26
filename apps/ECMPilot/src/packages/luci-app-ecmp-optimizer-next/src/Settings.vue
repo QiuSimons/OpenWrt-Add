@@ -17,6 +17,7 @@ const opts = computed(() => settingsNames.map((name, i) => ({
   icon: () => h(icons[i], { size: 17 }),
 })))
 const snap = computed(() => s.snapshot || {})
+const updateLabel = computed(() => snap.value.auto_update ? tr('关闭更新', 'Disable auto-update') : tr('自动更新', 'Enable auto-update'))
 const info = computed(() => {
   const { policy = {}, core, api, compatible } = snap.value
   return [
@@ -32,11 +33,10 @@ const info = computed(() => {
     widgets.policy(policy.storage),
     [
       [tr('核心服务', 'Core service'), statusText.value],
-      [tr('核心版本', 'Core version'), core || '—'],
+      [tr('已装核心', 'Installed core'), core || '—'],
       [tr('协议版本', 'API version'), num(api)],
       [tr('兼容状态', 'Compatibility'), compatible && api === 1 ? tr('兼容', 'Compatible') : tr('只读', 'Read only')],
-      [tr('安装来源', 'Source'), tr('本地安装包', 'Local package')],
-      [tr('外部通知', 'Notifications'), tr('未接入', 'Not connected')],
+      [tr('自动更新', 'Auto-update'), snap.value.auto_update == null ? '—' : snap.value.auto_update ? tr('已开启', 'On') : tr('已关闭', 'Off')],
     ],
   ][s.sub] || []
 })
@@ -139,6 +139,9 @@ function revert() {
         </div>
         <Storage v-if="s.sub === 4" />
         <template v-if="s.sub === 5">
+          <n-button v-if="snap.auto_update != null" :disabled="locked" @click="command(updateLabel)">
+            {{ updateLabel }}
+          </n-button>
           <n-button :disabled="locked" @click="openVersions">{{ tr('历史配置', 'Saved versions') }}</n-button>
           <n-divider />
           <b class="bad">{{ tr('服务操作', 'Service actions') }}</b>

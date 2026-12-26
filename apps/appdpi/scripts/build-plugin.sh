@@ -1,11 +1,12 @@
 #!/bin/sh
 # 用 ImmortalWrt SDK 交叉编译插件，验证 ipk 与 apk 两种产物都能出。
 #
-# 用法：scripts/build-plugin.sh <版本[-目标]>
+# 用法：scripts/build-plugin.sh <版本[-目标]> [--skip-geoip]
 #   24.10.6        → x86_64, opkg/.ipk
 #   25.12.2        → x86_64, apk/.apk
 #   24.10.6-armsr  → aarch64, opkg/.ipk
 #   25.12.2-armsr  → aarch64, apk/.apk
+#   --skip-geoip   → 不重建四个地理库（只改引擎/面板/规则等包时用，省几分钟）
 #
 # 压缩包与解出来的目录统一按 "sdk-<参数>.tar.zst" / "sdk-<参数>" 命名，
 # 这样同一个脚本能编四个组合。
@@ -19,7 +20,15 @@ set -eu
 T0=$(date +%s)
 step() { printf '    用时 %ss\n' "$(( $(date +%s) - T0 ))"; }
 
-VER="${1:?用法: $0 <版本[-目标]>，如 24.10.6 或 25.12.2-armsr}"
+VER="${1:?用法: $0 <版本[-目标]> [--skip-geoip]，如 24.10.6 或 25.12.2-armsr}"
+shift
+SKIP_GEOIP=0
+for arg in "$@"; do
+    case "$arg" in
+        --skip-geoip) SKIP_GEOIP=1 ;;
+        *) echo "未知参数：$arg（可选 --skip-geoip）" >&2; exit 2 ;;
+    esac
+done
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SDKDIR="${APPDFI_SDK_DIR:-/home/suling/Workspace/sdk}"
 TARBALL="$SDKDIR/sdk-$VER.tar.zst"
@@ -82,8 +91,29 @@ step
 # 目录名带版本号（appdpi-2026.11.20），写死 1.0.0 会漏清、拿旧 .o 直接链接
 rm -rf "$SDKDIR"/build_dir/target-*/appdpi-*
 
+# 依赖库单独预编译。appdpi 的 DEPENDS 里有 kmod-sched-* / tc-full 等运行时
+# 依赖，直接 make appdpi/compile 会让 OpenWrt 把整条依赖链展开，在 SDK 里
+# 连 package/kernel/linux（整个内核）一起编，构建从几十秒变成七分钟。
+# 编译期真正需要的只有 libpcap 与 zlib，显式先编好，appdpi 再带 NO_DEPS=1，
+# 运行时依赖仍保留在包元数据里，设备安装时由 apk/opkg 拉取。
+echo "==> 预编译依赖库"
+make package/feeds/base/libpcap/compile -j"$(nproc)" V=w \
+     >> "$SDKDIR/build-$VER.log" 2>&1 || {
+    echo "libpcap 编译失败，日志尾部：" >&2
+    grep -vE 'ignoring type|Config-build|WARNING: Makefile' \
+        "$SDKDIR/build-$VER.log" | tail -20 >&2
+    exit 1
+}
+make package/feeds/base/zlib/compile -j"$(nproc)" V=w \
+     >> "$SDKDIR/build-$VER.log" 2>&1 || {
+    echo "zlib 编译失败，日志尾部：" >&2
+    grep -vE 'ignoring type|Config-build|WARNING: Makefile' \
+        "$SDKDIR/build-$VER.log" | tail -20 >&2
+    exit 1
+}
+
 echo "==> 编译（$(nproc) 线程）"
-make package/appdpi/appdpi/compile -j"$(nproc)" V=w \
+make package/appdpi/appdpi/compile -j"$(nproc)" V=w NO_DEPS=1 \
      APPDFI_SRC_DIR="$ROOT" SOURCE=package/appdpi/appdpi > "$SDKDIR/build-$VER.log" 2>&1 || {
     echo "编译失败，日志尾部：" >&2
     grep -vE 'ignoring type|Config-build|WARNING: Makefile' \
@@ -172,20 +202,26 @@ fi
 # rulepack 与 cdn，geoip 包要么是上一轮残留、要么根本没有，而产物列表
 # 看起来"有包"，很容易误判成"全编了"。
 # zxipv6wry 的来源是 7z 包，本机没有 7z 时跳过（CI 里由 prepare-ci-data.sh 解开）。
-for p in geoip-ip2region-v4 geoip-ip2region-v6 geoip-qqwry geoip-zxipv6wry; do
-    echo "==> 编译 $p"
-    make "package/appdpi/$p/clean" >/dev/null 2>&1 || true
-    make "package/appdpi/$p/compile" -j"$(nproc)" V=w NO_DEPS=1 \
-         APPDFI_SRC_DIR="$ROOT" \
-         ZXIPV6WRY_PREBUILT="${ZXIPV6WRY_PREBUILT:-}" \
-         SOURCE="package/appdpi/$p" \
-         >> "$SDKDIR/build-$VER.log" 2>&1 || {
-        echo "$p 编译失败，日志尾部：" >&2
-        grep -vE 'ignoring type|Config-build|WARNING: Makefile' \
-            "$SDKDIR/build-$VER.log" | tail -20 >&2
-        exit 1
-    }
-done
+# 地理库数据量很大、重编一次几分钟；只改引擎/面板/规则时用 --skip-geoip，
+# 别为无关改动反复编它们（设备上会沿用已安装版本）。
+if [ "$SKIP_GEOIP" = 1 ]; then
+    echo "==> 跳过 geoip 包（--skip-geoip）"
+else
+    for p in geoip-ip2region-v4 geoip-ip2region-v6 geoip-qqwry geoip-zxipv6wry; do
+        echo "==> 编译 $p"
+        make "package/appdpi/$p/clean" >/dev/null 2>&1 || true
+        make "package/appdpi/$p/compile" -j"$(nproc)" V=w NO_DEPS=1 \
+             APPDFI_SRC_DIR="$ROOT" \
+             ZXIPV6WRY_PREBUILT="${ZXIPV6WRY_PREBUILT:-}" \
+             SOURCE="package/appdpi/$p" \
+             >> "$SDKDIR/build-$VER.log" 2>&1 || {
+            echo "$p 编译失败，日志尾部：" >&2
+            grep -vE 'ignoring type|Config-build|WARNING: Makefile' \
+                "$SDKDIR/build-$VER.log" | tail -20 >&2
+            exit 1
+        }
+    done
+fi
 
 step
 echo "==> 产物"

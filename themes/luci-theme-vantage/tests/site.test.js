@@ -6,10 +6,42 @@ const fs = require('node:fs');
 const path = require('node:path');
 const mkTmp = require('./tmpdir');
 const { buildSite } = require('../dev/site/build');
+const { load } = require('./luci-stub');
 
 const root = path.join(__dirname, '..');
 const out = buildSite(path.join(mkTmp('vantage-site-'), 'luci-theme-vantage')).out;
 const read = file => fs.readFileSync(path.join(out, file), 'utf8');
+
+test('Pages: the demo grants the upstream summary both aggregate counters and routes both families', () => {
+	const win = {};
+	new Function('window', 'Date', read('demo/demo-data.js'))(win, Date);
+	const call = (obj, method, args) => win.VantageDemoData.call('home', obj, method, args);
+	assert.deepEqual(call('session', 'access')[1]['access-group']['luci-mod-status-index'], [ 'read' ]);
+	const readCount = name => call('file', 'read', { path: '/proc/sys/net/netfilter/nf_conntrack_' + name });
+	assert.equal(readCount('count')[1].data.trim(), '412');
+	assert.equal(readCount('max')[1].data.trim(), '4096');
+	assert.deepEqual(call('file', 'read', { path: '/proc/net/nf_conntrack' }), [ 6 ]);
+	const main = load('vantage.model').resolveUplink(call('network.interface', 'dump')[1].interface, {});
+	assert.deepEqual(main.families.map(x => x.family), [ 4, 6 ]);
+});
+
+test('Pages: the wired demo supplies usable traffic counters and a conclusive no-switch reply', () => {
+	const model = load('vantage.model'), win = {};
+	let t = 1800000000000;
+	new Function('window', 'Date', read('demo/demo-data.js'))(win, { now: () => t });
+	const readUbus = (object, method) => win.VantageDemoData.call('wired', object, method)[1];
+	const traffic = () => model.trafficHosts(readUbus('luci.vantage.traffic', 'hosts'));
+	const first = traffic();
+	assert.ok(first && first.acct);
+	assert.equal(model.switchCounters(readUbus('luci.vantage.ports', 'counters')).none, true);
+	const mac = '00:00:5e:00:53:31';
+	t += 5000;
+	const second = traffic();
+	assert.equal(second.at - first.at, 5000);
+	const prev = model.rates(null, first.counters, first.at).next;
+	const rates = model.rates(prev, second.counters, second.at).rates;
+	assert.ok(rates[mac].rx > 0 && rates[mac].tx > 0);
+});
 
 test('Pages: only the public entry points and demo assets are assembled', () => {
 	assert.deepEqual(fs.readdirSync(out).sort(), [ 'demo', 'index.html', 'screenshots', 'site.css', 'site.js' ]);

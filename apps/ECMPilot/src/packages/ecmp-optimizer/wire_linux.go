@@ -236,6 +236,7 @@ func dial(w link, c endpoint, port int) error {
 type mapping struct {
 	busy, closing map[int]bool
 	active        int
+	connections   []liveConnection
 	probeOpen     bool
 }
 type reply struct{ server, local string }
@@ -271,7 +272,7 @@ func occupied(ds []*daemon, now int64) (map[*daemon]mapping, error) {
 		state[d] = mapping{busy: map[int]bool{}, closing: map[int]bool{}}
 	}
 	for port, byReply := range groups {
-		data, err := command("", "conntrack", "-L", "-f", "ipv4", "-p", "tcp", "--dport", strconv.Itoa(port))
+		data, err := command("", "conntrack", "-L", "-f", "ipv4", "-p", "tcp", "--dport", strconv.Itoa(port), "-o", "id")
 		if err != nil {
 			return nil, err
 		}
@@ -280,9 +281,13 @@ func occupied(ds []*daemon, now int64) (map[*daemon]mapping, error) {
 				continue
 			}
 			var server, local, external, origin, sport string
+			var id uint64
 			var traffic transferred
 			directions := 0
 			for _, field := range strings.Fields(line) {
+				if v, ok := strings.CutPrefix(field, "id="); ok {
+					id, _ = strconv.ParseUint(v, 10, 32)
+				}
 				if v, ok := strings.CutPrefix(field, "src="); ok && origin == "" {
 					origin = v
 				}
@@ -330,6 +335,9 @@ func occupied(ds []*daemon, now int64) (map[*daemon]mapping, error) {
 			if strings.Contains(line, " ESTABLISHED ") {
 				if d.probes[p] == 0 {
 					m.active++
+					if len(m.connections) < 512 {
+						m.connections = append(m.connections, liveConnection{Source: origin + ":" + sport, Port: p, id: uint32(id)})
+					}
 				}
 			} else if !strings.Contains(line, " SYN_SENT ") && !strings.Contains(line, " SYN_RECV ") {
 				m.closing[p] = true

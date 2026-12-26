@@ -440,9 +440,13 @@ function factTable(doc, label, headers, list, cells, limit) {
 		]));
 	}
 	/* miniTable 只负责画表头/排序；每个单元格必须自己变成 <td>，
-	 * 直接把字符串数组塞进 <tr> 会让浏览器把整行文字挤进第一列。 */
+	 * 直接把字符串数组塞进 <tr> 会让浏览器把整行文字挤进第一列。
+	 * 已经由 num() 等做成 <td> 的单元格原样保留：再包一层会丢掉
+	 * dataset.sort 与 appdpi-num 类，排序又退回按显示文本比较。 */
 	out.push(miniTable(headers, shown.map(function(row) {
 		return (cells(row) || []).map(function(c) {
+			if (c && c.nodeName === 'TD')
+				return c;
 			return E('td', { 'class': 'td' }, [ c ]);
 		});
 	}), _('No data')));
@@ -493,10 +497,12 @@ function trafficAppDetailModal(doc, appId, urlName, opts) {
 		const names = buildAppNames(doc);
 		/* appId 与 urlName 同时给出时取并集：应用行合并了同名域名库
 		 * 条目，弹窗也必须覆盖两边，不能在总表有值、弹窗只剩一半。 */
+		const extraMatch = (typeof opts.filter === 'function') ? opts.filter : null;
 		const match = function(f) {
 			const appHit = appId && (Number(f.app_id) || 0) === Number(appId);
 			const urlHit = urlName && f.url_name === urlName;
-			return appHit || urlHit || (!urlName && !appId && !Number(f.app_id));
+			return (appHit || urlHit || (!urlName && !appId && !Number(f.app_id))) &&
+			       (!extraMatch || extraMatch(f));
 		};
 		const list = rows.filter(match);
 		const title = urlName ? urlName
@@ -517,19 +523,19 @@ function trafficAppDetailModal(doc, appId, urlName, opts) {
 				return [
 					deviceLink(u.dev),
 					factHost(doc, u.dev) || '-',
-					fmtBytes(u.down), fmtBytes(u.up),
-					fmtAgo(u.last)
+					num(fmtBytes(u.down), Number(u.down) || 0), num(fmtBytes(u.up), Number(u.up) || 0),
+					num(fmtAgo(u.last), Number(u.last) || 0)
 				];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Domains'),
 			[ _('Domain'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			domains, function(x) {
-				return [ domainCell(doc, x.domain), fmtBytes(x.down), fmtBytes(x.up), fmtAgo(x.last) ];
+				return [ domainCell(doc, x.domain), num(fmtBytes(x.down), Number(x.down) || 0), num(fmtBytes(x.up), Number(x.up) || 0), num(fmtAgo(x.last), Number(x.last) || 0) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Peers'),
 			[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			peers, function(p) {
-				return [ peerCell(doc, p.peer), p.loc || '-', fmtBytes(p.down), fmtBytes(p.up), fmtAgo(p.last) ];
+				return [ peerCell(doc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
 			}, limit));
 		factModalOpen(title, blocks);
 	});
@@ -562,20 +568,20 @@ function trafficDomainDetailModal(doc, domain) {
 		blocks.push.apply(blocks, factTable(doc, _('Peers for this domain'),
 			[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			peers, function(p) {
-				return [ peerCell(doc, p.peer), p.loc || '-', fmtBytes(p.down), fmtBytes(p.up), fmtAgo(p.last) ];
+				return [ peerCell(doc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Devices that used this domain'),
 			[ _('Device'), _('Hostname'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			devs, function(u) {
 				return [ deviceLink(u.dev), factHost(doc, u.dev) || '-',
-				         fmtBytes(u.down), fmtBytes(u.up), fmtAgo(u.last) ];
+				         num(fmtBytes(u.down), Number(u.down) || 0), num(fmtBytes(u.up), Number(u.up) || 0), num(fmtAgo(u.last), Number(u.last) || 0) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Applications'),
 			[ _('Application'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			apps, function(a) {
 				return [ trafficAppCell(doc, names, a.app_id,
 				                        a.url_name || null),
-				         fmtBytes(a.down), fmtBytes(a.up), fmtAgo(a.last) ];
+				         num(fmtBytes(a.down), Number(a.down) || 0), num(fmtBytes(a.up), Number(a.up) || 0), num(fmtAgo(a.last), Number(a.last) || 0) ];
 			}, limit));
 		factModalOpen(_('Domain') + ' ' + domain, blocks);
 	});
@@ -605,19 +611,19 @@ function trafficPeerDetailModal(doc, ip) {
 			[ _('Device'), _('Hostname'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			devs, function(u) {
 				return [ deviceLink(u.dev), factHost(doc, u.dev) || '-',
-				         fmtBytes(u.down), fmtBytes(u.up), fmtAgo(u.last) ];
+				         num(fmtBytes(u.down), Number(u.down) || 0), num(fmtBytes(u.up), Number(u.up) || 0), num(fmtAgo(u.last), Number(u.last) || 0) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Applications'),
 			[ _('Application'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			apps, function(a) {
 				return [ trafficAppCell(doc, names, a.app_id,
 				                        a.url_name || null),
-				         fmtBytes(a.down), fmtBytes(a.up), fmtAgo(a.last) ];
+				         num(fmtBytes(a.down), Number(a.down) || 0), num(fmtBytes(a.up), Number(a.up) || 0), num(fmtAgo(a.last), Number(a.last) || 0) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Domains'),
 			[ _('Domain'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			doms, function(x) {
-				return [ domainCell(doc, x.domain), fmtBytes(x.down), fmtBytes(x.up), fmtAgo(x.last) ];
+				return [ domainCell(doc, x.domain), num(fmtBytes(x.down), Number(x.down) || 0), num(fmtBytes(x.up), Number(x.up) || 0), num(fmtAgo(x.last), Number(x.last) || 0) ];
 			}, limit));
 		factModalOpen(_('Peer') + ' ' + ip, blocks);
 	});
@@ -649,18 +655,18 @@ function trafficPortDetailModal(doc, port) {
 			apps, function(a) {
 				return [ trafficAppCell(doc, names, a.app_id,
 				                        a.url_name || null),
-				         fmtBytes(a.down), fmtBytes(a.up), fmtAgo(a.last) ];
+				         num(fmtBytes(a.down), Number(a.down) || 0), num(fmtBytes(a.up), Number(a.up) || 0), num(fmtAgo(a.last), Number(a.last) || 0) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Peers'),
 			[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			peers, function(p) {
-				return [ peerCell(doc, p.peer), p.loc || '-', fmtBytes(p.down), fmtBytes(p.up), fmtAgo(p.last) ];
+				return [ peerCell(doc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
 			[ _('Device'), _('Hostname'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			devs, function(u) {
 				return [ deviceLink(u.dev), factHost(doc, u.dev) || '-',
-				         fmtBytes(u.down), fmtBytes(u.up), fmtAgo(u.last) ];
+				         num(fmtBytes(u.down), Number(u.down) || 0), num(fmtBytes(u.up), Number(u.up) || 0), num(fmtAgo(u.last), Number(u.last) || 0) ];
 			}, limit));
 		factModalOpen(_('Port') + ' ' + p, blocks);
 	});
@@ -694,18 +700,18 @@ function trafficProtoDetailModal(doc, proto, label) {
 			apps, function(a) {
 				return [ trafficAppCell(doc, names, a.app_id,
 				                        a.url_name || null),
-				         fmtBytes(a.down), fmtBytes(a.up), fmtAgo(a.last) ];
+				         num(fmtBytes(a.down), Number(a.down) || 0), num(fmtBytes(a.up), Number(a.up) || 0), num(fmtAgo(a.last), Number(a.last) || 0) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Peers'),
 			[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			peers, function(p) {
-				return [ peerCell(doc, p.peer), p.loc || '-', fmtBytes(p.down), fmtBytes(p.up), fmtAgo(p.last) ];
+				return [ peerCell(doc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
 			[ _('Device'), _('Hostname'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			devs, function(u) {
 				return [ deviceLink(u.dev), factHost(doc, u.dev) || '-',
-				         fmtBytes(u.down), fmtBytes(u.up), fmtAgo(u.last) ];
+				         num(fmtBytes(u.down), Number(u.down) || 0), num(fmtBytes(u.up), Number(u.up) || 0), num(fmtAgo(u.last), Number(u.last) || 0) ];
 			}, limit));
 		factModalOpen(title, blocks);
 	});
@@ -749,7 +755,7 @@ function trafficGroupDetailModal(doc, label, kind) {
 		blocks.push.apply(blocks, factTable(doc, _('Peers'),
 			[ _('Peer address'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			peers, function(p) {
-				return [ peerCell(doc, p.peer), p.loc || '-', fmtBytes(p.down), fmtBytes(p.up), fmtAgo(p.last) ];
+				return [ peerCell(doc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
 			}, limit));
 		factModalOpen(label, blocks);
 	});
@@ -1010,14 +1016,72 @@ function looksNumeric(v) {
 	return v !== '' && /^-?\d+(\.\d+)?$/.test(v);
 }
 
-/* 比较两个排序值：都是数字按数值比，否则按中文 localeCompare。
- * 数字与文本混在一列时，数字排在前面（"有值"比"空"更该靠前）。 */
+/* 把排序值里常见的数值文本解析成有限数；解析不出返回 NaN。
+ *
+ * 调用方多数已用 num(content, sortVal) 挂上原始值，这里是兜底：
+ * 未挂 dataset.sort 的格式化流量（"1.00 GB"、"500 KB"）、
+ * 复合文本（"12.3 MB / 1.00 GB"）仍要按真实大小排。优先级：
+ *   1. 纯数字（含小数与负号）
+ *   2. 配额/斜杠形式「已用 / 总额」：取斜杠前半段递归解析
+ *   3. 字节大小：B/KB/MB/GB/TB/PB/KiB/MiB/GiB/TiB，1024 进制
+ *   4. 速率：B/s…TB/s 1024 进制；bps…Tbps 1000 进制
+ * 单位大小写不敏感。 */
+const SORT_BYTE_UNITS = {
+	'b': 1, 'kb': 1024, 'kib': 1024,
+	'mb': 1024 * 1024, 'mib': 1024 * 1024,
+	'gb': 1024 * 1024 * 1024, 'gib': 1024 * 1024 * 1024,
+	'tb': 1024 * 1024 * 1024 * 1024, 'tib': 1024 * 1024 * 1024 * 1024,
+	'pb': 1024 * 1024 * 1024 * 1024 * 1024,
+	'pib': 1024 * 1024 * 1024 * 1024 * 1024
+};
+const SORT_RATE_UNITS = {
+	'b/s': 1, 'kb/s': 1024, 'kib/s': 1024,
+	'mb/s': 1024 * 1024, 'mib/s': 1024 * 1024,
+	'gb/s': 1024 * 1024 * 1024, 'gib/s': 1024 * 1024 * 1024,
+	'tb/s': 1024 * 1024 * 1024 * 1024, 'tib/s': 1024 * 1024 * 1024 * 1024,
+	'pb/s': 1024 * 1024 * 1024 * 1024 * 1024,
+	'bps': 1, 'kbps': 1000, 'mbps': 1000 * 1000,
+	'gbps': 1000 * 1000 * 1000, 'tbps': 1000 * 1000 * 1000 * 1000
+};
+
+function parseSortNumber(v) {
+	const s = String(v == null ? '' : v).trim();
+	if (!s)
+		return NaN;
+	if (looksNumeric(s)) {
+		const n = Number(s);
+		return Number.isFinite(n) ? n : NaN;
+	}
+	/* 速率的斜杠后面只有单位字母（"KB/s"），不能把它当配额拆。 */
+	const slash = s.indexOf('/');
+	if (slash > 0 && !/^[A-Za-z]+$/.test(s.slice(slash + 1).trim())) {
+		const head = s.slice(0, slash).trim();
+		if (head && head !== s)
+			return parseSortNumber(head);
+	}
+	const m = /^(-?\d+(?:\.\d+)?)\s*([A-Za-z]+(?:\/[A-Za-z]+)?)$/.exec(s);
+	if (!m)
+		return NaN;
+	const n = Number(m[1]);
+	const unit = m[2].toLowerCase();
+	const mul = SORT_BYTE_UNITS[unit] != null
+		? SORT_BYTE_UNITS[unit]
+		: SORT_RATE_UNITS[unit];
+	if (mul == null)
+		return NaN;
+	const out = n * mul;
+	return Number.isFinite(out) ? out : NaN;
+}
+
+/* 比较两个排序值：能解析成数就按数值比，否则按中文 localeCompare。
+ * 只有一方是数值时数值排前面（"有值"比"-"更该靠前）。 */
 function cmpSortValue(a, b) {
-	const na = looksNumeric(a), nb = looksNumeric(b);
-	if (na && nb)
-		return Number(a) - Number(b);
-	if (na !== nb)
-		return na ? -1 : 1;
+	const na = parseSortNumber(a), nb = parseSortNumber(b);
+	const fa = Number.isFinite(na), fb = Number.isFinite(nb);
+	if (fa && fb)
+		return na - nb;
+	if (fa !== fb)
+		return fa ? -1 : 1;
 	return String(a).localeCompare(String(b), 'zh');
 }
 
@@ -1124,19 +1188,45 @@ function sortableTable(tbl) {
 	/* 少于 3 行不挂：两行的表排了也看不出效果，箭头只是噪音 */
 	if (rows.length < 3)
 		return tbl;
+	/* 排序只基于初始顺序：若每次从当前 DOM 读行再排，切回默认时
+	 * 恢复的是上一次的排序结果，回不到后端给的原始顺序。 */
+	const origRows = rows.slice();
 	const redraw = function () {
-		const cur = dataRows();
-		const sorted = applySort(tbl, cur.map(function (r) {
+		sortStateEnsure();
+		const key = tableKey(tbl);
+		const st = SORT_STATE[key] || { col: -1, dir: 0 };
+		const cellsOf = function (r) {
 			return Array.prototype.slice.call(r.querySelectorAll('.td'));
-		}));
+		};
+		const ordered = (st.col >= 0 && st.dir)
+			? applySort(tbl, origRows.map(cellsOf))
+			: origRows.map(cellsOf);
 		/* 按排好的顺序把行重新 append：appendChild 会移动已有节点，
 		 * 不需要先摘下来 */
-		sorted.forEach(function (cells) {
+		ordered.forEach(function (cells) {
 			if (cells.length && cells[0].parentNode)
 				tbl.appendChild(cells[0].parentNode);
 		});
+		/* 这张表重画后不会再调 attachSort，箭头状态得自己同步；
+		 * 否则点击后箭头还停在旧列/旧方向。 */
+		for (let i = 0; i < head.children.length; i++) {
+			const th = head.children[i];
+			if (!th || th.nodeName !== 'TH')
+				continue;
+			if (th.querySelector && th.querySelector('button'))
+				continue;
+			const active = (st.col === i && st.dir !== 0);
+			th.classList.toggle('appdpi-sort-asc', active && st.dir > 0);
+			th.classList.toggle('appdpi-sort-desc', active && st.dir < 0);
+		}
 	};
 	attachSort(tbl, [ head ], rows, redraw);
+	/* 弹窗打开时若本地已记住排序，立即按箭头状态排好，不等用户再点。 */
+	sortStateEnsure();
+	const key = tableKey(tbl);
+	const st = SORT_STATE[key];
+	if (st && st.col >= 0 && st.dir)
+		redraw();
 	return tbl;
 }
 
@@ -1357,7 +1447,7 @@ function fillTable(tbl, rows, placeholder, opts) {
 		return;
 	}
 
-	const slice = all.slice((pg - 1) * ps, pg * ps);
+	const slice = noPager ? all : all.slice((pg - 1) * ps, pg * ps);
 	slice.forEach(function(r) { tbl.appendChild(E('tr', { 'class': 'tr' }, r)); });
 
 	/* 排序重画要拿**原始** rows（未排序的），否则每次重画都在上一次的
@@ -1822,14 +1912,21 @@ function devLabelCell(dev) {
 		return '-';
 	const host = dhcpHostByMac(dev.mac) || String(dev.hostname || '').trim();
 	const mac = dev.mac || '';
-	if (host && mac)
-		return E('div', {}, [
-			E('div', {}, [ host ]),
-			E('div', { 'class': 'appdpi-addr-v6' }, [ mac ])
-		]);
-	if (host)
-		return host;
-	return mac || '-';
+	/* OS/厂商徽标：引擎从 DHCP 主机名推断（诊断列，只展示不参与归属）。
+	 * vendor 有值时与 OS 一起显示，例如 "Android · Xiaomi"。 */
+	const osBits = [];
+	if (dev.os)
+		osBits.push(String(dev.os));
+	if (dev.vendor)
+		osBits.push(String(dev.vendor));
+	const osLine = osBits.length
+		? E('div', { 'class': 'appdpi-addr-v6' }, [ osBits.join(' · ') ])
+		: null;
+	const bits = [ host, osLine, mac ? E('div', { 'class': 'appdpi-addr-v6' }, [ mac ]) : null ]
+		.filter(function (x) { return x !== null; });
+	if (!bits.length)
+		return '-';
+	return E('div', {}, bits);
 }
 
 function chartWithLegend(title, ser, chartOpts, legendDefs, titleExtra) {
@@ -3616,18 +3713,18 @@ function urlNameModal(doc, entry, opts) {
 			[ _('Domain'), _('Total Downstream Traffic'), _('Total Upstream Traffic') ],
 			domRows, function(x) {
 				return [ x.raw ? x.label : domainCell(doc, x.label),
-				         fmtBytes(x.down), fmtBytes(x.up) ];
+				         num(fmtBytes(x.down), Number(x.down) || 0), num(fmtBytes(x.up), Number(x.up) || 0) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
 			[ _('Device'), _('Hostname'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			devs, function(u) {
 				return [ deviceLink(u.dev), factHost(doc, u.dev) || '-',
-				         fmtBytes(u.down), fmtBytes(u.up), fmtAgo(u.last) ];
+				         num(fmtBytes(u.down), Number(u.down) || 0), num(fmtBytes(u.up), Number(u.up) || 0), num(fmtAgo(u.last), Number(u.last) || 0) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Peers'),
 			[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			peers, function(p) {
-				return [ peerCell(doc, p.peer), p.loc || '-', fmtBytes(p.down), fmtBytes(p.up), fmtAgo(p.last) ];
+				return [ peerCell(doc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
 			}, limit));
 		factModalOpen(name, blocks);
 	});
@@ -3644,7 +3741,9 @@ function miniTable(headers, rows, emptyText) {
 			headers.map(function (h) { return E('th', { 'class': 'th' }, [ h ]); }))
 	]);
 	fillTable(t, rows, E('em', {}, [ emptyText ]));
-	return scrollX(sortableTable(t));
+	/* fillTable 内部已挂排序并维护箭头状态；再套 sortableTable 会挂
+	 * 第二套排序事件，重排后还会丢掉原始顺序。 */
+	return scrollX(t);
 }
 
 function head(title, ctlEl) {

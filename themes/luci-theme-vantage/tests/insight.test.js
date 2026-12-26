@@ -533,3 +533,11 @@ test('health: a restart after a crash in the hour before boot warns for a day; o
 		[ 'Kernel panic in mt7915_mac_tx_free [mt7915e]', 'Kernel oops in mt7915_mac_tx_free [mt7915e]', 'Kernel bug in mt7915_mac_tx_free [mt7915e]', 'Watchdog in mt7915_mac_tx_free [mt7915e]' ]);
 	assert.equal(insight.crashText(Object.assign({}, last, { module: '' })), 'Kernel oops in mt7915_mac_tx_free');
 });
+
+test('health: wwan uplink with null speed does not warn about half duplex or slow link', () => {
+	const m = Object.assign(baseModel(), {
+		uplink: { dev: 'wwan0', carrier: true, speed: null, linkMax: null, gateway: '198.51.100.1' }
+	});
+	const up = byId(insight.health(m, { uplinkRate: { rx: 125000, tx: 25000 } }), 'uplink');
+	assert.equal(up.level, 'ok');
+});

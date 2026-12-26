@@ -198,7 +198,7 @@ onBeforeUnmount(() => {
       <div class="wrap row between">
         <div class="row panel-brand">
           <div class="logo"><Network :size="22" :stroke-width="2" /></div>
-          <h1>ECMPilot</h1>
+          <h1>ECMPilot<small v-if="!s.stale && s.snapshot.running_version"> {{ s.snapshot.running_version }}</small></h1>
         </div>
         <div class="row tools">
           <HelpButton :topic="widgets.pageGuide(s.page, s.sub)" :text="tr('帮助', 'Help')" />

@@ -88,7 +88,8 @@ type window struct {
 func (d *daemon) totalsForHistory() counts {
 	c := counts{
 		"issued": int64(d.last.Attempt - d.last.Empty), "empty": int64(d.last.Empty),
-		"inactive": int64(d.last.Inactive), "pilot": int64(d.totals[trial].Attempted),
+		"recovered": int64(d.last.recovered()),
+		"inactive":  int64(d.last.Inactive), "pilot": int64(d.totals[trial].Attempted),
 		"conflicts": int64(d.conflicts), "checked": int64(d.checked), "kept": int64(d.kept),
 		"probe_rx_bytes": d.probeRX, "probe_tx_bytes": d.probeTX, "probes_accounted": d.accounted,
 	}

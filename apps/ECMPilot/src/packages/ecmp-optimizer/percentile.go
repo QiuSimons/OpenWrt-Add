@@ -13,6 +13,8 @@ type observation struct {
 	ms   float64
 }
 
+const lookahead = 10 * 60
+
 // A discovery on a continuous distribution is never itself a quality label.
 // Only a second measurement on the same port can make it eligible.
 type ranking struct {
@@ -20,6 +22,7 @@ type ranking struct {
 	waiting      []int
 	review       bool
 	scheduled    int64
+	confirm      bool
 }
 
 func (r *ranking) record(a *attempt) {
@@ -159,13 +162,11 @@ func (d *daemon) schedule(now int64, spare, fresh []int, free int) {
 		d.cold = false
 	}
 	early := !d.cold && now < d.next && free >= max(1, goal/2)
-	missing, expiring := d.front(now)
-	if early {
-		// Advance a scheduled round only for a cluster near the cursor.
-		// Never advance an exploration or take ports away from live stock.
-		if now+interval/2 < d.next || expiring < 3 || missing+expiring <= len(spare) || len(d.rank.waiting) < 8 {
-			return
-		}
+	missing, expiring := d.front(now, lookahead)
+	deficit := missing + expiring - len(spare)
+	confirm := early && d.rank.confirm
+	if early && !confirm && (now+lookahead < d.next || deficit <= 0 || missing == 0 && expiring < 3) {
+		return
 	}
 	b := allowance(free, goal)
 	if d.cold {
@@ -176,7 +177,7 @@ func (d *daemon) schedule(now int64, spare, fresh []int, free int) {
 	retests := make([]int, 0, b.recheck)
 	waiting := d.rank.waiting[:0]
 	if early {
-		// A partial batch must leave the pending list unchanged.
+		// Keep the list intact if a full batch is still cooling.
 		waiting = make([]int, 0, len(d.rank.waiting))
 	}
 	for _, p := range d.rank.waiting {
@@ -189,14 +190,31 @@ func (d *daemon) schedule(now int64, spare, fresh []int, free int) {
 			waiting = append(waiting, p)
 		}
 	}
-	if early && len(retests) < b.recheck {
+	if early && !confirm && len(retests) < b.recheck && len(retests)+len(waiting) >= b.recheck {
 		return
 	}
 	d.rank.waiting = waiting
+	d.rank.confirm = false
+	if confirm {
+		// Confirm new discoveries once after cooldown, without consuming
+		// another regular round or scheduling more discovery.
+		if len(retests) > 0 {
+			d.rank.scheduled = d.next - interval
+			d.enqueue(budget{control: 8, recheck: len(retests)}, retests, nil)
+		}
+		return
+	}
 	if early {
 		d.rank.scheduled = d.next
 		b.fresh = 0
-		d.enqueue(b, retests, nil)
+		// A thin candidate queue must not block the entire early round.
+		// Cover up to one batch at the percentile method's 1-in-5 yield.
+		need := min(b.recheck, deficit) - len(retests) - len(waiting)
+		if need > 0 {
+			b.fresh = min(len(fresh), max(16, need*5))
+			d.rank.confirm = b.fresh > 0
+		}
+		d.enqueue(b, retests, fresh)
 		return
 	}
 	reserve := max(d.due(now), missing+min(8, expiring))

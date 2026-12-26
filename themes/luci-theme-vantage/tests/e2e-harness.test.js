@@ -6,6 +6,23 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createServer, handleUbus } = require('../dev/e2e/harness');
+const { load } = require('./luci-stub');
+
+test('default dashboard fixtures exercise the production route, survey and switch parsers', () => {
+	const model = load('vantage.model');
+	for (const scenario of [ 'router', 'ap', 'sibling', 'wired' ]) {
+		const call = (obj, method, args = {}) => handleUbus({ params: [ 'sid', obj, method, args ] }, { tick: 1 }, { scenario }).result[1];
+		const routes = call('luci.vantage', 'routes').routes;
+		assert.deepEqual(routes, [ { family: 4, dev: scenario === 'sibling' ? 'br-lan' : 'eth1', metric: 0 } ]);
+		const counters = call('luci.vantage.ports', 'counters');
+		assert.equal(model.switchCounters(counters).none, true);
+		assert.deepEqual(counters.ports, {});
+		if (scenario !== 'wired') {
+			const survey = call('luci.vantage', 'survey', { device: 'phy1-ap0' });
+			assert.equal(model.surveyNoise(survey.results, 5180), -94);
+		}
+	}
+});
 
 test('e2e harness: ubus handler serves full dashboard fixture set and advances counters on each poll', () => {
 	const state = { tick: 0 };

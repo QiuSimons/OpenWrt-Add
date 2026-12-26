@@ -67,6 +67,19 @@ module.exports = async function checkSite(driver) {
 			};
 		});
 		assert.deepEqual(result, { dashboard: true, scenario: 'wired', reachable: true });
+		await page.goto(home + 'demo/?scenario=home');
+		const walk = await page.evaluate(async () => {
+			await window.__vantageDemoReady;
+			const view = window.__vantageDemoView, mac = view.m.clients[0].mac;
+			const summary = Array.from(document.querySelectorAll('.vt-up-family'), n => n.textContent);
+			const usage = document.querySelector('.vt-connections strong').textContent;
+			view.openDrawer('client', mac);
+			const deferred = !view.walkLoad && !view.paintWalk;
+			view.openDrawer('walk', mac);
+			const loaded = await view.walkLoad;
+			return { summary, usage, deferred, loaded, shown: !!document.querySelector('.vt-walk'), started: !!view.walk?.running };
+		});
+		assert.deepEqual(walk, { summary: [ 'IPv4', 'IPv6' ], usage: '412 / 4096', deferred: true, loaded: true, shown: true, started: false });
 		assert.deepEqual(page.consoleErrors, []);
 		assert.deepEqual(page.pageErrors, []);
 	} finally {

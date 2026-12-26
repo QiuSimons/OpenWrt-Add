@@ -9,6 +9,41 @@ packages are listed at
 
 ## Unreleased
 
+- **Network path** (#344). See the active connection count and limit
+  when your login can read LuCI's status counters. IPv4 and IPv6 now
+  show their own addresses, gateways, DNS and uptime on each uplink.
+- **Languages.** Polish and Traditional Chinese are available for all six
+  packages. Thanks to Payti and ting10688 for the new translations.
+  The client drawer and traffic chart now keep their own labels when
+  LuCI uses the same English words for network setup or file transfers.
+- **Vantage Updates.** The updater now checks all 42 packages if you
+  have every translation installed. Above the limit it stops before
+  offering a partial upgrade.
+- **Uplink traffic** (#351). Two lines sharing one physical port keep
+  their own VLAN counters. Switching lines starts a fresh measurement,
+  even when an earlier read is still in flight. A missing byte counter
+  no longer causes a false reading when the counter returns.
+- **Cellular uplinks** (#358). Modems identified as WWAN can report
+  their USB bus speed as a half-duplex link. The dashboard now skips
+  the cable warning for that reading. Thanks to Payti.
+- **Paired access points.** The collector spreads requests across the
+  ten-second interval. Repeated reports keep the original Last seen
+  time. Gaps in coverage no longer look like confirmed departures.
+  A client changing radios or taking over a wired port starts with a
+  fresh traffic measurement.
+- **Dashboard performance.** The timer and chart pointer do less work
+  between polls. The walk test loads on first use. A missing sensor
+  no longer speeds up unrelated reads in Low-power mode.
+- **Switch counters** (#357). When the time budget runs out, ports
+  later in the list get a turn on subsequent reads.
+- **Per-device traffic.** The add-on uses less memory when connections
+  turn over quickly. If it cannot save its counters, opening more
+  dashboards no longer triggers a new scan for every viewer.
+- **Wired clients on VLAN trunks** (#347). When a bridge learns a
+  device's MAC across more than one VLAN on the same trunk port, each
+  VLAN now keeps its own last-heard age instead of sharing the youngest
+  one across cached polls, and ties on equal age prefer the VLAN whose
+  subnet holds the device's address.
 - **Low-power router.** On a stable network the dashboard now samples
   CPU, traffic and switch counters every 10 seconds after startup.
   It still checks links and routes every 5 seconds while you watch,
@@ -17,6 +52,13 @@ packages are listed at
   Wi-Fi client or WireGuard rate until the next valid measurement.
   Duplicate readings keep the previous rate. The switch chip's
   20-second fallback window is unchanged.
+- **Wi-Fi walk test** (#306). Open a Wi-Fi client's details and choose
+  Walk test, then carry it around and tap each room as you enter it. The
+  timeline shows signal, band and changes of access point, and each room
+  gets its median and weakest signal. Times without a fresh reading are
+  shown as gaps. The samples stay in this tab, a reload offers to resume
+  an unfinished walk, and the results export as JSON, without MAC
+  addresses and Wi-Fi names unless you include them.
 
 ## 1.4.1 - 2026-12-20
 

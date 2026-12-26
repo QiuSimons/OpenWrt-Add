@@ -138,7 +138,8 @@ function list(app, stations, manage) {
 						h('div', null, tr('命中 ', 'Hit '), pct(s.hit, 1), tr('　库存 ', ' Pool '), stock, tr('　连接 ', ' Open '), fmt(live.established))]));
 		}
 		const values = [name, s.line, flag(...state), s.method, fmt(s.control, 2), fmt(s.optimized, 2),
-			gain(s.business.pct), gain(s.probe.pct), pct(s.hit, 1), stock, fmt(live.established)];
+			gain(s.business.pct), gain(s.probe.pct), pct(s.hit, 1), stock,
+			app.snapshot.features?.connections && live.established != null ? button(fmt(live.established), entry, 'link') : fmt(live.established)];
 		return manage ? [ck, name, s.line, t.address || tr('待解析', 'Unresolved'), fmtPort(t.port), dns, strategies[t.strategy],
 			t.stock || tr('继承', 'Inherit'), flag(...state), [button(tr('编辑', 'Edit'), () => app.manager.edit(t), 'link', '', { disabled: !app.can() }), more]]
 			: [...prefs.columns.map(i => values[i]), more];
@@ -293,7 +294,8 @@ function comparison(app, station) {
 		h('section', 'panel pad', pairs([
 			[tr('当前状态', 'Current state'), [flag(...station.state), live.pause && ' · ' + widgets.reason(live.pause)]],
 			[tr('当前连接', 'Connections'), fmt(live.established)],
-			[tr('优选分配', 'Issued'), fmt(station.issuedLive)], [tr('库存不足回退', 'Empty pool'), fmt(live.fallback_empty)],
+			[tr('优选分配', 'Issued'), fmt(station.issuedLive)], [tr('跳空命中', 'Recovered after a gap'), fmt(live.recovered)],
+			[tr('连续可用', 'Ready before first gap'), fmt(live.contiguous)], [tr('库存不足回退', 'Empty pool'), fmt(live.fallback_empty)],
 			[tr('未激活回退', 'Inactive'), fmt(live.fallback_inactive)], [tr('端口冲突', 'Port conflicts'), fmt(live.conflicts)],
 			[tr('出口地址', 'WAN address'), station.line + ' · ' + (live.address || '—')],
 			[tr('最近验证', 'Last verified'), stamp(live.verified_at)], [tr('地址策略', 'DNS policy'), dnsModes[t.dns]],
@@ -358,6 +360,35 @@ function portDetail(app, station, p) {
 	}
 	dialog.update = draw;
 	draw();
+}
+
+function connections(app, station, filter) {
+	const { t, live } = station;
+	if (!app.snapshot.features?.connections || app.stale || !t.enabled || !live.address || live.wan !== t.wan ||
+		live.device !== t.device || live.target !== t.address || live.port !== t.port) return;
+	const src = app.data('connections', { target: t.name }, 0);
+	if (src.error) return notice(src.error, 'err');
+	const out = h('div', 'flows');
+	const preferred = src.rows.filter(p => p.port >= 61000).length;
+	function render() {
+		const q = (filter.flow || '').trim();
+		const visible = src.rows.filter(p => p.source.includes(q) || String(p.port).includes(q));
+		patch(out, table([tr('发起地址', 'Source'), tr('出口端口', 'WAN port'), tr('握手 RTT', 'Handshake RTT')], visible.map(p => [
+			p.source,
+			p.port >= 61000
+				? [button(fmtPort(p.port), () => portDetail(app, station, p), 'link'), ' ', flag(tr('优选', 'Preferred'))]
+				: [fmtPort(p.port), ' ', flag(tr('普通', 'Ordinary'), 'off')],
+			[p.rtt > 0 ? fmt(p.rtt, 2, ' ms') : p.retransmit ? tr('握手重传', 'Retransmitted')
+				: p.previous > 0 ? tr('同端口历史 ', 'Port history ') + fmt(p.previous, 2, ' ms') : tr('未采集', 'Not captured'),
+				(p.at || p.previousAt) && h('small', 'muted', stamp(p.at || p.previousAt))]
+		]), src.loading ? tr('正在读取', 'Loading') : src.rows.length ? tr('无匹配连接', 'No matching connections') : tr('暂无在用连接', 'No open connections')));
+	}
+	render();
+	return h('section', 'panel tablebox', h('div', 'head', h('h2', null, tr('在用连接', 'Open connections')),
+		h('small', null, tr('优选 ', 'Preferred '), preferred, tr(' · 普通 ', ' · Ordinary '), src.rows.length - preferred,
+			live.established > 512 && tr(' · 仅列 512 条', ' · First 512 only')),
+		h('input', { 'aria-label': tr('查找在用连接', 'Find connection'), placeholder: tr('地址或端口', 'Address or port'),
+			value: filter.flow || '', input: e => { filter.flow = e.target.value; render(); } })), out);
 }
 
 function pool(app, station, filter) {
@@ -468,7 +499,7 @@ function detail(app, target) {
 			page = i;
 			draw(true);
 			dialog.scrollTop = 0;
-		}), body);
+		}), (page === 0 || page === 2) && connections(app, station, filter), body);
 	}
 	dialog.update = draw;
 	dialog.addEventListener('close', () => {

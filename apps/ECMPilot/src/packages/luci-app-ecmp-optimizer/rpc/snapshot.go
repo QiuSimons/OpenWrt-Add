@@ -176,11 +176,20 @@ func (s live) snapshot() object {
 	}
 	data["api"] = currentAPI
 	data["core"] = s.Version
+	if s.State == "running" && s.Updated <= now && now-s.Updated <= 10 {
+		data["running_version"] = s.PackageVersion
+	}
+	if s.Version == expectedVersion {
+		_, start := os.Readlink("/etc/rc.d/S97ecmpilot-update")
+		_, stop := os.Readlink("/etc/rc.d/K09ecmpilot-update")
+		data["auto_update"] = start == nil && stop == nil
+	}
 	data["now"] = now
 	data["day_start"] = day
 	data["compatible"] = compatible
 	data["status"] = s.Raw
-	data["features"] = object{"manage": compatible, "dns": compatible, "ports": ext, "available": true, "distribution": ext, "decay": ext, "commands": compatible && s.State == "running"}
+	data["features"] = object{"manage": compatible, "dns": compatible, "ports": ext, "available": true, "distribution": ext, "decay": ext,
+		"commands": compatible && s.State == "running", "connections": s.State == "running" && s.Version == expectedVersion && s.PackageVersion == s.Version}
 	if ext {
 		if s.State != "running" {
 			s.System.HighPerformance = management.ConfiguredHighPerformance(data)

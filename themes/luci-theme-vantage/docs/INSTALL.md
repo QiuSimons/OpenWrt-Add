@@ -993,6 +993,10 @@ How it works:
 1. **Check for updates** refreshes the package lists and compares every
    installed `luci-(theme|app|i18n)-vantage*` package against the signed
    repository, showing a table of installed vs available versions.
+   The updater checks up to 42 installed Vantage packages together,
+   enough for all six packages and all six languages. The 1.4.1
+   updater handles 32. If you have more than your updater supports,
+   use the package manager to review them together.
 2. **Upgrade** asks for confirmation listing the exact packages to be
    upgraded, then runs `apk upgrade -- <pkgs>` (or `apk add --upgrade --`
    for packages that were hash-pinned in `/etc/apk/world` by an earlier
@@ -1086,11 +1090,11 @@ as small packages per language, one for each Vantage package you have:
 | `luci-i18n-vantage-updater-<lang>` | the in-LuCI updater (`luci-app-vantage-updater`) |
 
 `<lang>` is LuCI's language suffix, the same as in OpenWrt's own
-`luci-i18n-base-<lang>`: for example `de`, `fr`, `pt-br`, or `zh-cn` for
-Simplified Chinese. Each language package depends on its Vantage package
-and has the same version. The [README](../README.md#languages) lists the
-translations that exist; a release carries the language packages of all
-of them.
+`luci-i18n-base-<lang>`. Use `de` for German, `fa` for Persian, `pl`
+for Polish, `ru` for Russian, `zh-cn` for Simplified Chinese and
+`zh-tw` for Traditional Chinese. Each language package depends on its
+Vantage package and has the same version. Check the files for your
+release. Polish and Traditional Chinese were added after 1.4.1.
 
 From the [signed repository](#signed-repository):
 

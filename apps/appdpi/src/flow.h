@@ -72,6 +72,18 @@ struct flow {
     uint8_t  ident;         /* enum ident_src */
     uint8_t  domain_src;    /* enum domain_src */
     uint8_t  in_wheel;      /* 1: 已挂在时间轮某个桶上 */
+    /* TCP 流是否见过 SYN/SYN+ACK。中流接入（没见过握手）时整条流不参与
+     * 二进制判据，见 matcher.c 的 binary_sig_blocked。flow_get_or_create
+     * 分配/复用槽位时都会整块清零，这两个字段无需另设初值。 */
+    uint8_t  tcp_saw_syn;
+    /* 本流任一方向解析出过 HTTP 明文；供二进制判据做协议互斥。 */
+    uint8_t  is_http;
+    /* PCDN 判据的每流突发状态：控制包把 armed 置 1 后，统计窗口内数据
+     * 报文的长度分布（见 matcher.c 的 match_pcdn_proto）。随槽位清零
+     * 自动初始化。 */
+    uint8_t  pcdn_armed;    /* 1 = 见到控制包，正在统计窗口 */
+    uint8_t  pcdn_cnt;      /* 窗口内已统计的报文数 */
+    uint8_t  pcdn_hits;     /* 窗口内长度落在目标区间的报文数 */
     /* 策略判定的进度：0 未判，1 判过但放行（识别出来后还要补判一次），
      * 2 已经拦下（不必再判）。见 main.c 的 on_new_flow 注释 */
     uint8_t  pol_done;
@@ -102,7 +114,7 @@ struct flow {
 
     uint32_t dpi_bytes;     /* 已送检字节，防止无限解析 */
     /* 每方向已送检的包数。 匹配扫描 在读这个计数（连接结构的
-     * bit2-5）时就退出：TCP 上限 7、UDP 上限 15。这是性能保护——一条长流
+     * bit2-5）时就退出：TCP 上限 7、UDP 上限 8。这是性能保护——一条长流
      * 前几个包都没给出证据，后面的包也不必再看。我们按同一口径限流，
      * 否则一条认不出的长流每个包都要过一遍完整匹配链。 */
     uint8_t  scan_n[2];     /* [0] 客户端→服务器，[1] 反向 */

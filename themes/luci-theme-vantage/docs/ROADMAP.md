@@ -64,10 +64,6 @@ layout format in both the theme script and template.
 These are candidates for user testing. Each can start with the current
 login's data and permissions.
 
-- **Wi-Fi walk test.** Pin a client on a phone and mark rooms on a
-  timeline of AP-observed signal, band and changes of AP. Keep samples in
-  the tab. Show gaps when reports overlap, disappear or the tab sleeps.
-  The polling interval limits how closely a handoff can be timed.
 - **Before and after.** Hold a snapshot while the operator changes LuCI
   in another tab. Compare uplink, speed, channel, width, reporting APs
   and client moves. List missing readings separately with sample times.

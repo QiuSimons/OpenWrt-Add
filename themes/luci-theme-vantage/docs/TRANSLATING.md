@@ -53,7 +53,11 @@ entries marked with `#~`.
   Follow LuCI's unit symbols consistently. Russian, for instance, uses
   `%d дБм` and `Мбит/с`.
 - Use LuCI's wording for shared strings without a context, such as
-  `Upload`, `Status` and `On`. Either catalogue can supply the translation.
+  `Status` and `On`. Either catalogue can supply the translation. If two
+  Vantage packages disagree, the translation test lists both entries.
+- If the same word has a different meaning, give it a context in the
+  source. For example, `_('Identity', 'vantage')` labels a client's
+  details. LuCI uses the bare `Identity` for an EAP login.
 - Keep labels, table headers and pills short. Avoid markup and never add
   `<` or `>` to a translation.
 

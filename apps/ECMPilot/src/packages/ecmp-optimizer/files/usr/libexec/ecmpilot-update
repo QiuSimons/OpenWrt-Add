@@ -1,0 +1,65 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# Only the published handbook can select a stable tag and its per-release signing key.
+set -eu
+umask 077
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+if [ "${1:-}" = schedule ]; then
+    last=
+    while /etc/init.d/ecmpilot-update enabled; do
+        today=$(date +%Y%m%d)
+        if [ "$(date +%H)" = 04 ] && [ "$last" != "$today" ]; then
+            last=$today
+            if mkdir /var/lock/ecmpilot-update 2>/dev/null; then
+                /bin/sh /usr/libexec/ecmpilot-update || logger -t ecmpilot-update "Update deferred (exit $?)"
+                rmdir /var/lock/ecmpilot-update
+            fi
+        fi
+        sleep 1800
+    done
+    exit 0
+fi
+/etc/init.d/ecmpilot-update enabled || exit 0
+work=$(mktemp -d /tmp/ecmpilot-update.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+fetch() (
+    ulimit -f 128
+    uclient-fetch -q --timeout=60 -O "$1" "$2/$1"
+)
+fetch releases.json https://ecmpilot.nxtrace.org
+tag=$(jsonfilter -i releases.json -e '@.tag')
+case "$tag" in *[!v0-9.]*) exit 1;; esac
+printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
+# The installer also compares both installed packages under its lock.
+if ! awk -v new="${tag#v}" -v old='@VERSION@' 'BEGIN {
+    split(new,a,/\./); split(old,b,/\.|-r/)
+    for(i=1;i<=3;i++) if (a[i]+0!=b[i]+0) exit (a[i]+0<b[i]+0)
+    exit 1
+}'; then exit 0; fi
+key=$(jsonfilter -i releases.json -e '@.assets[@.name="ecmpilot.pub"].sha256')
+installer=$(jsonfilter -i releases.json -e '@.assets[@.name="install-router.sh"].sha256')
+for hash in "$key" "$installer"; do
+    case "$hash" in *[!0-9a-f]*) exit 1;; esac
+    [ "${#hash}" -eq 64 ]
+done
+repo=https://github.com/nxtrace/ECMPilot/releases/download/$tag
+for file in ecmpilot.pub SHA256SUMS SHA256SUMS.sig install-router.sh; do
+    fetch "$file" "$repo"
+done
+printf '%s  ecmpilot.pub\n%s  install-router.sh\n' "$key" "$installer" | sha256sum -c -
+usign -V -p ecmpilot.pub -m SHA256SUMS -x SHA256SUMS.sig
+grep -Fqx "$installer  install-router.sh" SHA256SUMS
+grep -Fqx "version='${tag#v}'" install-router.sh
+grep -Fqx "key_sha='$key'" install-router.sh
+/etc/init.d/ecmpilot-update enabled || exit 0
+sh ./install-router.sh upgrade --non-interactive --yes || {
+    rc=$?
+    # Leave recovery to the operator after a partial package transaction.
+    if [ "$rc" = 8 ]; then
+        /etc/init.d/ecmpilot-update disable
+        logger -t ecmpilot-update "Manual recovery required. Automatic updates disabled."
+    fi
+    exit "$rc"
+}
+logger -t ecmpilot-update "Upgraded to $tag"

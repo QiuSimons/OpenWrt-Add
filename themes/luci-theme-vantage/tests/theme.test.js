@@ -733,6 +733,8 @@ test('Appearance: the templates and the login page read the same keys, in the sa
 	/* no session here: the dashboard's history in this tab goes */
 	const storeKey = /STORE_KEY = '([^']+)'/.exec(fs.readFileSync(path.join(T, '../luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js'), 'utf8'))[1];
 	assert.ok(loginJs.includes(`sessionStorage.removeItem('${storeKey}')`), 'the login page drops the dashboard history');
+	const walkKey = require('./luci-stub').load('vantage.walk').KEY;
+	assert.ok(loginJs.includes(`sessionStorage.removeItem('${walkKey}')`), 'and an unfinished walk test');
 	const table = /\nconst LOOK = (\{[\s\S]*?\n\});\n/.exec(src);
 	assert.ok(table, 'found LOOK');
 	const LOOK = new Function('THEME_KEY', 'LOGIN_KEY', 'BACKDROP_KEY', 'return ' + table[1])('vantage.theme', 'vantage.login', 'vantage.backdrop.v1');

@@ -174,9 +174,9 @@ export async function request(method, args = {}) {
   return reply
 }
 function identity(kind, target) {
-  if (kind !== 'ports' && kind !== 'timeline') return ''
+  if (!['ports', 'connections', 'timeline'].includes(kind)) return ''
   const t = s.snapshot.status?.targets?.[target]
-  return JSON.stringify([t?.wan, t?.device, t?.address, t?.target, t?.port])
+  return JSON.stringify([t?.wan, t?.device, t?.address, t?.target, t?.port, s.snapshot.status?.started])
 }
 
 // One in-flight paginator per selection, including when an export reuses the visible range.
@@ -236,7 +236,7 @@ async function settlement(entry, rows, query, args) {
   return { base, fingerprint, end: last ? last + 900 : old?.end || 0 }
 }
 
-const ttls = { event: 30, ports: 15, timeline: 30, resource: 60 }
+const ttls = { event: 30, ports: 15, connections: 4, timeline: 30, resource: 60 }
 export function data(kind, filters = {}, period = s.period) {
   const snap = s.snapshot
   const query = { ...stats.range(snap.now || 0, period), dayStart: snap.day_start }
@@ -259,7 +259,7 @@ export function data(kind, filters = {}, period = s.period) {
   const elapsed = ttls[kind] ? entry.due <= now : entry.quarter !== quarter || entry.due <= now
   if (active && !entry.loading && elapsed && !document.hidden && !s.stale && now) {
     const { from, to, step } = query
-    const args = kind === 'ports' ? filters : { from, to, step, ...filters }
+    const args = kind === 'ports' || kind === 'connections' ? filters : { from, to, step, ...filters }
     const historical = ['target', 'event', 'resource', 'daily'].includes(kind)
     if (historical) args.kind = kind
     if (entry.quarter !== quarter) entry.retries = 0

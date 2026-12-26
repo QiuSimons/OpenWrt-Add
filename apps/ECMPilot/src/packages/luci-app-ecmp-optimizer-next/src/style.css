@@ -353,6 +353,14 @@
   gap: 12px;
   white-space: nowrap;
 }
+#ecmp-next .panel-brand small {
+  font-size: 12px;
+  font-weight: 400;
+}
+#ecmp-next[data-layout~='phone'] .panel-brand small {
+  display: block;
+  font-size: 11px;
+}
 #ecmp-next .logo {
   width: 34px;
   height: 34px;

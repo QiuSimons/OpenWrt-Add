@@ -70,6 +70,25 @@ struct dev_stat {
     uint64_t in_bps_max, out_bps_max;
     uint64_t peak_in_base, peak_out_base;
     int64_t  peak_base_sec;
+    /* 客户端 SYN 的 TTL 多数投票（P2-⑪ 被动 OS 指纹的诊断列）。
+     * 只在本地设备的 SYN（0x02 不含 SYN-ACK）上累计：Linux 家族 64、
+     * Windows 128、部分嵌入式 255。mode=round(sum/n) 供面板显示，
+     * 不参与应用归属（与 pcdn_like 同为诊断证据）。 */
+    uint32_t syn_ttl_n;
+    uint64_t syn_ttl_sum;
+    /* PCDN/转发型节点行为兜底（v1）。只在快照发布前的重算阶段写
+     * （stats_pcdn_recount），热路径不碰这几个字段：
+     *   pcdn_like   设备级疑似标志。v1 只打标志不改应用归属——行为判据
+     *               （多对端 + 上行为主）对 BT/网盘上传/备份这类业务有
+     *               误报，落成归属会把整台设备的流量算错；落在独立标志
+     *               上误报代价只是"多一条待复核提示"。
+     *   pcdn_peers  未识别流（app_id==0）的对端数
+     *   pcdn_up     上行占比，万分比（up / (up+down)）
+     *   *_bytes     重算期间的按设备累计，只为算占比，输出不读 */
+    uint8_t  pcdn_like;
+    uint16_t pcdn_peers;
+    uint16_t pcdn_up;
+    uint64_t pcdn_up_bytes, pcdn_all_bytes;
 };
 
 /* 设备 x 对端（服务端 IP）汇总 */
@@ -261,6 +280,10 @@ uint64_t stats_dev_app_overflow(const struct stats *s);
 uint64_t stats_dev_app_evict(const struct stats *s);
 
 /* 包级记账（设备维度）。dir: 0=设备发出 1=发往设备 */
+/* 客户端 SYN 的 TTL 记账（多数投票输入）。本地设备才有条目。 */
+void stats_dev_syn_ttl(struct stats *s, uint8_t ipver, const void *addr,
+                       uint8_t ttl, int64_t now);
+
 void stats_dev_account(struct stats *s, uint8_t ipver, const void *addr,
                        int dir, uint32_t bytes, int64_t now);
 /* 记录设备最后一次看到的 VLAN。未标记的包不要调用（不能把 0 写进去）。 */
@@ -353,6 +376,12 @@ void stats_conn_delta(struct stats *s, uint8_t ipver, const void *addr, int delt
 
 /* 设备 x 对端记账（流结算时调用） */
 void stats_peer_settle(struct stats *s, const struct flow *f);
+
+/* PCDN/转发型节点行为兜底（v1）：扫 peer 表给每台设备重算 pcdn_like。
+ * 与实时连接数同口径——只在快照发布前的重算阶段调用一次，热路径零改动。
+ * 阈值由环境变量 APPDFI_PCDN_MIN_PEERS / APPDFI_PCDN_RATIO 控制。 */
+void stats_pcdn_recount(struct stats *s);
+uint32_t stats_pcdn_pool_count(const struct stats *s);
 
 /* 读取设备实时速率（bps）。设备不存在返回 0 */
 /* 读"当前这一秒"的速率（bps）。调用方已有 dev_stat 指针时用它，

@@ -188,3 +188,9 @@ function hostFields(item, s, h, x) {
 	link.hash = '#top';
 	return [ item, h, link ];
 }
+
+/* a download: a blob whose type no browser runs as a page */
+function download(v) {
+	var url = URL.createObjectURL(new Blob([ JSON.stringify(v) ], { type: 'application/json' }));
+	return E('a', { 'href': url, 'download': 'x.json' });
+}

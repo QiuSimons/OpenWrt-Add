@@ -351,8 +351,9 @@
 				'interface': 'wan', up: true, proto: 'dhcp', l3_device: 'eth1', device: 'eth1', uptime: up,
 				'ipv4-address': [ { address: '203.0.113.10', mask: 24 } ],
 				'ipv6-address': [ { address: '2001:db8:1::10', mask: 64 } ],
-				route: [ { target: '0.0.0.0', mask: 0, nexthop: '203.0.113.1', metric: 0 } ],
-				'dns-server': [ '203.0.113.53' ]
+				route: [ { target: '0.0.0.0', mask: 0, nexthop: '203.0.113.1', metric: 0 },
+					{ target: '::', mask: 0, nexthop: 'fe80::1' } ],
+				'dns-server': [ '203.0.113.53', '2001:db8::53' ]
 			},
 			{
 				'interface': 'lan', up: true, proto: 'static', l3_device: 'br-lan', device: 'br-lan', uptime: up,
@@ -578,12 +579,11 @@
 			]
 		};
 
-		var trafficHosts = {};
-		Object.keys(acc.sta).forEach(function(m) {
-			trafficHosts[m] = { rx_bytes: acc.sta[m].rx, tx_bytes: acc.sta[m].tx };
+		var trafficHosts = Object.keys(acc.sta).map(function(m) {
+			return { mac: m, rx: acc.sta[m].rx, tx: acc.sta[m].tx };
 		});
-		trafficHosts['00:00:5e:00:53:33'] = { rx_bytes: acc.ports.lan2.rx, tx_bytes: acc.ports.lan2.tx };
-		trafficHosts['00:00:5e:00:53:31'] = { rx_bytes: acc.iotRx, tx_bytes: acc.iotTx };
+		trafficHosts.push({ mac: '00:00:5e:00:53:33', rx: acc.ports.lan2.rx, tx: acc.ports.lan2.tx });
+		trafficHosts.push({ mac: '00:00:5e:00:53:31', rx: acc.iotRx, tx: acc.iotTx });
 
 		var cachePct = Math.round((acc.dnsCached / (acc.dnsCached + acc.dnsForwarded)) * 1000) / 10;
 		var providerReplies = {
@@ -652,6 +652,7 @@
 			if (!args.object) {
 				return [ 0, {
 					'access-group': {
+						'luci-mod-status-index': [ 'read' ],
 						'luci-app-vantage': [ 'read' ],
 						'luci-app-vantage-names': [ 'read', 'write' ],
 						'luci-app-vantage-rdns': [ 'read' ],
@@ -675,7 +676,12 @@
 		}
 		if (obj === 'system' && method === 'board') return [ 0, fx.board ];
 		if (obj === 'system' && method === 'info') return [ 0, fx.info ];
-		if (obj === 'file' && method === 'read') return [ 0, { data: fx.stat } ];
+		if (obj === 'file' && method === 'read') {
+			if (args.path === '/proc/stat') return [ 0, { data: fx.stat } ];
+			if (args.path === '/proc/sys/net/netfilter/nf_conntrack_count') return [ 0, { data: '412\n' } ];
+			if (args.path === '/proc/sys/net/netfilter/nf_conntrack_max') return [ 0, { data: '4096\n' } ];
+			return [ 6 ];
+		}
 		if (obj === 'network.interface' && method === 'dump') return [ 0, { 'interface': fx.ifaces } ];
 		if (obj === 'network.device' && method === 'status') return [ 0, args.name ? (fx.devs[args.name] || {}) : fx.devs ];
 		if (obj === 'luci.vantage' && method === 'wireless') return scenario === 'wired' ? [ 0 ] : [ 0, fx.wifi ];
@@ -720,8 +726,9 @@
 			persist();
 			return [ 0, { ok: true, mac: qmac, quiet: !!args.quiet } ];
 		}
-		if (obj === 'luci.vantage.ports' && method === 'counters') return [ 0, {} ];
-		if (obj === 'luci.vantage.traffic' && method === 'hosts') return [ 0, { hosts: fx.trafficHosts } ];
+		if (obj === 'luci.vantage.ports' && method === 'counters') return [ 0, { v: 1, state: 'none', took: 0, more: false, ports: {} } ];
+		if (obj === 'luci.vantage.traffic' && method === 'hosts')
+			return [ 0, { v: 1, at: lastMs - startMs, every: 5000, acct: true, partial: false, hosts: fx.trafficHosts } ];
 		if (obj === 'vantage.collector' && method === 'report') return [ 0, { aps: fx.aps } ];
 		if (obj === 'luci.wireguard' && method === 'getWgInstances') return [ 0, fx.wg ];
 		if (obj === 'luci.upnp' && method === 'get_status') return [ 0, fx.upnp ];

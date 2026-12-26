@@ -106,6 +106,58 @@ async function router(fn, o) {
 	}
 }
 
+test('failover on one offload parent rejects the old line and its late reply in both samplers', async () => {
+	for (const fast of [ true, false ]) await router(async c => {
+		const v = c.self, st = v.st, start = c.t;
+		global.window.setTimeout = () => 1;
+		v.paintFast = () => {};
+		const line = (name, device, up) => ({ interface: name, device, l3_device: device, proto: 'dhcp', up,
+			route: up ? [ { target: '0.0.0.0', mask: 0 } ] : [] });
+		const stats = rx_bytes => ({ rx_bytes, tx_bytes: 0 });
+		const parent = () => ({ 'hw-tc-offload': true, up: true, statistics: stats(Math.min(c.t - start, 5000) * 1000) });
+		const vlan = up => ({ up, type: '8021q', parent: 'sfp1', statistics: stats(0) });
+		const poll = backup => v.ingest({ at: c.t, info: { localtime: c.t / 1000 }, stat: '',
+			ifaces: [ line('wan', 'sfp1.200', !backup), line('wanb', 'sfp1.300', backup) ],
+			devs: { sfp1: parent(), 'sfp1.200': vlan(!backup), 'sfp1.300': vlan(backup) } });
+		REPLIES['file read'] = async () => 'cpu  100 0 0 200 0 0 0 0\n';
+		REPLIES['network.device status'] = async () => parent();
+		poll(false);
+		if (fast) await v.refreshFast();
+		c.t += 2000;
+		if (fast) await v.refreshFast();
+		else poll(false);
+		assert.equal(st.uplinkRate.rx, 8e6);
+		c.t += 2000;
+		let release;
+		if (fast) {
+			const reply = parent();
+			REPLIES['network.device status'] = () => new Promise(resolve => { release = () => resolve(reply); });
+		}
+		const pending = fast && v.refreshFast();
+		c.t += 1000;
+		poll(true);
+		assert.equal(v.m.uplink.iface, 'wanb');
+		assert.equal(st.uplinkRate, null, 'the backup needs its own baseline');
+		if (fast) {
+			c.t += 100;
+			release();
+			await pending;
+			assert.equal(st.uplinkRate, null, 'do not let the late WAN reading through');
+			REPLIES['network.device status'] = async () => parent();
+			c.t = start + 6000;
+			await v.refreshFast();
+			assert.equal(st.uplinkRate, null);
+		}
+		assert.equal(st.hist.net['up:wan'].length, 1);
+		assert.ok(!st.hist.net['up:wanb']);
+		c.t = start + 8000;
+		if (fast) await v.refreshFast();
+		else poll(true);
+		assert.equal(st.uplinkRate.rx, 0);
+		assert.deepEqual(st.hist.net['up:wanb'].map(p => p[1]), [ 0 ]);
+	});
+});
+
 /* One reset observed by the full poll and the faster samplers in either
    order. B keeps counting throughout. */
 function overlappingRates(run) {
@@ -223,6 +275,33 @@ test('a full poll that sees a reset first cannot restore the old two-second rate
 	await c.poll();
 	assert.deepEqual(read(), [ undefined, undefined, undefined ]);
 }, { wan: true }));
+
+test('a half-reported port cannot seed a zero in the full or fast client poll', async () => {
+	for (const fast of [ false, true ]) await router(async c => {
+		const read = REPLIES['network.device status'];
+		let partial = false;
+		REPLIES['network.device status'] = async name => {
+			const x = await read(name);
+			if (partial && (!name || name === 'lan1')) delete (name ? x : x.lan1).statistics.tx_bytes;
+			return x;
+		};
+		c.pick = fast ? '2' : '5';
+		await c.poll();
+		const step = async bytes => {
+			c.t += fast ? 2000 : 5000;
+			c.bytes.lan1 = bytes;
+			if (fast) await c.lane(); else await c.poll();
+			return fast ? c.self.st.laneRates['dev lan1'] : c.self.st.devRates.lan1;
+		};
+		await step(1000);
+		assert.ok((await step(3000)).tx > 0);
+		partial = true;
+		assert.equal(await step(5000), undefined);
+		partial = false;
+		assert.equal(await step(7000), undefined, 'first complete reading is a baseline');
+		assert.deepEqual(await step(9000), fast ? { rx: 8000, tx: 24000 } : { rx: 3200, tx: 9600 });
+	});
+});
 
 test('a fast client reset clears station and port rates even when nobody else has a rate', async () => {
 	for (const mixed of [ false, true ]) await router(async c => {
@@ -716,6 +795,33 @@ test('client rates every 2 s, per-device traffic: a slower plugin shows its own 
 		assert.equal(c.calls, 0);
 	}, { wan: true });
 });
+
+test('client rates and a walk test both every 2 s: each station list read once, the walk takes its reading from the lane (#306)', () => router(async c => {
+	await c.poll();
+	const walk = load('vantage.walk');
+	global.L.require = async name => { assert.equal(name, 'vantage.walk'); return walk; };
+	assert.equal(await c.self.loadWalk(), true);
+	const w = c.self.walk = walk.create(A, 'abcd1234', c.t);
+	walk.take(w, { at: c.t, began: c.t - 60000, signal: -55, src: { ap: '', name: '', band: '5g', channel: null, ssid: 'S-wl0' } }, 15000);
+	w.fast = true;
+	/* a full poll began with this one (walkFullDue: the lane leaves its ticks alone) */
+	c.self.fullAt = c.t;
+	c.t += 2000;
+	c.asked = [];
+	await c.self.refreshWalk();
+	await flush();
+	assert.deepEqual(c.asked, [], 'no read of its own');
+	assert.deepEqual(await c.lane(), [ 'assoc wl0', 'assoc wl1', 'dev lan1' ], 'the lane\'s own calls, none twice');
+	assert.equal(w.samples.length, 2, 'a reading from the lane\'s answer');
+	/* Client rates every 5 s: the walk reads on its own */
+	c.pick = '5';
+	c.t += 2000;
+	c.asked = [];
+	await c.self.refreshWalk();
+	await flush();
+	assert.deepEqual(c.asked, [ 'assoc wl0', 'assoc wl1' ]);
+	assert.equal(w.samples.length, 3);
+}));
 
 test('client rates: the lane is registered with the fast lane, before the full poll, and its rules are where the spec says', () => {
 	const src = fs.readFileSync(path.join(RES, 'view/vantage/overview.js'), 'utf8');

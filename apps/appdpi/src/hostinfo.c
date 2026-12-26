@@ -529,3 +529,101 @@ const char *hostinfo_hostname(const struct hostinfo *h, uint8_t ipver,
 
 /* MAC 字符串取前 24 位。接受 aa:bb:cc:... 与 aabbcc... 两种写法，
  * 因为邻居表给的是带冒号的，而配置里手写的常常不带。 */
+
+/* ---------------- 从 DHCP 主机名推断设备 OS ---------------- */
+
+/* OUI 厂商标签：主机名判不出时，MAC 前缀是第二证据。
+ * 表取常见家用/办公厂商（设备数多的那批），按 MAC 前 3 字节精确匹配。 */
+struct oui_ent {
+    const char *oui;
+    const char *vendor;
+};
+static const struct oui_ent OUI_TAB[] = {
+    {"f4:4c:7f", "Xiaomi"},   {"64:09:80", "Xiaomi"},  {"78:11:dc", "Xiaomi"},
+    {"1c:fe:2b", "HONOR"},    {"40:cb:a8", "HONOR"},   {"24:db:ac", "HONOR"},
+    {"00:09:a7", "Huawei"},   {"8c:be:be", "Huawei"},  {"34:6b:d3", "Huawei"},
+    {"48:43:2c", "OPPO"},     {"9c:2a:70", "OPPO"},    {"10:d0:7a", "vivo"},
+    {"3c:5a:b4", "Google"},   {"f4:f5:d8", "Google"},  {"b4:6d:83", "Amazon"},
+    {"40:b0:34", "Apple"},    {"ac:bc:32", "Apple"},   {"a4:83:e7", "Apple"},
+    {"f0:18:98", "Apple"},    {"7c:61:66", "Xiaomi"},  {"5c:e9:31", "HONOR"},
+};
+
+const char *hostinfo_os_from_name(const char *hostname, char *out, size_t cap,
+                                  char *vendor_out, size_t vcap)
+{
+    if (!hostname || !hostname[0] || cap < 16)
+        return NULL;
+    vendor_out[0] = '\0';
+    const char *os = NULL;
+    const char *hn = hostname;
+    /* 大小写不敏感的前缀/子串判断。顺序敏感：先判品牌明确的
+     * （Android-/Xiaomi-…），再判裸的 iPhone/iPad。 */
+    if (!strncasecmp(hn, "android-", 8) || !strncasecmp(hn, "android_", 8) ||
+        !strncasecmp(hn, "android ", 8)) {
+        os = "Android";
+        /* Android 主机名常带设备型号段（"Android-xxxx" 或厂商名） */
+        if (!strncasecmp(hn, "android-xiaomi", 14) ||
+            strstr(hn, "xiaomi") || strstr(hn, "redmi"))
+            snprintf(vendor_out, vcap, "Xiaomi");
+        else if (strstr(hn, "huawei") || strstr(hn, "HUAWEI"))
+            snprintf(vendor_out, vcap, "Huawei");
+        else if (strstr(hn, "honor") || strstr(hn, "HONOR"))
+            snprintf(vendor_out, vcap, "HONOR");
+        else if (strstr(hn, "OPPO") || strstr(hn, "oppo"))
+            snprintf(vendor_out, vcap, "OPPO");
+        else if (strstr(hn, "vivo"))
+            snprintf(vendor_out, vcap, "vivo");
+        else if (strstr(hn, "OnePlus") || strstr(hn, "oneplus"))
+            snprintf(vendor_out, vcap, "OnePlus");
+    } else if (!strncasecmp(hn, "desktop-", 8)) {
+        /* Windows 默认 DESKTOP-<7 位随机> */
+        os = "Windows";
+    } else if (!strncasecmp(hn, "iphone", 6) || !strncasecmp(hn, "iphone-", 7)) {
+        os = "iOS";
+        snprintf(vendor_out, vcap, "Apple");
+    } else if (!strncasecmp(hn, "ipad", 4)) {
+        os = "iPadOS";
+        snprintf(vendor_out, vcap, "Apple");
+    } else if (!strncasecmp(hn, "macbook", 7) || !strncasecmp(hn, "mac-mini", 8) ||
+               !strncasecmp(hn, "imac", 4)) {
+        os = "macOS";
+        snprintf(vendor_out, vcap, "Apple");
+    } else if (!strncasecmp(hn, "mi-", 3) || !strncasecmp(hn, "xiaomi-", 7)) {
+        os = "Android";
+        snprintf(vendor_out, vcap, "Xiaomi");
+    } else if (!strncasecmp(hn, "redmi", 5)) {
+        os = "Android";
+        snprintf(vendor_out, vcap, "Xiaomi");
+    } else if (!strncasecmp(hn, "harmonyos", 9)) {
+        os = "HarmonyOS";
+    } else if (!strncasecmp(hn, "nas-", 4) || !strncasecmp(hn, "synology", 8) ||
+               !strncasecmp(hn, "qnap", 4)) {
+        os = "Linux";
+    } else if (!strncasecmp(hn, "ubuntu", 6) || !strncasecmp(hn, "debian", 6) ||
+               !strncasecmp(hn, "fedora", 6) || !strncasecmp(hn, "archlinux", 9)) {
+        os = "Linux";
+    } else if (!strncasecmp(hn, "raspberry", 9) || !strncasecmp(hn, "raspberrypi", 11)) {
+        os = "Linux";
+        snprintf(vendor_out, vcap, "Raspberry");
+    }
+    /* 主机名判不出时留给调用方用 MAC OUI 兜底（这里不查表——MAC 在
+     * devrow 层手上有，回传路径直接比对更省一次间接） */
+    if (!os)
+        return NULL;
+    snprintf(out, cap, "%s", os);
+    return out;
+}
+
+/* MAC OUI 厂商标签（主机名判不出厂商时的补充证据）。 */
+const char *hostinfo_vendor_from_mac(const char *mac, char *out, size_t cap)
+{
+    if (!mac || !mac[0] || strlen(mac) < 8 || cap < 16)
+        return NULL;
+    for (size_t i = 0; i < sizeof(OUI_TAB) / sizeof(OUI_TAB[0]); i++) {
+        if (!strncasecmp(mac, OUI_TAB[i].oui, 8)) {
+            snprintf(out, cap, "%s", OUI_TAB[i].vendor);
+            return out;
+        }
+    }
+    return NULL;
+}

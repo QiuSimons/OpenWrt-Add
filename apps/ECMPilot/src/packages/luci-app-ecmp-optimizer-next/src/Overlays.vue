@@ -155,6 +155,8 @@ function close() {
           [metricLink('hit', tr('命中率', 'Hit rate')), tr('优选分配 ÷（优选分配 + 库存不足回退 + 未激活回退）', 'Issued ÷ (issued + empty + inactive)')],
           [metricLink('p95', 'P95'), tr('有效 RTT 的第 95 百分位', '95th percentile of valid RTTs')],
           [tr('优选分配', 'Issued'), tr('分配总数扣除受控验证', 'Assignments excluding pilot traffic')],
+          [tr('跳空命中', 'Recovered after a gap'), tr('跳过空位后成功分配的连接数', 'Connections assigned after skipping gaps')],
+          [tr('连续可用', 'Ready before first gap'), tr('首个空位前可发的端口数', 'Ready ports before the next gap')],
           [tr('分组', 'Group by'), tr('按目标、出口及地址分时配对', 'Target, WAN and addresses in the same time window')],
           [tr('统计范围', 'Scope'), tr('连接数与库存为当前实时状态，今日数据按设备本地自然日统计。', 'Current pool and connections. Day starts at router midnight.')],
           [tr('样本缺失', 'Missing'), tr('无有效样本或无法合并时留空', 'Unavailable or incompatible samples are blank')],

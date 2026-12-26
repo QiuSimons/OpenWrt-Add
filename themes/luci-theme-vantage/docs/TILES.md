@@ -104,8 +104,9 @@ those characters.
 ## How the dashboard asks
 
 - Once a page it reads the login's ACL (again at the next slow poll
-  only where the read failed). With no provider granted, that is the
-  only thing it does: no other call, no tile.
+  only where the read failed). With no provider granted, it makes no
+  provider calls. The Network path uses the same lookup to check
+  LuCI's own status group for the active connection counters.
 - At most three providers a page: the ones picked under Customize
   ([#308](https://github.com/anothaDev/luci-theme-vantage/issues/308)),
   or the first three by id until someone picks. Customize lists every
@@ -162,7 +163,17 @@ knows an item from one answer to the next (its rate and its line): a
 label that changes starts the item over. Data goes in a value, or in
 `text` or `rows`, which are shown as they came. The dashboard's Hide
 details for screenshots covers every text of `rows` (they name devices
-and addresses) and no `text`: put a name or an address in a list.
+and addresses) and no `text`. For example, use a fixed label such as
+`Peers` and put interface and peer names in `rows`. Check the title,
+labels and note with Hide details on. All three are still visible.
+
+**Slow data sources.** Bound the time and amount of output you read,
+including on failure. Check the final exit status before publishing a
+command's output. Avoid waiting on another rpcd call from a synchronous
+rpcd handler. For a slow source, follow the Tailscale example below
+and return a cached, filtered result while a viewer is present. Count
+all peers for the total, while keeping only the rows that fit the two
+lists of eight. A failed read is different from zero peers.
 
 ## A complete example
 

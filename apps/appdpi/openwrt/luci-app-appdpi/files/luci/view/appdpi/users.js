@@ -62,9 +62,8 @@ return view.extend({
 	/* 某终端此刻在跑哪些应用。按流量从大到小——连接多但全是小包的噪声
 	 * 不该排在前面。
 	 *
-	 * 已知应用来自累计 traffic_dev_apps（按设备×应用的汇总，不随总表截断丢行）；
-	 * 未识别来自实时 traffic_live_flows（只含当前活跃连接，不会把旧窗口
-	 * 数据带回来）。两者都按 MAC 合并双栈地址，没有 MAC 时退回地址列表。 */
+	 * 应用来自累计 traffic_dev_apps（按设备×应用的汇总，不随总表截断丢行）；
+	 * 按 MAC 合并双栈地址，没有 MAC 时退回地址列表。 */
 	activeApps: function (doc, dev, names) {
 		const ip = (dev && dev.ip) || '';
 		const mac = (dev && dev.mac) || '';
@@ -82,23 +81,12 @@ return view.extend({
 			if (!mine(a) || !a.app_id)
 				return;
 			const e = seen[a.app_id] ||
-				(seen[a.app_id] = { id: a.app_id, bytes: 0, n: 0 });
+				(seen[a.app_id] = { id: a.app_id, bytes: 0 });
 			e.bytes += a.bytes || 0;
-			/* traffic_dev_apps 的 flows 是这台设备上该应用的连接条数，
-			 * 累加 v4/v6 两行才是整机的数 */
-			e.n += a.flows || 0;
-		});
-
-		/* 未识别只存在于实时连接里（traffic_dev_apps 不记 app_id=0 的行），
-		 * 所以它是当前活跃连接下的下限，不是累计精确值。 */
-		let unknown = 0;
-		((doc && doc.traffic_live_flows) || []).forEach(function (f) {
-			if (mine(f) && !f.app_id)
-				unknown++;
 		});
 
 		const list = Object.keys(seen).map(function (k) { return seen[k]; });
-		if (!list.length && !unknown)
+		if (!list.length)
 			return '';
 
 		list.sort(function (a, b) { return b.bytes - a.bytes; });
@@ -108,16 +96,8 @@ return view.extend({
 			return E('a', {
 				'href': 'javascript:void(0)',
 				'click': function () { aui.trafficAppDetailModal(doc, e.id); }
-			}, [ aui.appLabel(names, e.id) + '(' + e.n + ')' ]);
+			}, [ aui.appLabel(names, e.id) ]);
 		});
-
-		/* 有流但没认出来，与「没有活跃流」是两件事：
-		 * 前者说明识别没覆盖到（比如直接按 IP 访问、没有域名可匹配），
-		 * 后者只是这终端此刻闲着。混成一个「-」会让人以为没有问题。 */
-		if (unknown && !parts.length)
-			return _('Unidentified') + '(' + unknown + ')';
-		if (unknown)
-			parts.push(_('Unidentified') + '(' + unknown + ')');
 
 		/* 逗号拼回一行：原来 join 成字符串，现在元素之间要自己插分隔符 */
 		const out = [];

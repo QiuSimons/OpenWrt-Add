@@ -120,6 +120,14 @@ func (p *pool) available() int {
 	return len(p.slots) - p.head - countVacant(p.slots[p.head:])
 }
 
+func (p *pool) contiguous() int {
+	tail := p.slots[p.head:]
+	if gap := slices.Index(tail, 0); gap >= 0 {
+		return gap
+	}
+	return len(tail)
+}
+
 func countVacant(slots []int) int {
 	empty := 0
 	for _, port := range slots {
@@ -141,14 +149,12 @@ func (p *pool) due(now int64) int {
 	return n
 }
 
-// The kernel consumes keys in order. A healthy tail cannot cover a gap at
-// the cursor. Look ahead one burst and keep at most one normal retest batch
-// for keys expiring during probe queueing, measurement and cooldown.
-func (p *pool) front(now int64) (missing, expiring int) {
+// Reserve up to one regular batch of replacements for the next burst.
+func (p *pool) front(now, horizon int64) (missing, expiring int) {
 	for _, port := range p.slots[p.head:min(p.head+16, len(p.slots))] {
 		if port == 0 || p.excluded.has(port) || !p.ports[port-lowPort].good(now+15) {
 			missing++
-		} else if !p.ports[port-lowPort].good(now + 15 + 180) {
+		} else if !p.ports[port-lowPort].good(now + 15 + horizon) {
 			expiring++
 		}
 	}
@@ -181,7 +187,8 @@ func (p *pool) publish(now int64, target int, spare []int, active bool) (string,
 	// from the tail when enough keys remain for a burst.
 	frontGap := false
 	if p.available() >= 16 && len(spare) > 0 {
-		missing, expiring := p.front(now)
+		// Only hold back replacements needed during the next cooldown.
+		missing, expiring := p.front(now, 180)
 		frontGap = missing > 0
 		spare = spare[:min(len(spare), max(missing, len(spare)-min(8, expiring)))]
 	}
@@ -214,7 +221,7 @@ func (p *pool) publish(now int64, target int, spare []int, active bool) (string,
 			batch += fmt.Sprintf("delete element %s ports_%s { %d }\n", table, p.id, idx)
 			p.slots[idx] = 0
 		}
-		// Until refilled, just this lookup takes the counted fallback.
+		// An unfilled key costs a lookup but never moves a live reservation.
 		if len(spare) > 0 {
 			port, err := take()
 			if err != nil {
