@@ -588,7 +588,6 @@ func (e *engine) tick(now int64) error {
 	if incoming != nil {
 		incoming.verifyFrozen()
 		e.system.throttle, e.system.warnings = incoming.Throttle, incoming.Warnings
-		e.system.Reduced = incoming.Throttle != 0
 	}
 	if err := e.sync(now); err != nil {
 		return err
@@ -652,8 +651,9 @@ func (e *engine) tick(now int64) error {
 	for _, d := range e.targets {
 		data[d.id] = d.status(now)
 	}
-	// Publish the lower limit in the same tick as the last activation.
+	// Report the effective rate in the same tick as the last activation.
 	e.system.warming = e.warming()
+	e.system.updateReduced()
 	e.limit(e.system.rate(), guard)
 	e.history.advance(now, e.targets, false)
 	e.history.sample(now, e)
@@ -680,13 +680,19 @@ func (e *engine) tick(now int64) error {
 	return os.Rename(path+".new", path)
 }
 
+func (e *engine) setConfig(cfg *serviceConfig, hash string) {
+	e.config, e.configHash = cfg.targets, hash
+	e.system.HighPerformance = cfg.highPerformance
+}
+
 func run(key []byte, incoming *upgradeState, hadMarker bool) (outgoing *upgradeState, resultErr error) {
 	cfg, hash, err := loadedConfig()
 	if err != nil {
 		return nil, err
 	}
 	started := time.Now()
-	e := engine{incoming: incoming, config: cfg, configHash: hash, started: started.Unix(), captures: map[string]*observer{}, packets: make(chan segment, 512), failed: make(chan *observer, 4)}
+	e := engine{incoming: incoming, started: started.Unix(), captures: map[string]*observer{}, packets: make(chan segment, 512), failed: make(chan *observer, 4)}
+	e.setConfig(cfg, hash)
 	e.results = make(chan result, 8)
 	if zone, err := command("", "date", "+%z"); err == nil {
 		if local, err := time.Parse("-0700", strings.TrimSpace(zone)); err == nil {
@@ -766,7 +772,7 @@ func run(key []byte, incoming *upgradeState, hadMarker bool) (outgoing *upgradeS
 				log.Print(err)
 				continue
 			}
-			e.config, e.configHash = cfg, hash
+			e.setConfig(cfg, hash)
 			e.history.add(time.Now().Unix(), "", "reload", "")
 			if err = e.tick(time.Now().Unix()); err != nil {
 				return nil, err

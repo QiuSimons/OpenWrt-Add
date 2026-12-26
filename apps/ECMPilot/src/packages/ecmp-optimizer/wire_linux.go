@@ -43,6 +43,7 @@ type segment struct {
 	port  int
 	at    time.Time
 	seq   uint32
+	data  uint16 // SYN payload length
 	ack   bool
 	reset bool
 }
@@ -57,6 +58,16 @@ type observer struct {
 }
 
 func ipv4(s string) uint32 { return binary.BigEndian.Uint32(net.ParseIP(s).To4()) }
+
+// The filter only copies the headers. A first fragment cannot tell us the
+// full SYN data length, so keep the ordinary ACK check in that case.
+func synDataLen(ipHeader, tcp []byte) uint16 {
+	h := int(tcp[12]>>4) * 4
+	if h < 20 || ipHeader[6]&0x20 != 0 {
+		return 0
+	}
+	return uint16(max(0, int(binary.BigEndian.Uint16(ipHeader[2:]))-len(ipHeader)-h))
+}
 
 // One socket per device. The kernel matches both endpoint addresses and the
 // service port. Copy only IPv4 + the first 14 TCP bytes for SYN or RST.
@@ -174,6 +185,7 @@ func (o *observer) start(packets chan<- segment, failed chan<- *observer) error 
 				pkt.owner = o.peers[peer{binary.BigEndian.Uint32(buf[16:]), binary.BigEndian.Uint16(tcp[2:])}]
 				pkt.port = int(binary.BigEndian.Uint16(tcp))
 				pkt.seq = binary.BigEndian.Uint32(tcp[4:])
+				pkt.data = synDataLen(buf[:h], tcp)
 			}
 			if pkt.owner == nil {
 				continue

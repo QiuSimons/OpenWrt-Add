@@ -126,7 +126,12 @@ func (d *daemon) packet(s segment) {
 		}
 		d.mark(s.port, s.at.Unix()+cooldown)
 		a.syn = s
-	} else if a != nil && !a.syn.at.IsZero() && s.seq == a.syn.seq {
+	} else if a != nil && !a.syn.at.IsZero() {
+		// ACK - 1 normally equals the SYN sequence. Both SYN-ACK and RST-ACK
+		// can acknowledge all SYN data (RFC 7413 §4.2.2, RFC 9293 §3.10.7.1).
+		if s.seq != a.syn.seq && s.seq != a.syn.seq+uint32(a.syn.data) {
+			return
+		}
 		if a.ms > 0 || a.done && a.err != nil {
 			return
 		}

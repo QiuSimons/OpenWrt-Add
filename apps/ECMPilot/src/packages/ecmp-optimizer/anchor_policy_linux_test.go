@@ -19,10 +19,10 @@ func TestAnchorExplicitOptIn(t *testing.T) {
 	for _, value := range []string{"", "0", "true"} {
 		legacy := strings.Replace(raw, "site.anchor_enabled='1'", "site.anchor_enabled='"+value+"'", 1)
 		cfg, err := parseConfig(legacy + echo)
-		if err != nil || len(cfg) != 1 || cfg[0].anchor.IsValid() || cfg[0].anchorCheck.IsValid() {
+		if err != nil || len(cfg.targets) != 1 || cfg.targets[0].anchor.IsValid() || cfg.targets[0].anchorCheck.IsValid() {
 			t.Fatal("implicit activation", err)
 		}
-		d := newDaemon(cfg[0], link{ip: "100.64.0.1"}, 1)
+		d := newDaemon(cfg.targets[0], link{ip: "100.64.0.1"}, 1)
 		e := engine{targets: []*daemon{d}}
 		e.planAnchors(10, "")
 		d.schedule(10, nil, []int{lowPort}, 0)
@@ -35,7 +35,7 @@ func TestAnchorExplicitOptIn(t *testing.T) {
 		}
 	}
 	cfg, err := parseConfig(raw + echo)
-	if err != nil || cfg[0].anchorMode != "echo" || cfg[0].anchorLimits != (anchorcfg.Limits{Global: 256, WAN: 128}) {
+	if err != nil || cfg.targets[0].anchorMode != "echo" || cfg.targets[0].anchorLimits != (anchorcfg.Limits{Global: 256, WAN: 128}) {
 		t.Fatal(err, cfg)
 	}
 	for _, bad := range []string{

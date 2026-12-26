@@ -8,7 +8,7 @@ import { excludeError, dnsLocked, command, canCommand, saveDraft, openVersions }
 
 const icons = [Settings2, RadioTower, Network, ShieldCheck, Database, Wrench]
 const anchor = stats.anchor
-const sectionKeys = { 0: ['service', 'stock', 'dns', ...Object.keys(anchor.limits)], 2: ['exclude'] }
+const sectionKeys = { 0: ['service', 'high_performance', 'stock', 'dns', ...Object.keys(anchor.limits)], 2: ['exclude'] }
 const changed = (i) => sectionKeys[i]?.some((key) => s.conf[key] !== s.settings[key])
 const opts = computed(() => settingsNames.map((name, i) => ({
   label: name + (changed(i) ? ' •' : ''),
@@ -96,6 +96,10 @@ function revert() {
           <n-form-item>
             <template #label>{{ tr('核心服务', 'Core service') }} <HelpButton topic="enabled" :label="tr('核心服务', 'Core service')" /></template>
             <Pick v-model="s.conf.service" :label="tr('核心服务', 'Core service')" :disabled="locked" :options="[tr('启用', 'Enabled'), tr('停用', 'Disabled')]" />
+          </n-form-item>
+          <n-form-item>
+            <template #label>{{ tr('高性能模式', 'High performance') }} <HelpButton topic="high_performance" :label="tr('高性能模式', 'High performance')" /></template>
+            <Pick v-model="s.conf.high_performance" index :label="tr('高性能模式', 'High performance')" :disabled="locked" :options="[tr('停用', 'Disabled'), tr('启用', 'Enabled')]" />
           </n-form-item>
           <n-form-item>
             <template #label>{{ tr('默认库存下限', 'Default pool floor') }} <HelpButton topic="floor" :label="tr('默认库存下限', 'Default pool floor')" /></template>

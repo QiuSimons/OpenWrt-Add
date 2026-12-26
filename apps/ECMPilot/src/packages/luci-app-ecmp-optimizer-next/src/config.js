@@ -63,7 +63,7 @@ function portError(input, preferred, minimum = 1) {
 const fieldLabels = {
   name: tr('标识', 'ID'), label: tr('目标名称', 'Target name'), enabled: tr('启用', 'Enabled'), mode: tr('运行方式', 'Mode'), domain: tr('域名', 'Domain'), address: tr('目标地址', 'Endpoint'),
   port: tr('目标端口', 'Remote port'), wan: tr('线路', 'WAN'), device: tr('设备', 'Device'), strategy: tr('筛选策略', 'Selection'), stock: tr('库存下限', 'Pool floor'), dns: tr('地址策略', 'DNS policy'),
-  dns_interval: tr('检查间隔', 'Interval'), region: tr('地区', 'Region'), tags: tr('标签', 'Tags'), note: tr('备注', 'Notes'), exclude_ports: tr('普通端口排除', 'Excluded ordinary ports'),
+  high_performance: tr('高性能模式', 'High performance'), dns_interval: tr('检查间隔', 'Interval'), region: tr('地区', 'Region'), tags: tr('标签', 'Tags'), note: tr('备注', 'Notes'), exclude_ports: tr('普通端口排除', 'Excluded ordinary ports'),
   exclude_preferred_ports: tr('优选端口排除', 'Excluded preferred ports'), add: tr('新增', 'Add'), delete: tr('删除', 'Delete'),
 }
 const modeLabels = { live: tr('优选', 'Live'), observe: tr('观察', 'Observe'), pilot: tr('受控验证', 'Pilot') }
@@ -150,6 +150,7 @@ export const lineOptions = computed(() => {
 
 function mainView(main) {
   return {
+    high_performance: +!!main.high_performance,
     service: main.enabled ? tr('启用', 'Enabled') : tr('停用', 'Disabled'),
     stock: String(main.stock ?? ''),
     dns: String(main.dns_interval ?? ''),
@@ -161,6 +162,7 @@ function mainView(main) {
 
 function rawMain(view) {
   return {
+    high_performance: !!view.high_performance,
     enabled: view.service === tr('启用', 'Enabled'),
     stock: +view.stock,
     dns_interval: +view.dns,

@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"ecmp-optimizer/management"
+	"ecmp-optimizer/policy"
 )
 
 const (
@@ -118,19 +120,36 @@ func (s live) policy(extended bool) object {
 	if extended {
 		history = [][2]string{{"系统与业务", "64 MiB"}, {"分钟数据", "7 天"}, {"分时汇总", "30 天"}, {"每日和事件", "90 天"}, {"端口历史", "64 MiB"}, {"端口明细", "7 天"}, {"端口汇总", "30 个自然日"}}
 	}
+	high := s.Version == expectedVersion && s.System.HighPerformance
+	profile := policy.For(high)
+	recovery := fmt.Sprintf("每级 %d 分钟", int(profile.Recovery.Minutes()))
+	if high {
+		recovery = fmt.Sprintf("每级 %d 秒", int(profile.Recovery.Seconds()))
+	}
 	memory := "256 / 128 MiB"
 	rates := [][2]string{{"每秒上限", "4 次"}, {"并发上限", "4"}}
 	if s.Version == expectedVersion {
-		rates = [][2]string{{"预热每秒", "8 次"}, {"预热并发", "8"}, {"常规每秒", "4 次"}, {"常规并发", "4"}}
+		routine := strconv.Itoa(profile.Routine)
+		rates = [][2]string{{"预热每秒", "8 次"}, {"预热并发", "8"}, {"常规每秒", routine + " 次"}, {"常规并发", routine}}
 		memory = "—"
 		if s.System.MemoryWarnKiB > 0 && s.System.MemoryStopKiB > 0 {
 			memory = strconv.FormatInt(s.System.MemoryWarnKiB/1024, 10) + " / " + strconv.FormatInt(s.System.MemoryStopKiB/1024, 10) + " MiB"
 		}
 	}
+	limits := [][2]string{
+		{"插件单核", fmt.Sprintf("%d%% / %d%%", profile.CPUWarn, profile.CPUStop)},
+		{"常驻内存", "24 / 32 MiB"}, {"系统负载", "75% / 90%"},
+		{"单核软中断", fmt.Sprintf("%d%% / %d%%", profile.IRQWarn, profile.IRQStop)},
+		{"可用内存", memory}, {"连接跟踪", "60% / 80%"}, {"降速条件", "连续 3 次预警"},
+	}
+	if high {
+		limits = append(limits, [2]string{"服务 CPU 与软中断", "连续 3 次超限暂停"})
+	}
+	limits = append(limits, [2]string{"恢复等待", recovery})
 	return object{
 		"ports":   [][2]string{{"普通端口", "1024 至 60999"}, {"优选端口", "61000 至 65535"}, {"冷却时间", "125 秒"}, {"自动库存", "32 / 64 / 128"}},
 		"probe":   append(rates, [][2]string{{"首批探索", "96 个"}, {"追加探索", "32 个"}, {"冷启动上限", "512 个"}, {"常规周期", "15 分钟"}, {"提前复测", "45 分钟"}, {"有效期", "60 分钟"}, {"单轮上限", "128 次"}}...),
-		"limits":  [][2]string{{"插件单核", "5% / 10%"}, {"常驻内存", "24 / 32 MiB"}, {"系统负载", "75% / 90%"}, {"单核软中断", "60% / 80%"}, {"可用内存", memory}, {"连接跟踪", "60% / 80%"}, {"降速条件", "连续 3 次预警"}, {"恢复等待", "每级 5 分钟"}},
+		"limits":  limits,
 		"storage": history,
 	}
 }
@@ -163,6 +182,9 @@ func (s live) snapshot() object {
 	data["status"] = s.Raw
 	data["features"] = object{"manage": compatible, "dns": compatible, "ports": ext, "available": true, "distribution": ext, "decay": ext, "commands": compatible && s.State == "running"}
 	if ext {
+		if s.State != "running" {
+			s.System.HighPerformance = management.ConfiguredHighPerformance(data)
+		}
 		data["policy"] = s.policy(ext)
 	}
 	return data

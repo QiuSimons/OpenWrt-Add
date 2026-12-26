@@ -36,12 +36,13 @@ var (
 )
 
 type settings struct {
-	AnchorLimit    int    `json:"anchor_limit"`
-	AnchorWANLimit int    `json:"anchor_wan_limit"`
-	Enabled        bool   `json:"enabled"`
-	Stock          int    `json:"stock"`
-	Preferred      string `json:"exclude_preferred_ports"`
-	Interval       int    `json:"dns_interval"`
+	AnchorLimit     int    `json:"anchor_limit"`
+	AnchorWANLimit  int    `json:"anchor_wan_limit"`
+	HighPerformance bool   `json:"high_performance"`
+	Enabled         bool   `json:"enabled"`
+	Stock           int    `json:"stock"`
+	Preferred       string `json:"exclude_preferred_ports"`
+	Interval        int    `json:"dns_interval"`
 }
 
 type target struct {
@@ -159,8 +160,13 @@ func decodeConfig(rows map[string]section, meta sites) (config, error) {
 	}
 	c := config{
 		Main: settings{
-			Enabled: main.value("enabled") == "1", Stock: main.number("stock", 32), Preferred: main.value("exclude_preferred_ports"), Interval: main.number("dns_interval", 30),
-			AnchorLimit: main.number("anchor_limit", anchorcfg.DefaultGlobal), AnchorWANLimit: main.number("anchor_wan_limit", anchorcfg.DefaultWAN),
+			HighPerformance: main.value("high_performance") == "1",
+			Enabled:         main.value("enabled") == "1",
+			Stock:           main.number("stock", 32),
+			Preferred:       main.value("exclude_preferred_ports"),
+			Interval:        main.number("dns_interval", 30),
+			AnchorLimit:     main.number("anchor_limit", anchorcfg.DefaultGlobal),
+			AnchorWANLimit:  main.number("anchor_wan_limit", anchorcfg.DefaultWAN),
 		},
 		Targets: []target{},
 	}
@@ -341,4 +347,10 @@ func Snapshot() (map[string]any, error) {
 		return nil, err
 	}
 	return map[string]any{"revision": s.Revision, "pending": s.Pending, "config": s.Config, "wans": s.WANs, "dns": readDNS(s)}, nil
+}
+
+// ConfiguredHighPerformance supplies the policy when the service is stopped.
+func ConfiguredHighPerformance(data map[string]any) bool {
+	c, _ := data["config"].(config)
+	return c.Main.HighPerformance
 }

@@ -70,7 +70,7 @@ watch(() => s.snapshot, snapshot => {
     return
   }
   open.value = empty.value && clean.value && can() && snapshot.status?.state !== 'running' &&
-    main.enabled === false && main.stock === 32 && main.dns_interval === 30 && !main.exclude_preferred_ports &&
+    main.enabled === false && !main.high_performance && main.stock === 32 && main.dns_interval === 30 && !main.exclude_preferred_ports &&
     Object.entries(stats.anchor.limits).every(([k, v]) => main[k] === v.initial)
 }, { immediate: true })
 

@@ -29,7 +29,7 @@ func uciTarget(name, address, port, anchor string) string {
 func TestAnchorConfig(t *testing.T) {
 	const head = "ecmp_optimizer.main=service\necmp_optimizer.main.enabled='1'\necmp_optimizer.main.stock='32'\n"
 	cfg, err := parseConfig(head + uciTarget("a", "203.0.113.10", "443", "198.51.100.7:40082") + uciTarget("b", "203.0.113.11", "443", ""))
-	if err != nil || len(cfg) != 2 || cfg[0].anchor != netip.MustParseAddrPort("198.51.100.7:40082") || cfg[1].anchor.IsValid() {
+	if err != nil || len(cfg.targets) != 2 || cfg.targets[0].anchor != netip.MustParseAddrPort("198.51.100.7:40082") || cfg.targets[1].anchor.IsValid() {
 		t.Fatal("valid anchor rejected", err, cfg)
 	}
 	for _, bad := range []string{

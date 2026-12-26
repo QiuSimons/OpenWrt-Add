@@ -38,7 +38,12 @@ var sectionName = regexp.MustCompile("^[a-zA-Z0-9_]{1,32}$")
 var ifname = regexp.MustCompile("^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$")
 var fakeRange = netip.MustParsePrefix("198.18.0.0/15")
 
-func loadConfig() ([]config, error) {
+type serviceConfig struct {
+	targets         []config
+	highPerformance bool
+}
+
+func loadConfig() (*serviceConfig, error) {
 	text, err := command("", "uci", "-q", "show", "ecmp_optimizer")
 	if err != nil {
 		return nil, err
@@ -46,7 +51,7 @@ func loadConfig() ([]config, error) {
 	return parseConfig(text)
 }
 
-func parseConfig(text string) ([]config, error) {
+func parseConfig(text string) (*serviceConfig, error) {
 	sections := map[string]map[string]string{}
 	var names []string
 	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
@@ -64,6 +69,9 @@ func parseConfig(text string) ([]config, error) {
 	main := sections["main"]
 	if main["enabled"] != "1" || main[""] != "service" {
 		return nil, fmt.Errorf("service disabled")
+	}
+	if v := main["high_performance"]; v != "" && v != "0" && v != "1" {
+		return nil, fmt.Errorf("invalid high_performance")
 	}
 	preferred, err := parsePreferred(main["exclude_preferred_ports"])
 	if err != nil {
@@ -146,5 +154,5 @@ func parseConfig(text string) ([]config, error) {
 	if i, field := anchorcfg.Conflict(bindings); i >= 0 {
 		return nil, fmt.Errorf("%s: conflicting %s", cfg[i].name, field)
 	}
-	return cfg, nil
+	return &serviceConfig{targets: cfg, highPerformance: main["high_performance"] == "1"}, nil
 }

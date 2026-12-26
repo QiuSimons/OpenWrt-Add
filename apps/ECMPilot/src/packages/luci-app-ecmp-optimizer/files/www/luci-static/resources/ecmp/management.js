@@ -11,7 +11,7 @@ const settingsNames = [tr('基础设置', 'General'), tr('探测策略', 'Probes
 const modeNames = { live: tr('优选', 'Enabled'), observe: tr('观察', 'Observe'), off: tr('停用', 'Disabled'), delete: tr('删除', 'Delete') };
 const commandNames = { anchor_check: tr('映射自检', 'Check mapping'), recheck: tr('复测', 'Retest'), relearn: tr('重新学习', 'Relearn'), restart: tr('重启', 'Restart'), clear: tr('清空历史', 'Clear history') };
 const draftKey = 'ecmp-optimizer.draft.v1';
-const labels = { ...anchor.labels, main: tr('全局设置', 'Settings'), name: tr('标识', 'ID'), label: tr('名称', 'Name'), enabled: tr('启用', 'Enabled'), mode: tr('运行方式', 'Mode'), domain: tr('域名', 'Domain'),
+const labels = { ...anchor.labels, high_performance: tr('高性能模式', 'High performance'), main: tr('全局设置', 'Settings'), name: tr('标识', 'ID'), label: tr('名称', 'Name'), enabled: tr('启用', 'Enabled'), mode: tr('运行方式', 'Mode'), domain: tr('域名', 'Domain'),
 	address: tr('目标地址', 'Endpoint'), port: tr('端口', 'port'), wan: tr('线路', 'WAN'), device: tr('设备', 'Device'), strategy: tr('筛选策略', 'Method'), stock: tr('库存下限', 'Pool floor'),
 	dns: tr('地址策略', 'DNS policy'), dns_interval: tr('检查间隔', 'Interval'), region: tr('地区', 'Region'), tags: tr('标签', 'Tags'), note: tr('备注', 'Notes'),
 	exclude_ports: tr('普通端口排除', 'Excluded ports'), exclude_preferred_ports: tr('优选端口排除', 'Excluded ports'), add: tr('新增', 'Add'), delete: tr('删除', 'Delete') };
@@ -170,6 +170,7 @@ class Manager {
 		const body = [];
 		if (index === 0) body.push(h('div', 'formgrid',
 			field(tr('核心服务', 'Core service'), 'enabled', +!!main.enabled, [[1, tr('启用', 'Enabled')], [0, tr('停用', 'Disabled')]], locked),
+			field(labels.high_performance, 'high_performance', +!!main.high_performance, [[0, tr('停用', 'Disabled')], [1, tr('启用', 'Enabled')]], locked),
 			field(tr('默认库存下限', 'Default pool floor'), 'stock', main.stock, [32, 64, 128], locked),
 			field(tr('地址检查间隔（分钟）', 'DNS interval (min)'), 'dns_interval', main.dns_interval, [15, 30, 60], { ...locked, disabled: locked.disabled || !s.features?.dns }),
 			Object.entries(anchor.limits).map(([key, limit]) =>
@@ -199,7 +200,7 @@ class Manager {
 			body.push(actions);
 			for (const [key, control] of Object.entries(controls)) {
 				control.addEventListener('input', () => {
-					main[key] = key === 'enabled' ? !!+control.value :
+					main[key] = key === 'enabled' || key === 'high_performance' ? !!+control.value :
 						key === 'exclude_preferred_ports' ? control.value.trim() : +control.value;
 					actions.querySelector('button').disabled = !this.dirty;
 				});

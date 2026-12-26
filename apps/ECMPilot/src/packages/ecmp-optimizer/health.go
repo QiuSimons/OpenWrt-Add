@@ -8,9 +8,13 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"ecmp-optimizer/policy"
 )
 
 type health struct {
+	HighPerformance                                 bool
+	hardSamples                                     int
 	warming                                         bool
 	throttle                                        int
 	CPU, HelperCPU                                  float64
@@ -193,10 +197,11 @@ func (h *health) pressure(hard bool) string {
 	for _, v := range h.SoftIRQ {
 		peakSoftIRQ = max(peakSoftIRQ, v)
 	}
-	cpu, system, irq := 5.0, 75.0, 60.0
+	profile := policy.For(h.HighPerformance)
+	cpu, system, irq := profile.CPUWarn, 75.0, profile.IRQWarn
 	rss, available, ct := int64(24), h.MemoryWarnKiB, int64(60)
 	if hard {
-		cpu, system, irq = 10, 90, 80
+		cpu, system, irq = profile.CPUStop, 90, profile.IRQStop
 		rss, available, ct = 32, h.MemoryStopKiB, 80
 	}
 	if available == 0 {
@@ -205,10 +210,9 @@ func (h *health) pressure(hard bool) string {
 			available /= 2
 		}
 	}
+	// Immediate stops must take precedence over debounced load spikes.
 	switch {
-	case max(h.CPU+h.HelperCPU, h.ServiceCPU) >= cpu:
-		return "cpu"
-	case len(h.CoreCPU) > 0 && total >= system*float64(len(h.CoreCPU)) || peakSoftIRQ >= irq:
+	case len(h.CoreCPU) > 0 && total >= system*float64(len(h.CoreCPU)):
 		return "system_load"
 	case max(h.RSSKiB, h.ServiceRSSKiB) >= rss*1024:
 		return "rss"
@@ -216,32 +220,51 @@ func (h *health) pressure(hard bool) string {
 		return "memory"
 	case h.Limit == 0 || h.Conntrack*100 >= h.Limit*ct:
 		return "conntrack"
+	case max(h.CPU+h.HelperCPU, h.ServiceCPU) >= float64(cpu):
+		return "cpu"
+	case peakSoftIRQ >= float64(irq):
+		return "softirq"
 	}
 	return ""
 }
 
-// Record an absolute ceiling so switching out of warm-up cannot undo
-// an active slowdown or apply the same warning twice.
-func (h *health) rate() int {
-	rate := 4
+func (h *health) ceiling() int {
 	if h.warming {
-		rate = 8
+		return 8
 	}
-	if h.throttle > 0 {
-		rate = min(rate, h.throttle)
-	}
-	return rate
+	return policy.For(h.HighPerformance).Routine
 }
 
-// Three warning samples slow the scheduler. Each recovery step requires
-// five uninterrupted healthy minutes, including recovery from a hard stop.
+func (h *health) rate() int {
+	if h.throttle > 0 {
+		return min(h.ceiling(), h.throttle)
+	}
+	return h.ceiling()
+}
+
+// Keep the cap across a warm-up transition, but only show a slowdown if
+// the cap actually reduces the current rate.
+func (h *health) updateReduced() {
+	h.Reduced = h.throttle > 0 && h.throttle < h.ceiling()
+}
+
 func (h *health) trackPressure() {
+	defer h.updateReduced()
 	h.Pressure = h.pressure(false)
+	hard := h.pressure(true)
+	if h.HighPerformance && (hard == "cpu" || hard == "softirq") {
+		h.hardSamples++
+		if h.hardSamples < 3 {
+			hard = ""
+		}
+	} else {
+		h.hardSamples = 0
+	}
 	if h.Pressure != "" {
 		h.normalSince = time.Time{}
 		h.warnings++
-		if reason := h.pressure(true); reason != "" {
-			h.paused = reason
+		if hard != "" {
+			h.paused = hard
 		}
 		if h.paused != "" {
 			h.throttle = 2
@@ -249,25 +272,23 @@ func (h *health) trackPressure() {
 			h.throttle = max(2, h.rate()/2)
 			h.warnings = 0
 		}
-		h.Reduced = h.throttle != 0
 		return
 	}
 	h.warnings = 0
-	if !h.Reduced {
+	if h.throttle == 0 {
 		return
 	}
 	if h.normalSince.IsZero() {
 		h.normalSince = h.at
 	}
-	if h.at.Sub(h.normalSince) >= 5*time.Minute {
+	if h.at.Sub(h.normalSince) >= policy.For(h.HighPerformance).Recovery {
 		if h.paused == "" {
-			if h.throttle == 2 && h.warming {
+			if h.throttle == 2 && h.ceiling() == 8 {
 				h.throttle = 4
 			} else {
 				h.throttle = 0
 			}
 		}
-		h.Reduced = h.throttle != 0
 		h.paused = ""
 		h.normalSince = h.at
 	}

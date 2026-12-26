@@ -138,7 +138,7 @@ function asset(tag, attrs) {
 if (mode() !== 'classic') return view.extend({
 	load() {
 		const styles = asset('link', { rel: 'stylesheet', href: L.resource('ecmp/next-d34f7fa8eaf3c954.css') })
-		const script = asset('script', { src: L.resource('ecmp/next-a95c059fad3c9f84.js') })
+		const script = asset('script', { src: L.resource('ecmp/next-6e16c654c3f8867b.js') })
 		this.assets = Promise.all([styles, script]).then(() => true, () => false)
 		return request('snapshot').catch(() => null)
 	},

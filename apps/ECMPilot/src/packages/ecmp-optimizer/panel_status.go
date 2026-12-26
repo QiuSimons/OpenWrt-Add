@@ -8,7 +8,7 @@ import (
 	"os"
 )
 
-func loadedConfig() ([]config, string, error) {
+func loadedConfig() (*serviceConfig, string, error) {
 	const file = "/etc/config/ecmp_optimizer"
 	before, err := os.ReadFile(file)
 	if err != nil {

@@ -107,3 +107,113 @@ func TestMemoryReserves(t *testing.T) {
 		t.Fatal("missing available memory must stop probes")
 	}
 }
+
+// A warning during warm-up can leave a four-probe ceiling in place after
+// the last activation. Four is already the ordinary maintenance rate.
+func TestWarmupCeilingAtMaintenance(t *testing.T) {
+	h := health{warming: true, ServiceCPU: 6, AvailableKiB: 512 * 1024, Limit: 1000}
+	for range 3 {
+		h.trackPressure()
+	}
+	if !h.Reduced || h.rate() != 4 {
+		t.Fatal("expected lower warm-up rate", h)
+	}
+	h.warming = false
+	h.ServiceCPU = 0
+	h.trackPressure()
+	if h.Reduced || h.rate() != 4 {
+		t.Fatal("full maintenance rate reported as throttled", h)
+	}
+	h.warming = true
+	h.trackPressure()
+	if !h.Reduced || h.rate() != 4 {
+		t.Fatal("new warm-up lost the active ceiling", h)
+	}
+}
+
+func TestPerformanceProfile(t *testing.T) {
+	const service = "ecmp_optimizer.main=service\necmp_optimizer.main.enabled='1'\n"
+	e := engine{}
+	for _, mode := range []string{"", "1", "0"} {
+		text := service
+		if mode != "" {
+			text += "ecmp_optimizer.main.high_performance='" + mode + "'\n"
+		}
+		cfg, err := parseConfig(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.setConfig(cfg, "test")
+		e.limit(e.system.rate(), e.system.guard())
+		if mode == "1" {
+			if e.parallel != 8 || e.spacing() != 126*time.Millisecond {
+				t.Fatal("high performance requires eight routine slots")
+			}
+		} else if e.parallel != 4 || e.spacing() != probeSpacing {
+			t.Fatal("default maintenance rate changed")
+		}
+	}
+	if _, err := parseConfig(service + "ecmp_optimizer.main.high_performance='2'"); err == nil {
+		t.Fatal("invalid profile accepted")
+	}
+}
+
+func TestPerformanceGuard(t *testing.T) {
+	for _, load := range []string{"cpu", "softirq"} {
+		h := health{HighPerformance: true, Limit: 1000, AvailableKiB: 512 * 1024, at: time.Unix(1000, 0)}
+		sample := func(cpu, irq float64) {
+			h.at = h.at.Add(4 * time.Second)
+			h.ServiceCPU, h.SoftIRQ = cpu, []float64{1, irq}
+			h.trackPressure()
+		}
+		sample(12, 83)
+		sample(12, 98)
+		sample(12, 70)
+		if h.guard() != "" || h.Reduced || h.Pressure != "" {
+			t.Fatal("short spike interrupted service", h)
+		}
+		for range 3 {
+			sample(20, 80)
+		}
+		if h.rate() != 4 || !h.Reduced || h.guard() != "" {
+			t.Fatal("sustained warnings should only reduce the rate", h)
+		}
+		for i := 1; i <= 3; i++ {
+			if load == "cpu" {
+				sample(40, 0)
+			} else {
+				sample(0, 95)
+			}
+			if i < 3 && h.guard() != "" || i == 3 && h.guard() != load {
+				t.Fatal("wrong hard stop", load, i, h)
+			}
+		}
+		sample(0, 0)
+		start := h.at
+		for _, step := range []struct{ seconds, rate int }{{29, 0}, {30, 2}, {60, 4}, {90, 8}} {
+			h.at = start.Add(time.Duration(step.seconds) * time.Second)
+			h.trackPressure()
+			var s scheduler
+			s.limit(h.rate(), h.guard())
+			if s.parallel != step.rate || h.Reduced != (step.rate < 8) {
+				t.Fatal("incorrect recovery", step, h)
+			}
+		}
+	}
+}
+
+func TestPerformanceImmediateStops(t *testing.T) {
+	for reason, change := range map[string]func(*health){
+		"memory":      func(h *health) { h.AvailableKiB = 0 },
+		"rss":         func(h *health) { h.ServiceRSSKiB = 32 * 1024 },
+		"conntrack":   func(h *health) { h.Conntrack = 800 },
+		"system_load": func(h *health) { h.CoreCPU = []float64{80, 100} },
+	} {
+		h := health{HighPerformance: true, Limit: 1000, AvailableKiB: 512 * 1024, ServiceCPU: 48, SoftIRQ: []float64{96}}
+		change(&h)
+		h.trackPressure()
+		if h.guard() != reason {
+			t.Fatal("load spike masked an immediate stop", reason, h)
+		}
+	}
+}

@@ -60,3 +60,20 @@ func TestAnchorRulesMatchCore(t *testing.T) {
 		t.Fatal("DNS update onto an anchor", rows)
 	}
 }
+
+func TestPerformanceSetting(t *testing.T) {
+	main := section{".type": "service"}
+	before, err := decodeConfig(map[string]section{"main": main}, sites{})
+	if err != nil || before.Main.HighPerformance {
+		t.Fatal("existing settings must default to ordinary limits", err)
+	}
+	main["high_performance"] = "1"
+	after, err := decodeConfig(map[string]section{"main": main}, sites{})
+	if err != nil || !ConfiguredHighPerformance(map[string]any{"config": after}) {
+		t.Fatal("performance setting not loaded", err)
+	}
+	changes := diff(before, after)
+	if len(changes) != 1 || changes[0] != (change{"main", "high_performance", false, true}) {
+		t.Fatal(changes)
+	}
+}

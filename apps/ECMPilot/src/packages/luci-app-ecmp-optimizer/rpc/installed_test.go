@@ -19,3 +19,27 @@ func TestPackageVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestPerformancePolicy(t *testing.T) {
+	s := live{Version: expectedVersion}
+	for _, tc := range []struct {
+		high                     bool
+		rate, cpu, irq, recovery string
+	}{
+		{false, "4", "5% / 10%", "60% / 80%", "每级 5 分钟"},
+		{true, "8", "20% / 40%", "80% / 95%", "每级 30 秒"},
+	} {
+		s.System.HighPerformance = tc.high
+		actual := s.policy(true)
+		fields := map[string]string{}
+		for _, group := range []string{"probe", "limits"} {
+			for _, row := range actual[group].([][2]string) {
+				fields[row[0]] = row[1]
+			}
+		}
+		if fields["预热并发"] != "8" || fields["常规并发"] != tc.rate || fields["常规每秒"] != tc.rate+" 次" ||
+			fields["插件单核"] != tc.cpu || fields["单核软中断"] != tc.irq || fields["恢复等待"] != tc.recovery {
+			t.Fatal("dashboard policy disagrees with scheduler", fields)
+		}
+	}
+}

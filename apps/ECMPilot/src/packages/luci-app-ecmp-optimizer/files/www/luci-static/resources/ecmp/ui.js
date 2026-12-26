@@ -15,6 +15,7 @@ const policyLabels = {
 	可用内存: 'Available memory', 连接跟踪: 'Conntrack', 降速条件: 'Throttle after', 恢复等待: 'Recovery',
 	系统与业务: 'System and traffic', 分钟数据: 'Minute data', 分时汇总: 'Quarter-hour data', 每日和事件: 'Daily and events',
 	端口历史: 'Port history', 端口明细: 'Port records', 端口汇总: 'Port summary',
+	'服务 CPU 与软中断': 'Service CPU or soft IRQ', '连续 3 次超限暂停': 'Pause after 3 hard samples', '每级 30 秒': '30 s per stage',
 	'连续 3 次预警': '3 consecutive warnings', '每级 5 分钟': '5 min per stage', '30 个自然日': '30 calendar days'
 };
 function policy(rows) {
@@ -288,7 +289,7 @@ function lineOptions(snapshot) {
 }
 
 function reason(value) {
-	const labels = { manual: tr('手动', 'Manual'), cpu: tr('服务 CPU', 'Service CPU'), rss: tr('服务内存', 'Service RSS'), system_load: tr('系统负载', 'System load'), memory: tr('可用内存', 'Free memory'),
+	const labels = { manual: tr('手动', 'Manual'), cpu: tr('服务 CPU', 'Service CPU'), rss: tr('服务内存', 'Service RSS'), system_load: tr('系统负载', 'System load'), softirq: tr('单核软中断', 'Per-core soft IRQ'), memory: tr('可用内存', 'Free memory'),
 		conntrack: tr('连接跟踪', 'Conntrack'), insufficient_ports: tr('端口不足', 'Insufficient ports'), probe_failures: tr('连续探测失败', 'Consecutive probe failures'),
 		inflight: tr('进行中探测', 'Probes in flight'), probe_close: tr('探测已关闭', 'Probes closed'), counters: tr('统计计数异常', 'Counters') };
 	return labels[value] || value || '—';
