@@ -460,6 +460,69 @@ static uint16_t match_pcdn_proto(struct dpi_ctx *ctx)
     return 0;
 }
 
+/* 标准基础协议识别：SSDP / STUN / MQTT / 组播多媒体。
+ *
+ * 这类协议的判据简短，字节常量可能与二进制 hooker 的偏移条件重合，
+ * 因此在 rules_match_hooker_full 与 PCDN 判据都未命中后才调用。调用点
+ * 沿用 m_hooker 的 binary_sig_blocked 与 DNS 让路，TLS/HTTP/DNS/DHCP
+ * 以及没见到握手的中流 TCP 不会走到这里。 */
+static uint16_t match_std_proto(const struct dpi_ctx *ctx)
+{
+    if (!ctx || !ctx->payload || ctx->payload_len == 0)
+        return 0;
+    const uint8_t *p = ctx->payload;
+    uint32_t len = ctx->payload_len;
+
+    /* SSDP：只认 1900 端口上的三种固定起始行。 */
+    if (ctx->proto == 17 && (ctx->dport == 1900 || ctx->sport == 1900)) {
+        if ((len >= 9 && memcmp(p, "M-SEARCH ", 9) == 0) ||
+            (len >= 7 && memcmp(p, "NOTIFY ", 7) == 0) ||
+            (len >= 12 && memcmp(p, "HTTP/1.1 200", 12) == 0))
+            return 204;
+    }
+
+    /* STUN：最高两位置 00、固定 magic cookie、消息长度与载荷长度自洽。 */
+    if ((ctx->proto == 17 || ctx->proto == 6) && len >= 20 &&
+        (p[0] & 0xc0) == 0 && p[4] == 0x21 && p[5] == 0x12 &&
+        p[6] == 0xa4 && p[7] == 0x42 &&
+        (((uint32_t)p[2] << 8) | p[3]) + 20u == len)
+        return 339;
+
+    /* MQTT：客户端首包 CONNECT，跳过最多 4 字节可变长剩余长度后，
+     * 协议名是 v3.1.1 的 "MQTT" 或 v3.1 的 "MQIsdp"（带两字节长度前缀）。 */
+    if (ctx->proto == 6 && ctx->to_server && ctx->pkt_index == 1 &&
+        len >= 10 && (p[0] & 0xf0) == 0x10) {
+        uint32_t off = 1;
+        while (off < len && off <= 4 && (p[off] & 0x80))
+            off++;
+        if (off < len && (p[off] & 0x80) == 0)
+            off++;
+        else
+            return 0;
+        if ((off + 6 <= len && memcmp(p + off, "\x00\x04MQTT", 6) == 0) ||
+            (off + 8 <= len && memcmp(p + off, "\x00\x06MQIsdp", 8) == 0))
+            return 762;
+    }
+
+    /* 组播多媒体：IPv4 管理范围内但排除链路本地控制组播、SSDP 组播
+     * 与 DNS/mDNS/LLMNR 端口，其余组播 UDP 归到 2299。 */
+    if (ctx->proto == 17 && ctx->ipver == 4 &&
+        ctx->dst[0] >= 224 && ctx->dst[0] <= 239) {
+        if (ctx->dst[0] == 224 && ctx->dst[1] == 0 && ctx->dst[2] == 0)
+            return 0;
+        if (ctx->dst[0] == 239 && ctx->dst[1] == 255 &&
+            ctx->dst[2] == 255 && ctx->dst[3] == 250 &&
+            (ctx->dport == 1900 || ctx->sport == 1900))
+            return 0;
+        if (ctx->sport == 53 || ctx->dport == 53 ||
+            ctx->sport == 5353 || ctx->dport == 5353 ||
+            ctx->sport == 5355 || ctx->dport == 5355)
+            return 0;
+        return 2299;
+    }
+    return 0;
+}
+
 /* PCDN 的 HTTP 控制面判据。
  * 只在 m_url 中、rules_match_url 未命中后调用，要求 TCP 客户端方向且有
  * 载荷：2284 看原始请求行前缀（POST /api/api/config/），2290/2285 看解析
@@ -502,6 +565,9 @@ static int m_hooker(struct dpi_ctx *ctx, struct dpi_matcher *self)
     if (id)
         return hit(ctx, id, IDENT_PAYLOAD);
     id = match_pcdn_proto(ctx);
+    if (id)
+        return hit(ctx, id, IDENT_PAYLOAD);
+    id = match_std_proto(ctx);
     return id ? hit(ctx, id, IDENT_PAYLOAD) : 0;
 }
 

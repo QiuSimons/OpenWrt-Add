@@ -43,10 +43,16 @@ _SEC = re.compile(
 # 这些段的首列是 app_id，算「引用」。hookers / port_watchers 单独处理。
 _REF_SECTIONS = ("rules", "detectors", "exts", "rfcports", "ja3")
 
-# 引擎会把部分没有静态判据的流量归到这几个兜底应用号（collect.c 的
-# APP_FB_* / APP_FB_HTTPS）。它们必须留在 [apps] 里：删掉后引擎仍会按
-# app_id 记流量，面板查不到名字就显示成 #5 / #26 / #63 / #91。
-ENGINE_FALLBACK = {5, 26, 63, 91}
+# 引擎内置识别的应用必须留在 [apps] 里：它们的判据不在规则库中
+# （coverage 为 none），剥离后引擎仍会按 app_id 上报，面板查不到名字就
+# 显示成 #5 / #26 这类编号。除兜底协议（collect.c 的 APP_FB_* /
+# APP_FB_HTTPS）外，还包括引擎内置标准协议 SSDP/STUN/MQTT/组播多媒体
+# 与 16 个 PCDN 内置判据应用。
+ENGINE_FALLBACK = {
+    5, 26, 63, 91, 204, 339, 762, 2299,
+    2281, 2282, 2283, 2284, 2285, 2287, 2288, 2289, 2290,
+    2291, 2292, 2293, 2294, 2302, 2353, 2378,
+}
 
 
 def _norm_name(s: str) -> str:

@@ -430,6 +430,32 @@ function factHost(doc, ip) {
 	return ip ? (dhcpHostByIp(doc, ip) || '') : '';
 }
 
+/* 弹窗设备表的表头与行共用一套列定义：是否带「制造商」列只由 ouiLoaded
+ * 决定，表头与数据行同步多一列，排序的下标才跟着对齐。 */
+function factDeviceHeaders(doc) {
+	const heads = [ _('Device'), _('Hostname') ];
+	if (ouiLoaded(doc))
+		heads.push(_('Manufacturer'));
+	heads.push(_('Total Downstream Traffic'),
+	           _('Total Upstream Traffic'), _('Last Activity'));
+	return heads;
+}
+
+function factDeviceCells(doc, u) {
+	const row = [
+		deviceLink(u.dev),
+		E('span', { 'class': 'appdpi-ellipsis' }, [ factHost(doc, u.dev) || '-' ])
+	];
+	if (ouiLoaded(doc))
+		row.push(mfgNode(findDevice(doc, u.dev, u.mac)));
+	row.push(
+		num(fmtBytes(u.down), Number(u.down) || 0),
+		num(fmtBytes(u.up), Number(u.up) || 0),
+		num(fmtAgo(u.last), Number(u.last) || 0)
+	);
+	return row;
+}
+
 function factTable(doc, label, headers, list, cells, limit) {
 	const total = list.length;
 	const shown = list.slice(0, limit);
@@ -518,15 +544,8 @@ function trafficAppDetailModal(doc, appId, urlName, opts) {
 		const peers = factAgg(list, function(f) { return f.peer; });
 		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
 		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
-			[ _('Device'), _('Hostname'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
-			devs, function(u) {
-				return [
-					deviceLink(u.dev),
-					factHost(doc, u.dev) || '-',
-					num(fmtBytes(u.down), Number(u.down) || 0), num(fmtBytes(u.up), Number(u.up) || 0),
-					num(fmtAgo(u.last), Number(u.last) || 0)
-				];
-			}, limit));
+			factDeviceHeaders(doc),
+			devs, function(u) { return factDeviceCells(doc, u); }, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Domains'),
 			[ _('Domain'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			domains, function(x) {
@@ -571,11 +590,8 @@ function trafficDomainDetailModal(doc, domain) {
 				return [ peerCell(doc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Devices that used this domain'),
-			[ _('Device'), _('Hostname'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
-			devs, function(u) {
-				return [ deviceLink(u.dev), factHost(doc, u.dev) || '-',
-				         num(fmtBytes(u.down), Number(u.down) || 0), num(fmtBytes(u.up), Number(u.up) || 0), num(fmtAgo(u.last), Number(u.last) || 0) ];
-			}, limit));
+			factDeviceHeaders(doc),
+			devs, function(u) { return factDeviceCells(doc, u); }, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Applications'),
 			[ _('Application'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			apps, function(a) {
@@ -608,11 +624,8 @@ function trafficPeerDetailModal(doc, ip) {
 		const names = buildAppNames(doc);
 		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
 		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
-			[ _('Device'), _('Hostname'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
-			devs, function(u) {
-				return [ deviceLink(u.dev), factHost(doc, u.dev) || '-',
-				         num(fmtBytes(u.down), Number(u.down) || 0), num(fmtBytes(u.up), Number(u.up) || 0), num(fmtAgo(u.last), Number(u.last) || 0) ];
-			}, limit));
+			factDeviceHeaders(doc),
+			devs, function(u) { return factDeviceCells(doc, u); }, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Applications'),
 			[ _('Application'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			apps, function(a) {
@@ -663,11 +676,8 @@ function trafficPortDetailModal(doc, port) {
 				return [ peerCell(doc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
-			[ _('Device'), _('Hostname'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
-			devs, function(u) {
-				return [ deviceLink(u.dev), factHost(doc, u.dev) || '-',
-				         num(fmtBytes(u.down), Number(u.down) || 0), num(fmtBytes(u.up), Number(u.up) || 0), num(fmtAgo(u.last), Number(u.last) || 0) ];
-			}, limit));
+			factDeviceHeaders(doc),
+			devs, function(u) { return factDeviceCells(doc, u); }, limit));
 		factModalOpen(_('Port') + ' ' + p, blocks);
 	});
 }
@@ -708,11 +718,8 @@ function trafficProtoDetailModal(doc, proto, label) {
 				return [ peerCell(doc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
-			[ _('Device'), _('Hostname'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
-			devs, function(u) {
-				return [ deviceLink(u.dev), factHost(doc, u.dev) || '-',
-				         num(fmtBytes(u.down), Number(u.down) || 0), num(fmtBytes(u.up), Number(u.up) || 0), num(fmtAgo(u.last), Number(u.last) || 0) ];
-			}, limit));
+			factDeviceHeaders(doc),
+			devs, function(u) { return factDeviceCells(doc, u); }, limit));
 		factModalOpen(title, blocks);
 	});
 }
@@ -1893,6 +1900,28 @@ function dhcpHostByIp(doc, ip) {
 	return '';
 }
 
+/* 按地址或 MAC 在状态文档的设备表里反查设备行。弹窗里的事实集、流量
+ * 详情里的对端/连接行只有地址（有的还带 MAC），厂商与主机名都在设备
+ * 行上。先按 MAC 匹配（同一台设备的 MAC 是硬身份），没有再按主地址
+ * 与 addrs 回退。两边都没有时返回 null，调用方显示 '-'。 */
+function findDevice(doc, ip, mac) {
+	const devs = (doc && doc.devices) || [];
+	const wantMac = mac && mac !== '-' ? String(mac).toLowerCase() : '';
+	const wantIp = ip && ip !== '-' ? String(ip) : '';
+	let byIp = null;
+	for (let i = 0; i < devs.length; i++) {
+		const d = devs[i];
+		if (!d)
+			continue;
+		if (wantMac && d.mac && String(d.mac).toLowerCase() === wantMac)
+			return d;
+		if (!byIp && wantIp &&
+		    (d.ip === wantIp || (Array.isArray(d.addrs) && d.addrs.indexOf(wantIp) >= 0)))
+			byIp = d;
+	}
+	return byIp;
+}
+
 /* 设备在表格里显示的名字：租约里的主机名 → 引擎给的主机名 → MAC。
  * 三档回落保证这一列永远不会空着——空列等于没有这一列。 */
 function devLabel(dev) {
@@ -1912,21 +1941,51 @@ function devLabelCell(dev) {
 		return '-';
 	const host = dhcpHostByMac(dev.mac) || String(dev.hostname || '').trim();
 	const mac = dev.mac || '';
-	/* OS/厂商徽标：引擎从 DHCP 主机名推断（诊断列，只展示不参与归属）。
-	 * vendor 有值时与 OS 一起显示，例如 "Android · Xiaomi"。 */
-	const osBits = [];
-	if (dev.os)
-		osBits.push(String(dev.os));
-	if (dev.vendor)
-		osBits.push(String(dev.vendor));
-	const osLine = osBits.length
-		? E('div', { 'class': 'appdpi-addr-v6' }, [ osBits.join(' · ') ])
-		: null;
-	const bits = [ host, osLine, mac ? E('div', { 'class': 'appdpi-addr-v6' }, [ mac ]) : null ]
+	const bits = [ host, mac ? E('div', { 'class': 'appdpi-addr-v6' }, [ mac ]) : null ]
 		.filter(function (x) { return x !== null; });
 	if (!bits.length)
 		return '-';
 	return E('div', {}, bits);
+}
+
+/* 是否加载了 MAC 厂商库（OUI）。未加载时所有「制造商」列、磁贴与弹窗
+ * 行都不画：没有库时设备行上根本没有 mfg 字段，画一列全是 '-' 只会
+ * 让宽表更宽。 */
+function ouiLoaded(doc) {
+	return !!(doc && doc.meta && doc.meta.oui_lib === 'ok');
+}
+
+/* 厂商的 title 文本。正常命中给「制造商 / 全名」两行；随机 MAC 只解释
+ * 它不是真实厂商；查不到时返回空串，调用方据此不设置 title。 */
+function mfgTooltip(mfg, raw, isLaa) {
+	if (isLaa || mfg === 'Randomized MAC')
+		return _('Locally administered address (randomized MAC), not a real hardware manufacturer');
+	if (!mfg)
+		return '';
+	return _('Manufacturer') + '：' + mfg + '\n' +
+		_('Full Name') + '：' + (raw || mfg);
+}
+
+/* 厂商的显示节点：正常命中显示简称（全名放 title）；随机 MAC 显示
+ * Randomized MAC；非随机且查不到显示 '-'，且不带 title（没有可解释的
+ * 东西，空 tooltip 只会闪一下）。 */
+function mfgNode(dev) {
+	const mfg = (dev && dev.mfg) ? String(dev.mfg) : '';
+	const isLaa = !!(dev && (dev.mfg_laa === 1 || dev.mfg_laa === true ||
+		dev.mfg_laa === '1' || mfg === 'Randomized MAC'));
+	if (!mfg && !isLaa)
+		return '-';
+	const text = isLaa ? 'Randomized MAC' : mfg;
+	const tip = mfgTooltip(text, dev && dev.mfg_raw ? String(dev.mfg_raw) : '', isLaa);
+	const attrs = { 'class': 'appdpi-ellipsis appdpi-mfg' };
+	if (tip)
+		attrs.title = tip;
+	return E('span', attrs, [ text ]);
+}
+
+/* 表格里的厂商单元格。截断样式挂在 span 上，宽表里长厂商名不撑宽整张表。 */
+function mfgCell(dev) {
+	return E('td', { 'class': 'td' }, [ mfgNode(dev) ]);
 }
 
 function chartWithLegend(title, ser, chartOpts, legendDefs, titleExtra) {
@@ -3716,11 +3775,8 @@ function urlNameModal(doc, entry, opts) {
 				         num(fmtBytes(x.down), Number(x.down) || 0), num(fmtBytes(x.up), Number(x.up) || 0) ];
 			}, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
-			[ _('Device'), _('Hostname'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
-			devs, function(u) {
-				return [ deviceLink(u.dev), factHost(doc, u.dev) || '-',
-				         num(fmtBytes(u.down), Number(u.down) || 0), num(fmtBytes(u.up), Number(u.up) || 0), num(fmtAgo(u.last), Number(u.last) || 0) ];
-			}, limit));
+			factDeviceHeaders(doc),
+			devs, function(u) { return factDeviceCells(doc, u); }, limit));
 		blocks.push.apply(blocks, factTable(doc, _('Peers'),
 			[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
 			peers, function(p) {
@@ -3891,6 +3947,11 @@ return baseclass.extend({
 	loadDhcp: loadDhcp,
 	dhcpHostByMac: dhcpHostByMac,
 	dhcpHostByIp: dhcpHostByIp,
+	findDevice: findDevice,
+	ouiLoaded: ouiLoaded,
+	mfgTooltip: mfgTooltip,
+	mfgNode: mfgNode,
+	mfgCell: mfgCell,
 	devLabel: devLabel,
 	devLabelCell: devLabelCell,
 	niceMax: niceMax,

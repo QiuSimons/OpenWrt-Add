@@ -46,6 +46,15 @@ function devCell(ip) {
 	}, [ aui.addrEl(ip) ]);
 }
 
+/* 「主机名」列：租约优先、其次设备行上的主机名（dhcpHostByIp 里已经
+ * 兜过设备行），都没有就显示 '-'。长名字用省略号截断，title 里仍能看全。 */
+function hostCell(doc, ip) {
+	const host = aui.dhcpHostByIp(doc, ip);
+	return E('td', { 'class': 'td' }, [
+		E('span', { 'class': 'appdpi-ellipsis' }, [ host || '-' ])
+	]);
+}
+
 /* 对端 IP 可点：点开看这个地址上有哪些设备、跑什么应用。
  * 列表里同一个 IP 会出现在多行（每台设备一行），点哪一行都是同一个弹窗。 */
 function peerCell(doc, ip) {
@@ -76,7 +85,11 @@ function portCell(doc, port) {
 
 return view.extend({
 	load: function() {
-		return aui.loadSnapshot(fs);
+		/* 租约一起读：对端/连接表的「主机名」列首屏就要有名字 */
+		return Promise.all([
+			aui.loadSnapshot(fs),
+			aui.loadDhcp()
+		]).then(function(r) { return r[0]; });
 	},
 
 	render: function(raw) {
@@ -208,26 +221,34 @@ return view.extend({
 				tableFoot = foot(counts.domains, list.length);
 			}
 			else if (cur === 'peers') {
-				tbl.appendChild(E('tr', { 'class': 'tr table-titles' }, [
+				const heads = [
 					E('th', { 'class': 'th' }, [ _('Device') ]),
+					E('th', { 'class': 'th' }, [ _('Hostname') ])
+				];
+				heads.push(
 					E('th', { 'class': 'th' }, [ _('Peers') ]),
 					E('th', { 'class': 'th' }, [ _('Applications') ]),
 					E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
 					E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 					E('th', { 'class': 'th' }, [ _('Location') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
-				]));
+				);
+				tbl.appendChild(E('tr', { 'class': 'tr table-titles' }, heads));
 				const list = aui.trafficPeerItems(doc).slice(0, totalCap);
 				aui.fillTable(tbl, list.map(function(p) {
-					return [
+					const row = [
 						E('td', { 'class': 'td' }, [ devCell(p.dev) ]),
+						hostCell(doc, p.dev)
+					];
+					row.push(
 						E('td', { 'class': 'td' }, [ peerCell(doc, p.peer) ]),
 						E('td', { 'class': 'td' }, [ aui.trafficAppCell(doc, names, p.app_id) ]),
 						aui.num(aui.fmtBytes(p.in_bytes), p.in_bytes),
 						aui.num(aui.fmtBytes(p.out_bytes), p.out_bytes),
 						E('td', { 'class': 'td' }, [ p.loc || '-' ]),
 						aui.num(aui.ago(p.last), p.last)
-					];
+					);
+					return row;
 				}), E('em', {}, [ _('No peer data yet.') ]));
 				tableFoot = foot(counts.peers, list.length);
 			}
@@ -319,8 +340,11 @@ return view.extend({
 				tableFoot = foot(counts.ports, plist.length);
 			}
 			else {
-				tbl.appendChild(E('tr', { 'class': 'tr table-titles' }, [
+				const heads = [
 					E('th', { 'class': 'th' }, [ _('Device') ]),
+					E('th', { 'class': 'th' }, [ _('Hostname') ])
+				];
+				heads.push(
 					E('th', { 'class': 'th' }, [ _('Peers') ]),
 					E('th', { 'class': 'th' }, [ _('Protocol') ]),
 					E('th', { 'class': 'th' }, [ _('Port') ]),
@@ -330,11 +354,15 @@ return view.extend({
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Total Downstream Traffic') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Total Upstream Traffic') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
-				]));
+				);
+				tbl.appendChild(E('tr', { 'class': 'tr table-titles' }, heads));
 				const list = (doc.traffic_live_flows || []).slice(0, totalCap);
 				aui.fillTable(tbl, list.map(function(f) {
-					return [
+					const row = [
 						E('td', { 'class': 'td' }, [ devCell(f.dev) ]),
+						hostCell(doc, f.dev)
+					];
+					row.push(
 						E('td', { 'class': 'td' }, [ peerCell(doc, f.peer) ]),
 						E('td', { 'class': 'td' }, [
 							(f.proto && f.proto > 0)
@@ -351,7 +379,8 @@ return view.extend({
 						aui.num(aui.fmtBytes(f.in_bytes), f.in_bytes),
 						aui.num(aui.fmtBytes(f.out_bytes), f.out_bytes),
 						aui.num(aui.ago(f.last), f.last)
-					];
+					);
+					return row;
 				}), E('em', {}, [ _('No active connections yet.') ]));
 			}
 

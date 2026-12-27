@@ -14,6 +14,10 @@ struct dev_row {
     /* 这个地址当前还在用（邻居表里有，或回看窗口内产生过流量）。
      * 为 0 的行不进 devices.json 的 ips 段——设备详情只按在用地址打开。 */
     uint8_t live;
+    /* 本次运行期间是否曾经在线过（1 = 曾经在线过）。与 live 不同，它不随
+     * 设备离线回落：输出层据此区分「真正连过、后离线」与「从未在线过」
+     * 的幽灵行。 */
+    uint8_t ever_live;
     /* 同一个 MAC 下的其它地址。面板上"一台设备"应该只有一行：v4/v6 双栈、
      * DHCP 换过地址、隐私扩展轮换地址，都还是同一台机器。 */
     char addrs[DEV_ROW_ADDR_MAX][64];
@@ -44,7 +48,7 @@ struct dev_row {
     int64_t last_seen;              /* 毫秒时间戳，面板显示"最近活动" */
     /* PCDN/转发型节点行为兜底（v1）：行为面疑似标志，不改应用归属。
      * 口径见 stats.h 的 dev_stat 注释与 private/doc/ops/pcdn-detection.md。
-     * pcdn_like 为 0 时输出层不写任何字段（与 identities 同规则）。 */
+     * pcdn_like 为 0 时输出层不写任何字段（无数据不出字段）。 */
     uint16_t pcdn_peers;            /* 未识别流的对端数 */
     uint16_t pcdn_up;               /* 上行占比，万分比 */
     uint8_t  pcdn_like;

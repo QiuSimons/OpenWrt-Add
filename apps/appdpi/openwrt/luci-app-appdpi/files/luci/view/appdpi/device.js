@@ -152,7 +152,7 @@ return view.extend({
 	 * 在线时长都取该地址自己的那份（引擎的 ips 段）；只有「IPv4/IPv6 累计」
 	 * 是该设备的 MAC 口径——它回答的是"这台机器这一族一共跑了多少"。
 	 * 旧引擎没有 ips 段时整块退回设备行，页面不至于空掉。 */
-	profileSection(dev, ip) {
+	profileSection(dev, ip, doc) {
 		const self = this;
 		const src = ip || dev;
 		/* 入口没带 fam 时按**打开的那个地址**判断族：设备行的 ip 恒为主地址
@@ -163,13 +163,20 @@ return view.extend({
 		 * v6 是两个数，用户需要知道自己正在看哪一半 */
 		/* title 放整串原文：等宽磁贴里长值会被省略号截断（一条 39 字符的
 		 * IPv6 在 150px 的格子里放不下），悬停时还能看到完整值。 */
-		const box = function(label, value) {
+		const box = function(label, value, tip) {
 			const text = (value == null) ? '' : String(value);
 			return E('div', { 'class': 'ifacebox' }, [
 				E('div', { 'class': 'ifacebox-head' }, [ label ]),
-				E('div', { 'class': 'ifacebox-body', 'title': text }, [ value ])
+				E('div', { 'class': 'ifacebox-body',
+				           'title': (tip !== undefined) ? tip : text }, [ value ])
 			]);
 		};
+
+		/* 只有装了 OUI 库、且这台设备正常命中厂商时才用「制造商」磁贴
+		 * 替换 MSS：总磁贴数保持不变，两行布局才不会被挤散。随机 MAC 与
+		 * 查不到厂商的设备照旧显示 MSS。 */
+		const showMfgTile = aui.ouiLoaded(doc) &&
+			!!(dev.mfg && !dev.mfg_laa && dev.mfg !== 'Randomized MAC');
 
 		/* 「历史 IP」磁贴：离线设备不在 ips 段里（那段只含活跃地址），
 		 * 拿 opened 会得到空值——真机上点离线设备进去，这个磁贴是空的。
@@ -286,21 +293,11 @@ return view.extend({
 			box(_('Client Delay'), (src.clnt_ms != null)
 				? (src.clnt_ms.toFixed(1) + ' ms') : '-'),
 			/* MSS 是客户端 SYN 声明的值：同一台设备可能同时有以太网与
-			 * 隧道连接，引擎按流取平均，这里原样显示整数。 */
-			box(_('MSS'), (src.mss != null)
+			 * 隧道连接，引擎按流取平均，这里原样显示整数。厂家磁贴出现
+			 * 时让出这一格，保持总磁贴数不变。 */
+			showMfgTile ? null : box(_('MSS'), (src.mss != null)
 				? (String(src.mss) + ' B') : '-'),
-			box(_('Retransmissions'), String(src.retrans || 0)),
-			/* 诊断列：OS 家族（DHCP 主机名推断）。 */
-			(src.os || src.vendor)
-				? box(_('OS / Vendor'),
-					[src.os, src.vendor].filter(Boolean).join(' · '))
-				: null,
-			/* 身份池条目：账号参数提取（kind=val，最多 8 条，诊断用） */
-			Array.isArray(src.identities) && src.identities.length
-				? box(_('Identities'), src.identities.map(function (x) {
-					return x.kind + '=' + x.val;
-				}).join(', '))
-				: null
+			box(_('Retransmissions'), String(src.retrans || 0))
 		].filter(Boolean) : [];
 
 		return E('div', { 'class': 'cbi-section' }, [
@@ -308,9 +305,13 @@ return view.extend({
 			E('div', { 'class': 'ifacebox-grid' }, ipTiles.concat([
 				box(_('Hostname'), aui.devLabel(dev)),
 				box(_('MAC'), dev.mac || '-'),
+				showMfgTile
+					? box(_('Manufacturer'), dev.mfg,
+					      aui.mfgTooltip(dev.mfg, dev.mfg_raw, false))
+					: null,
 				box(_('Total Download'), aui.ioText(src).down),
 				box(_('Total Upload'), aui.ioText(src).up)
-			], totalTiles, liveTiles.concat([
+			].filter(Boolean), totalTiles, liveTiles.concat([
 				box(_('Online Time'), aui.fmtDuration(src.online_ms))
 			], qualityTiles)))
 		]);
@@ -587,6 +588,9 @@ return view.extend({
 				return;
 			}
 
+			/* 未加载 MAC 厂商库时整列不画：设备行上没有 mfg 字段 */
+			const showMfg = aui.ouiLoaded(doc);
+
 			/* 在线优先，其次按累计流量降序。
 			 *
 			 * 引擎已经按这个顺序输出（cmp_dev），但这里又排了一次、只按
@@ -612,7 +616,7 @@ return view.extend({
 			}).filter(function (d) {
 				if (!keyword)
 					return true;
-				const hay = [ d.ip, d.mac, d.hostname ]
+				const hay = [ d.ip, d.mac, d.hostname, d.mfg, d.mfg_raw ]
 					.concat(Array.isArray(d.addrs) ? d.addrs : [])
 					.join(' ').toLowerCase();
 				return hay.indexOf(keyword.toLowerCase()) >= 0;
@@ -625,17 +629,22 @@ return view.extend({
 				return;
 			}
 
+			const heads = [
+				E('th', { 'class': 'th' }, [ _('Device') ]),
+				E('th', { 'class': 'th' }, [ _('Hostname / MAC') ])
+			];
+			if (showMfg)
+				heads.push(E('th', { 'class': 'th' }, [ _('Manufacturer') ]));
+			heads.push(
+				E('th', { 'class': 'th' }, [ _('Active Connection Count') ]),
+				E('th', { 'class': 'th' }, [ _('Handshake RTT') ]),
+				E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
+				E('th', { 'class': 'th' }, [ _('Online Time') ]),
+				E('th', { 'class': 'th' }, [ _('Last Activity') ])
+			);
 			const tbl = E('table', { 'class': 'table' }, [
-				E('tr', { 'class': 'tr table-titles' }, [
-					E('th', { 'class': 'th' }, [ _('Device') ]),
-					E('th', { 'class': 'th' }, [ _('Hostname / MAC') ]),
-					E('th', { 'class': 'th' }, [ _('Active Connection Count') ]),
-					E('th', { 'class': 'th' }, [ _('Handshake RTT') ]),
-					E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
-					E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
-					E('th', { 'class': 'th' }, [ _('Online Time') ]),
-					E('th', { 'class': 'th' }, [ _('Last Activity') ])
-				])
+				E('tr', { 'class': 'tr table-titles' }, heads)
 			]);
 
 			/* 设备选择表的「握手时延」格：两行固定形态。
@@ -710,10 +719,14 @@ return view.extend({
 				 * 与握手时延两列对离线设备写「-」，与「在线用户」页只列
 				 * 在线设备的口径对上。 */
 				const offline = !d.live;
-				return [
+				const row = [
 					addrCell,
 					/* 名称在上、MAC 在下；认不出来只写 MAC——这一列不能空着。 */
-					E('td', { 'class': 'td' }, [ aui.devLabelCell(d) ]),
+					E('td', { 'class': 'td' }, [ aui.devLabelCell(d) ])
+				];
+				if (showMfg)
+					row.push(aui.mfgCell(d));
+				row.push(
 					offline ? aui.num('-') : aui.num(String(d.conns != null ? d.conns : 0)),
 					/* 时延与重传挤在一格：设备表已经 7 列，再加两列在窄屏上
 					 * 会把地址列压成竖排。没有样本只写 "-" */
@@ -727,7 +740,8 @@ return view.extend({
 					aui.num(d.out_h || aui.fmtBytes(d.out_bytes), d.out_bytes),
 					aui.num(aui.fmtDuration(d.online_ms), d.online_ms),
 					aui.num(aui.ago(d.last), d.last)
-				];
+				);
+				return row;
 			});
 
 			aui.fillTable(tbl, rows, E('em', {}, [ _('No devices') ]));
@@ -765,7 +779,9 @@ return view.extend({
 		const search = E('input', {
 			'type': 'text',
 			'class': 'cbi-input-text appdpi-search',
-			'placeholder': _('Filter by IP, hostname or MAC'),
+			'placeholder': aui.ouiLoaded(this.parse(raw))
+				? _('Filter by IP, hostname, MAC or manufacturer')
+				: _('Filter by IP, hostname or MAC'),
 			'input': function (ev) {
 				keyword = ev.target.value.trim();
 				draw(last);
@@ -953,7 +969,7 @@ return view.extend({
 			})[0] || null;
 
 			const names = aui.buildAppNames(doc);
-			root.appendChild(this.profileSection(dev, iprow));
+			root.appendChild(this.profileSection(dev, iprow, doc));
 			root.appendChild(this.appsSection(doc, names, facts));
 			root.appendChild(this.peersSection(doc, names));
 			root.appendChild(this.flowsSection(doc, names));

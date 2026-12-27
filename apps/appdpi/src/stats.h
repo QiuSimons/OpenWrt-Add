@@ -58,6 +58,10 @@ struct dev_stat {
      * 状态必须落在设备上（跨 report 保留），放在 g_devrows 里每次重算就
      * 等于没有迟滞。 */
     uint8_t  live_state;
+    /* 本次运行期间是否曾经满足过在线条件（1 = 曾经在线过）。
+     * 它不会被离线清零：输出层据此把「从未在线过」的残留地址行当幽灵
+     * 丢掉，而真正连过、后来离线的设备仍要保留。 */
+    uint8_t  ever_live;
     /* 实时速率：按秒分桶 */
     uint64_t rate_in[RATE_BUCKETS];
     uint64_t rate_out[RATE_BUCKETS];

@@ -9,7 +9,7 @@ generator	appdpi build
 source_version	20261222.175710
 inputs_sha256	base=5878c4f935c82eed7a5819412fc146fc800ba03b2ee79c8eff99654e166affbf;hookers=f3ae04ad74757f4d0586094703281ffb649f7b63e28297cf1e287f66902cf5ca;magics=2d0ae981928bd64bf22afa12aca85f0dd779d6269d1b2300af12d0d21f8a6a17;identity=539d0f5652a536c54a366d6cd431ec2c3025f6a523e7e107c1b0e74986e96bf8;exts=ffc41d4a45034bf906c4bfee4757b7278826d77b8a789e60543b270cda87f48c;runtime_keys=c7ddfd67711252c40368eab41a63ddcb488097a8016da8afbde3467b8a9a342c;code_literals=3f9f500b26bc7c57b954c34eee1ef2489b1674e03c41f425ef03e170e85e7707;extra_ips=7a8f30c87f977cfd3b20d9822b90d1e860c8201f102f07c03fe58103dc8410fa;extra_rules=ec1262cb6f9e4d0249082752eeece3bb811632c62978ee31aec0564f72caaff0;dict=87c0f8a3ebc0ebeb896743abfcfed008a085693e04e5a2e4e24756b82258f17a
 rule_types	-=134;cn=26;domain=4621;host=485;ip=773;payload=23;refer=13;ua=259;url=121
-counts	apps=1656;rules=6455;detectors=593;modules=4;segments=25;hookers=231;hookers_medium=687;exts=49;magics=9;identities=5;runtime_keys=485;subkeys=641;code_literals=21;records=6987
+counts	apps=1656;rules=6455;detectors=593;modules=4;segments=25;hookers=231;hookers_medium=688;exts=49;magics=8;identities=5;runtime_keys=485;subkeys=641;code_literals=21;records=6987
 note	规则库记录统计
 
 [apps]
@@ -17293,6 +17293,14 @@ trigger proto tcp
 cond offset=3 width=1 value=65
 source 内置规则
 
+[rule M0215]
+app 595
+app_name 极域电子教室
+trigger proto udp
+cond offset=1 width=1 value=254
+cond offset=4 width=4 value=1
+source 内置规则
+
 
 [magic]
 [rule M0005]
@@ -17369,14 +17377,6 @@ cond offset=25 width=1 value=112
 cond offset=24 width=1 value=32
 cond offset=8 width=4 value=808464928
 len eq {'eq': 100}
-source 内置规则
-
-[rule M0215]
-app 595
-app_name 极域电子教室
-trigger proto udp
-cond offset=1 width=1 value=254
-cond offset=4 width=4 value=1
 source 内置规则
 
 [rule M0235]

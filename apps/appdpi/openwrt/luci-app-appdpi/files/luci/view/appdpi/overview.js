@@ -390,18 +390,25 @@ return view.extend({
 	},
 
 	devicesSection(doc, names) {
+		/* 未加载 MAC 厂商库时整列不画；表头与数据行共用这一个判据 */
+		const showMfg = aui.ouiLoaded(doc);
+		const heads = [
+			E('th', { 'class': 'th' }, [ _('Device') ])
+		];
+		if (showMfg)
+			heads.push(E('th', { 'class': 'th' }, [ _('Manufacturer') ]));
+		heads.push(
+			E('th', { 'class': 'th' }, [ _('Active Connection Count') ]),
+			E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+			E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
+			E('th', { 'class': 'th' }, [ _('Downstream Rate') ]),
+			E('th', { 'class': 'th' }, [ _('Upstream Rate') ]),
+			E('th', { 'class': 'th' }, [ _('Top Application') ]),
+			E('th', { 'class': 'th' }, [ _('Online Time') ]),
+			E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
+		);
 		const tbl = E('table', { 'class': 'table' }, [
-			E('tr', { 'class': 'tr table-titles' }, [
-				E('th', { 'class': 'th' }, [ _('Device') ]),
-				E('th', { 'class': 'th' }, [ _('Active Connection Count') ]),
-				E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
-				E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
-				E('th', { 'class': 'th' }, [ _('Downstream Rate') ]),
-				E('th', { 'class': 'th' }, [ _('Upstream Rate') ]),
-				E('th', { 'class': 'th' }, [ _('Top Application') ]),
-				E('th', { 'class': 'th' }, [ _('Online Time') ]),
-				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
-			])
+			E('tr', { 'class': 'tr table-titles' }, heads)
 		]);
 
 		/* 设备表 = 在线设备（前 x 条由后面的 slice 截）：与「在线用户」页
@@ -444,9 +451,10 @@ return view.extend({
 				ident.appendChild(E('div', { 'class': 'cbi-section-descr' }, [ d.mac ]));
 
 			const io = aui.ioText(d);
-
-			return [
-				ident,
+			const row = [ ident ];
+			if (showMfg)
+				row.push(aui.mfgCell(d));
+			row.push(
 				aui.num(String(d.conns != null ? d.conns : 0)),
 				aui.num(io.down, d.in_bytes),
 				aui.num(io.up, d.out_bytes),
@@ -457,7 +465,8 @@ return view.extend({
 				/* 与流量详情页同一套相对时间（自己是不是刚被写过，
 				 * 比"在线时长"更能看出这台设备还在不在） */
 				aui.num(aui.ago(d.last), d.last)
-			];
+			);
+			return row;
 		});
 
 		aui.fillTable(tbl, rows.slice(0, aui.overviewRows()),

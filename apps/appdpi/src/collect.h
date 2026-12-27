@@ -10,6 +10,7 @@ struct rule_set;
 struct flow_table;
 struct flow;
 struct geoip_set;
+struct oui_db;
 
 struct collector_opts {
     const char *iface;       /* 抓包网卡；为 NULL 时读 pcap_file */
@@ -34,6 +35,8 @@ struct collector_opts {
     /* 地理库用于给 flow/dns/peer 日志补国家/省/市/运营商；
      * NULL 表示未加载，日志里不出现这些字段。 */
     const struct geoip_set *geoip;
+    /* OUI 厂商库：给 flow 日志补 manufacturer；NULL 表示未加载。 */
+    const struct oui_db *oui;
 };
 
 /* 采集统计（供 CLI 展示） */

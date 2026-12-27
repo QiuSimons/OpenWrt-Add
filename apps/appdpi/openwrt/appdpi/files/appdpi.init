@@ -66,6 +66,7 @@ start_service() {
 	local geo_enabled geo_db geo_override
 	local pdir traffic_keep series_keep series_interval block_mode block_to block_table
 	local log_ip log_flow log_syslog log_dir log_keep log_arg
+	local oui_file
 	local linklocal linklocal_arg
 	local medium_hookers medium_hookers_arg
 	local log_app log_domain log_peer log_dns
@@ -219,6 +220,7 @@ start_service() {
 	config_get geo_db   geoip db           '/etc/appdpi/geoip/ip2region_v4.xdb'
 	config_get geo_override geoip override ''
 	config_get cdn_file  cdn   file '/etc/appdpi/cdn.txt'
+	config_get oui_file  oui   file '/etc/appdpi/oui.txt'
 	# dnsmasq 的租约文件是 UCI dhcp 的 leasefile；OpenWrt 25 默认
 	# /etc/dhcp.leases，而引擎的缺省是 /tmp/dhcp.leases。这里把实际路径
 	# 显式传给引擎，否则主机名（尤其是 IPv4）永远读不到。
@@ -290,6 +292,13 @@ start_service() {
 		fi
 	fi
 
+	# OUI 厂商库独立于地理库：只要文件存在就加载，设备厂商才看得出来。
+	# 不放在 geo_arg 的开关下——没装地理库的设备同样需要厂商标注。
+	local oui_arg=""
+	if [ -n "$oui_file" ] && [ -f "$oui_file" ]; then
+		oui_arg="--oui '$oui_file'"
+	fi
+
 	# 日志外发参数。只有勾选启用才传；-1 明确表示关闭，0 在引擎里
 	# 对 flow/dns 是即时；快照类已在上面把 0 归一为 5 秒。
 	log_arg=""
@@ -346,8 +355,8 @@ start_service() {
 		--block-mode '$block_mode' \
 		--block-timeout '$block_to' \
 		--nft-table '$block_table' \
-		--out '$output' $log_arg $geo_arg $cdn_arg $userpack_arg $urlpack_arg \
-		$lease_arg $linklocal_arg $medium_hookers_arg"
+		--out '$output' $log_arg $geo_arg $cdn_arg $oui_arg $userpack_arg \
+		$urlpack_arg $lease_arg $linklocal_arg $medium_hookers_arg"
 	# 数据面程序：崩溃后立即重启，但不无限重启（60 秒内超过 5 次就停）
 	procd_set_param respawn 3600 5 5
 	procd_set_param stdout 1

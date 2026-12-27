@@ -1007,10 +1007,12 @@ int stats_dev_live(struct stats *s, uint8_t ipver, const void *addr,
     struct dev_stat *d = dev_find(s, ipver, addr);
     if (!d)
         return hit ? 1 : 0;   /* 设备已回收：按当次采样给个值 */
-    if (hit)
+    if (hit) {
         d->live_state = 1;
-    else if (expired)
+        d->ever_live = 1;
+    } else if (expired) {
         d->live_state = 0;
+    }
     /* 既没满足进线条件、也没超过退线宽限：维持上一次的状态。
      * 这就是迟滞——单次采样落在两门之间时不改变结论。 */
     return d->live_state ? 1 : 0;

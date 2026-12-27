@@ -70,6 +70,11 @@ struct traffic_rec {
     int app_id;
     char src_mac[24];   /* 客户端 MAC，邻居表/租约查不到时为空 */
     char src_host[64];  /* 客户端主机名 */
+    /* MAC OUI 厂商：命中时 src_mfg 为简称，src_mfg_raw 为原始全称（两者
+     * 相同则 raw 留空）；随机 MAC 时 src_mfg="Randomized MAC"。未加载 OUI
+     * 库或查不到时两者为空。 */
+    char src_mfg[96];
+    char src_mfg_raw[128];
     char domain[96];    /* SNI / Host / DNS qname；hit 时多数为空 */
     char domain_source[8]; /* sni/host/dns/quic/url/none */
     char geo_country[64];

@@ -13,9 +13,6 @@
  *
  * 两项都可能查不到，查不到就返回 NULL，调用方输出空串。缺数据不能影响
  * 其余统计——把可用性绑在一起会让"没有租约文件"变成"整页没数据"。
- *
- * 这里不再做网卡引擎（OUI）识别：手机与笔记本普遍开随机 MAC，真机十台里
- * 只有两台查得到，为一个大多数时候是空的字段背一份 376 KB 的库不划算。
  */
 struct hostinfo;
 
@@ -51,22 +48,5 @@ const char *hostinfo_hostname(const struct hostinfo *h, uint8_t ipver,
  * 邻居条目会过期，而地址里的 MAC 不会。 */
 const char *hostinfo_mac_eui64(uint8_t ipver, const void *addr, char *out,
                                size_t cap);
-
-/* 从 DHCP 主机名推断设备 OS 家族；判不出返回 NULL。
- *
- * 输入是租约文件里的 hostname（"Android-xxxxxxxx"、"iPhone"、"DESKTOP-XXXXXXX"、
- * "Xiaomi-..." 这类厂商命名习惯）。只做保守的前缀/子串匹配——判据来自各
- * 平台的默认主机名规范（Android 用 Android-<hash>、Windows 用 DESKTOP-<7位>、
- * Apple 设备上报 "iPhone"/"iPad"/"MacBook"…），错判代价是面板上一列显示
- * 错误的 OS 标签，所以只认特征明确的形态，认不出就空着。
- *
- * out 返回归一化名（"Android"/"iOS"/"iPadOS"/"macOS"/"Windows"/"Linux"，
- * 厂商标签单独给 vendor：Xiaomi/Huawei/HONOR/OPPO/vivo…），cap 至少 16。
- * 返回 NULL 表示未知，调用方不写字段。 */
-const char *hostinfo_os_from_name(const char *hostname, char *out, size_t cap,
-                                  char *vendor_out, size_t vcap);
-
-/* MAC OUI 厂商标签（主机名判不出厂商时的补充证据）。查不到返回 NULL。 */
-const char *hostinfo_vendor_from_mac(const char *mac, char *out, size_t cap);
 
 #endif

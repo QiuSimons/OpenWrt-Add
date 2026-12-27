@@ -122,6 +122,8 @@ return view.extend({
 				latest = raw;
 			const doc = self.parse(latest);
 			const names = aui.buildAppNames(doc);
+			/* 未加载 MAC 厂商库时整列不画：设备行上也没有 mfg 字段 */
+			const showMfg = aui.ouiLoaded(doc);
 
 			/* 本机（local=1）也列出来：用户要知道路由器自己占了多少流量。
 			 * 早先把它排掉，是因为它的各个地址单独成行、fe80 那行只有零星
@@ -163,7 +165,7 @@ return view.extend({
 					/* 地址列表也要参与匹配：双栈设备的 v6 地址不在 ip
 					 * 字段里（那是主地址，恒为 v4），只比 ip 会让用户
 					 * 拿 v6 地址搜不到这台设备。 */
-					const hay = [ d.ip, d.hostname, d.mac ]
+					const hay = [ d.ip, d.hostname, d.mac, d.mfg, d.mfg_raw ]
 						.concat(Array.isArray(d.addrs) ? d.addrs : [])
 						.join(' ').toLowerCase();
 					return hay.indexOf(keyword.toLowerCase()) >= 0;
@@ -201,12 +203,16 @@ return view.extend({
 				/* 地址格统一由 aui.addrCell 画：每族默认只显示第一个，其余折叠
 				 * 在可点击的「 +」后面（点开变「 −」）。 */
 				const addrCell = aui.addrCell(d, addrLink);
-				return [
+				const row = [
 					addrCell,
 					/* 主机名与 MAC 合成一列，上下两行：名称在上、MAC 在下，
 					 * 认不出名字就只写 MAC。两列并排时其中一列常年是空的，
 					 * 空列比少一列更占地方 */
-					cell(aui.devLabelCell(d)),
+					cell(aui.devLabelCell(d))
+				];
+				if (showMfg)
+					row.push(aui.mfgCell(d));
+				row.push(
 					/* 这一页列最多（九个），数字格必须自己挂不换行的类：
 					 * `8.39 Mbps`、`1.00 MB / 512.00 KB` 在窄列里都会被
 					 * 断成两行，读数时得先拼回去 */
@@ -229,16 +235,22 @@ return view.extend({
 							return '-';
 						return Array.isArray(ap) ? E('span', {}, ap) : ap;
 					})(self.activeApps(doc, d, names)))
-				];
+				);
+				return row;
 			});
 
-			const tbl = makeTable([
-				_('Client'), _('Hostname / MAC'), _('Active Connection Count'),
+			const heads = [ _('Client'), _('Hostname / MAC') ];
+			if (showMfg)
+				heads.push(_('Manufacturer'));
+			heads.push(
+				_('Active Connection Count'),
 				_('Download Rate'), _('Upload Rate'), _('Total Download / Upload'),
 				_('Online Time'), _('Last Activity'), _('Active Applications')
+			);
 			/* 主机名/供应商/累计/在线时长/最近活动这几列的表头都是短词，
-			 * 在窄列里会被逐字竖排；「活跃应用」本来就长，允许它换行 */
-			], [ 1, 5, 6, 7 ]);
+			 * 在窄列里会被逐字竖排；「活跃应用」本来就长，允许它换行。
+			 * 插入「制造商」列后，nowrap 的列下标整体后移一格。 */
+			const tbl = makeTable(heads, showMfg ? [ 1, 2, 6, 7, 8 ] : [ 1, 5, 6, 7 ]);
 			aui.fillTable(tbl, rows, E('em', {}, [ _('No online clients') ]));
 			root.appendChild(aui.scrollX(tbl));
 
@@ -282,7 +294,9 @@ return view.extend({
 		const search = E('input', {
 			'type': 'text',
 			'class': 'cbi-input-text appdpi-search',
-			'placeholder': _('Filter by IP, hostname or MAC'),
+			'placeholder': aui.ouiLoaded(first)
+				? _('Filter by IP, hostname, MAC or manufacturer')
+				: _('Filter by IP, hostname or MAC'),
 			'input': function (ev) {
 				keyword = ev.target.value.trim();
 				draw();

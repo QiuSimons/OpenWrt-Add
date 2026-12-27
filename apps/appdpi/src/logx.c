@@ -34,7 +34,8 @@ static const char CAPABILITIES[] =
     "\"in_bps_max\",\"out_bps_max\","
     "\"in_bps_60s\",\"out_bps_60s\",\"rate_1s_valid\","
     "\"rate_60s_valid\",\"online_ms\",\"live\",\"top_app\","
-    "\"bridge\",\"vlan\",\"mac\",\"hostname\",\"inblacklist\"";
+    "\"bridge\",\"vlan\",\"mac\",\"hostname\",\"manufacturer\","
+    "\"inblacklist\"";
 
 const char *logx_class_name(enum logx_class cls)
 {
@@ -64,7 +65,7 @@ static const char CAPABILITIES_BY_TYPE[] =
     "\"in_bps_60s\",\"out_bps_60s\","
     "\"rate_1s_valid\",\"rate_60s_valid\",\"online_ms\","
     "\"live\",\"top_app\",\"bridge\",\"vlan\",\"mac\","
-    "\"hostname\",\"inblacklist\"],"
+    "\"hostname\",\"manufacturer\",\"inblacklist\"],"
     "\"app\":[\"dev\",\"ipver\",\"app_id\",\"app_name\",\"app_name_zh\","
     "\"app_category\",\"app_cat_id\",\"flows\",\"conns\","
     "\"bytes\",\"pkts\"],"
@@ -83,7 +84,7 @@ static const char CAPABILITIES_BY_TYPE[] =
     "\"bytes_total\",\"dur_ms\",\"first_seen_ms\",\"last_seen_ms\","
     "\"end_ts\",\"tcp_state\",\"rtt_us\",\"clnt_us\",\"mss\","
     "\"retrans_c2s\",\"retrans_s2c\",\"close_reason\",\"ifname\",\"mac\","
-    "\"country\",\"province\",\"city\",\"district\",\"isp\"],"
+    "\"manufacturer\",\"country\",\"province\",\"city\",\"district\",\"isp\"],"
     "\"dns\":[\"dev\",\"peer\",\"qname\",\"qtype\",\"direction\","
     "\"dns_id\",\"query_ts\",\"elapsed_ms\",\"status\","
     "\"answers_count\",\"min_ttl\",\"a\",\"aaaa\",\"cname\","
@@ -97,7 +98,8 @@ static const char CAPABILITIES_BY_TYPE[] =
     "\"proto\",\"ipver\",\"ifname\",\"app_id\",\"app_name\","
     "\"app_name_zh\",\"app_category\",\"app_cat_id\","
     "\"app_source\",\"domain\",\"domain_source\",\"src_mac\","
-    "\"src_host\",\"country\",\"province\",\"city\",\"district\",\"isp\","
+    "\"src_host\",\"src_mfg\",\"src_mfg_raw\",\"manufacturer\","
+    "\"country\",\"province\",\"city\",\"district\",\"isp\","
     "\"geo_iso\",\"geo_source\",\"pipe\",\"pipe_name\",\"ttl_s\","
     "\"pri\",\"tos\",\"duration_ms\",\"first_seen_ms\","
     "\"last_seen_ms\",\"bytes_c2s\",\"bytes_s2c\",\"pkts_c2s\","

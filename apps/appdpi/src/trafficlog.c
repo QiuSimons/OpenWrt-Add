@@ -318,6 +318,11 @@ int trafficlog_format_body(const struct traffic_rec *r, char *buf, size_t cap)
            r->domain_source[0] ? r->domain_source : "none", 0);
     tb_str(&b, "src_mac", r->src_mac, 1);
     tb_str(&b, "src_host", r->src_host, 1);
+    tb_str(&b, "src_mfg", r->src_mfg, 1);
+    tb_str(&b, "src_mfg_raw", r->src_mfg_raw, 1);
+    /* 外发契约统一叫 manufacturer（与 ip/flow 一致）；本地日志同时保留
+     * src_mfg 这个与 src_mac/src_host 同族的字段。 */
+    tb_str(&b, "manufacturer", r->src_mfg, 1);
     tb_str(&b, "country", r->geo_country, 1);
     tb_str(&b, "province", r->geo_province, 1);
     tb_str(&b, "city", r->geo_city, 1);
@@ -921,6 +926,10 @@ static int parse_line(const char *line, struct traffic_rec *r)
     ji(line, "app_id", &r->app_id);
     js(line, "src_mac", r->src_mac, sizeof(r->src_mac));
     js(line, "src_host", r->src_host, sizeof(r->src_host));
+    js(line, "src_mfg", r->src_mfg, sizeof(r->src_mfg));
+    js(line, "src_mfg_raw", r->src_mfg_raw, sizeof(r->src_mfg_raw));
+    if (r->src_mfg[0] == '\0')
+        js(line, "manufacturer", r->src_mfg, sizeof(r->src_mfg));
     js(line, "domain", r->domain, sizeof(r->domain));
     if (js(line, "domain_source", r->domain_source,
            sizeof(r->domain_source)) <= 0 &&
@@ -1840,6 +1849,7 @@ static void csv_header(FILE *f)
     /* UTF-8 BOM：Excel 打开中文不乱码 */
     fputs("\xEF\xBB\xBF", f);
     fputs("时间,阶段,类型,源,源端口,目的,目的端口,协议,应用,MAC,主机名,"
+          "厂商,"
           "国家,省,市,区县,运营商,ISO,规则ID,动作,时段,通道,模式,"
           "时长ms,上行字节,下行字节,上行包,下行包,RTT_us,客户端RTT_us,"
           "MSS,重传,命中时间\n", f);
@@ -1861,6 +1871,7 @@ static void csv_row(FILE *f, const struct traffic_rec *r)
     CSV_SEP(); csv_field(f, r->appcname[0] ? r->appcname : r->appname);
     CSV_SEP(); csv_field(f, r->src_mac);
     CSV_SEP(); csv_field(f, r->src_host);
+    CSV_SEP(); csv_field(f, r->src_mfg);
     CSV_SEP(); csv_field(f, r->geo_country);
     CSV_SEP(); csv_field(f, r->geo_province);
     CSV_SEP(); csv_field(f, r->geo_city);

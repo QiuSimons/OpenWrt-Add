@@ -105,7 +105,6 @@ struct hooker {
 
 struct domain_index;
 struct contains_ac;
-struct payload_info;   /* classify.h；这里只用指针，避免头依赖 */
 
 /* 一条扩展名记录。ext 全小写保存，比较时不区分大小写：表里
  * .MP3 与 .mp3 都出现过，按字节比较会漏。 */
@@ -161,46 +160,6 @@ struct proto_sig {
     uint8_t  layer;
     uint8_t  sig[32];
     uint8_t  sig_len;
-};
-
-/* [identity]：虚拟身份提取判据（账号参数归因通道）。
- *
- * 语义：在 chan 指定的载荷字段里找到 pattern 子串（不区分大小写）后，
- * 依次在 url / referer / ua 里找「param=<值>」，把值（%XX 解码后）作为
- * 这台客户端的一个虚拟身份记下来。识别身份不影响应用归属——
- * m_identity 一类匹配器会反过来让「有账号的流」被误判成该应用；
- * 提取只发生在归属判定之后（collect.c）。
- *
- * 种子判据按私有调研记录核对（详见 private/ 调研文档，不入库），不是从
- * 报文归纳的：字段语义（哪些 host 上带账号参数）依赖对站点行为的观测。
- */
-#define ID_PATTERN_MAX 64
-#define ID_PARAM_MAX   32
-#define ID_KIND_MAX    24
-#define ID_VAL_MAX     48
-
-/* chan：判据在哪个字段里找 pattern。与 payload_info 字段一一对应 */
-enum id_chan {
-    IDCH_HOST = 0,   /* info.host（HTTP Host 头） */
-    IDCH_SNI  = 1,   /* info.sni（TLS SNI） */
-    IDCH_URL  = 2,   /* info.url（请求行 path?query） */
-    IDCH_UA   = 3,   /* info.ua */
-    IDCH_REFER = 4,  /* info.referer */
-    /* 二进制载荷通道：不依赖 payload_info 的文本字段，直接在原始载荷上跑
-     * pattern 形态的固定头判据，然后在命中后的固定偏移取「数字串」当身份
-     * （QQ 明文头的 uin 是十进制 ASCII）。pattern 字段复用为形态名：
-     * 目前只支持 "qqbin"——0x02 tag + 2B ver + 2B cmd + 2B seq + 1B uin_len
-     * + 数字 uin。载荷通道只能明文协议用，HTTPS 下不可见（与文本通道同界）。 */
-    IDCH_BODY = 5
-};
-
-struct idrule {
-    uint16_t app;              /* 关联应用（0 = 不关联，仅记录） */
-    uint8_t  chan;             /* enum id_chan */
-    uint8_t  min_len;          /* 值长度下限（0 = 按 param 缺省 4） */
-    char     pattern[ID_PATTERN_MAX];
-    char     param[ID_PARAM_MAX];
-    char     kind[ID_KIND_MAX];/* 身份类型（wechat / qq / 115netdisk …） */
 };
 
 struct rule_set {
@@ -327,14 +286,6 @@ struct rule_set {
     uint32_t          n_protos;
     uint32_t          cap_protos;
 
-    /* [identity]：虚拟身份提取判据。只做提取，不参与应用归属判定
-     * （见 struct idrule 注释）。has_body 标记存在二进制通道判据——
-     * collect 侧据此决定是否把原始载荷传给提取器。 */
-    struct idrule    *idrules;
-    uint32_t          n_idrules;
-    uint32_t          cap_idrules;
-    uint8_t           idrules_has_body;
-
     int n_errors;
 
     /* [apps] 段的 ipcache 列（可选）。has_ipcache_col=0 表示这是没有该列
@@ -400,15 +351,6 @@ const struct app *app_lookup(const struct app_db *db, uint16_t id);
 uint16_t rules_proto_match(const struct rule_set *rs, uint8_t proto,
                            uint16_t dport, const uint8_t *payload, size_t len);
 
-/* [identity]：按 payload_info 提取虚拟身份。payload/len 是原始载荷
- * （二进制通道 IDCH_BODY 需要，文本通道可传 NULL）。命中回调
- * idfn(kind, value, app, ud)。返回提取条数；rs 无判据时恒为 0。 */
-uint32_t rules_extract_identity(const struct rule_set *rs,
-                                const struct payload_info *pi,
-                                const uint8_t *payload, size_t len,
-                                void (*idfn)(const char *kind, const char *val,
-                                             uint16_t app, void *ud),
-                                void *ud);
 uint16_t rules_match_port(const struct rule_set *rs, uint8_t proto, uint16_t dport);
 uint16_t rules_match_domain(const struct rule_set *rs, uint8_t proto, const char *host);
 /* 只查一张域名表。 SNI 匹配 与 Host 匹配 是两个独立函数：

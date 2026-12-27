@@ -198,6 +198,24 @@ else
     echo "==> 跳过 CDN 服务商库（拿不到 cdn.yml；设备上会沿用已装的版本）"
 fi
 
+# OUI 厂商库（与 CDN 同理）：数据在容器/本机外生成，下载 master_oui.tsv 再转换。
+# 失败同样只跳过，不让可选增强把整条构建链断掉。
+if "$ROOT/scripts/gen-oui-data.sh" "$CDN_DIR" >/dev/null 2>&1; then
+    echo "==> 编译 OUI 厂商库"
+    make package/appdpi/appdpi-oui/clean >/dev/null 2>&1
+    make package/appdpi/appdpi-oui/compile -j"$(nproc)" V=w NO_DEPS=1 \
+         APPDFI_SRC_DIR="$ROOT" OUI_PREBUILT="$CDN_DIR/oui.txt" \
+         SOURCE=package/appdpi/appdpi-oui \
+         >> "$SDKDIR/build-$VER.log" 2>&1 || {
+        echo "OUI 包编译失败，日志尾部：" >&2
+        grep -vE 'ignoring type|Config-build|WARNING: Makefile' \
+            "$SDKDIR/build-$VER.log" | tail -20 >&2
+        exit 1
+    }
+else
+    echo "==> 跳过 OUI 厂商库（拿不到 master_oui.tsv；设备上会沿用已装的版本）"
+fi
+
 # 四个地理库。与 sdk-build.sh 的循环对齐——此前这里漏了，本地构建只出
 # rulepack 与 cdn，geoip 包要么是上一轮残留、要么根本没有，而产物列表
 # 看起来"有包"，很容易误判成"全编了"。

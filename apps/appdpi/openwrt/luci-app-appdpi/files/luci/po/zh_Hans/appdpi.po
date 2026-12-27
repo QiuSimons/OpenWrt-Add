@@ -608,10 +608,6 @@ msgstr "握手时延"
 
 msgid "Handshake Trend"
 msgstr "建连趋势"
-msgid "Identities"
-msgstr "身份（账号参数提取）"
-msgid "OS / Vendor"
-msgstr "操作系统 / 厂商"
 msgid "SYN TTL"
 msgstr "SYN TTL（OS 家族对照）"
 
@@ -2532,3 +2528,17 @@ msgstr "中置信特征"
 
 msgid "Content magic"
 msgstr "内容魔数"
+
+# ---- MAC 厂商库（OUI） ----
+
+msgid "Manufacturer"
+msgstr "制造商"
+
+msgid "Full Name"
+msgstr "全名"
+
+msgid "Locally administered address (randomized MAC), not a real hardware manufacturer"
+msgstr "本地管理地址（随机 MAC），非真实硬件厂商"
+
+msgid "Filter by IP, hostname, MAC or manufacturer"
+msgstr "按 IP、主机名、MAC 或制造商筛选"

@@ -135,6 +135,27 @@
 	white-space: nowrap;
 }
 
+/* 表格里的主机名与制造商：单行、最多 14em，超出用省略号截断。
+ * 完整值放在 title 里（由调用方挂上），不截断会把宽表继续撑宽，
+ * 其它列被压得难读。用在 span 上而不是 td 上，表格单元格自己的
+ * 布局规则不动。 */
+.appdpi-ellipsis {
+	display: inline-block;
+	max-width: 14em;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	vertical-align: bottom;
+}
+
+/* 制造商列比主机名列窄：9.5em 恰好放得下 "Randomized MAC"（常见
+ * 无衬线字体下），更长的厂商名如 Shenzhen IP3 Century... 自动截断，
+ * 完整名称仍可从 title tooltip 里看到。挂在 .appdpi-ellipsis 旁边
+ * 覆盖它的 14em，声明顺序必须在它之后。 */
+.appdpi-mfg {
+	max-width: 9.5em;
+}
+
 /* 地址格里的每一行都要有足够的行高。
  *
  * bootstrap 主题给 body 的是**固定像素**行高（line-height: 18px），会

@@ -67,7 +67,7 @@ build_common() {
     make package/feeds/luci/luci-base/compile -j"$(nproc)" || exit 1
 
     # 数据包都是 PKGARCH:=all；各自独立，不编核心包。
-    for p in appdpi-rulepack appdpi-urlpack appdpi-cdn \
+    for p in appdpi-rulepack appdpi-urlpack appdpi-cdn appdpi-oui \
              geoip-ip2region-v4 geoip-ip2region-v6 geoip-qqwry geoip-zxipv6wry; do
         echo "    $p"
         make "package/appdpi/$p/clean" >/dev/null 2>&1 || true
@@ -75,6 +75,7 @@ build_common() {
             RULEPACK_PREBUILT="$SRC/rules/appdpi.rulepack" \
             URLPACK_PREBUILT="$SRC/rules/appdpi.urlpack" \
             CDN_PREBUILT="${CDN_PREBUILT:-}" \
+            OUI_PREBUILT="${OUI_PREBUILT:-}" \
             ZXIPV6WRY_PREBUILT="${ZXIPV6WRY_PREBUILT:-}" \
             SOURCE="package/appdpi/$p" || exit 1
     done
@@ -200,6 +201,7 @@ if [ "$MODE" = common ]; then
     collect -name 'appdpi-rulepack*.ipk' -o -name 'appdpi-rulepack*.apk' \
         -o -name 'appdpi-urlpack*.ipk' -o -name 'appdpi-urlpack*.apk' \
         -o -name 'appdpi-cdn*.ipk' -o -name 'appdpi-cdn*.apk' \
+        -o -name 'appdpi-oui*.ipk' -o -name 'appdpi-oui*.apk' \
         -o -name 'appdpi-geoip-*.ipk' -o -name 'appdpi-geoip-*.apk' \
         -o -name 'luci-app-appdpi*.ipk' -o -name 'luci-app-appdpi*.apk' \
         -o -name 'luci-i18n-appdpi*.ipk' -o -name 'luci-i18n-appdpi*.apk'

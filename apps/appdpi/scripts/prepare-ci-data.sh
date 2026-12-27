@@ -3,15 +3,15 @@
 #
 # 在 runner 上准备「SDK 容器里拿不到」的数据文件，供随后的容器内构建使用。
 #
-# 两份：zxipv6wry 的地理库，以及 CDN 服务商库。上游（ip.zxinc.org）只发 7z，而 OpenWrt
-# 的 SDK 镜像里没有 7z 解压器（host 工具只有 python3 tar unzip wget xz）。给
+# 三份：zxipv6wry 的地理库、CDN 服务商库与 OUI 厂商库。上游（ip.zxinc.org）只发 7z，而
+# OpenWrt 的 SDK 镜像里没有 7z 解压器（host 工具只有 python3 tar unzip wget xz）。给
 # 每个矩阵任务在容器里装一遍 p7zip，比在 runner 上解一次贵得多；而且容器里
 # 装包还要走容器内的包管理器，与 SDK 的 host 工具链混在一起更难排查。
 #
 # 用法：scripts/prepare-ci-data.sh [输出目录]      （默认 .ci-data）
 #
-# 产物：<输出目录>/ipv6wry.db 与 <输出目录>/cdn.txt，分别由工作流用
-# ZXIPV6WRY_PREBUILT 与 CDN_PREBUILT 传给容器。
+# 产物：<输出目录>/ipv6wry.db、<输出目录>/cdn.txt 与 <输出目录>/oui.txt，分别由
+# 工作流用 ZXIPV6WRY_PREBUILT、CDN_PREBUILT 与 OUI_PREBUILT 传给容器。
 #
 # 幂等：文件已经在且魔数对得上时直接复用，本地重复跑不重复下载。
 set -eu
@@ -31,9 +31,10 @@ verify() {
 
 mkdir -p "$OUT"
 
-# CDN 库与地理库互不影响：先把 CDN 交给它自己的脚本（幂等），再处理地理库。
-# 放在前面是因为它更快、也更容易失败（外网 CDN），失败时能先看到原因。
+# 各数据源互不影响：先把 CDN 与 OUI 交给各自的脚本（幂等），再处理地理库。
+# 放在前面是因为它们更快、也更容易失败（外网 CDN），失败时能先看到原因。
 "$(dirname "$0")/gen-cdn-data.sh" "$OUT"
+"$(dirname "$0")/gen-oui-data.sh" "$OUT"
 
 if verify "$OUT/$DB"; then
     echo "已就绪：$OUT/$DB（$(wc -c <"$OUT/$DB") 字节）"

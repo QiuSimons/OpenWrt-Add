@@ -160,6 +160,7 @@ jobs:
           docker run --rm \
             -e ZXIPV6WRY_PREBUILT="$GITHUB_WORKSPACE/.ci-data/ipv6wry.db" \
             -e CDN_PREBUILT="$GITHUB_WORKSPACE/.ci-data/cdn.txt" \
+            -e OUI_PREBUILT="$GITHUB_WORKSPACE/.ci-data/oui.txt" \
             -e VERSION_PATH="releases/${{ matrix.sdk == 'openwrt-24.10' && '24.10.6' || '25.12.2' }}" \
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
             -w /builder \
@@ -171,7 +172,7 @@ jobs:
         run: |
           set -eu
           ls -lah .ci-dist
-          for pat in 'appdpi-rulepack*' 'appdpi-urlpack*' 'appdpi-cdn*' \
+          for pat in 'appdpi-rulepack*' 'appdpi-urlpack*' 'appdpi-cdn*' 'appdpi-oui*' \
                      'appdpi-geoip-*' 'luci-app-appdpi*' 'luci-i18n-appdpi*'; do
             ls .ci-dist/$pat.${{ matrix.pkg_ext }} >/dev/null 2>&1 || {
               echo "没有产出 $pat.${{ matrix.pkg_ext }}" >&2

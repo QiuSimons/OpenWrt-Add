@@ -327,7 +327,7 @@ function trafficModal(r) {
 		return text(aui.fmtBytes(a)) + ' / ' + text(aui.fmtBytes(b));
 	};
 
-	const tbl = E('table', { 'class': 'table' }, [
+	const rows = [
 		line(_('Time'), fmtTime(r.ts)),
 		/* 旧记录没有 phase：按 hit 处理（与表格列一致），不要显示成 '-' */
 		line(_('Phase'), PHASE_NAME[r.phase] || (r.phase ? text(r.phase) : _('Hit'))),
@@ -340,7 +340,19 @@ function trafficModal(r) {
 		line(_('Application'), appNode(r, lastDoc)),
 		line(_('Domain'), domainNode(r.domain, lastDoc)),
 		line(_('Device MAC'), text(r.src_mac)),
-		line(_('Hostname'), text(r.src_host)),
+		line(_('Hostname'), text(r.src_host))
+	];
+	/* 厂商行只在记录带了厂商字段时出现（未加载 OUI 库时引擎不写这些
+	 * 字段）；随机 MAC 与正常命中走同一套 tooltip 规则。 */
+	const srcMfg = r.src_mfg || r.manufacturer || '';
+	if (srcMfg) {
+		rows.push(line(_('Manufacturer'), aui.mfgNode({
+			mfg: srcMfg,
+			mfg_raw: r.src_mfg_raw || '',
+			mfg_laa: srcMfg === 'Randomized MAC' ? 1 : 0
+		})));
+	}
+	rows.push(
 		line(_('Country'), text(g.country || g.geo_country)),
 		line(_('Province'), text(g.province || g.geo_province)),
 		line(_('City'), text(g.city || g.geo_city)),
@@ -384,7 +396,8 @@ function trafficModal(r) {
 				])
 			])
 		])
-	]);
+	);
+	const tbl = E('table', { 'class': 'table' }, rows);
 
 	ui.showModal(_('Log entry'), [
 		tbl,

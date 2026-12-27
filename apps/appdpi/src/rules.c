@@ -1181,7 +1181,6 @@ void rules_free(struct rule_set *rs)
      * 面板改一次配置就 SIGHUP 一次）。ASAN 跑测试时直接报出来了 */
     free(rs->exts);
     free(rs->protos);
-    free(rs->idrules);
     free(rs);
 }
 
@@ -2854,11 +2853,6 @@ static void hook_block_flush(struct rule_set *rs, struct hooker *h, uint32_t *n_
 static int hook_block_parse_field(struct rule_set *rs, struct hooker **hp, char *p,
                           int lineno, uint32_t *n_rules);
 
-/* v3 [identity] 块解析辅助函数（定义在文件后部） */
-static void id_block_flush(struct rule_set *rs, struct idrule *id, int *open);
-static int id_block_parse_field(struct rule_set *rs, struct idrule *id, int *open,
-                                char *p, int lineno);
-
 /* [apps] 的 ipcache 列取值：逗号分隔的 node / dns / -（或空）。
  * node -> APP_F_IPCACHE（识别出的应用可写关联表），
  * dns  -> APP_F_DNSCACHE（DNS 应答地址可学习）。未知记号忽略。 */
@@ -2918,7 +2912,7 @@ int rules_load_rulepack_opts(struct rule_set *rs, const char *path, unsigned fla
     int app_ipcache_col = -1;
     uint32_t n_app = 0, n_rule = 0, n_skip = 0;
     uint32_t n_ja3 = 0, n_rfc = 0, n_hook = 0, n_sub = 0, n_pw = 0;
-    uint32_t n_ext = 0, n_proto = 0, n_idrule = 0;
+    uint32_t n_ext = 0, n_proto = 0;
     uint32_t n_magic = 0, n_medium = 0;
     /* 当前块段的行计数落点：[hookers]/[magic]/[hookers_medium] 各记各的，
      * 日志与开关才能说清哪段进来了多少条。 */
@@ -2933,10 +2927,6 @@ int rules_load_rulepack_opts(struct rule_set *rs, const char *path, unsigned fla
     /* v3 单文件：TSV 段沿用 v1 语义，[hookers] 段走块解析。 */
     int v3_mode = 0;
     struct hooker *v3_h = NULL;
-    /* [identity] 当前未收尾的块；同一加载器，块标记是 [id] */
-    struct idrule v3_id;
-    int v3_id_open = 0;
-    memset(&v3_id, 0, sizeof(v3_id));
     int v3_meta_sha = 0;      /* [meta] 里见过 inputs_sha256 */
 
     while (fgets(line, sizeof(line), fp)) {
@@ -2970,17 +2960,12 @@ int rules_load_rulepack_opts(struct rule_set *rs, const char *path, unsigned fla
                 hook_block_flush(rs, v3_h, block_count);
                 v3_h = NULL;
             }
-            if (v3_mode)
-                id_block_flush(rs, &v3_id, &v3_id_open);
             skip_medium = 0;
-            if (v3_mode && !strcmp(line, "[id]")) {
-                /* [identity] 段内的块起始行；上一个块已在上面收尾 */
-                memset(&v3_id, 0, sizeof(v3_id));
-                v3_id_open = 1;
-                /* 与 [rule] 行同一口径：块行不是列名行。缺这行的话，
-                 * [identity] 进段时留下的 need_header 会把每个段（换段
-                 * 后的第一个块）的首个字段行——几乎总是 `kind ...`——
-                 * 当成列名行吃掉，那个块的身份类型就落回 param 名。 */
+            if (!strcmp(line, "[identity]") || !strcmp(line, "[id]")) {
+                /* [identity] 是历史保留段（原虚拟身份提取判据），该功能
+                 * 已移除：整段静默忽略，不告警也不失败，旧规则包仍可
+                 * 正常加载。 */
+                seg = 0;
                 need_header = 0;
                 continue;
             }
@@ -3033,12 +3018,6 @@ int rules_load_rulepack_opts(struct rule_set *rs, const char *path, unsigned fla
                 /* [protocols]: proto app_id signature port layer source
                  * 端口 + 载荷的启发式判据，比 [rules] 弱，排在匹配链最后 */
                 seg = 10;
-            }
-            else if (!strcmp(line, "[identity]")) {
-                /* [identity]: v3 块段（[id]），虚拟身份提取判据。
-                 * 只做提取，不参与应用归属——语义见 struct idrule。 */
-                seg = 11;
-                need_header = 0;
             }
             else if (!strcmp(line, "[magic]")) {
                 /* [magic]: 无分派触发器的内容魔数判据（提取器的第二产出）。
@@ -3458,15 +3437,6 @@ int rules_load_rulepack_opts(struct rule_set *rs, const char *path, unsigned fla
             continue;
         }
 
-        if (seg == 11 && v3_mode) {
-            /* [identity]：块字段（app/chan/pattern/param/kind/min_len/source） */
-            char *q = line;
-            while (*q == ' ' || *q == '\t')
-                q++;
-            id_block_parse_field(rs, &v3_id, &v3_id_open, q, n_idrule + 1);
-            continue;
-        }
-
         if (seg == 1) {
             if (nf < 4)
                 continue;
@@ -3615,8 +3585,6 @@ int rules_load_rulepack_opts(struct rule_set *rs, const char *path, unsigned fla
     }
     if (v3_mode) {
         hook_block_flush(rs, v3_h, block_count);
-        id_block_flush(rs, &v3_id, &v3_id_open);
-        n_idrule = rs->n_idrules;
         if (!v3_meta_sha)
             LOGW("v3 规则包 [meta] 缺 inputs_sha256 行: %s", path);
         LOGI("  v3 [hookers] 块段: %u 条", n_hook);
@@ -3625,8 +3593,6 @@ int rules_load_rulepack_opts(struct rule_set *rs, const char *path, unsigned fla
         if (n_medium)
             LOGI("  v3 [hookers_medium] 块段: %u 条（--medium-hookers 已开启）",
                  n_medium);
-        if (n_idrule)
-            LOGI("  v3 [identity] 块段: %u 条", n_idrule);
     }
     /* 索引统一在 rules_finalize 里建：用户包要在外部规则包之后再合并一次，
      * 那时还要重建一遍，放在这里就等于建两遍 */
@@ -3971,203 +3937,6 @@ static int hook_block_parse_field(struct rule_set *rs, struct hooker **hp, char 
                 LOGW("hook:%d 有 needle 但缺 cmp，按不匹配处理", lineno);
         }
     return 1;
-}
-
-/* ---- v3 [identity]：虚拟身份提取判据 ----------------------------------
- *
- * 与 [hookers] 块解析同构，但字段集小得多。校验口径：
- *   - param 必填且为合法标识符形态（长度 1..ID_PARAM_MAX-1）；
- *   - chan 必须是已知字段；pattern 可空——空表示不挑 host，任何报文里
- *     出现 param= 都算（太宽，生成器不应产出，引擎也不拦）；
- *   - app 允许 0（只记身份，不关联应用）。
- * 无效块丢弃并告警，不影响其余规则加载。 */
-
-static struct idrule *idrule_alloc(struct rule_set *rs)
-{
-    if (rs->n_idrules == rs->cap_idrules) {
-        uint32_t cap = rs->cap_idrules ? rs->cap_idrules * 2 : 16;
-        struct idrule *p = realloc(rs->idrules, cap * sizeof(*p));
-        if (!p)
-            return NULL;
-        rs->idrules = p;
-        rs->cap_idrules = cap;
-    }
-    struct idrule *id = &rs->idrules[rs->n_idrules++];
-    memset(id, 0, sizeof(*id));
-    return id;
-}
-
-static void id_block_flush(struct rule_set *rs, struct idrule *id, int *open)
-{
-    if (!rs || !open || !*open)
-        return;
-    *open = 0;
-    if (!id->param[0]) {
-        if (id->pattern[0] || id->kind[0] || id->app)
-            LOGW("identity: 块缺 param，整块丢弃");
-        return;
-    }
-    struct idrule *dst = idrule_alloc(rs);
-    if (!dst)
-        return;
-    *dst = *id;
-    if (id->chan == IDCH_BODY)
-        rs->idrules_has_body = 1;
-}
-
-static int id_block_parse_field(struct rule_set *rs, struct idrule *id, int *open,
-                                char *p, int lineno)
-{
-    (void)rs;
-    (void)open;   /* 开/关由调用方（[id] 标记行）管，字段行只填内容 */
-    if (!strncmp(p, "kind ", 5)) {
-        char *v = p + 5;
-        while (*v == ' ') v++;
-        snprintf(id->kind, sizeof(id->kind), "%s", v);
-    } else if (!strncmp(p, "app ", 4)) {
-        id->app = (uint16_t)strtoul(p + 4, NULL, 0);
-    } else if (!strncmp(p, "chan ", 5)) {
-        char *v = p + 5;
-        while (*v == ' ') v++;
-        if (!strcasecmp(v, "host")) id->chan = IDCH_HOST;
-        else if (!strcasecmp(v, "sni")) id->chan = IDCH_SNI;
-        else if (!strcasecmp(v, "url")) id->chan = IDCH_URL;
-        else if (!strcasecmp(v, "ua")) id->chan = IDCH_UA;
-        else if (!strcasecmp(v, "refer")) id->chan = IDCH_REFER;
-        else if (!strcasecmp(v, "body")) id->chan = IDCH_BODY;
-        else {
-            LOGW("id:%d chan 未知(%s)，按 host 处理", lineno, v);
-            id->chan = IDCH_HOST;
-        }
-    } else if (!strncmp(p, "pattern ", 8)) {
-        char *v = p + 8;
-        while (*v == ' ') v++;
-        snprintf(id->pattern, sizeof(id->pattern), "%s", v);
-    } else if (!strncmp(p, "param ", 6)) {
-        char *v = p + 6;
-        while (*v == ' ') v++;
-        snprintf(id->param, sizeof(id->param), "%s", v);
-    } else if (!strncmp(p, "min_len ", 8)) {
-        id->min_len = (uint8_t)strtoul(p + 8, NULL, 0);
-    }
-    /* source 行：来源留痕（生成器写），引擎不消费 */
-    return 1;
-}
-
-/* 从 str 中找 param=<值> 并百分号解码到 out。参数前可以是 ? & 或行首；
- * 值读到 & 空格 # 或缓冲尽头。返回值长度（0=没找到）。 */
-static size_t id_param_value(const char *str, const char *param,
-                             char *out, size_t outsz)
-{
-    size_t plen = strlen(param);
-    const char *s = str;
-    while (s && *s) {
-        s = strstr(s, param);
-        if (!s)
-            return 0;
-        /* 必须是参数名完整出现：前一个字符是 ? 或 & ，下一个是 = */
-        if ((s == str || s[-1] == '?' || s[-1] == '&') && s[plen] == '=') {
-            const char *v = s + plen + 1;
-            size_t n = 0;
-            while (*v && *v != '&' && *v != ' ' && *v != '#' &&
-                   n + 1 < outsz) {
-                if (v[0] == '%' && isxdigit((unsigned char)v[1]) &&
-                    isxdigit((unsigned char)v[2])) {
-                    char hex[3] = { v[1], v[2], 0 };
-                    out[n++] = (char)strtol(hex, NULL, 16);
-                    v += 3;
-                } else {
-                    out[n++] = *v++;
-                }
-            }
-            out[n] = '\0';
-            return n;
-        }
-        s += plen;      /* 命中同名子串但不是参数形态，继续找下一个 */
-    }
-    return 0;
-}
-
-/* 二进制通道：QQ 明文头取 uin。形态（8000 端口登录/心跳的明文头）：
- * 0x02 tag | 2B ver | 2B cmd | 2B seq = 7 字节，接着 1B uin_len、uin
- * （十进制 ASCII，从偏移 8 起）。校验：tag=0x02、uin_len 3..12 且后续
- * 全数字。命中失败按没找到处理——身份提取不返回错误。 */
-static size_t id_body_qq_uin(const uint8_t *p, size_t len, char *out, size_t cap)
-{
-    if (len < 8 || p[0] != 0x02 || cap < 16)
-        return 0;
-    uint8_t ul = p[7];
-    if (ul < 3 || ul > 12 || (size_t)8 + ul > len)
-        return 0;
-    for (uint8_t i = 0; i < ul; i++)
-        if (p[8 + i] < '0' || p[8 + i] > '9')
-            return 0;
-    size_t n = ul < cap - 1 ? ul : cap - 1;
-    memcpy(out, p + 8, n);
-    out[n] = 0;
-    return n;
-}
-
-uint32_t rules_extract_identity(const struct rule_set *rs,
-                                const struct payload_info *pi,
-                                const uint8_t *payload, size_t len,
-                                void (*idfn)(const char *kind, const char *val,
-                                             uint16_t app, void *ud),
-                                void *ud)
-{
-    if (!rs || !pi || !idfn || rs->n_idrules == 0)
-        return 0;
-    /* chan 挑字段：判据先在 chan 指定的字段里找到 pattern，再从
-     * url / referer / ua 三处找 param=（身份参数只在这三处出现）。 */
-    const char *gate = NULL;
-    const char *cand[3];
-    int ncand = 0;
-    uint32_t hits = 0;
-    char val[ID_VAL_MAX];
-
-    for (uint32_t k = 0; k < rs->n_idrules; k++) {
-        const struct idrule *r = &rs->idrules[k];
-        switch (r->chan) {
-        case IDCH_HOST:  gate = pi->host;    break;
-        case IDCH_SNI:   gate = pi->sni;     break;
-        case IDCH_URL:   gate = pi->url;     break;
-        case IDCH_UA:    gate = pi->ua;      break;
-        case IDCH_REFER: gate = pi->referer; break;
-        default:         gate = NULL;        break;
-        }
-        if (!gate || !gate[0])
-            continue;
-        if (r->pattern[0] && strcasestr(gate, r->pattern) == NULL)
-            continue;
-        ncand = 0;
-        if (pi->url[0])     cand[ncand++] = pi->url;
-        if (pi->referer[0]) cand[ncand++] = pi->referer;
-        if (pi->ua[0])      cand[ncand++] = pi->ua;
-        for (int c = 0; c < ncand; c++) {
-            size_t n = id_param_value(cand[c], r->param, val, sizeof(val));
-            if (n == 0 || n < (r->min_len ? r->min_len : 4))
-                continue;
-            idfn(r->kind[0] ? r->kind : r->param, val, r->app, ud);
-            hits++;
-        }
-    }
-    /* 二进制通道：文本三处找不到参数时，若判据指定了形态且载荷可用，
-     * 在原始载荷上跑固定头判据。 */
-    if (hits == 0 && payload && len >= 9) {
-        for (uint32_t k = 0; k < rs->n_idrules; k++) {
-            const struct idrule *r = &rs->idrules[k];
-            if (r->chan != IDCH_BODY)
-                continue;
-            if (strcasecmp(r->pattern, "qqbin") != 0)
-                continue;
-            size_t n = id_body_qq_uin(payload, len, val, sizeof(val));
-            if (n == 0 || n < (r->min_len ? r->min_len : 4))
-                continue;
-            idfn(r->kind[0] ? r->kind : r->param, val, r->app, ud);
-            hits++;
-        }
-    }
-    return hits;
 }
 
 /* 序号条件：pkt_index==0 表示调用方不知道序号，这类规则一律不参与，

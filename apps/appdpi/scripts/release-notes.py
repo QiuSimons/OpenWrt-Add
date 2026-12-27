@@ -22,6 +22,7 @@ PACKAGES = [
     ("appdpi-rulepack", "内置应用识别规则库，安装到 `/etc/appdpi/appdpi.rulepack`；缺失时引擎无法正常启动", "必需，`appdpi` 会自动依赖安装"),
     ("appdpi-urlpack", "可选域名库；当规则库无法判定应用时，按主域名补充归属", "可选"),
     ("appdpi-cdn", "可选 CDN 服务商库，用于给域名标注所属 CDN", "可选"),
+    ("appdpi-oui", "可选 OUI 厂商库，用于按 MAC 地址前缀标注设备厂商", "可选"),
     ("appdpi-geoip-ip2region-v4", "IPv4 地理位置库（ip2region 格式），按对端 IP 标注省市", "可选"),
     ("appdpi-geoip-ip2region-v6", "IPv6 地理位置库（ip2region 格式），覆盖较粗、体积较大", "可选"),
     ("appdpi-geoip-qqwry", "IPv4 地理位置库（纯真格式），国内地址比 ip2region 更细", "可选"),
