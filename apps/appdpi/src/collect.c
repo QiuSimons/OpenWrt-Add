@@ -1244,6 +1244,20 @@ static void dns_sniff_response(struct collector *c, struct flow *f,
     p->answered = 1;
 }
 
+/* match_std_proto 里按 IP 协议号就能归属的协议。这些协议没有 TCP/UDP
+ * 载荷（parse_l4 不给 payload），但仍要进匹配链；其余无载荷协议保持原样
+ * 直接返回，避免每个纯控制包都做一次空扫描。 */
+static int proto_has_ip_app(uint8_t proto)
+{
+    switch (proto) {
+    case 1: case 2: case 9: case 41: case 46: case 47:
+    case 50: case 51: case 58: case 89:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 /* 对一条流尝试识别应用/域名（仅在未识别时） */
 static void try_identify(struct collector *c, struct flow *f, const struct pkt_info *pi,
                          int to_server, int64_t ts_ms)
@@ -1252,8 +1266,11 @@ static void try_identify(struct collector *c, struct flow *f, const struct pkt_i
         return;
     if (f->dpi_bytes > 3 * APPDFI_MAX_PAYLOAD)
         return;   /* 检够就不再解析，避免开销 */
-    if (!pi->payload || pi->payload_len == 0)
-        return;
+    if (!pi->payload || pi->payload_len == 0) {
+        if (f->key.proto == 6 || f->key.proto == 17 ||
+            !proto_has_ip_app(f->key.proto))
+            return;
+    }
 
     /* 每方向扫描次数上限（ 匹配扫描 入口就做这件事：
      * 连接结构 bit2-5 是每方向计数，TCP 到 7、UDP 到 8 以后不再进匹配）。
@@ -1484,6 +1501,124 @@ static void try_identify(struct collector *c, struct flow *f, const struct pkt_i
     }
 }
 
+/* 已识别为微信（559）的 TCP 流，继续看载荷把文件上传/下载细分出来。
+ * 0xab 首字节 + 目录标记来自微信文件协议（上传 1_1_5_1_-1 / 下载
+ * 1_1_5_2_-1）；明文 POST /cdn/ 是 HTTP 文件上传。只在父应用明确是
+ * 微信时触发，APP_UNKNOWN 与其它应用不受影响。 */
+static int collect_contains(const uint8_t *p, uint32_t len,
+                            const char *needle, size_t nlen)
+{
+    if (!p || nlen == 0 || (size_t)len < nlen)
+        return 0;
+    for (uint32_t i = 0; i + nlen <= len; i++)
+        if (memcmp(p + i, needle, nlen) == 0)
+            return 1;
+    return 0;
+}
+
+static void reclassify_wechat_file(struct collector *c, struct flow *f,
+                                   const struct pkt_info *pi)
+{
+    if (!f || !pi || f->key.proto != 6 || f->app_id != 559 ||
+        !pi->payload || pi->payload_len == 0)
+        return;
+    uint16_t child = 0;
+    if (pi->payload[0] == 0xab) {
+        if (collect_contains(pi->payload, pi->payload_len,
+                             "1_1_5_1_-1", 10))
+            child = 2617;
+        else if (collect_contains(pi->payload, pi->payload_len,
+                                  "1_1_5_2_-1", 10))
+            child = 2618;
+    } else if (collect_contains(pi->payload, pi->payload_len,
+                                "POST /cdn/", 10)) {
+        child = 2617;
+    }
+    if (!child)
+        return;
+    /* 与应用识别一样先撤旧应用的 live 维度，末尾 sync 会按子应用重记。 */
+    stats_live_flow_release(c->st, f);
+    f->app_id = child;
+    f->ident = IDENT_PAYLOAD;
+}
+
+/* ---- 主应用流方向 16 倍细分 ----
+ *
+ * 一条流已经识别出「微信文件其它 / QQ 文件传输其它 / 云盘 / 云之家 /
+ * TeamViewer 其它」这类父应用后，累计字节够大且某一方向绝对占优（>16 倍）
+ * 时，按父应用精确细分为上传/下载子应用。门槛取 64 KiB，避免握手/控制
+ * 小包被方向比例误伤；只对映射表中列出的已识别父应用触发，APP_UNKNOWN
+ * 与其它应用一律不动。
+ *
+ * 修改 f->app_id 前必须先释放旧应用的 live 维度（release 按当前 app_id
+ * 减计数），本包末尾的 stats_live_flow_sync 再按新应用重记；否则旧应用
+ * live 永远多 1、子应用 release 时被减成负值。 */
+#define DIR_REFINE_MIN_BYTES 65536ull
+#define DIR_REFINE_FACTOR    16ull
+
+static int bytes_more_than_16x(uint64_t big, uint64_t small)
+{
+    if (big <= small)
+        return 0;
+    /* 避免 small * 16 溢出；small 超过 UINT64_MAX/16 时 big 不可能
+     * 严格大于它的 16 倍。 */
+    if (small > (~(uint64_t)0) / DIR_REFINE_FACTOR)
+        return 0;
+    return big > small * DIR_REFINE_FACTOR;
+}
+
+/* upload=1 取上传子应用，upload=0 取下载子应用；无对应子应用返回 0。 */
+static uint16_t direction_child(uint16_t parent, int upload)
+{
+    switch (parent) {
+    case 2619: /* 微信文件其它 */
+        return upload ? 2617 : 2618;
+    case 2631: /* QQ 文件传输其它 */
+        return upload ? 2629 : 2630;
+    case 2608: /* 云之家 */
+        return upload ? 2626 : 2627;
+    case 1013: /* 蓝奏云 */
+        return upload ? 2095 : 0;
+    case 661:  /* 百度云盘 */
+        return upload ? 2096 : 0;
+    case 532:  /* 移动云 */
+        return upload ? 2097 : 0;
+    case 673:  /* 腾讯微云 */
+        return upload ? 2098 : 0;
+    case 726:  /* 阿里云盘 */
+        return upload ? 2099 : 0;
+    case 956:  /* 夸克云盘 */
+        return upload ? 2100 : 0;
+    case 769:  /* iCloud */
+        return upload ? 2102 : 0;
+    case 107:  /* DropBox（规则包 [apps] 父应用；子应用 2103 为上传） */
+        return upload ? 2103 : 0;
+    case 478:  /* TeamViewer 其它：上行=被控端送画面，下行=主控端收画面 */
+        return upload ? 2555 : 2554;
+    default:
+        return 0;
+    }
+}
+
+static void refine_tcp_direction(struct collector *c, struct flow *f)
+{
+    if (!c || !f || f->key.proto != 6 || f->state != FLOW_IDENTIFIED ||
+        f->app_id == APP_UNKNOWN)
+        return;
+    if (f->bytes_c2s + f->bytes_s2c < DIR_REFINE_MIN_BYTES)
+        return;
+    int upload = bytes_more_than_16x(f->bytes_c2s, f->bytes_s2c);
+    int download = bytes_more_than_16x(f->bytes_s2c, f->bytes_c2s);
+    if (!upload && !download)
+        return;
+    uint16_t child = direction_child(f->app_id, upload);
+    if (!child || child == f->app_id)
+        return;
+    /* 先把旧 app 的实时计数精确释放，末尾统一 sync 到新 app。 */
+    stats_live_flow_release(c->st, f);
+    f->app_id = child;
+}
+
 /* 判断 IPv6 地址是否为未指定地址 ::（16 字节全零）。 */
 static int addr6_is_unspec(const uint8_t *a)
 {
@@ -1676,6 +1811,12 @@ void collector_feed(struct collector *c, const uint8_t *buf, uint32_t caplen,
             }
         }
     }
+
+    /* 已识别微信流里的文件上传/下载细分（按载荷），再按方向细分。 */
+    reclassify_wechat_file(c, f, &pi);
+    /* 主应用 16 倍方向细分：必须在 live sync 之前改 app_id，才能让
+     * 本包末尾的 sync 把增量记到新子应用上。 */
+    refine_tcp_direction(c, f);
 
     /* 识别结果可能在本包才补齐：把新出现的 app/domain 维度补记到实时
      * 计数。已记过的位直接跳过，正常包只多几条分支。 */

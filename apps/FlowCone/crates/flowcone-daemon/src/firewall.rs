@@ -121,9 +121,8 @@ impl FirewallManager {
             enable_v6,
             is_v6_masq,
             mark,
-            bypass_mask,
-            bypass_val,
             verbose,
+            ..
         } = *cfg;
 
         let Some(text) = nft_ruleset_text() else {
@@ -149,31 +148,15 @@ impl FirewallManager {
                 eprintln!("flowcone: error: could not create NAT6 liveness sets");
                 return false;
             }
-            let mut body =
-                build_fw4_insert_script(iface, enable_v4, enable_v6, mark, bypass_mask, bypass_val);
-            body.push_str(&build_generic_insert_script(
-                iface,
-                &nat6_chains,
-                &[],
-                false,
-                enable_v6,
-                mark,
-                bypass_mask,
-                bypass_val,
-            ));
+            let fw4 = Fw4Rules::new(cfg);
+            let mut body = fw4.insert_script();
+            // nat6_postrouting_chains returns only ip6 chains.
+            body.push_str(&build_generic_insert_script(cfg, &nat6_chains, &[]));
             let ok = nft_apply_with_fallback(&deletes, &body, "fw4 and NAT6 rule sync");
             if ok {
                 let native_includes = use_chain_pre();
                 let set_file_ok = native_includes && write_fw4_set_definitions();
-                let chain_pre_ok = set_file_ok
-                    && update_chain_pre_files(
-                        iface,
-                        enable_v4,
-                        enable_v6,
-                        mark,
-                        bypass_mask,
-                        bypass_val,
-                    );
+                let chain_pre_ok = set_file_ok && fw4.update_chain_pre_files();
                 clean_firewall4_user_file();
                 if !chain_pre_ok {
                     if native_includes {
@@ -241,14 +224,9 @@ impl FirewallManager {
                 return false;
             }
             body.push_str(&build_generic_insert_script(
-                iface,
+                cfg,
                 &postrouting_nat_chains,
                 &forward_filter_chains,
-                enable_v4,
-                enable_v6,
-                mark,
-                bypass_mask,
-                bypass_val,
             ));
         }
 

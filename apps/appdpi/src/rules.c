@@ -2654,9 +2654,26 @@ static struct app *app_register_explicit(struct app_db *db, uint32_t id,
                                          const char *category,
                                          uint32_t cat_id)
 {
-    for (uint16_t i = 0; i < db->n_apps; i++)
-        if (db->apps[i].id == id)
-            return &db->apps[i];
+    for (uint16_t i = 0; i < db->n_apps; i++) {
+        if (db->apps[i].id != id)
+            continue;
+        struct app *a = &db->apps[i];
+        /* rules_new() 会预填 APP_UNCLASS 占位项（id=1, Unclassified），
+         * 规则包里的显式定义必须能覆盖它；否则 id=1 会一直停在占位名，
+         * 面板显示成 Unclassified 而不是规则库里的 WWW。其余已存在条目
+         * 仍按原语义保留先到的定义。 */
+        if (id == APP_UNCLASS && strcmp(a->name, "Unclassified") == 0) {
+            a->cat_id = cat_id;
+            snprintf(a->name, sizeof(a->name), "%s", name ? name : "");
+            snprintf(a->name_zh, sizeof(a->name_zh), "%s",
+                     name_zh ? name_zh : "");
+            if (category && category[0] && app_category_is_name(category))
+                snprintf(a->category, sizeof(a->category), "%s", category);
+            else
+                snprintf(a->category, sizeof(a->category), "%u", cat_id);
+        }
+        return a;
+    }
     if (db->n_apps >= APPDFI_MAX_APPS)
         return NULL;
     struct app *a = &db->apps[db->n_apps++];

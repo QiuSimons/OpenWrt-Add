@@ -16,4 +16,5 @@ mount -t sysfs sysfs /sys
 ip link set lo up
 ip link add fc-test type dummy
 ip link set fc-test up
-FLOWCONE_TEST_IFACE=fc-test "$binary" --ignored --test-threads=1 --nocapture --skip cost_benchmark --skip long_ipv6_extension_offsets --skip udp_socket_checksum_roundtrip
+FLOWCONE_TEST_IFACE=fc-test "$binary" --ignored --test-threads=1 --nocapture --skip cost_benchmark --skip long_ipv6_extension_offsets --skip udp_socket_checksum_roundtrip \
+    --skip dump_live_many_addresses

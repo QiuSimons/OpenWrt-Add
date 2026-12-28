@@ -1423,6 +1423,65 @@ async function runSuite(driver, baseUrl) {
 	await phoneSortTest('scenario=router', 'Vantage');
 	await phoneSortTest('scenario=router&theme=bootstrap', 'Bootstrap');
 
+	await run('translated client filters and memory legend fit a 320 px phone with large text', async () => {
+		for (const theme of [ 'vantage', 'bootstrap' ]) {
+			const page = await driver.newPage({ viewport: { width: 320, height: 800 }, hasTouch: true });
+			try {
+				await page.goto(baseUrl + '/?scenario=router&text=150&theme=' + theme);
+				await waitReady(page);
+				const errors = await page.evaluate(async () => {
+					/* Match the LuCI content gutters missing in the bare Vantage harness. */
+					document.getElementById('maincontent').style.paddingInline = '1rem';
+					const group = document.querySelector('#vt-clients .vt-kinds');
+					const head = group.closest('.vt-tile-head');
+					const failures = [];
+					const translate = window._;
+					for (const labels of [ [ 'Wszystkie', 'Wi-Fi', 'Przewodowe' ], [ 'Alle', 'WLAN', 'Kabelgebunden' ] ]) {
+						const words = { All: labels[0], 'Wi-Fi': labels[1], Wired: labels[2] };
+						window._ = key => words[key] || translate(key);
+						/* Each change rebuilds the buttons and bolds the new selection. */
+						for (const selected of [ 2, 0, 1 ]) {
+							group.children[selected].click();
+							await new Promise(resolve => requestAnimationFrame(resolve));
+							const edge = head.getBoundingClientRect();
+							if (group.children.length !== 3 || group.children[selected].getAttribute('aria-pressed') !== 'true')
+								failures.push('missing filter or selection');
+							Array.from(group.children).forEach((button, i) => {
+								const rect = button.getBoundingClientRect();
+								const [ label, count ] = button.children;
+								const name = document.createRange();
+								name.selectNodeContents(label);
+								if (label.textContent !== labels[i] || !/^\d+$/.test(count.textContent) ||
+									name.getClientRects().length !== 1 ||
+									rect.width < 43.5 || rect.height < 43.5 || rect.left < edge.left - 1 || rect.right > edge.right + 1 ||
+									[ button, label, count ].some(el => !el.clientWidth || el.scrollWidth > el.clientWidth + 1))
+									failures.push(labels[i] + ' does not fit with ' + labels[selected] + ' selected');
+							});
+						}
+					}
+					window._ = translate;
+					const cache = document.querySelector('.vt-legend-item .vt-seg-cache').parentElement;
+					cache.children[1].textContent = 'Pamięć podręczna (odzyskiwalna)';
+					const value = document.createRange();
+					value.selectNodeContents(cache.querySelector('b'));
+					if (cache.scrollWidth > cache.parentElement.clientWidth + 1 || value.getClientRects().length !== 1)
+						failures.push('cache label overflows or value splits');
+					/* A mobile browser can expand innerWidth to include overflowing content. */
+					const root = document.documentElement;
+					if (root.scrollWidth > root.clientWidth + 1) failures.push('page scrolls sideways');
+					return failures;
+				});
+				assert.deepEqual(errors, [], theme + ' dashboard');
+				/* themeInstalled() probes the absent menu script under Bootstrap.
+				   Chromium and WebKit log that single HEAD response. */
+				const missingMenu = theme === 'bootstrap' && driver.name !== 'firefox';
+				assert.deepEqual(page.consoleErrors, missingMenu
+					? [ 'Failed to load resource: the server responded with a status of 404 (Not Found)' ] : []);
+				assert.deepEqual(page.pageErrors, []);
+			} finally { await page.close(); }
+		}
+	});
+
 	const supportTest = (query, theme) => run(`Support summary (${theme}): previews clean local text on 320px phone at 150% text and copies`, async () => {
 		const page = await driver.newPage({ viewport: { width: 320, height: 700 }, hasTouch: true });
 		try {

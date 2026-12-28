@@ -36,13 +36,16 @@ function parseU32Mark(s) {
 	return null;
 }
 
+// Match the daemon's unsigned decimal parser, not JS float or hex coercion.
+function parseDecimal(value) {
+	return /^[+]?[0-9]+$/.test(value) ? Number(value) : NaN;
+}
+
 function readSiblingPort(option, section_id, name) {
 	try {
 		var sib = option.section && option.section.getOption ? option.section.getOption(name) : null;
 		if (!sib || !sib.isActive(section_id)) return NaN;
-		var raw = sib.formvalue(section_id);
-		if (raw == null || raw === '') return NaN;
-		return +raw;
+		return parseDecimal(sib.formvalue(section_id));
 	} catch (e) {
 		return NaN;
 	}
@@ -97,18 +100,17 @@ return view.extend({
 					var btn = ev.target;
 					btn.disabled = true;
 					btn.innerText = _('Reloading...');
-					callFlowconeAction('reload').then(function (resp) {
-						btn.disabled = false;
-						btn.innerText = _('Reload Service');
-						if (resp && resp.success === false) {
-							ui.addNotification(null, E('p', _('Failed to reload FlowCone:') + ' ' + (resp.error || '')), 'error');
-						} else {
-							ui.addNotification(null, E('p', _('FlowCone service reloaded successfully.')), 'info');
-						}
+					return callFlowconeAction('reload').then(function (resp) {
+						if (!resp || resp.success !== true)
+							throw new Error((resp && resp.error) || '');
+
+						ui.addNotification(null, E('p', _('FlowCone service reloaded successfully.')), 'info');
 					}).catch(function (err) {
+						var detail = err instanceof Error ? err.message : String(err || '');
+						ui.addNotification(null, E('p', _('Failed to reload FlowCone:') + ' ' + detail), 'error');
+					}).finally(function () {
 						btn.disabled = false;
 						btn.innerText = _('Reload Service');
-						ui.addNotification(null, E('p', _('Failed to reload FlowCone:') + ' ' + (err.message || err)), 'error');
 					});
 				}
 			}, _('Reload Service'));
@@ -188,7 +190,7 @@ return view.extend({
 		o.default = '1024';
 		o.rmempty = false;
 		o.validate = function (section_id, value) {
-			var v = +value;
+			var v = parseDecimal(value);
 			if (!Number.isInteger(v) || v < 1 || v > 65535)
 				return _('Port must be between 1 and 65535.');
 			var maxV = readSiblingPort(this, section_id, 'max_port');
@@ -205,7 +207,7 @@ return view.extend({
 		o.default = '65535';
 		o.rmempty = false;
 		o.validate = function (section_id, value) {
-			var v = +value;
+			var v = parseDecimal(value);
 			if (!Number.isInteger(v) || v < 1 || v > 65535)
 				return _('Port must be between 1 and 65535.');
 			var minV = readSiblingPort(this, section_id, 'min_port');
@@ -222,7 +224,7 @@ return view.extend({
 		o.default = '120';
 		o.rmempty = false;
 		o.validate = function (section_id, value) {
-			var v = +value;
+			var v = parseDecimal(value);
 			if (!(v >= 120 && v <= 604800))
 				return _('Timeout must be between 120 and 604800 seconds (RFC 4787 REQ-5).');
 			return true;
@@ -236,7 +238,7 @@ return view.extend({
 		o.default = '5';
 		o.rmempty = false;
 		o.validate = function (section_id, value) {
-			var v = +value;
+			var v = parseDecimal(value);
 			if (!(v >= 1 && v <= 3600))
 				return _('Interval must be between 1 and 3600 seconds.');
 			return true;

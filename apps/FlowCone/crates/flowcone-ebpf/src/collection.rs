@@ -187,6 +187,16 @@ macro_rules! collector {
         }
     };
 }
+
+#[inline(always)]
+fn binding_timeout(lease: u64, request: &GcRequest) -> u32 {
+    if lease_state(lease) & LEASE_LONG_LIVED == 0 {
+        DEFAULT_SHORT_LIVED_TIMEOUT_SEC
+    } else {
+        request.timeout
+    }
+}
+
 collector!(
     collect4,
     PORT_ARENA_V4,
@@ -198,11 +208,7 @@ collector!(
         port: (*p).binding.port,
         _pad: 0
     },
-    |l: u64, r: &GcRequest| if lease_state(l) & LEASE_LONG_LIVED == 0 {
-        DEFAULT_SHORT_LIVED_TIMEOUT_SEC
-    } else {
-        r.timeout
-    },
+    binding_timeout,
     port_bit4,
     PORT_STATE_ENTRIES,
     true,
@@ -221,11 +227,7 @@ collector!(
         port: (*p).binding.port,
         _pad: 0
     },
-    |l: u64, r: &GcRequest| if lease_state(l) & LEASE_LONG_LIVED == 0 {
-        DEFAULT_SHORT_LIVED_TIMEOUT_SEC
-    } else {
-        r.timeout
-    },
+    binding_timeout,
     port_bit6,
     PORT_STATE_ENTRIES,
     true,
@@ -233,58 +235,59 @@ collector!(
         (*p).binding.reserved_meta()
     })
 );
-collector!(
+
+// Keep each direction as a distinct verifier entry, with one shared lease and bitmap policy.
+macro_rules! fragment_collector {
+    ($name:ident, $slot:ty, $key:ty, $arena:ident, $map:ident, $bits:ident) => {
+        collector!(
+            $name,
+            $arena,
+            $map,
+            $key,
+            |p: *mut $slot| core::ptr::addr_of_mut!((*p).lease),
+            |p: *mut $slot| (*p).key,
+            |_: u64, _: &GcRequest| FRAG_TIMEOUT_SEC,
+            |i: u32, h: *mut u64| clear_bit(&$bits, i / 64, 1u64 << (i % 64), h, false),
+            FRAG_MAP_ENTRIES,
+            false,
+            |_: *mut $slot, _: u64| false
+        );
+    };
+}
+
+fragment_collector!(
     frag_in4,
+    FragArena4,
+    FragKey4,
     FRAG_ARENA_IN_V4,
     FRAG_IN_V4,
-    FragKey4,
-    |p: *mut FragArena4| core::ptr::addr_of_mut!((*p).lease),
-    |p: *mut FragArena4| (*p).key,
-    |_: u64, _: &GcRequest| FRAG_TIMEOUT_SEC,
-    |i: u32, h: *mut u64| clear_bit(&FRAG_BITMAP_IN_V4, i / 64, 1u64 << (i % 64), h, false),
-    FRAG_MAP_ENTRIES,
-    false,
-    |_: *mut FragArena4, _: u64| false
+    FRAG_BITMAP_IN_V4
 );
-collector!(
+fragment_collector!(
     frag_out4,
+    FragArena4,
+    FragKey4,
     FRAG_ARENA_OUT_V4,
     FRAG_OUT_V4,
-    FragKey4,
-    |p: *mut FragArena4| core::ptr::addr_of_mut!((*p).lease),
-    |p: *mut FragArena4| (*p).key,
-    |_: u64, _: &GcRequest| FRAG_TIMEOUT_SEC,
-    |i: u32, h: *mut u64| clear_bit(&FRAG_BITMAP_OUT_V4, i / 64, 1u64 << (i % 64), h, false),
-    FRAG_MAP_ENTRIES,
-    false,
-    |_: *mut FragArena4, _: u64| false
+    FRAG_BITMAP_OUT_V4
 );
-collector!(
+fragment_collector!(
     frag_in6,
+    FragArena6,
+    FragKey6,
     FRAG_ARENA_IN_V6,
     FRAG_IN_V6,
-    FragKey6,
-    |p: *mut FragArena6| core::ptr::addr_of_mut!((*p).lease),
-    |p: *mut FragArena6| (*p).key,
-    |_: u64, _: &GcRequest| FRAG_TIMEOUT_SEC,
-    |i: u32, h: *mut u64| clear_bit(&FRAG_BITMAP_IN_V6, i / 64, 1u64 << (i % 64), h, false),
-    FRAG_MAP_ENTRIES,
-    false,
-    |_: *mut FragArena6, _: u64| false
+    FRAG_BITMAP_IN_V6
 );
-collector!(
+fragment_collector!(
     frag_out6,
+    FragArena6,
+    FragKey6,
     FRAG_ARENA_OUT_V6,
     FRAG_OUT_V6,
-    FragKey6,
-    |p: *mut FragArena6| core::ptr::addr_of_mut!((*p).lease),
-    |p: *mut FragArena6| (*p).key,
-    |_: u64, _: &GcRequest| FRAG_TIMEOUT_SEC,
-    |i: u32, h: *mut u64| clear_bit(&FRAG_BITMAP_OUT_V6, i / 64, 1u64 << (i % 64), h, false),
-    FRAG_MAP_ENTRIES,
-    false,
-    |_: *mut FragArena6, _: u64| false
+    FRAG_BITMAP_OUT_V6
 );
+
 #[inline(always)]
 fn dispatch(r: &GcRequest) -> u32 {
     match r.family {

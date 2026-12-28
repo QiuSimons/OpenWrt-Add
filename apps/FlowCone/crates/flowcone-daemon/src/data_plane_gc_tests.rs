@@ -2670,14 +2670,12 @@ fn allocation_kernel_cost_benchmark() {
                 assert_eq!(test.collect(allocated, now), GC_REMOVED);
             }
         }
-        samples.sort_unstable();
+        let (median, p90) = crate::bench_stats::median_p90(&mut samples);
         eprintln!(
-            "ALLOC_BENCH elf={path} family={} mode={} free_ports={free_count} batch={batch} n={} median_ns={} p90_ns={}",
+            "ALLOC_BENCH elf={path} family={} mode={} free_ports={free_count} batch={batch} n={} median_ns={median} p90_ns={p90}",
             family.number(),
             crate::arena_read_mode_name(test.plane.arena_read_mode()),
             samples.len(),
-            samples[samples.len() / 2],
-            samples[samples.len() * 9 / 10]
         );
     }
 }
@@ -2729,15 +2727,13 @@ fn gc_batch_control_cost_benchmark() {
                     }
                 }
             }
-            single.sort_unstable();
-            batch.sort_unstable();
+            let (single, _) = crate::bench_stats::median_p90(&mut single);
+            let (batch, _) = crate::bench_stats::median_p90(&mut batch);
             eprintln!(
-                "GC_BENCH family={} count={count} groups=32 single_group_ns={} batch_group_ns={} single_per_record_ns={} batch_per_record_ns={}",
+                "GC_BENCH family={} count={count} groups=32 single_group_ns={single} batch_group_ns={batch} single_per_record_ns={} batch_per_record_ns={}",
                 family.number(),
-                single[16],
-                batch[16],
-                single[16] / count as u128,
-                batch[16] / count as u128
+                single / count as u128,
+                batch / count as u128
             );
         }
     }
@@ -3081,27 +3077,18 @@ fn packet_kernel_cost_benchmark() {
                         .collect::<Vec<_>>()
                 })
             };
-            samples.sort_unstable();
-            if threads == 1 {
-                eprintln!(
-                    "BENCH elf={path} mode={read_mode} port_change={port_change} family={} direction={} n={} median_ns={} p90_ns={}",
-                    family.number(),
-                    if incoming { "ingress" } else { "egress" },
-                    samples.len(),
-                    samples[samples.len() / 2],
-                    samples[samples.len() * 9 / 10]
-                );
+            let (median, p90) = crate::bench_stats::median_p90(&mut samples);
+            let workers = if threads == 1 {
+                String::new()
             } else {
-                eprintln!(
-                    "BENCH elf={path} mode={read_mode} port_change={port_change} family={} direction={} threads={} n={} median_ns={} p90_ns={}",
-                    family.number(),
-                    if incoming { "ingress" } else { "egress" },
-                    threads,
-                    samples.len(),
-                    samples[samples.len() / 2],
-                    samples[samples.len() * 9 / 10]
-                );
-            }
+                format!(" threads={threads}")
+            };
+            eprintln!(
+                "BENCH elf={path} mode={read_mode} port_change={port_change} family={} direction={}{workers} n={} median_ns={median} p90_ns={p90}",
+                family.number(),
+                if incoming { "ingress" } else { "egress" },
+                samples.len(),
+            );
         }
     }
 }

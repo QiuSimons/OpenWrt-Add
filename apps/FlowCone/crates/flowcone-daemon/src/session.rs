@@ -309,13 +309,6 @@ impl LocalUdpScanner {
         }
     }
 
-    #[cfg(test)]
-    pub fn scan_netlink_udp_ports(&mut self, family: u8) -> Option<Vec<u16>> {
-        let mut ports = Vec::new();
-        self.scan_netlink_udp_ports_into(family, &mut ports)
-            .then_some(ports)
-    }
-
     /// Collect local UDP ports via INET_DIAG, falling back to procfs.
     pub fn scan_local_udp_ports_into(
         &mut self,
@@ -400,28 +393,36 @@ fn reserved_delta(previous: &[u16], current: &[u16]) -> (Vec<u16>, Vec<u16>) {
     (added, removed)
 }
 
-enum FamilyBitmap {
-    Active(AtomicBitmap),
-    /// Retain map FDs for program relocation and execution.
+// Both parity maps have the same lifetime and are enabled as a pair.
+enum FamilyBitmaps {
+    Active {
+        even: AtomicBitmap,
+        odd: AtomicBitmap,
+    },
+    // Keep FDs for the disabled family without mapping its arrays.
     Disabled {
-        _array: Array<MapData, u64>,
+        _maps: [Array<MapData, u64>; 2],
     },
 }
 
-impl FamilyBitmap {
-    fn new(array: Array<MapData, u64>, enabled: bool) -> Result<Self, String> {
+impl FamilyBitmaps {
+    fn new(
+        even: Array<MapData, u64>,
+        odd: Array<MapData, u64>,
+        enabled: bool,
+    ) -> Result<Self, String> {
         if enabled {
-            AtomicBitmap::new(array).map(Self::Active)
+            Ok(Self::Active {
+                even: AtomicBitmap::new(even)?,
+                odd: AtomicBitmap::new(odd)?,
+            })
         } else {
-            Ok(Self::Disabled { _array: array })
+            Ok(Self::Disabled { _maps: [even, odd] })
         }
     }
 
-    fn as_mut(&mut self) -> Option<&mut AtomicBitmap> {
-        match self {
-            Self::Active(bitmap) => Some(bitmap),
-            Self::Disabled { .. } => None,
-        }
+    fn enabled(&self) -> bool {
+        matches!(self, Self::Active { .. })
     }
 }
 
@@ -454,6 +455,23 @@ struct GcWorkQueue {
 }
 
 impl GcWorkQueue {
+    // Recovered slots and heap hints share the same admission limit.
+    fn remaining_candidates(&self) -> usize {
+        GC_EXPIRY_MAX_PER_TICK.saturating_sub(self.stage_a.len())
+    }
+
+    fn expiry_budget(&self, family: u32) -> usize {
+        // IPv4 runs first; IPv6 can use every slot still free after deduplication.
+        let free = self.remaining_candidates();
+        if family == 4 { free / 2 } else { free }
+    }
+
+    fn retirement_count(&self, operations_used: usize) -> usize {
+        // Reserve one release for every retirement after the grace period.
+        let pairs = (GC_MAX_OPERATIONS_PER_TICK - operations_used) / 2;
+        self.stage_a.len().min(pairs).min(GC_EXPIRY_MAX_PER_TICK)
+    }
+
     fn enqueue(&mut self, request: GcRequest) {
         if let std::collections::hash_map::Entry::Vacant(entry) =
             self.pending.entry((request.family, request.token))
@@ -710,11 +728,10 @@ mod gc_work_tests {
                     }
                 }
             }
-            indexed.sort_unstable();
-            linear.sort_unstable();
+            let (linear, _) = crate::bench_stats::median_p90(&mut linear);
+            let (indexed, _) = crate::bench_stats::median_p90(&mut indexed);
             eprintln!(
-                "GC_DEDUP_BENCH unique={count} duplicate={duplicates} linear_ns={} indexed_ns={}",
-                linear[16], indexed[16]
+                "GC_DEDUP_BENCH unique={count} duplicate={duplicates} linear_ns={linear} indexed_ns={indexed}"
             );
         }
     }
@@ -748,13 +765,9 @@ pub struct SessionManager {
     events4: RingBuf<MapData>,
     events6: RingBuf<MapData>,
     gc_flags: Array<MapData, u32>,
-    bitmap_even4: FamilyBitmap,
-    bitmap_odd4: FamilyBitmap,
-    bitmap_even6: FamilyBitmap,
-    bitmap_odd6: FamilyBitmap,
+    bitmaps4: FamilyBitmaps,
+    bitmaps6: FamilyBitmaps,
     port_flags: Array<MapData, u32>,
-    pool_enable_v4: bool,
-    pool_enable_v6: bool,
     min_port: u16,
     max_port: u16,
     heap4: BinaryHeap<Expiry4>,
@@ -799,21 +812,6 @@ pub struct SessionMaps {
     pub port_flags: Array<MapData, u32>,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ExpiryStep {
-    Keep { deadline: u32 },
-    Drop,
-}
-#[cfg_attr(not(test), allow(dead_code))]
-fn expiry_step(now: u32, timeout: u32, seen: Option<u32>) -> ExpiryStep {
-    match seen {
-        Some(last) if now.saturating_sub(last) <= timeout => ExpiryStep::Keep {
-            deadline: last.saturating_add(timeout),
-        },
-        _ => ExpiryStep::Drop,
-    }
-}
 fn schedule_family<K>(
     heap: &mut BinaryHeap<Expiry<K>>,
     lost: &mut bool,
@@ -865,15 +863,6 @@ fn select_expired<K: Copy>(
     selected.sort_unstable_by_key(|request| (request.family, request.token));
     selected.dedup_by_key(|request| (request.family, request.token));
 }
-#[cfg(test)]
-fn gc_batch_budget(fragment_candidates: usize) -> (usize, usize) {
-    let fragments = fragment_candidates.min(GC_EXPIRY_MAX_PER_TICK);
-    (fragments, (GC_MAX_OPERATIONS_PER_TICK - fragments) / 2)
-}
-#[cfg(test)]
-fn fragment_expired(now: u32, last_seen: u32) -> bool {
-    now.saturating_sub(last_seen) > FRAG_TIMEOUT_SEC
-}
 fn request(
     family: u32,
     index: u16,
@@ -902,16 +891,31 @@ fn request(
         _pad: 0,
     }
 }
-fn deadline(header: u64, seen: u32, state: u32, timeout: u32, now: u32) -> Option<u32> {
-    match arena_phase(header) {
-        ARENA_FREE => None,
-        ARENA_ACTIVE => Some(seen.saturating_add(if state & LEASE_LONG_LIVED != 0 {
-            timeout
-        } else {
-            flowcone_common::DEFAULT_SHORT_LIVED_TIMEOUT_SEC
-        })),
-        _ => Some(now.saturating_sub(1)),
+
+fn snapshot_deadline(
+    family: u32,
+    header: u64,
+    seen: u32,
+    state: u32,
+    timeout: u32,
+    now: u32,
+) -> Option<u32> {
+    let phase = arena_phase(header);
+    if arena_generation(header) == 0 || phase == ARENA_FREE {
+        return None;
     }
+    // An unfinished publication or retirement needs recovery, not a fresh lease.
+    if phase != ARENA_ACTIVE || state & LEASE_PHASE_MASK != LEASE_ACTIVE {
+        return Some(now.saturating_sub(1));
+    }
+    let ttl = if family > 6 {
+        FRAG_TIMEOUT_SEC
+    } else if state & LEASE_LONG_LIVED != 0 {
+        timeout
+    } else {
+        DEFAULT_SHORT_LIVED_TIMEOUT_SEC
+    };
+    Some(seen.saturating_add(ttl))
 }
 
 impl SessionManager {
@@ -956,13 +960,9 @@ impl SessionManager {
             events4: m.events4,
             events6: m.events6,
             gc_flags: m.gc_flags,
-            bitmap_even4: FamilyBitmap::new(m.bitmap_even4, enable_v4)?,
-            bitmap_odd4: FamilyBitmap::new(m.bitmap_odd4, enable_v4)?,
-            bitmap_even6: FamilyBitmap::new(m.bitmap_even6, enable_v6)?,
-            bitmap_odd6: FamilyBitmap::new(m.bitmap_odd6, enable_v6)?,
+            bitmaps4: FamilyBitmaps::new(m.bitmap_even4, m.bitmap_odd4, enable_v4)?,
+            bitmaps6: FamilyBitmaps::new(m.bitmap_even6, m.bitmap_odd6, enable_v6)?,
             port_flags: m.port_flags,
-            pool_enable_v4: enable_v4,
-            pool_enable_v6: enable_v6,
             min_port: 0,
             max_port: 0,
             heap4: BinaryHeap::new(),
@@ -981,14 +981,6 @@ impl SessionManager {
     fn wake_allocator(&mut self, family: u32) {
         if let Err(e) = self.gc.advance_allocator_epoch(family) {
             eprintln!("flowcone: allocator wakeup: {e}");
-        }
-    }
-    pub fn configure_port_pool(&mut self, min: u16, max: u16) {
-        if min != 0 && min <= max && (self.min_port != min || self.max_port != max) {
-            self.min_port = min;
-            self.max_port = max;
-            self.wake_allocator(0);
-            self.wake_allocator(1);
         }
     }
     fn occupied<T: aya::Pod>(arena: &ArenaArray<T>, port: u16) -> bool {
@@ -1041,15 +1033,28 @@ impl SessionManager {
         }
         freed
     }
-    pub fn init_port_pool(&mut self, v4: bool, v6: bool) {
-        self.pool_enable_v4 = v4;
-        self.pool_enable_v6 = v6;
-        if v4 {
-            self.init_family4_pool();
+    pub fn init_port_pool(&mut self, min: u16, max: u16) {
+        if min == 0 || min > max {
+            return;
         }
-        if v6 {
-            self.init_family6_pool();
+        if (min, max) != (self.min_port, self.max_port) {
+            self.min_port = min;
+            self.max_port = max;
+            self.wake_allocator(0);
+            self.wake_allocator(1);
         }
+        Self::init_pool(
+            &self.port_arena4,
+            &mut self.bitmaps4,
+            self.min_port,
+            self.max_port,
+        );
+        Self::init_pool(
+            &self.port_arena6,
+            &mut self.bitmaps6,
+            self.min_port,
+            self.max_port,
+        );
     }
     fn reservations<T: aya::Pod>(
         arena: &ArenaArray<T>,
@@ -1095,8 +1100,7 @@ impl SessionManager {
         freed
     }
     pub fn apply_reserved_ports(&mut self, p4: Option<&[u16]>, p6: Option<&[u16]>) {
-        if let (Some(ports), Some(even), Some(odd)) =
-            (p4, self.bitmap_even4.as_mut(), self.bitmap_odd4.as_mut())
+        if let (Some(ports), FamilyBitmaps::Active { even, odd }) = (p4, &mut self.bitmaps4)
             && Self::reservations(
                 &self.port_arena4,
                 &mut self.reserved4_ports,
@@ -1109,8 +1113,7 @@ impl SessionManager {
         {
             self.wake_allocator(0);
         }
-        if let (Some(ports), Some(even), Some(odd)) =
-            (p6, self.bitmap_even6.as_mut(), self.bitmap_odd6.as_mut())
+        if let (Some(ports), FamilyBitmaps::Active { even, odd }) = (p6, &mut self.bitmaps6)
             && Self::reservations(
                 &self.port_arena6,
                 &mut self.reserved6_ports,
@@ -1133,55 +1136,42 @@ impl SessionManager {
         let mut p4 = std::mem::take(&mut scanner.ports4);
         let mut p6 = std::mem::take(&mut scanner.ports6);
         let has4 = active4
-            && self.pool_enable_v4
+            && self.bitmaps4.enabled()
             && scanner.scan_local_udp_ports_into(AF_INET, "/proc/net/udp", &mut p4);
         let has6 = active6
-            && self.pool_enable_v6
+            && self.bitmaps6.enabled()
             && scanner.scan_local_udp_ports_into(AF_INET6, "/proc/net/udp6", &mut p6);
         self.apply_reserved_ports(has4.then_some(p4.as_slice()), has6.then_some(p6.as_slice()));
         scanner.ports4 = p4;
         scanner.ports6 = p6;
     }
-    pub fn init_family4_pool(&mut self) {
-        if !self.pool_enable_v4 || self.min_port == 0 {
+    fn init_pool<T: aya::Pod>(
+        arena: &ArenaArray<T>,
+        bitmaps: &mut FamilyBitmaps,
+        min: u16,
+        max: u16,
+    ) {
+        let FamilyBitmaps::Active { even, odd } = bitmaps else {
+            return;
+        };
+        if min == 0 {
             return;
         }
-        if let (Some(e), Some(o)) = (self.bitmap_even4.as_mut(), self.bitmap_odd4.as_mut()) {
-            for i in 0..flowcone_common::PORT_BITMAP_SLOTS {
-                e.store(i, !0, Ordering::SeqCst);
-                o.store(i, !0, Ordering::SeqCst);
-            }
-            Self::reconcile(&self.port_arena4, e, o, self.min_port, self.max_port);
+        for i in 0..flowcone_common::PORT_BITMAP_SLOTS {
+            even.store(i, !0, Ordering::SeqCst);
+            odd.store(i, !0, Ordering::SeqCst);
         }
+        Self::reconcile(arena, even, odd, min, max);
     }
-    fn rebuild_family4(&mut self) {
-        if !self.pool_enable_v4 {
-            return;
-        }
-        if let (Some(e), Some(o)) = (self.bitmap_even4.as_mut(), self.bitmap_odd4.as_mut())
-            && Self::reconcile(&self.port_arena4, e, o, self.min_port, self.max_port)
+
+    pub(crate) fn rebuild_pools(&mut self) {
+        if let FamilyBitmaps::Active { even, odd } = &mut self.bitmaps4
+            && Self::reconcile(&self.port_arena4, even, odd, self.min_port, self.max_port)
         {
             self.wake_allocator(0);
         }
-    }
-    pub fn init_family6_pool(&mut self) {
-        if !self.pool_enable_v6 || self.min_port == 0 {
-            return;
-        }
-        if let (Some(e), Some(o)) = (self.bitmap_even6.as_mut(), self.bitmap_odd6.as_mut()) {
-            for i in 0..flowcone_common::PORT_BITMAP_SLOTS {
-                e.store(i, !0, Ordering::SeqCst);
-                o.store(i, !0, Ordering::SeqCst);
-            }
-            Self::reconcile(&self.port_arena6, e, o, self.min_port, self.max_port);
-        }
-    }
-    fn rebuild_family6(&mut self) {
-        if !self.pool_enable_v6 {
-            return;
-        }
-        if let (Some(e), Some(o)) = (self.bitmap_even6.as_mut(), self.bitmap_odd6.as_mut())
-            && Self::reconcile(&self.port_arena6, e, o, self.min_port, self.max_port)
+        if let FamilyBitmaps::Active { even, odd } = &mut self.bitmaps6
+            && Self::reconcile(&self.port_arena6, even, odd, self.min_port, self.max_port)
         {
             self.wake_allocator(1);
         }
@@ -1189,14 +1179,8 @@ impl SessionManager {
     fn reconcile_port_bitmaps(&mut self) {
         if self.port_flags.get(&0, 0).unwrap_or(0) != 0 {
             let _ = self.port_flags.set(0, &0, 0);
-            self.rebuild_family4();
-            self.rebuild_family6();
+            self.rebuild_pools();
         }
-    }
-    #[cfg(test)]
-    pub(crate) fn reconcile_for_test(&mut self) {
-        self.rebuild_family4();
-        self.rebuild_family6();
     }
     fn snapshot(
         &mut self,
@@ -1243,16 +1227,16 @@ impl SessionManager {
                     a.binding.port,
                 )
             }
-            14 | 24 => {
-                let a = if family == 14 {
+            GC_FAMILY_FRAG_IN4 | GC_FAMILY_FRAG_OUT4 => {
+                let a = if family == GC_FAMILY_FRAG_IN4 {
                     self.frag_arena_in4.get(index)
                 } else {
                     self.frag_arena_out4.get(index)
                 }?;
                 (a.header, a.lease as u32, (a.lease >> 32) as u32, [0; 16], 0)
             }
-            16 | 26 => {
-                let a = if family == 16 {
+            GC_FAMILY_FRAG_IN6 | GC_FAMILY_FRAG_OUT6 => {
+                let a = if family == GC_FAMILY_FRAG_IN6 {
                     self.frag_arena_in6.get(index)
                 } else {
                     self.frag_arena_out6.get(index)
@@ -1261,18 +1245,8 @@ impl SessionManager {
             }
             _ => return Ok(None),
         };
-        if arena_generation(header) == 0 || arena_phase(header) == ARENA_FREE {
+        let Some(d) = snapshot_deadline(family, header, seen, state, timeout, now) else {
             return Ok(None);
-        }
-        let d = if arena_phase(header) != ARENA_ACTIVE || state & LEASE_PHASE_MASK != LEASE_ACTIVE {
-            now.saturating_sub(1)
-        } else if family > 6 {
-            seen.saturating_add(FRAG_TIMEOUT_SEC)
-        } else {
-            match deadline(header, seen, state, timeout, now) {
-                Some(d) => d,
-                None => return Ok(None),
-            }
         };
         Ok(Some((
             request(
@@ -1288,9 +1262,6 @@ impl SessionManager {
             seen,
         )))
     }
-    fn enqueue(&mut self, r: GcRequest) {
-        self.gc_work.enqueue(r);
-    }
     fn scan_recovery(&mut self, now: u32, timeout: u32) {
         let Some(mut cursor) = self.recovery_cursor else {
             return;
@@ -1298,14 +1269,14 @@ impl SessionManager {
         let families = [
             (4, self.port_arena4.len()),
             (6, self.port_arena6.len()),
-            (14, self.frag_arena_in4.len()),
-            (24, self.frag_arena_out4.len()),
-            (16, self.frag_arena_in6.len()),
-            (26, self.frag_arena_out6.len()),
+            (GC_FAMILY_FRAG_IN4, self.frag_arena_in4.len()),
+            (GC_FAMILY_FRAG_OUT4, self.frag_arena_out4.len()),
+            (GC_FAMILY_FRAG_IN6, self.frag_arena_in6.len()),
+            (GC_FAMILY_FRAG_OUT6, self.frag_arena_out6.len()),
         ];
         let total: usize = families.iter().map(|(_, n)| *n as usize).sum();
         for _ in 0..GC_MAX_OPERATIONS_PER_TICK {
-            if cursor >= total || self.gc_work.stage_a.len() >= GC_EXPIRY_MAX_PER_TICK {
+            if cursor >= total || self.gc_work.remaining_candidates() == 0 {
                 break;
             }
             let mut local = cursor;
@@ -1323,7 +1294,7 @@ impl SessionManager {
                 && let Some((r, d)) = self.snapshot(family, index, now, timeout)
             {
                 if d < now {
-                    self.enqueue(r);
+                    self.gc_work.enqueue(r);
                 } else if family > 6 {
                     // A pressure scan must revisit live fragments at expiry,
                     // rather than requiring the next packet to trigger GC.
@@ -1379,76 +1350,64 @@ impl SessionManager {
     pub fn event_fds(&self) -> (BorrowedFd<'_>, BorrowedFd<'_>) {
         (self.events4.as_fd(), self.events6.as_fd())
     }
-    pub fn drain_events(&mut self, now: u32, timeout: u32) -> usize {
+    fn drain_family<E: aya::Pod, K>(
+        events: &mut RingBuf<MapData>,
+        enabled: bool,
+        heap: &mut BinaryHeap<Expiry<K>>,
+        now: u32,
+        timeout: u32,
+        unpack: impl Fn(E) -> (K, u16, u16),
+    ) -> (usize, bool) {
         let mut drained = 0;
+        let mut lost = false;
         for _ in 0..GC_QUEUE_DRAIN_MAX {
-            let Some(item) = self.events4.next() else {
-                break;
-            };
+            let Some(item) = events.next() else { break };
             drained += 1;
-            if item.len() < std::mem::size_of::<SessionEvent4>() {
-                self.lost_notifications = true;
+            if item.len() < std::mem::size_of::<E>() {
+                lost = true;
                 continue;
             }
-            let ev = unsafe { std::ptr::read_unaligned(item.as_ptr().cast::<SessionEvent4>()) };
-            if !self.pool_enable_v4 {
+            if !enabled {
                 continue;
             }
-            if ev.port == 0 {
-                self.lost_notifications = true;
+            // SAFETY: Pod permits any bit pattern; the ring may be unaligned.
+            let event = unsafe { std::ptr::read_unaligned(item.as_ptr().cast::<E>()) };
+            let (key, port, flags) = unpack(event);
+            if port == 0 {
+                lost = true;
                 continue;
             }
-            let d = if ev.flags & SESSION_EVENT_RETIRED != 0 {
+            let deadline = if flags & SESSION_EVENT_RETIRED != 0 {
                 now.saturating_sub(1)
+            } else if flags & flowcone_common::BINDING_FLAG_SHORT_LIVED != 0 {
+                now.saturating_add(DEFAULT_SHORT_LIVED_TIMEOUT_SEC)
             } else {
-                now.saturating_add(if ev.is_short_lived() {
-                    flowcone_common::DEFAULT_SHORT_LIVED_TIMEOUT_SEC
-                } else {
-                    timeout
-                })
+                now.saturating_add(timeout)
             };
-            schedule_family(
-                &mut self.heap4,
-                &mut self.lost_notifications,
-                d,
-                ev.key,
-                ev.port,
-            );
+            schedule_family(heap, &mut lost, deadline, key, port);
         }
-        for _ in 0..GC_QUEUE_DRAIN_MAX {
-            let Some(item) = self.events6.next() else {
-                break;
-            };
-            drained += 1;
-            if item.len() < std::mem::size_of::<SessionEvent6>() {
-                self.lost_notifications = true;
-                continue;
-            }
-            let ev = unsafe { std::ptr::read_unaligned(item.as_ptr().cast::<SessionEvent6>()) };
-            if !self.pool_enable_v6 {
-                continue;
-            }
-            if ev.port == 0 {
-                self.lost_notifications = true;
-                continue;
-            }
-            let d = if ev.flags & SESSION_EVENT_RETIRED != 0 {
-                now.saturating_sub(1)
-            } else {
-                now.saturating_add(if ev.is_short_lived() {
-                    flowcone_common::DEFAULT_SHORT_LIVED_TIMEOUT_SEC
-                } else {
-                    timeout
-                })
-            };
-            schedule_family(
-                &mut self.heap6,
-                &mut self.lost_notifications,
-                d,
-                ev.key,
-                ev.port,
-            );
-        }
+        (drained, lost)
+    }
+
+    pub fn drain_events(&mut self, now: u32, timeout: u32) -> usize {
+        let (v4, lost4) = Self::drain_family(
+            &mut self.events4,
+            self.bitmaps4.enabled(),
+            &mut self.heap4,
+            now,
+            timeout,
+            |e: SessionEvent4| (e.key, e.port, e.flags),
+        );
+        let (v6, lost6) = Self::drain_family(
+            &mut self.events6,
+            self.bitmaps6.enabled(),
+            &mut self.heap6,
+            now,
+            timeout,
+            |e: SessionEvent6| (e.key, e.port, e.flags),
+        );
+        self.lost_notifications |= lost4 || lost6;
+        let drained = v4 + v6;
         if drained != 0 && self.gc_flags.get(&0, 0).unwrap_or(1) != 0 {
             self.lost_notifications = true;
         }
@@ -1466,15 +1425,37 @@ impl SessionManager {
             let _ = self.gc_flags.set(0, &0, 0);
         }
         self.scan_recovery(now, timeout);
-        if !self.heap4.peek().is_some_and(|e| e.deadline < now)
-            && !self.heap6.peek().is_some_and(|e| e.deadline < now)
-        {
+        self.admit_expired(
+            now,
+            timeout,
+            4,
+            |s| &mut s.heap4,
+            |r, k| r.ip[..4] == k.ip.to_ne_bytes() && r.port == k.port,
+        );
+        self.admit_expired(
+            now,
+            timeout,
+            6,
+            |s| &mut s.heap6,
+            |r, k| r.ip == k.ip && r.port == k.port,
+        );
+    }
+
+    fn admit_expired<K: Copy>(
+        &mut self,
+        now: u32,
+        timeout: u32,
+        family: u32,
+        queue: impl Fn(&mut Self) -> &mut BinaryHeap<Expiry<K>>,
+        matches: impl Fn(&GcRequest, &K) -> bool,
+    ) {
+        let budget = self.gc_work.expiry_budget(family);
+        if budget == 0 || queue(self).peek().is_none_or(|e| e.deadline >= now) {
             return;
         }
-        let budget = (GC_EXPIRY_MAX_PER_TICK - self.gc_work.stage_a.len()) / 2;
+        let mut heap = std::mem::take(queue(self));
         let mut selected = std::mem::take(&mut self.selected_requests);
-        let mut heap = std::mem::take(&mut self.heap4);
-        let mut lost = std::mem::take(&mut self.lost_notifications);
+        let mut lost = false;
         select_expired(
             &mut heap,
             &mut lost,
@@ -1482,35 +1463,14 @@ impl SessionManager {
             now,
             budget,
             |key, port| {
-                let (r, d) = self.snapshot(4, u32::from(port), now, timeout)?;
-                let matches = r.ip[..4] == key.ip.to_ne_bytes() && r.port == key.port;
-                matches.then_some((r, d))
+                let (r, d) = self.snapshot(family, u32::from(port), now, timeout)?;
+                matches(&r, key).then_some((r, d))
             },
         );
-        self.heap4 = heap;
+        *queue(self) = heap;
         self.lost_notifications |= lost;
         for request in selected.drain(..) {
-            self.enqueue(request);
-        }
-        let budget = GC_EXPIRY_MAX_PER_TICK - self.gc_work.stage_a.len();
-        let mut heap = std::mem::take(&mut self.heap6);
-        let mut lost = std::mem::take(&mut self.lost_notifications);
-        select_expired(
-            &mut heap,
-            &mut lost,
-            &mut selected,
-            now,
-            budget,
-            |key, port| {
-                let (r, d) = self.snapshot(6, u32::from(port), now, timeout)?;
-                let matches = r.ip == key.ip && r.port == key.port;
-                matches.then_some((r, d))
-            },
-        );
-        self.heap6 = heap;
-        self.lost_notifications |= lost;
-        for request in selected.drain(..) {
-            self.enqueue(request);
+            self.gc_work.enqueue(request);
         }
         self.selected_requests = selected;
     }
@@ -1644,12 +1604,7 @@ impl SessionManager {
             eprintln!("flowcone: arena publisher recovery postponed: {e}");
             return (swept[0], swept[1], true);
         }
-        let count = self
-            .gc_work
-            .stage_a
-            .len()
-            .min((GC_MAX_OPERATIONS_PER_TICK - ops) / 2)
-            .min(GC_EXPIRY_MAX_PER_TICK);
+        let count = self.gc_work.retirement_count(ops);
         for offset in (0..count).step_by(flowcone_common::GC_BATCH_CAPACITY) {
             let len = (count - offset).min(flowcone_common::GC_BATCH_CAPACITY);
             let mut requests = std::mem::take(&mut self.batch_requests);
@@ -1798,12 +1753,22 @@ impl SessionManager {
             if flush_v4 {
                 self.heap4.clear();
                 while self.events4.next().is_some() {}
-                self.init_family4_pool();
+                Self::init_pool(
+                    &self.port_arena4,
+                    &mut self.bitmaps4,
+                    self.min_port,
+                    self.max_port,
+                );
             }
             if flush_v6 {
                 self.heap6.clear();
                 while self.events6.next().is_some() {}
-                self.init_family6_pool();
+                Self::init_pool(
+                    &self.port_arena6,
+                    &mut self.bitmaps6,
+                    self.min_port,
+                    self.max_port,
+                );
             }
         }
         if !self.set_config(cfg) {
@@ -1816,10 +1781,10 @@ impl SessionManager {
         let header = match family {
             4 => self.port_arena4.load_header(index),
             6 => self.port_arena6.load_header(index),
-            14 => self.frag_arena_in4.load_header(index),
-            24 => self.frag_arena_out4.load_header(index),
-            16 => self.frag_arena_in6.load_header(index),
-            26 => self.frag_arena_out6.load_header(index),
+            GC_FAMILY_FRAG_IN4 => self.frag_arena_in4.load_header(index),
+            GC_FAMILY_FRAG_OUT4 => self.frag_arena_out4.load_header(index),
+            GC_FAMILY_FRAG_IN6 => self.frag_arena_in6.load_header(index),
+            GC_FAMILY_FRAG_OUT6 => self.frag_arena_out6.load_header(index),
             _ => return false,
         };
         arena_phase(header) == ARENA_FREE
@@ -1828,10 +1793,10 @@ impl SessionManager {
         match family {
             4 => self.port_arena4.len(),
             6 => self.port_arena6.len(),
-            14 => self.frag_arena_in4.len(),
-            24 => self.frag_arena_out4.len(),
-            16 => self.frag_arena_in6.len(),
-            26 => self.frag_arena_out6.len(),
+            GC_FAMILY_FRAG_IN4 => self.frag_arena_in4.len(),
+            GC_FAMILY_FRAG_OUT4 => self.frag_arena_out4.len(),
+            GC_FAMILY_FRAG_IN6 => self.frag_arena_in6.len(),
+            GC_FAMILY_FRAG_OUT6 => self.frag_arena_out6.len(),
             _ => 0,
         }
     }
@@ -2175,55 +2140,134 @@ mod gc_preparation_tests {
 
     #[test]
     fn recovery_and_fragment_backlogs_drain_with_normal_operation_budget() {
-        let mut heap4 = (0..4096).map(|key| expiry(1, key, 11)).collect();
-        let mut heap6 = (0..4096).map(|key| expiry(1, key, 12)).collect();
+        let mut heap4 = (1..=4096)
+            .map(|key| expiry(1, key, 11))
+            .collect::<BinaryHeap<_>>();
+        let mut heap6 = (1..=4096)
+            .map(|key| expiry(1, key, 12))
+            .collect::<BinaryHeap<_>>();
         let mut fragments = 4096;
         let mut total = 0;
-        loop {
-            let (batch, budget) = gc_batch_budget(fragments);
-            let (mut selected4, mut selected6) = (Vec::new(), Vec::new());
-            select_expired(
-                &mut heap4,
-                &mut false,
-                &mut selected4,
-                10,
-                budget,
-                |key, port| Some(hint(*key, port, 1)),
-            );
-            select_expired(
-                &mut heap6,
-                &mut false,
-                &mut selected6,
-                10,
-                budget,
-                |key, port| Some(hint(*key, port, 1)),
-            );
-            let operations = selected4.len() + selected6.len() + batch;
-            if operations == 0 {
-                break;
+        let mut work = GcWorkQueue::default();
+        let mut selected = Vec::new();
+        while fragments > 0 || !heap4.is_empty() || !heap6.is_empty() {
+            // A dense first scan leaves no room for hints. Subsequent sparse
+            // scans leave an odd number of slots to share between families.
+            let recovered = if total == 0 {
+                GC_EXPIRY_MAX_PER_TICK
+            } else {
+                341
+            };
+            for _ in 0..fragments.min(recovered as u32) {
+                let mut req = hint(fragments, 11, 1).0;
+                req.family = GC_FAMILY_FRAG_IN4;
+                work.enqueue(req);
+                fragments -= 1;
             }
-            assert!(operations <= GC_MAX_OPERATIONS_PER_TICK);
-            assert!(batch <= GC_EXPIRY_MAX_PER_TICK);
-            fragments -= batch;
-            total += operations;
+            for (family, heap) in [(4, &mut heap4), (6, &mut heap6)] {
+                let budget = work.expiry_budget(family);
+                select_expired(heap, &mut false, &mut selected, 10, budget, |key, port| {
+                    let (mut req, deadline) = hint(*key, port, 1);
+                    req.family = family;
+                    Some((req, deadline))
+                });
+                for req in selected.drain(..) {
+                    work.enqueue(req);
+                }
+            }
+            let count = work.retirement_count(0);
+            assert!(count > 0, "pending work must make progress");
+            assert_eq!(count, work.stage_a.len());
+            assert!(2 * count <= GC_MAX_OPERATIONS_PER_TICK);
+            for _ in 0..count {
+                let request = work.stage_a.pop_front().unwrap();
+                work.complete(&request);
+            }
+            assert!(work.pending.is_empty());
+            total += count;
+            if total == GC_EXPIRY_MAX_PER_TICK {
+                assert_eq!((heap4.len(), heap6.len()), (4096, 4096));
+            } else if total == 2 * GC_EXPIRY_MAX_PER_TICK {
+                assert_eq!((heap4.len(), heap6.len()), (4096 - 341, 4096 - 342));
+            }
         }
         assert_eq!(total, 4096 * 3);
-        assert!(heap4.is_empty() && heap6.is_empty());
-        assert_eq!(fragments, 0);
+    }
+
+    #[test]
+    fn retry_backlog_reserves_releases_after_prior_work() {
+        let mut work = GcWorkQueue::default();
+        for key in 1..=GC_EXPIRY_MAX_PER_TICK as u32 + 1 {
+            let request = hint(key, 11, 1).0;
+            work.enqueue(request);
+            work.enqueue(request);
+        }
+        assert_eq!(work.stage_a.len(), GC_EXPIRY_MAX_PER_TICK + 1);
+        assert_eq!(work.remaining_candidates(), 0);
+        assert_eq!(work.retirement_count(0), GC_EXPIRY_MAX_PER_TICK);
+        for left in [0, 1, 2, 3, 127, 128] {
+            assert_eq!(
+                work.retirement_count(GC_MAX_OPERATIONS_PER_TICK - left),
+                left / 2
+            );
+        }
+    }
+
+    #[test]
+    fn snapshot_deadlines_distinguish_empty_slots_from_zero_timestamps() {
+        use flowcone_common::{LEASE_RETIRED, arena_header};
+        let active = arena_header(1, ARENA_ACTIVE, 0);
+        let long = LEASE_ACTIVE | LEASE_LONG_LIVED;
+        for family in [4, 6] {
+            for (now, seen, expected) in [
+                (0, 0, 120),
+                (10, 0, 120),
+                (120, 0, 120),
+                (130, 0, 120),
+                (200, 100, 220),
+                (230, 100, 220),
+            ] {
+                let d = snapshot_deadline(family, active, seen, long, 120, now).unwrap();
+                assert_eq!(d, expected);
+                let mut heap = BinaryHeap::from([expiry(d, 1, 11)]);
+                let mut selected = Vec::new();
+                select_expired(&mut heap, &mut false, &mut selected, now, 1, |key, port| {
+                    Some(hint(*key, port, d))
+                });
+                assert_eq!(selected.len(), usize::from(now > expected));
+            }
+            let deadline = |header, state| snapshot_deadline(family, header, 0, state, 120, 10);
+            assert_eq!(deadline(arena_header(0, ARENA_ACTIVE, 0), long), None);
+            assert_eq!(deadline(arena_header(1, ARENA_FREE, 0), long), None);
+            assert_eq!(
+                deadline(active, LEASE_ACTIVE),
+                Some(DEFAULT_SHORT_LIVED_TIMEOUT_SEC)
+            );
+            assert_eq!(deadline(active, LEASE_RETIRED), Some(9));
+            for phase in [ARENA_INITIALIZING, ARENA_RETIRED] {
+                assert_eq!(deadline(arena_header(1, phase, 0), long), Some(9));
+            }
+        }
     }
 
     #[test]
     fn fragment_cutoff_preserves_boundary_and_concurrent_refreshes() {
-        let cutoff = 100;
-        assert!(fragment_expired(cutoff, 89));
-        assert!(!fragment_expired(cutoff, 90));
-        assert!(!fragment_expired(cutoff, 100));
-        assert!(!fragment_expired(cutoff, 101));
-        // A refreshed timestamp must no longer be selected for expiry.
-        assert!(!fragment_expired(cutoff, 99));
-        // An unchanged timestamp remains expired at every later cutoff.
-        for tail_now in cutoff..=200 {
-            assert!(fragment_expired(tail_now, 89));
+        let active = flowcone_common::arena_header(1, ARENA_ACTIVE, 0);
+        for family in [
+            GC_FAMILY_FRAG_IN4,
+            GC_FAMILY_FRAG_OUT4,
+            GC_FAMILY_FRAG_IN6,
+            GC_FAMILY_FRAG_OUT6,
+        ] {
+            let expired = |now, seen| {
+                snapshot_deadline(family, active, seen, LEASE_ACTIVE, 120, now).unwrap() < now
+            };
+            for seen in [90, 99, 100, 101] {
+                assert!(!expired(100, seen));
+            }
+            for now in 100..=200 {
+                assert!(expired(now, 89));
+            }
         }
     }
 }
@@ -2347,8 +2391,12 @@ mod bitmap_protocol_tests {
 }
 
 #[cfg(test)]
+#[path = "udp_dump_tests.rs"]
+mod dump_tests;
+
+#[cfg(test)]
 mod port_parser_tests {
-    use super::{ExpiryStep, LocalUdpScanner, expiry_step, parse_proc_udp_ports, reserved_delta};
+    use super::{AF_INET, AF_INET6, LocalUdpScanner, parse_proc_udp_ports, reserved_delta};
 
     #[test]
     fn test_reserved_delta_tracks_started_and_stopped_services() {
@@ -2360,21 +2408,6 @@ mod port_parser_tests {
     }
 
     #[test]
-    fn test_expiry_step_treats_zero_as_a_valid_timestamp() {
-        let cases = [
-            (10, 120, Some(0), ExpiryStep::Keep { deadline: 120 }),
-            (0, 120, Some(0), ExpiryStep::Keep { deadline: 120 }),
-            (130, 120, Some(0), ExpiryStep::Drop),
-            (200, 120, Some(100), ExpiryStep::Keep { deadline: 220 }),
-            (230, 120, Some(100), ExpiryStep::Drop),
-            (10, 120, None, ExpiryStep::Drop),
-        ];
-        for (now, timeout, seen, want) in cases {
-            assert_eq!(expiry_step(now, timeout, seen), want);
-        }
-    }
-
-    #[test]
     fn test_parses_listening_and_connected() {
         let text = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n 0: 00000000:1450 00000000:0000 07 00000000:00000000 00:00000000 00000000  0 0 1 1\n 1: 0100007F:0035 00000000:0000 07 00000000:00000000 00:00000000 00000000  0 0 1 1\n 2: 0100007F:C000 0100007F:0035 01 00000000:00000000 00:00000000 00000000  0 0 1 1\n";
         let ports = parse_proc_udp_ports(text);
@@ -2383,41 +2416,42 @@ mod port_parser_tests {
         assert!(ports.contains(&0xC000));
     }
 
+    fn check_live_udp_ports(fallback: bool) {
+        use std::net::UdpSocket;
+
+        let mut scanner = LocalUdpScanner::new();
+        let mut ports = Vec::new();
+        for (family, bind, peer, path) in [
+            (AF_INET, "127.0.0.1:0", "127.0.0.1:53", "/proc/net/udp"),
+            (AF_INET6, "[::1]:0", "[::1]:53", "/proc/net/udp6"),
+        ] {
+            let bound = UdpSocket::bind(bind).unwrap();
+            let connected = UdpSocket::bind(bind).unwrap();
+            connected.connect(peer).unwrap();
+            if fallback {
+                scanner.mark_disabled(family);
+                assert!(scanner.scan_local_udp_ports_into(family, path, &mut ports));
+            } else {
+                assert!(scanner.scan_netlink_udp_ports_into(family, &mut ports));
+            }
+            for socket in [bound, connected] {
+                let port = socket.local_addr().unwrap().port();
+                assert!(
+                    ports.contains(&port),
+                    "family={family} fallback={fallback} missing port {port}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn test_scan_local_udp_ports_procfs_fallback() {
-        let temp_dir = std::env::temp_dir();
-        let temp_file = temp_dir.join("test_proc_net_udp");
-        let content = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n 0: 00000000:1450 00000000:0000 07 00000000:00000000 00:00000000 00000000  0 0 1 1\n";
-        let _ = std::fs::write(&temp_file, content);
-        let text = std::fs::read_to_string(&temp_file).unwrap();
-        let ports = parse_proc_udp_ports(&text);
-        assert_eq!(ports, vec![0x1450]);
-        let _ = std::fs::remove_file(&temp_file);
+        check_live_udp_ports(true);
     }
 
     #[test]
     fn test_scan_netlink_udp_ports_live() {
-        use std::net::UdpSocket;
-        let socket = UdpSocket::bind("127.0.0.1:0").expect("bind test socket");
-        let port = socket.local_addr().expect("local addr").port();
-
-        let connected_socket = UdpSocket::bind("127.0.0.1:0").expect("bind connected socket");
-        connected_socket
-            .connect("127.0.0.1:53")
-            .expect("connect socket");
-        let conn_port = connected_socket.local_addr().expect("local addr").port();
-
-        let mut scanner = LocalUdpScanner::new();
-        if let Some(ports) = scanner.scan_netlink_udp_ports(2) {
-            assert!(
-                ports.contains(&port),
-                "netlink should contain bound port {port}, got {ports:?}"
-            );
-            assert!(
-                ports.contains(&conn_port),
-                "netlink should contain connected port {conn_port}, got {ports:?}"
-            );
-        }
+        check_live_udp_ports(false);
     }
 
     #[test]
@@ -2425,11 +2459,11 @@ mod port_parser_tests {
     fn udp_scanner_cost_benchmark() {
         use std::net::UdpSocket;
         use std::time::Instant;
-        for family in [2, 10] {
+        for family in [AF_INET, AF_INET6] {
             for count in [0, 64, 1024, 4096] {
                 let sockets: Vec<_> = (0..count)
                     .map(|_| {
-                        UdpSocket::bind(if family == 2 {
+                        UdpSocket::bind(if family == AF_INET {
                             "127.0.0.1:0"
                         } else {
                             "[::1]:0"
@@ -2442,15 +2476,19 @@ mod port_parser_tests {
                     .map(|s| s.local_addr().unwrap().port())
                     .collect();
                 expected.sort_unstable();
-                let path = if family == 2 {
+                let path = if family == AF_INET {
                     "/proc/net/udp"
                 } else {
                     "/proc/net/udp6"
                 };
                 for fallback in [false, true] {
                     let mut scanner = LocalUdpScanner::new();
-                    scanner.disabled_v4 = fallback;
-                    scanner.disabled_v6 = fallback;
+                    if fallback {
+                        scanner.mark_disabled(family);
+                    }
+                    // An empty path makes a failed INET_DIAG scan fail the
+                    // benchmark instead of timing procfs under the wrong label.
+                    let path = if fallback { path } else { "" };
                     let mut out = Vec::new();
                     let mut samples = Vec::new();
                     for _ in 0..17 {
@@ -2460,10 +2498,9 @@ mod port_parser_tests {
                         assert_eq!(out, expected);
                     }
                     samples.remove(0);
-                    samples.sort_unstable();
+                    let (median, p90) = crate::bench_stats::median_p90(&mut samples);
                     eprintln!(
-                        "UDP_SCAN family={family} sockets={count} fallback={fallback} median_ns={} p90_ns={}",
-                        samples[8], samples[14]
+                        "UDP_SCAN family={family} sockets={count} fallback={fallback} median_ns={median} p90_ns={p90}",
                     );
                 }
                 drop(sockets);

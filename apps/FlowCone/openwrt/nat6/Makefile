@@ -4,7 +4,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=nat6
 PKG_VERSION:=1.0.0
-PKG_RELEASE:=5
+PKG_RELEASE:=7
 
 PKG_LICENSE:=GPL-3.0-or-later
 PKG_MAINTAINER:=sbwml <admin@cooluc.com>
@@ -23,6 +23,8 @@ define Build/Compile
 endef
 
 define Package/nat6/install
+	$(INSTALL_DIR) $(1)/lib/functions
+	$(INSTALL_DATA) ./files/nat6-device.sh $(1)/lib/functions/nat6-device.sh
 	$(INSTALL_DIR) $(1)/etc/hotplug.d/iface
 	$(INSTALL_DATA) ./files/nat6.hotplug $(1)/etc/hotplug.d/iface/90-nat6
 	$(INSTALL_DIR) $(1)/etc/init.d

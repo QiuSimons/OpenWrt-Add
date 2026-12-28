@@ -460,16 +460,214 @@ static uint16_t match_pcdn_proto(struct dpi_ctx *ctx)
     return 0;
 }
 
-/* 标准基础协议识别：SSDP / STUN / MQTT / 组播多媒体。
+/* 标准协议判据用的字节序读取与窗口查找。
  *
- * 这类协议的判据简短，字节常量可能与二进制 hooker 的偏移条件重合，
- * 因此在 rules_match_hooker_full 与 PCDN 判据都未命中后才调用。调用点
- * 沿用 m_hooker 的 binary_sig_blocked 与 DNS 让路，TLS/HTTP/DNS/DHCP
- * 以及没见到握手的中流 TCP 不会走到这里。 */
-static uint16_t match_std_proto(const struct dpi_ctx *ctx)
+ * 载荷来自不可信网络，所有偏移访问前都必须先校验长度；这些辅助函数
+ * 不做内存分配，直接返回结论。 */
+static uint16_t std_be16(const uint8_t *p)
 {
-    if (!ctx || !ctx->payload || ctx->payload_len == 0)
+    return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
+}
+
+static uint32_t std_be32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static uint32_t std_le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static int std_port_is(const struct dpi_ctx *ctx, uint16_t port)
+{
+    return ctx->dport == port || ctx->sport == port;
+}
+
+static int std_port_in(const struct dpi_ctx *ctx, uint16_t lo, uint16_t hi)
+{
+    return (ctx->dport >= lo && ctx->dport <= hi) ||
+           (ctx->sport >= lo && ctx->sport <= hi);
+}
+
+/* 在 [p, p+len) 中查找定长 needle；needle 必须完整落在载荷内。 */
+static int std_contains_mem(const uint8_t *p, uint32_t len,
+                            const char *needle, size_t nlen)
+{
+    if (!p || nlen == 0 || (size_t)len < nlen)
         return 0;
+    for (uint32_t i = 0; i + nlen <= len; i++)
+        if (memcmp(p + i, needle, nlen) == 0)
+            return 1;
+    return 0;
+}
+
+static int std_contains(const uint8_t *p, uint32_t len, const char *needle)
+{
+    return std_contains_mem(p, len, needle, strlen(needle));
+}
+
+static int std_starts(const uint8_t *p, uint32_t len, const char *s)
+{
+    size_t n = strlen(s);
+    return (size_t)len >= n && memcmp(p, s, n) == 0;
+}
+
+static unsigned char std_upper(unsigned char c)
+{
+    return (c >= 'a' && c <= 'z') ? (unsigned char)(c - 32) : c;
+}
+
+/* 忽略大小写的子串查找，用于 Content-Type 等不分大小写的字段。 */
+static int std_contains_ci(const uint8_t *p, uint32_t len, const char *needle)
+{
+    size_t nlen = strlen(needle);
+    if (!p || nlen == 0 || (size_t)len < nlen)
+        return 0;
+    for (uint32_t i = 0; i + nlen <= len; i++) {
+        size_t j = 0;
+        for (; j < nlen; j++)
+            if (std_upper(p[i + j]) !=
+                std_upper((unsigned char)needle[j]))
+                break;
+        if (j == nlen)
+            return 1;
+    }
+    return 0;
+}
+
+/* 命令行前缀：从载荷开头或每个 '\n' 之后比较。IRC 控制行适用。 */
+static int std_line_prefix(const uint8_t *p, uint32_t len, const char *s)
+{
+    size_t n = strlen(s);
+    if (!p || n == 0 || (size_t)len < n)
+        return 0;
+    if (memcmp(p, s, n) == 0)
+        return 1;
+    for (uint32_t i = 0; i + 1 + n <= len; i++)
+        if (p[i] == '\n' && memcmp(p + i + 1, s, n) == 0)
+            return 1;
+    return 0;
+}
+
+static int std_ci_equal(const uint8_t *p, uint32_t n, const char *s)
+{
+    size_t sn = strlen(s);
+    if (n != sn)
+        return 0;
+    for (size_t i = 0; i < sn; i++)
+        if (std_upper(p[i]) != std_upper((unsigned char)s[i]))
+            return 0;
+    return 1;
+}
+
+static int std_redis_digits(const uint8_t *p, uint32_t len, uint32_t *off,
+                            uint32_t *out)
+{
+    if (*off >= len || p[*off] < '0' || p[*off] > '9')
+        return 0;
+    uint32_t v = 0;
+    while (*off < len && p[*off] >= '0' && p[*off] <= '9') {
+        v = v * 10u + (uint32_t)(p[*off] - '0');
+        if (v > 1048576u)
+            return 0;
+        (*off)++;
+    }
+    *out = v;
+    return 1;
+}
+
+/* 解析 RESP 数组首个 bulk 命令。complete=1 表示整个数组都通过语法校验。
+ * 非 6379 端口要求 complete；6379 端口允许只认首命令，兼顾分包与流水线。 */
+static int std_redis_array(const uint8_t *p, uint32_t len,
+                           uint32_t *cmd_off, uint32_t *cmd_len,
+                           int *complete)
+{
+    uint32_t off = 0, count = 0;
+    *complete = 0;
+    if (len == 0 || p[0] != '*')
+        return 0;
+    off = 1;
+    if (!std_redis_digits(p, len, &off, &count) || count == 0 ||
+        count > 1024)
+        return 0;
+    if (len - off < 2 || p[off] != '\r' || p[off + 1] != '\n')
+        return 0;
+    off += 2;
+    int ok = 1;
+    for (uint32_t k = 0; k < count; k++) {
+        if (off >= len || p[off] != '$') {
+            ok = 0;
+            break;
+        }
+        off++;
+        uint32_t blen = 0;
+        if (!std_redis_digits(p, len, &off, &blen) ||
+            len - off < 2 || p[off] != '\r' || p[off + 1] != '\n') {
+            ok = 0;
+            break;
+        }
+        off += 2;
+        if (blen > len - off) {
+            ok = 0;
+            break;
+        }
+        if (k == 0) {
+            if (blen == 0) {
+                ok = 0;
+                break;
+            }
+            *cmd_off = off;
+            *cmd_len = blen;
+        }
+        off += blen;
+        if (len - off < 2 || p[off] != '\r' || p[off + 1] != '\n') {
+            ok = 0;
+            break;
+        }
+        off += 2;
+    }
+    if (ok && off == len)
+        *complete = 1;
+    return *cmd_len > 0;
+}
+
+static int std_redis_cmd_known(const uint8_t *p, uint32_t n)
+{
+    static const char *const cmds[] = {
+        "PING", "AUTH", "HELLO", "GET", "SET", "INFO", "CLIENT",
+        "SELECT", "SUBSCRIBE", "PSUBSCRIBE", "UNSUBSCRIBE", "PUBLISH",
+        "QUIT", "ECHO", "DEL", "EXISTS", "EXPIRE", "TTL", "INCR", "DECR",
+        "MGET", "MSET", "HSET", "HGET", "SCAN", "CONFIG", "COMMAND",
+        "CLUSTER", "DBSIZE", "FLUSHDB", "FLUSHALL", "EVAL",
+    };
+    for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++)
+        if (std_ci_equal(p, n, cmds[i]))
+            return 1;
+    return 0;
+}
+
+/* TDS Pre-Login 的选项表：每项 5 字节，0xFF 终止。 */
+static int std_tds_prelogin_options(const uint8_t *p, uint32_t len)
+{
+    uint32_t off = 8;
+    while (off < len) {
+        if (p[off] == 0xff)
+            return 1;
+        if (p[off] > 5 || len - off < 5)
+            return 0;
+        off += 5;
+    }
+    return 0;
+}
+
+/* 原有标准基础协议判据：SSDP / STUN / MQTT / 组播多媒体。
+ * 这些判据沿用 m_hooker 的 binary_sig_blocked 与 DNS 让路，只在常规规则
+ * 未命中且门控通过时执行；新增的 match_std_proto 判据不受此门控。 */
+static uint16_t match_std_proto_legacy(const struct dpi_ctx *ctx)
+{
     const uint8_t *p = ctx->payload;
     uint32_t len = ctx->payload_len;
 
@@ -523,6 +721,330 @@ static uint16_t match_std_proto(const struct dpi_ctx *ctx)
     return 0;
 }
 
+/* 标准基础协议识别：SSDP / STUN / MQTT / 组播多媒体，以及数据库/RPC、
+ * IP 底层协议、常用标准协议、明文 HTTP/社交协议、QQ 远程桌面和微信
+ * 0xab 文件传输。
+ *
+ * 原有四种协议的判据在 match_std_proto_legacy 中保留原门控语义；本函数
+ * 只放新增判据，为了让明文 HTTP、LLMNR 与 IP 层协议可达，m_hooker 在门控
+ * 分支也会调用它，另有 M_IP 匹配器接住非 TCP/UDP 协议。所有新增判据都做
+ * 高特异性结构校验，并先于通用载荷/端口兜底生效。 */
+static uint16_t match_std_proto(const struct dpi_ctx *ctx)
+{
+    if (!ctx)
+        return 0;
+    const uint8_t *p = ctx->payload;
+    uint32_t len = ctx->payload_len;
+
+    /* IP 底层协议：协议号本身即判据，不依赖载荷与端口。 */
+    switch (ctx->proto) {
+    case 1:  case 58: return 27;    /* ICMP / ICMPv6 */
+    case 2:  return 141;            /* IGMP */
+    case 9:  return 628;            /* IGRP */
+    case 41: return 612;            /* IPv6-Encap */
+    case 46: return 627;            /* RSVP */
+    case 47: return 142;            /* GRE */
+    case 50: case 51: return 140;   /* ESP / AH */
+    case 89: return 139;            /* OSPF */
+    default: break;
+    }
+    /* IPsec NAT-T / IKEv2：UDP 500/4500，IKEv2 头固定 28 字节起。 */
+    if (ctx->proto == 17 && p && len >= 28 &&
+        (std_port_is(ctx, 500) || std_port_is(ctx, 4500)))
+        return 140;
+
+    if (!p || len == 0)
+        return 0;
+
+    /* ---- 引擎内置应用：高特异性载荷签名 ---- */
+
+    /* 小红书直播：TCP 固定 8 字节帧前缀，载荷长度不足不得命中。 */
+    if (ctx->proto == 6 && len >= 8 &&
+        memcmp(p, "\x00\x00\x00\xb0\x10\x01\x20\x01", 8) == 0)
+        return 2480;
+
+    /* Aspera：UDP 64 字节定长头，首两字节 0x90 0x20，其后 6 字节全零。 */
+    if (ctx->proto == 17 && len == 64 && p[0] == 0x90 && p[1] == 0x20) {
+        static const uint8_t zero6[6] = { 0 };
+        if (memcmp(p + 2, zero6, sizeof zero6) == 0)
+            return 750;
+    }
+
+    /* Lark 视频会议：UDP 载荷内含 71.18.5.24，紧跟端口首位 0/1/2；
+     * 模式必须完整落在载荷内（后随字节存在）。 */
+    if (ctx->proto == 17 && len >= 20) {
+        static const char lark_ip[] = "71.18.5.24";
+        const uint32_t n = (uint32_t)(sizeof lark_ip - 1u);
+        for (uint32_t i = 0; i <= len - n - 1u; i++) {
+            if (memcmp(p + i, lark_ip, n) != 0)
+                continue;
+            uint8_t c = p[i + n];
+            if (c == '0' || c == '1' || c == '2')
+                return 2528;
+        }
+    }
+
+    /* 米家摄像头：TUTK/P2P 帧，p[0]=0xf1，be16(p+2)+4 等于载荷长，
+     * 偏移 4 或 8 处有 "XM" 标记。 */
+    if (ctx->proto == 17 && len >= 12 && p[0] == 0xf1 &&
+        (uint32_t)std_be16(p + 2) + 4u == len &&
+        (memcmp(p + 4, "XM", 2) == 0 || memcmp(p + 8, "XM", 2) == 0))
+        return 2120;
+
+    /* ---- 明文 HTTP / 社交标准协议 / QQ 远程桌面 / 微信 0xab ---- */
+
+    /* HTTP 代理：CONNECT 隧道请求，或绝对 URI 形式的 GET/POST。 */
+    if (ctx->proto == 6) {
+        if ((std_starts(p, len, "CONNECT ") &&
+             std_contains(p, len, " HTTP/1.")) ||
+            std_starts(p, len, "GET http://") ||
+            std_starts(p, len, "POST http://"))
+            return 180;
+    }
+
+    /* 微信文件上传/下载：0xab 首字节 + 文件目录标记；或明文 POST /cdn/。
+     * 该判据依赖 HTTP 门控外的路径，故在 match_std_proto 的通用部分。 */
+    if (ctx->proto == 6 && p[0] == 0xab) {
+        if (std_contains(p, len, "1_1_5_1_-1"))
+            return 2617;
+        if (std_contains(p, len, "1_1_5_2_-1"))
+            return 2618;
+    }
+    if (ctx->proto == 6 && std_contains(p, len, "POST /cdn/"))
+        return 2617;
+
+    /* HTTP 分块/Range 传输：只在上面具体应用都没命中时才会走到这里。 */
+    if (ctx->proto == 6 &&
+        (std_contains(p, len, "\r\nRange: bytes=") ||
+         std_contains(p, len, "\r\nContent-Range: bytes ")))
+        return 62;
+
+    /* IRC：端口限制 + 行首命令。 */
+    if (ctx->proto == 6 &&
+        (std_port_in(ctx, 6660, 6669) || std_port_is(ctx, 7000)) &&
+        (std_line_prefix(p, len, "NICK ") ||
+         std_line_prefix(p, len, "USER ") ||
+         std_line_prefix(p, len, "PASS ") ||
+         std_line_prefix(p, len, "JOIN #")))
+        return 792;
+
+    /* QQ 远程桌面：版本 0x02 开头、0x03 结尾、长度与版本字段自洽。 */
+    if (ctx->proto == 6 && len >= 10 && p[0] == 0x02 &&
+        p[len - 1] == 0x03 && p[5] == 0x00 && p[6] >= 1 && p[6] <= 6)
+        return 161;
+
+    /* Printer：631 IPP（POST + application/ipp）或 515 LPD。 */
+    if (ctx->proto == 6 && std_port_is(ctx, 631) &&
+        std_starts(p, len, "POST /") &&
+        std_contains_ci(p, len, "application/ipp"))
+        return 229;
+    if (ctx->proto == 6 && std_port_is(ctx, 515))
+        return 229;
+
+    /* ---- 商业数据库 / RPC ---- */
+
+    /* MSSQL：TDS Pre-Login（type=0x12, status=0x01），总长自洽；1433
+     * 端口之外必须能通过 Pre-Login 选项表终止符校验。 */
+    if (ctx->proto == 6 && len >= 8 && p[0] == 0x12 && p[1] == 0x01 &&
+        (uint32_t)std_be16(p + 2) == len &&
+        (std_port_is(ctx, 1433) || std_tds_prelogin_options(p, len)))
+        return 128;
+
+    /* Oracle TNS Connect。 */
+    if (ctx->proto == 6 && len >= 8 && (uint32_t)std_be16(p) == len &&
+        p[4] == 0x01 && p[5] == 0x00 && p[6] == 0x00 && p[7] == 0x00 &&
+        (std_port_is(ctx, 1521) ||
+         std_contains(p, len, "(DESCRIPTION=")))
+        return 276;
+
+    /* PostgreSQL：StartupMessage（含 user\0）或 SSLRequest。 */
+    if (ctx->proto == 6 && len >= 8) {
+        uint32_t plen = std_be32(p);
+        if (plen == len && p[4] == 0x00 && p[5] == 0x03 &&
+            p[6] == 0x00 && p[7] == 0x00 &&
+            std_contains_mem(p + 8, len - 8, "user\0", 5))
+            return 279;
+        if (len == 8 && p[4] == 0x04 && p[5] == 0xd2 &&
+            p[6] == 0x16 && p[7] == 0x2f)
+            return 279;
+    }
+
+    /* Kafka：frame_len+4 与载荷一致，api_key=18/ApiVersions 或
+     * api_key=3/Metadata（version<=4），client_id 为合理长度字符串。 */
+    if (ctx->proto == 6 && (std_port_is(ctx, 9092) ||
+                            std_port_is(ctx, 9093)) && len >= 14) {
+        uint32_t frame = std_be32(p);
+        if (frame <= 0xfffffffeu && frame + 4u == len) {
+            uint16_t api = std_be16(p + 4);
+            uint16_t ver = std_be16(p + 6);
+            int16_t cid = (int16_t)std_be16(p + 12);
+            if ((api == 18 || (api == 3 && ver <= 4)) && ver <= 4 &&
+                cid >= 0 && cid <= 255 &&
+                (uint32_t)cid <= len - 14u)
+                return 2247;
+        }
+    }
+
+    /* Redis：RESP 数组首命令；端口 6379 或完整 RESP 语法。 */
+    if (ctx->proto == 6 && len >= 14 && p[0] == '*') {
+        uint32_t coff = 0, clen = 0;
+        int complete = 0;
+        if (std_redis_array(p, len, &coff, &clen, &complete) &&
+            (complete || std_port_is(ctx, 6379)) &&
+            std_redis_cmd_known(p + coff, clen))
+            return 2248;
+    }
+
+    /* Thrift：Binary 或 Framed Binary 消息头。 */
+    if (ctx->proto == 6 && len >= 4 && p[0] == 0x80 && p[1] == 0x01 &&
+        p[2] == 0x00 && p[3] >= 1 && p[3] <= 4)
+        return 2303;
+    if (ctx->proto == 6 && len >= 8) {
+        uint32_t frame = std_be32(p);
+        if (frame <= 0xfffffffeu && frame + 4u == len &&
+            p[4] == 0x80 && p[5] == 0x01 && p[6] == 0x00 &&
+            p[7] >= 1 && p[7] <= 4)
+            return 2303;
+    }
+
+    /* ---- 常用标准协议 ---- */
+
+    /* PPTP：TCP 1723，长度字段 + magic cookie。 */
+    if (ctx->proto == 6 && std_port_is(ctx, 1723) && len >= 8 &&
+        (uint32_t)std_be16(p) == len && std_be32(p + 4) == 0x1a2b3c4du)
+        return 13;
+
+    /* WireGuard：握手发起 148 字节 / 响应 92 字节，类型与保留字节固定。 */
+    if (ctx->proto == 17 && ((len == 148 && p[0] == 0x01) ||
+                             (len == 92 && p[0] == 0x02)) &&
+        p[1] == 0x00 && p[2] == 0x00 && p[3] == 0x00)
+        return 697;
+
+    /* ZeroTier：UDP 9993，最小有效 ZT 报文 28 字节。 */
+    if (ctx->proto == 17 && std_port_is(ctx, 9993) && len >= 28)
+        return 546;
+
+    /* DTLS：UDP 上的 TLSCiphertext 记录头，epoch 与记录长度合理。 */
+    if (ctx->proto == 17 && len >= 13 && p[0] == 0x16 &&
+        p[1] == 0xfe && (p[2] == 0xfd || p[2] == 0xff)) {
+        unsigned epoch = std_be16(p + 3);
+        unsigned rlen = std_be16(p + 11);
+        if (epoch <= 1 && rlen <= len)
+            return 350;
+    }
+
+    /* Teredo：UDP 3544，内层 IPv6 头（0x60）或 Teredo 指示符。 */
+    if (ctx->proto == 17 && std_port_is(ctx, 3544) && len >= 1 &&
+        (p[0] == 0x60 ||
+         (len >= 2 && p[0] == 0x00 && (p[1] == 0x00 || p[1] == 0x01))))
+        return 437;
+
+    /* NAT-PMP / PCP：UDP 5351。 */
+    if (ctx->proto == 17 && std_port_is(ctx, 5351) && len >= 1) {
+        if (p[0] == 0x00 && len >= 2 &&
+            (p[1] <= 0x02 || (p[1] >= 0x80 && p[1] <= 0x82)))
+            return 289;
+        if (p[0] == 0x02)
+            return 289;
+    }
+
+    /* LLMNR：UDP 5355，DNS 头格式，计数在合理范围。 */
+    if (ctx->proto == 17 && std_port_is(ctx, 5355) && len >= 12) {
+        uint16_t qd = std_be16(p + 4);
+        uint16_t an = std_be16(p + 6);
+        if (qd <= 8 && an <= 16)
+            return 707;
+    }
+
+    /* CAPWAP：UDP 5246/5247，preamble 0/1，HLEN 指向 4 字节对齐头。 */
+    if (ctx->proto == 17 &&
+        (std_port_is(ctx, 5246) || std_port_is(ctx, 5247)) && len >= 8 &&
+        (p[0] == 0x00 || p[0] == 0x01)) {
+        uint32_t hlen = (p[1] >> 3) & 0x1fu;
+        if (hlen >= 2 && hlen * 4u <= len)
+            return 264;
+    }
+
+    /* WinBox：TCP 8291，经典 M2 登录头或 TCP 帧内的 "M2" 魔数。 */
+    if (ctx->proto == 6 && std_port_is(ctx, 8291) && len >= 6) {
+        static const char m2sig[6] = { 0x12, 0x02, 'i', 'n', 'd', 'e' };
+        if (memcmp(p, m2sig, 6) == 0)
+            return 358;
+        for (uint32_t off = 0; off + 2 <= len && off <= 6; off++)
+            if (p[off] == 'M' && p[off + 1] == '2')
+                return 358;
+    }
+
+    /* CoAP：UDP 5683/5684，version=1，TKL<=8。 */
+    if (ctx->proto == 17 &&
+        (std_port_is(ctx, 5683) || std_port_is(ctx, 5684)) && len >= 4 &&
+        (p[0] >> 6) == 0x01 && (p[0] & 0x0f) <= 8)
+        return 442;
+
+    /* Radius：UDP 1812/1813，code 1..5，Length 字段与载荷一致。 */
+    if (ctx->proto == 17 &&
+        (std_port_is(ctx, 1812) || std_port_is(ctx, 1813)) && len >= 4 &&
+        p[0] >= 1 && p[0] <= 5 && (uint32_t)std_be16(p + 2) == len)
+        return 473;
+
+    /* LDAP：TCP 389，ASN.1 SEQUENCE 后含 BindRequest/SearchRequest。 */
+    if (ctx->proto == 6 && std_port_is(ctx, 389) && len >= 2 &&
+        p[0] == 0x30 &&
+        (memchr(p + 1, 0x60, len - 1) != NULL ||
+         memchr(p + 1, 0x63, len - 1) != NULL))
+        return 275;
+
+    /* Kerberos：TCP/UDP 88，ASN.1 APPLICATION 10..14。TCP 兼容 4 字节
+     * 长度前缀（RFC 4120 over TCP）。 */
+    if ((ctx->proto == 6 || ctx->proto == 17) && std_port_is(ctx, 88)) {
+        if (len >= 1 && p[0] >= 0x6a && p[0] <= 0x6e)
+            return 493;
+        if (ctx->proto == 6 && len >= 5) {
+            uint32_t frame = std_be32(p);
+            if (frame <= 0xfffffffeu && frame + 4u == len &&
+                p[4] >= 0x6a && p[4] <= 0x6e)
+                return 493;
+        }
+    }
+
+    /* Memcache：TCP 11211，文本命令或二进制魔数 0x80。 */
+    if (ctx->proto == 6 && std_port_is(ctx, 11211) && len >= 1) {
+        if (p[0] == 0x80 || std_starts(p, len, "get ") ||
+            std_starts(p, len, "set ") ||
+            std_starts(p, len, "stats\r\n") ||
+            std_starts(p, len, "version\r\n") ||
+            std_starts(p, len, "stats ") ||
+            std_starts(p, len, "version "))
+            return 741;
+    }
+
+    /* Modbus：TCP 502，MBAP protocol id=0，Length+6 与载荷一致。 */
+    if (ctx->proto == 6 && std_port_is(ctx, 502) && len >= 6 &&
+        p[2] == 0x00 && p[3] == 0x00 &&
+        (uint32_t)std_be16(p + 4) + 6u == len)
+        return 333;
+
+    /* BACNet：UDP 47808，BVLC type=0x81，长度字段与载荷一致。 */
+    if (ctx->proto == 17 && std_port_is(ctx, 47808) && len >= 4 &&
+        p[0] == 0x81 && (uint32_t)std_be16(p + 2) == len)
+        return 491;
+
+    /* DNP3：TCP 20000，数据链路层起始 0x05 0x64。 */
+    if (ctx->proto == 6 && std_port_is(ctx, 20000) && len >= 2 &&
+        p[0] == 0x05 && p[1] == 0x64)
+        return 508;
+
+    /* OPC UA：TCP 4840，消息头类型 + chunk 类型 + little-endian 长度。 */
+    if (ctx->proto == 6 && std_port_is(ctx, 4840) && len >= 8 &&
+        (memcmp(p, "HEL", 3) == 0 || memcmp(p, "ACK", 3) == 0 ||
+         memcmp(p, "OPN", 3) == 0 || memcmp(p, "MSG", 3) == 0) &&
+        (p[3] == 'F' || p[3] == 'C' || p[3] == 'A') &&
+        std_le32(p + 4) == len)
+        return 930;
+
+    return 0;
+}
+
 /* PCDN 的 HTTP 控制面判据。
  * 只在 m_url 中、rules_match_url 未命中后调用，要求 TCP 客户端方向且有
  * 载荷：2284 看原始请求行前缀（POST /api/api/config/），2290/2285 看解析
@@ -552,11 +1074,15 @@ static int m_hooker(struct dpi_ctx *ctx, struct dpi_matcher *self)
     (void)self;
     if (!ctx->rules || !ctx->payload || ctx->payload_len == 0)
         return 0;
-    if (binary_sig_blocked(ctx))
-        return 0;
     ensure_parsed(ctx);
-    if (ctx->info.has_dns || is_dns_port_pair(ctx))
-        return 0;
+    /* 二进制 hooker 与 PCDN 判据有协议互斥门；标准协议里新增的部分必须
+     * 在明文 HTTP（binary_sig_blocked）与 LLMNR（DNS 端口让路）上也能命中，
+     * 所以门控分支只跑新增判据，旧四类仍保持原来的门控语义。 */
+    if (binary_sig_blocked(ctx) || ctx->info.has_dns ||
+        is_dns_port_pair(ctx)) {
+        uint16_t std = match_std_proto(ctx);
+        return std ? hit(ctx, std, IDENT_PAYLOAD) : 0;
+    }
     uint16_t id = rules_match_hooker_full(ctx->rules, ctx->payload,
                                           ctx->payload_len, ctx->sport,
                                           ctx->dport, ctx->pkt_index,
@@ -564,10 +1090,24 @@ static int m_hooker(struct dpi_ctx *ctx, struct dpi_matcher *self)
                                           ctx->proto);
     if (id)
         return hit(ctx, id, IDENT_PAYLOAD);
+    /* 高特异性的新标准协议先于 PCDN 的宽泛首包形态判定，避免例如
+     * Radius 的 Length 字段撞上 2281 的 1 字节长度形态而被误判。 */
+    id = match_std_proto(ctx);
+    if (id)
+        return hit(ctx, id, IDENT_PAYLOAD);
     id = match_pcdn_proto(ctx);
     if (id)
         return hit(ctx, id, IDENT_PAYLOAD);
-    id = match_std_proto(ctx);
+    id = match_std_proto_legacy(ctx);
+    return id ? hit(ctx, id, IDENT_PAYLOAD) : 0;
+}
+
+/* IP 底层协议（ICMP/IGMP/GRE/OSPF 等）不走 TCP/UDP 端口分派，由独立的
+ * M_IP 匹配器调用标准协议判据；仅按 ctx->proto 精确匹配。 */
+static int m_std_ip(struct dpi_ctx *ctx, struct dpi_matcher *self)
+{
+    (void)self;
+    uint16_t id = match_std_proto(ctx);
     return id ? hit(ctx, id, IDENT_PAYLOAD) : 0;
 }
 
@@ -953,6 +1493,8 @@ static struct dpi_matcher n_payload = { NULL, m_payload, M_TCP | M_UDP,
                                         "code_literal", NULL };
 static struct dpi_matcher n_hooker = { NULL, m_hooker, M_TCP | M_UDP,
                                        "hooker_payload", NULL };
+static struct dpi_matcher n_std_ip = { NULL, m_std_ip, M_IP,
+                                       "std_ip_proto", NULL };
 static struct dpi_matcher n_ip   = { NULL, m_ip,   M_TCP | M_UDP,
                                      "ip_match", NULL };
 
@@ -997,6 +1539,8 @@ void matchers_init(void)
     matcher_register(&n_mysql);
     /* 代码判据：载荷首字节 + 偏移字节，弱于域名/证书，强于端口兜底 */
     matcher_register(&n_hooker);
+    /* IP 底层协议：只按协议号归属，不参与 TCP/UDP 的端口与载荷判据 */
+    matcher_register(&n_std_ip);
     /* 代码内字面量：任意位置 contains，证据最弱，置于 IP 之前兜底 */
     matcher_register(&n_payload);
     /* IP 归属是强证据（对端地址），端口只是弱兜底：优先于 port_lookup，
@@ -1013,7 +1557,8 @@ int 匹配扫描(struct dpi_ctx *ctx)
     ctx->app_id = 0;
     ctx->ident = IDENT_NONE;
 
-    uint16_t mask = (ctx->proto == 6) ? M_TCP : (ctx->proto == 17) ? M_UDP : 0;
+    uint16_t mask = (ctx->proto == 6) ? M_TCP :
+                    (ctx->proto == 17) ? M_UDP : M_IP;
     if (ctx->to_server)
         mask |= M_TO_SERVER;
     else

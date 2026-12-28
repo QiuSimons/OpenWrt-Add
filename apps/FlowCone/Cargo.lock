@@ -83,14 +83,14 @@ dependencies = [
 
 [[package]]
 name = "flowcone-common"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "aya",
 ]
 
 [[package]]
 name = "flowcone-daemon"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "aya",
  "aya-obj",

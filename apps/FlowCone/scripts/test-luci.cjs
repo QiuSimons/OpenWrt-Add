@@ -6,6 +6,7 @@ const vm = require("node:vm");
 
 const source = fs.readFileSync(path.join(__dirname, "../openwrt/luci-app-flowcone/htdocs/luci-static/resources/view/flowcone.js"), "utf8");
 let options, sections, poller, removed, actions;
+let actionReply, notifications;
 const uciValues = new Map();
 function element(tag, attrs, children) { return { tag, attrs, children }; }
 class MapMock {
@@ -24,12 +25,18 @@ class MapMock {
 }
 const context = {
     form: { Map: MapMock },
-    rpc: { declare(spec) { return async (action) => { if (spec.method === "action") actions.push(action); return {}; }; } },
+    rpc: { declare(spec) { return async (action) => {
+        if (spec.method !== "action") return {};
+        actions.push(action);
+        if (actionReply instanceof Error) throw actionReply;
+        return actionReply;
+    }; } },
     poll: { add(fn) { poller = fn; }, remove(fn) { removed = fn; } },
     uci: { get(pkg, section, key) { return uciValues.get(`${pkg}/${section}/${key}`); },
         set(pkg, section, key, value) { uciValues.set(`${pkg}/${section}/${key}`, value); } },
     view: { extend(value) { return value; } },
-    ui: { addNotification() {} }, dom: { content(el, children) { el.children = children; } },
+    ui: { addNotification(id, content, kind) { notifications.push(kind); } },
+    dom: { content(el, children) { el.children = children; } },
     fs: {}, widgets: {}, E: element, _: (value) => value,
     document: { body: { contains() { return false; } } },
 };
@@ -51,6 +58,10 @@ async function main() {
     check("min_port", ["0", "-1", "65536", "1.5", "x", ""], false);
     check("max_port", ["1", "65535"], true);
     check("max_port", ["0", "65536", "NaN"], false);
+    for (const field of ["min_port", "max_port", "timeout", "interval"]) {
+        check(field, ["00120", "120"], true);
+        check(field, ["120.5", "120.0", "1e3", "0x80", " 120", "120 "], false);
+    }
     options.get("max_port").value = "100";
     check("min_port", ["101"], false);
     options.get("min_port").value = "100";
@@ -83,11 +94,23 @@ async function main() {
     }
     walk(status);
     assert.equal(buttons.length, 1);
-    const target = {};
-    buttons[0].attrs.click({ target });
-    await Promise.resolve();
-    assert.deepEqual(actions, ["reload"]);
-    assert.equal(target.disabled, false);
+    for (const [reply, kind] of [
+        [{ success: true }, "info"], [{ success: false, error: "failed" }, "error"],
+        [{}, "error"], [null, "error"], [{ success: "false" }, "error"],
+        [new Error("RPC unavailable"), "error"],
+    ]) {
+        actionReply = reply;
+        actions = [];
+        notifications = [];
+        const target = {};
+        buttons[0].attrs.click({ target });
+        assert.equal(target.disabled, true);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(actions, ["reload"]);
+        assert.deepEqual(notifications, [kind], `reload response ${String(reply)}`);
+        assert.equal(target.disabled, false);
+        assert.equal(target.innerText, "Reload Service");
+    }
     console.log(`LuCI mocked validators: ${checks} passed; NAT6, polling cleanup and reload passed`);
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -46,13 +46,27 @@ _REF_SECTIONS = ("rules", "detectors", "exts", "rfcports", "ja3")
 # 引擎内置识别的应用必须留在 [apps] 里：它们的判据不在规则库中
 # （coverage 为 none），剥离后引擎仍会按 app_id 上报，面板查不到名字就
 # 显示成 #5 / #26 这类编号。除兜底协议（collect.c 的 APP_FB_* /
-# APP_FB_HTTPS）外，还包括引擎内置标准协议 SSDP/STUN/MQTT/组播多媒体
-# 与 16 个 PCDN 内置判据应用。
-ENGINE_FALLBACK = {
+# APP_FB_HTTPS）外，还包括：
+#   * 引擎内置标准协议 SSDP/STUN/MQTT/组播多媒体；
+#   * 16 个 PCDN 内置判据应用；
+#   * match_std_proto 新增的 IP 底层协议、数据库/RPC、常用标准协议、
+#     明文 HTTP/社交协议、QQ 远程桌面与微信 0xab 文件传输；
+#   * collect.c 方向细分可能上报的上传/下载子应用。
+# 与 tools/export_apps.py 的 ENGINE_BUILTIN 保持一致。
+ENGINE_BUILTIN = {
     5, 26, 63, 91, 204, 339, 762, 2299,
     2281, 2282, 2283, 2284, 2285, 2287, 2288, 2289, 2290,
     2291, 2292, 2293, 2294, 2302, 2353, 2378,
+    13, 27, 62, 128, 139, 140, 141, 142, 161, 180, 229, 264, 275,
+    276, 279, 289, 333, 350, 358, 437, 442, 473, 491, 493, 508, 546,
+    612, 627, 628, 697, 707, 741, 792, 930, 2247, 2248, 2303,
+    2095, 2096, 2097, 2098, 2099, 2100, 2102, 2103,
+    2617, 2618, 2626, 2627, 2629, 2630,
+    750, 2120, 2480, 2528, 2554, 2555,
 }
+
+# 旧名字保留，外部脚本若引用 ENGINE_FALLBACK 仍然可用。
+ENGINE_FALLBACK = ENGINE_BUILTIN
 
 
 def _norm_name(s: str) -> str:
@@ -153,7 +167,7 @@ def strip(text: str) -> tuple[str, int, int]:
             if len(f) >= 9 and f[0].isdigit():
                 aid = int(f[0])
                 if f[8] == "none":
-                    if aid not in ref and aid not in ENGINE_FALLBACK:
+                    if aid not in ref and aid not in ENGINE_BUILTIN:
                         dropped += 1
                         continue
                     kept_none += 1

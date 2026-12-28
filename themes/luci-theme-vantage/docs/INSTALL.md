@@ -184,8 +184,8 @@ together, before dependencies. Overlay compression affects actual usage.
 
 | OpenWrt | Download | Installed |
 |---|---:|---:|
-| 25.12 | 380 KB | 1.21 MB |
-| 24.10 | 377 KB | 1.33 MB |
+| 25.12 | 415 KB | 1.34 MB |
+| 24.10 | 411 KB | 1.45 MB |
 
 ### Browser
 
@@ -1094,7 +1094,7 @@ as small packages per language, one for each Vantage package you have:
 for Polish, `ru` for Russian, `zh-cn` for Simplified Chinese and
 `zh-tw` for Traditional Chinese. Each language package depends on its
 Vantage package and has the same version. Check the files for your
-release. Polish and Traditional Chinese were added after 1.4.1.
+release. Polish and Traditional Chinese are available from 1.5.0.
 
 From the [signed repository](#signed-repository):
 

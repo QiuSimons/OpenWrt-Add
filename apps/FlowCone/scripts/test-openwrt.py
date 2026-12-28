@@ -22,6 +22,7 @@ with tempfile.TemporaryDirectory(prefix="flowcone-openwrt-") as temporary:
         'network_find_wan6() { read -r "$1" <<END',
         '${WAN6-wan6}',
         'END',
+        '[ -n "${WAN6-wan6}" ]',
         '}',
         'network_get_device() { read -r "$1" <<END',
         '${DEVICE-wan-dev}',
@@ -35,6 +36,8 @@ with tempfile.TemporaryDirectory(prefix="flowcone-openwrt-") as temporary:
     for name, source in [
         ("flowcone", "openwrt/flowcone/files/flowcone.init"),
         ("nat6", "openwrt/nat6/files/nat6.init"),
+        ("hotplug", "openwrt/nat6/files/nat6.hotplug"),
+        ("lib/functions/nat6-device", "openwrt/nat6/files/nat6-device.sh"),
         ("sync", "openwrt/nat6/files/nat6-flowcone.init"),
     ]:
         text = (ROOT / source).read_text()
@@ -89,12 +92,46 @@ with tempfile.TemporaryDirectory(prefix="flowcone-openwrt-") as temporary:
     run('start_service; : > "$TRACE"; reload_service', ["HUP"], ["restart"])
     run('start_service; : > "$TRACE"; export CFG_enable_v6=1; reload_service', ["restart"], ["HUP"])
     run('start_service; : > "$TRACE"; HUP_RC=1; reload_service', ["HUP", "restart"])
+    for name, value in {"min_port": 2048, "max_port": 4096, "timeout": 600, "interval": 10,
+                        "manage_nft": 0, "bypass_mark": "0x1/0x1", "mark": "0x2"}.items():
+        run(f'export CFG_advanced=1; start_service; : > "$TRACE"; export CFG_{name}={value}; reload_service',
+            ["restart"], ["HUP"])
+    run('start_service; : > "$TRACE"; export CFG_timeout=240; reload_service', ["HUP"], ["restart"])
+    run('start_service; : > "$TRACE"; export CFG_interface=pppoe-wan; reload_service', ["restart"], ["HUP"])
+    run('start_service; : > "$TRACE"; rm -f "$STATE_ARGS_FILE"; reload_service', ["restart"], ["HUP"])
     run("export CFG_enable_v4=0 CFG_enable_v6=0; reload_service", ["stop"])
     run("service_triggers", ["raw:interface.*", "config:config.change flowcone"], ["iface:"])
     run("export CFG_interface=wan CFG_enable_v6=1; service_triggers", ["iface:wan", "iface:wan6"], ["raw:"])
     run("export CFG_interface=custom; service_triggers", ["iface:wan", "iface:custom"])
     run("export CFG_interface=wan-dev; service_triggers", ["iface:wan"], ["iface:wan-dev"])
     run('start_service; stop_service; test ! -e "$STATE_DEV_FILE"; test ! -e "$STATE_ARGS_FILE"', ["open"])
+    # Exercise actual interface selection, not the stub used for nft transactions.
+    discovery = NL.join([
+        '. "$BASE/nat6.sh"',
+        'uci() { case "$2" in show) echo network.backup.proto=dhcpv6;; get) echo "${GATEWAY-}";; esac; }',
+        'ip() { local IFS=" "; case "$*" in',
+        '    "-6 addr show dev wan-dev scope global") [ "$HAS_ADDR" = 1 ] && echo inet6;;',
+        '    "-6 route show default") echo "default via fe80::99 dev offline";;',
+        '    "-6 route show default dev wan-dev") echo "default via fe80::42 dev wan-dev";;',
+        'esac; }',
+    ])
+    run('HAS_ADDR=0; interface; test -z "$device" && test -z "$gateway"', setup=discovery)
+    run('HAS_ADDR=1; interface; test "$device" = wan-dev; test "$gateway" = fe80::42', setup=discovery)
+    run('HAS_ADDR=1; WAN6=; interface; test "$device" = wan-dev; test "$gateway" = fe80::42', setup=discovery)
+    run('HAS_ADDR=1; WAN6=; GATEWAY=fe80::7; interface; test "$gateway" = fe80::7', setup=discovery)
+    hotplug = NL.join([
+        'uci() { case "$2" in',
+        '    show) echo network.backup.proto=dhcpv6;;',
+        '    get) case "$3" in firewall.*) echo "${NAT6-1}";; network.backup.device) echo @wan;; network.wan.proto) echo pppoe;; esac;;',
+        'esac; }',
+        'ip() { [ "$5" = "${READY-wan-dev}" ] && echo inet6; }',
+        'ACTION=ifup; INTERFACE=wan6',
+    ])
+    for config, reload in [("", True), ("INTERFACE=backup", True), ("INTERFACE=other", False),
+                           ("ACTION=ifdown", False), ("NAT6=0", False), ("READY=missing", False),
+                           ("INTERFACE=backup; DEVICE=; READY=pppoe-wan", True)]:
+        run(config + NL + '( . "$BASE/hotplug.sh" ) || [ "$?" = 1 ]',
+            ["service:reload"] if reload else [], [] if reload else ["service:reload"], hotplug)
     nat_setup = NL.join([
         '. "$BASE/nat6.sh"',
         'interface() { device=${TEST_DEVICE-wan-dev}; gateway=; }',
@@ -112,6 +149,18 @@ with tempfile.TemporaryDirectory(prefix="flowcone-openwrt-") as temporary:
     sync_setup = '. "$BASE/sync.sh"'
     mode = shlex.quote(str(base / "tmp/nat6-flowcone.mode"))
     dev = shlex.quote(str(base / "var/run/flowcone.dev"))
+    # A failed transition must leave the last committed mode visible so the
+    # separate ucitrack hook still notices that synchronization is needed.
+    transition = f"NAT6=1; FC6=1; echo wan > {dev}; echo 0 > {mode}; "
+    for failure in [
+        "NFT_RC=1; if start; then exit 9; fi",
+        "TEST_DEVICE=; start",
+        "TEST_DEVICE=" + shlex.quote('bad"name') + "; if start; then exit 9; fi",
+    ]:
+        run(transition + failure + f'; test "$(cat {mode})" = 0; sync_nat6',
+            ["service:reload"], ["ubus:"], sync_setup + NL + nat_setup)
+    run(transition + f'start; test "$(cat {mode})" = 1; sync_nat6',
+        ["ubus:call service signal"], ["service:reload"], sync_setup + NL + nat_setup)
     run("NAT6=0; sync_nat6; test ! -e " + mode, setup=sync_setup)
     run("NAT6=1; FC6=1; echo wan > " + dev + "; echo 1 > " + mode + "; sync_nat6", absent=["service:"], setup=sync_setup)
     run("NAT6=1; FC6=0; echo 1 > " + mode + "; sync_nat6", ["service:reload"], setup=sync_setup)

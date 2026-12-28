@@ -7,6 +7,55 @@ const { buildSite } = require('../site/build');
 const { createServer } = require('../site/serve');
 const mkTmp = require('../../tests/tmpdir');
 
+/* Use the real Appearance controls with long Polish labels. The static
+   demo normally supplies English strings. */
+async function checkPhoneColors(driver, home, width, expectedRows) {
+	const page = await driver.newPage({ viewport: { width, height: 800 }, hasTouch: true });
+	try {
+		await page.goto(home + 'demo/');
+		const layout = await page.evaluate(async () => {
+			await window.__vantageDemoReady;
+			const translate = window._;
+			const labels = { Auto: 'Automatycznie', Light: 'Jasny', Dark: 'Ciemny',
+				Display: 'Wyświetlanie', Colors: 'Kolory', Dashboard: 'Pulpit', Updates: 'Aktualizacje' };
+			window._ = key => labels[key] || translate(key);
+			document.getElementById('vt-look').click();
+			window._ = translate;
+			const panel = document.getElementById('vt-appearance');
+			const measure = span => {
+				const range = document.createRange();
+				range.selectNodeContents(span);
+				if (span.scrollWidth > span.clientWidth + 1) throw new Error('Clipped label: ' + span.textContent);
+				return [ span.textContent, range.getClientRects().length ];
+			};
+			const options = name => {
+				const track = panel.querySelector('input[name="' + name + '"]').closest('.vt-appear-track');
+				return Array.from(track.querySelectorAll('.vt-appear-opt > span'), measure);
+			};
+			const display = options('vt-colour');
+			const displayOverflow = panel.scrollWidth > panel.clientWidth + 1;
+			document.getElementById('vt-tab-colors').click();
+			const tabs = Array.from(panel.querySelectorAll('.vt-pref-tab > span'), measure);
+			const rows = new Map();
+			for (const swatch of panel.querySelectorAll('.vt-clr-sw')) {
+				const box = swatch.getBoundingClientRect();
+				if (box.width < 32 || box.height < 32) throw new Error('Accent preset shrank on touch');
+				rows.set(box.top, (rows.get(box.top) || 0) + 1);
+			}
+			return { tabs, display, colors: options('vt-clr-scope'), rows: Array.from(rows.values()),
+				overflow: displayOverflow || panel.scrollWidth > panel.clientWidth + 1 };
+		});
+		assert.deepEqual(layout, {
+			tabs: [ [ 'Wyświetlanie', 1 ], [ 'Kolory', 1 ], [ 'Pulpit', 1 ], [ 'Aktualizacje', 1 ] ],
+			display: [ [ 'Automatycznie', 1 ], [ 'Jasny', 1 ], [ 'Ciemny', 1 ] ],
+			colors: [ [ 'Automatycznie', 1 ], [ 'Ciemny', 1 ], [ 'Jasny', 1 ] ],
+			rows: expectedRows, overflow: false
+		});
+		assert.deepEqual(page.consoleErrors, []);
+		assert.deepEqual(page.pageErrors, []);
+	} finally { await page.close(); }
+}
+
 /* Pages serves the demo under the repository name. An absolute URL would
    leave this directory and fail in the browser as it would on Pages. */
 module.exports = async function checkSite(driver) {
@@ -17,6 +66,10 @@ module.exports = async function checkSite(driver) {
 	const home = 'http://127.0.0.1:' + server.address().port + '/luci-theme-vantage/';
 	let page;
 	try {
+		await checkPhoneColors(driver, home, 320, [ 4, 4 ]);
+		await checkPhoneColors(driver, home, 322, [ 4, 4 ]);
+		await checkPhoneColors(driver, home, 352, [ 8 ]);
+		await checkPhoneColors(driver, home, 376, [ 8 ]);
 		page = await driver.newPage({ viewport: { width: 390, height: 844 } });
 		await page.goto(home);
 		const commands = await page.evaluate(() => {

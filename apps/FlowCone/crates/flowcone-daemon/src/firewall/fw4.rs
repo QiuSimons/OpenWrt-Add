@@ -797,40 +797,69 @@ pub(crate) fn ensure_fw4_sets() -> bool {
     nft_apply(&script).is_ok()
 }
 
-pub(crate) fn build_fw4_insert_script(
-    iface: &str,
-    enable_v4: bool,
-    enable_v6: bool,
-    mark: u32,
-    bypass_mask: u32,
-    bypass_val: u32,
-) -> String {
-    let mut script = String::new();
-    if enable_v4 {
-        script.push_str(&format!(
-            "insert rule inet fw4 srcnat {}\n",
-            generate_srcnat_rule_v4(iface, bypass_mask, bypass_val)
-        ));
+pub(super) struct Fw4Rules {
+    srcnat: Vec<String>,
+    forward: Vec<String>,
+}
+
+impl Fw4Rules {
+    pub(super) fn new(cfg: &super::FirewallConfig<'_>) -> Self {
+        let mut srcnat = Vec::new();
+        let mut forward = Vec::new();
+        if cfg.enable_v4 {
+            srcnat.push(generate_srcnat_rule_v4(
+                cfg.iface,
+                cfg.bypass_mask,
+                cfg.bypass_val,
+            ));
+            forward.push(generate_forward_rule_v4(cfg.iface, cfg.mark));
+        }
+        if cfg.enable_v6 {
+            srcnat.push(generate_srcnat_rule_v6(
+                cfg.iface,
+                cfg.bypass_mask,
+                cfg.bypass_val,
+            ));
+            forward.push(generate_forward_rule_v6(cfg.iface, cfg.mark));
+        }
+        Self { srcnat, forward }
     }
-    if enable_v6 {
-        script.push_str(&format!(
-            "insert rule inet fw4 srcnat {}\n",
-            generate_srcnat_rule_v6(iface, bypass_mask, bypass_val)
-        ));
+
+    pub(super) fn insert_script(&self) -> String {
+        use std::fmt::Write as _;
+        let mut script = String::new();
+        for (chain, rules) in [("srcnat", &self.srcnat), ("forward", &self.forward)] {
+            for rule in rules {
+                writeln!(script, "insert rule inet fw4 {chain} {rule}").unwrap();
+            }
+        }
+        script
     }
-    if enable_v4 {
-        script.push_str(&format!(
-            "insert rule inet fw4 forward {}\n",
-            generate_forward_rule_v4(iface, mark)
-        ));
+
+    // Persist exactly the rules submitted to the live transaction.
+    pub(super) fn update_chain_pre_files(&self) -> bool {
+        let mut ok = true;
+        for (dir, path, rules) in [
+            (
+                FW4_CHAIN_PRE_SRCNAT_DIR,
+                FW4_CHAIN_PRE_SRCNAT_FILE,
+                &self.srcnat,
+            ),
+            (
+                FW4_CHAIN_PRE_FORWARD_DIR,
+                FW4_CHAIN_PRE_FORWARD_FILE,
+                &self.forward,
+            ),
+        ] {
+            ok &= fs::create_dir_all(dir).is_ok();
+            ok &= if rules.is_empty() {
+                remove_persisted(path)
+            } else {
+                write_atomic_if_changed(path, &(rules.join("\n") + "\n"))
+            };
+        }
+        ok
     }
-    if enable_v6 {
-        script.push_str(&format!(
-            "insert rule inet fw4 forward {}\n",
-            generate_forward_rule_v6(iface, mark)
-        ));
-    }
-    script
 }
 
 fn remove_persisted(path: &str) -> bool {
@@ -839,45 +868,6 @@ fn remove_persisted(path: &str) -> bool {
         Err(e) if e.kind() == ErrorKind::NotFound => true,
         Err(_) => false,
     }
-}
-
-pub(crate) fn update_chain_pre_files(
-    iface: &str,
-    enable_v4: bool,
-    enable_v6: bool,
-    mark: u32,
-    bypass_mask: u32,
-    bypass_val: u32,
-) -> bool {
-    let mut ok = fs::create_dir_all(FW4_CHAIN_PRE_SRCNAT_DIR).is_ok();
-    ok &= fs::create_dir_all(FW4_CHAIN_PRE_FORWARD_DIR).is_ok();
-
-    let mut srcnat_lines = Vec::new();
-    if enable_v4 {
-        srcnat_lines.push(generate_srcnat_rule_v4(iface, bypass_mask, bypass_val));
-    }
-    if enable_v6 {
-        srcnat_lines.push(generate_srcnat_rule_v6(iface, bypass_mask, bypass_val));
-    }
-    if !srcnat_lines.is_empty() {
-        ok &= write_atomic_if_changed(FW4_CHAIN_PRE_SRCNAT_FILE, &(srcnat_lines.join("\n") + "\n"));
-    } else {
-        ok &= remove_persisted(FW4_CHAIN_PRE_SRCNAT_FILE);
-    }
-
-    let mut fwd_lines = Vec::new();
-    if enable_v4 {
-        fwd_lines.push(generate_forward_rule_v4(iface, mark));
-    }
-    if enable_v6 {
-        fwd_lines.push(generate_forward_rule_v6(iface, mark));
-    }
-    if !fwd_lines.is_empty() {
-        ok &= write_atomic_if_changed(FW4_CHAIN_PRE_FORWARD_FILE, &(fwd_lines.join("\n") + "\n"));
-    } else {
-        ok &= remove_persisted(FW4_CHAIN_PRE_FORWARD_FILE);
-    }
-    ok
 }
 
 #[cfg(test)]

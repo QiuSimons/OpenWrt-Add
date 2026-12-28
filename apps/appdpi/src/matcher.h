@@ -21,6 +21,7 @@ struct rule_set;
 #define M_TO_SERVER  0x0004u   /* 客户端 -> 服务器方向 */
 #define M_TO_CLIENT  0x0008u   /* 服务器 -> 客户端方向 */
 #define M_ONESHOT    0x0010u   /* 命中后从本次扫描移除 */
+#define M_IP         0x0020u   /* 非 TCP/UDP 的 IP 协议（ICMP/IGMP/GRE 等） */
 
 /* 扫描上下文，对应  dpi_ctx */
 struct dpi_ctx {

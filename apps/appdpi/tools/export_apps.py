@@ -35,6 +35,22 @@ _SEC = re.compile(
     r"^\[(?P<name>[a-z_]+)\]\n(?P<body>.*?)(?=\n\[|\Z)", re.DOTALL | re.MULTILINE
 )
 
+# 引擎内置识别的应用：判据不在规则库中（coverage 为 none），但引擎会按
+# 这些 app_id 上报。它们不能被 --strip-orphans 剥掉，导出时也要把 coverage
+# 从 none 改写为 engine，避免面板误标成「静态规则未覆盖」。
+# 与 tools/strip_orphan_apps.py 的 ENGINE_BUILTIN 保持一致。
+ENGINE_BUILTIN = {
+    5, 26, 63, 91, 204, 339, 762, 2299,
+    2281, 2282, 2283, 2284, 2285, 2287, 2288, 2289, 2290,
+    2291, 2292, 2293, 2294, 2302, 2353, 2378,
+    13, 27, 62, 128, 139, 140, 141, 142, 161, 180, 229, 264, 275,
+    276, 279, 289, 333, 350, 358, 437, 442, 473, 491, 493, 508, 546,
+    612, 627, 628, 697, 707, 741, 792, 930, 2247, 2248, 2303,
+    2095, 2096, 2097, 2098, 2099, 2100, 2102, 2103,
+    2617, 2618, 2626, 2627, 2629, 2630,
+    750, 2120, 2480, 2528, 2554, 2555,
+}
+
 
 def read_sections(path: Path) -> dict[str, tuple[list[str], list[list[str]]]]:
     """把 rulepack 读成 {段名: (列名, 数据行)}。"""
@@ -120,14 +136,19 @@ def build(rulepack: Path, strip_orphans: bool = False) -> dict:
             n_rule[int(x)] += 1
 
     # coverage 是 规则库标注的识别来源（rules/hooker/engine/exts/detector/none），
-    # 比只看 rule_count 更能说明「这个应用靠什么认出来」。它和我们统计的条数
-    # 有出入（coverage 只有 6 个标 engine，而 matcher.c 里有 10 个内置协议），
-    # 两列都留着：条数说明有多少判据，来源说明判据在哪。
+    # 比只看 rule_count 更能说明「这个应用靠什么认出来」。引擎内置判据的
+    # 应用在规则包里仍标 none，导出时统一改写成 engine，面板才不会显示成
+    # 「静态规则未覆盖」。条数与来源两列都留着：条数说明有多少判据，
+    # 来源说明判据在哪。
     out_apps: list[list] = []
     for row in apps:
         app_id, _old_cat, name, zh, gid, _gn, _gzh, rules, cov = row[:9]
-        n = max(int(rules or 0), n_rule.get(int(app_id), 0))
-        out_apps.append([int(app_id), name, zh, int(gid), n, cov or "none"])
+        aid = int(app_id)
+        n = max(int(rules or 0), n_rule.get(aid, 0))
+        cov = cov or "none"
+        if cov == "none" and aid in ENGINE_BUILTIN:
+            cov = "engine"
+        out_apps.append([aid, name, zh, int(gid), n, cov])
 
     # 去掉「无静态判据且无任何段引用」的应用。仓库里的 rulepack 保留全部
     # 应用（它是规则库的完整快照），但装到设备上的那份不带孤儿——它们在
@@ -135,15 +156,8 @@ def build(rulepack: Path, strip_orphans: bool = False) -> dict:
     # tools/strip_orphan_apps.py 完全一致：coverage 为 none 且没有任何段
     # 引用它的 app_id。有引用的必须保留，删掉会让那些记录变成孤儿规则。
     if strip_orphans:
-        # 引擎内置识别的应用（collect.c 的 APP_FB_* 兜底协议，以及引擎
-        # 内置标准协议 SSDP/STUN/MQTT/组播多媒体 与 16 个 PCDN 内置判据
-        # 应用）：判据在 C 引擎里而不在规则库中，coverage 为 none；引擎仍
-        # 会按这些 app_id 上报，面板必须能看到名字，不能当孤儿剥掉。
-        engine_fallback = {
-            5, 26, 63, 91, 204, 339, 762, 2299,
-            2281, 2282, 2283, 2284, 2285, 2287, 2288, 2289, 2290,
-            2291, 2292, 2293, 2294, 2302, 2353, 2378,
-        }
+        # 引擎内置识别应用（ENGINE_BUILTIN）：判据在 C 引擎里而不在规则库
+        # 中，coverage 已在上面改写为 engine，不会被当作孤儿剥掉。
         ref: set[int] = set()
         for seg in ("rules", "detectors", "exts", "rfcports", "ja3"):
             for r in rows_of(seg):
@@ -156,7 +170,7 @@ def build(rulepack: Path, strip_orphans: bool = False) -> dict:
         before = len(out_apps)
         out_apps = [
             a for a in out_apps
-            if not (a[5] == "none" and a[0] not in ref and a[0] not in engine_fallback)
+            if not (a[5] == "none" and a[0] not in ref and a[0] not in ENGINE_BUILTIN)
         ]
         print(f"去掉无判据且无引用的应用 {before - len(out_apps)} 个")
 

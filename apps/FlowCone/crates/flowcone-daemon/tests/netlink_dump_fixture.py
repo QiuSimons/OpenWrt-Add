@@ -50,8 +50,8 @@ assert interrupted['dump_intr'], 'fixture did not reach a multipart address gene
 # Restore fixture for the production Rust address query.
 subprocess.run(['ip', 'addr', 'add', '10.3.231.1/32', 'dev', 'fc-dump0'], check=True)
 env = dict(os.environ, FC_DUMP_IFINDEX=str(idx), FC_DUMP_ADDR_COUNT=str(count))
-test = 'netlink::dump_live_many_addresses'
-cmd = ['cargo', 'test', '--locked', '-p', 'flowcone-daemon', '--test', 'netlink_dump',
+test = 'netlink::dump_tests::dump_live_many_addresses'
+cmd = ['cargo', 'test', '--locked', '-p', 'flowcone-daemon', '--bin', 'flowcone',
        '--', '--exact', test, '--ignored']
 inventory = subprocess.check_output([*cmd, '--list', '--format', 'terse'], text=True, env=env)
 if f'{test}: test' not in inventory.splitlines():

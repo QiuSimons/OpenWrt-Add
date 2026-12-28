@@ -86,9 +86,8 @@ unsafe fn atomic_load_u32(ptr: *const u32) -> u32 {
     unsafe { core::ptr::read_volatile(ptr) }
 }
 
-// Use the 32-bit BPF CAS encoding for aligned port/meta updates.
 #[inline(always)]
-pub(crate) unsafe fn atomic_cmpxchg_u32(ptr: *mut u32, expected: u32, new_val: u32) -> u32 {
+unsafe fn atomic_cmpxchg_u32(ptr: *mut u32, expected: u32, new_val: u32) -> u32 {
     let mut prev = expected;
     unsafe {
         core::arch::asm!(
@@ -226,7 +225,7 @@ pub fn push_event_v6(key: &EndpointKey6, port: u16, flags: u16) {
 }
 
 #[inline(always)]
-fn push_port_exhausted_v4() {
+pub(crate) fn push_port_exhausted_v4() {
     if let Some(mut entry) = SESSION_EVENTS_V4.reserve::<SessionEvent4>(0) {
         let p = entry.as_mut_ptr();
         unsafe {
@@ -258,9 +257,12 @@ fn push_port_exhausted_v6() {
     }
 }
 
+// Only the first pressure event needs to wake the collector.
 #[inline(always)]
-pub fn ipv6_addr_diff(old_ip: &[u8; 16], new_ip: &[u8; 16]) -> Option<u32> {
-    Some(flowcone_common::ipv6_checksum_diff(old_ip, new_ip))
+pub(crate) fn claim_pressure_notification() -> bool {
+    PORT_FLAGS
+        .get_ptr_mut(0)
+        .is_some_and(|p| unsafe { atomic_load_u32(p) == 0 && atomic_cmpxchg_u32(p, 0, 1) == 0 })
 }
 
 /// Fix up the IPv4 header and UDP checksums after an address/port rewrite.
@@ -588,12 +590,7 @@ fn refresh_inbound_lease<V: BindingOps>(
 }
 
 #[inline(always)]
-pub fn refresh_inbound_v4(target: *mut BindingValue4, now: u32, timeout: u32) -> bool {
-    refresh_inbound_lease(target, now, timeout, false).is_some()
-}
-
-#[inline(always)]
-pub fn refresh_inbound_v6(target: *mut BindingValue6, now: u32, timeout: u32) -> bool {
+pub(crate) fn refresh_inbound<V: BindingOps>(target: *mut V, now: u32, timeout: u32) -> bool {
     refresh_inbound_lease(target, now, timeout, false).is_some()
 }
 
@@ -766,7 +763,7 @@ fn canonical_binding<A: PortArenaOps, const HELP: bool>(
     map: &Array<A>,
     cfg: &GlobalConfig,
     token: u64,
-    key: Option<&<A::Value as BindingOps>::Key>,
+    key: &<A::Value as BindingOps>::Key,
 ) -> Option<(*mut A::Value, *const A)> {
     if arena_token_phase(token) != ARENA_ACTIVE || arena_token_generation(token) == 0 {
         return None;
@@ -796,9 +793,7 @@ fn canonical_binding<A: PortArenaOps, const HELP: bool>(
         return None;
     }
     let value = A::binding(ptr);
-    if let Some(key) = key
-        && !<A::Value as BindingOps>::matches_key(value, key)
-    {
+    if !<A::Value as BindingOps>::matches_key(value, key) {
         return None;
     }
     if !A::config_matches(ptr, cfg)
@@ -975,6 +970,27 @@ struct PortScan<'a, Ip, Value> {
     even: bool,
 }
 
+macro_rules! claim_available_slot {
+    ($arena_map:ident, $sk_busy_fn:ident, $ctx:ident, $wan_ip:ident, $port:ident, $in_val:ident, $busy:block) => {{
+            let Some(slot_ptr) = $arena_map.get_ptr_mut($port as u32) else {
+                return 0;
+            };
+            let header = unsafe { acquire_arena_header(PortArenaOps::header(slot_ptr)) };
+            if arena_phase(header) != ARENA_FREE || arena_generation(header) == ARENA_GENERATION_MAX
+            {
+                return 0;
+            }
+            let res_state = arena_reserved(header);
+            if flowcone_common::reserved_state_is_reserved(res_state)
+                || $sk_busy_fn($ctx, $wan_ip, u16::to_be($port))
+            {
+        $busy
+        return 0;
+    }
+    claim_arena_slot(slot_ptr, $port, $in_val, $wan_ip)
+    }};
+}
+
 macro_rules! impl_alloc_port {
     (
         $fn_name:ident,
@@ -983,7 +999,6 @@ macro_rules! impl_alloc_port {
         $slow_name:ident,
         $scan_name:ident,
         $bit_name:ident,
-        $release_name:ident,
         $val_ty:ty,
         $wan_arg_ty:ty,
         $sk_busy_fn:ident,
@@ -1011,22 +1026,10 @@ macro_rules! impl_alloc_port {
             }
             let (is_even, slot, mask) = flowcone_common::port_to_bitmap_coords(port);
             let map = if is_even { &$even_map } else { &$odd_map };
-            let Some(slot_ptr) = $arena_map.get_ptr_mut(port as u32) else {
-                return 0;
-            };
-            let header = unsafe { acquire_arena_header(PortArenaOps::header(slot_ptr)) };
-            if arena_phase(header) != ARENA_FREE || arena_generation(header) == ARENA_GENERATION_MAX
-            {
-                return 0;
-            }
-            let res_state = arena_reserved(header);
-            if flowcone_common::reserved_state_is_reserved(res_state)
-                || $sk_busy_fn(ctx, wan_ip, u16::to_be(port))
-            {
-                bitmap_set_bit(map, slot, mask);
-                return 0;
-            }
-            let claimed = claim_arena_slot(slot_ptr, port, in_val, wan_ip);
+            let claimed =
+                claim_available_slot!($arena_map, $sk_busy_fn, ctx, wan_ip, port, in_val, {
+                    bitmap_set_bit(map, slot, mask);
+                });
             if claimed != 0 {
                 bitmap_set_bit(map, slot, mask);
             }
@@ -1040,21 +1043,8 @@ macro_rules! impl_alloc_port {
             port: u16,
             in_val: &$val_ty,
         ) -> u32 {
-            let Some(slot_ptr) = $arena_map.get_ptr_mut(port as u32) else {
-                return 0;
-            };
-            let header = unsafe { acquire_arena_header(PortArenaOps::header(slot_ptr)) };
-            if arena_phase(header) != ARENA_FREE || arena_generation(header) == ARENA_GENERATION_MAX
-            {
-                return 0;
-            }
-            let res_state = arena_reserved(header);
-            if flowcone_common::reserved_state_is_reserved(res_state)
-                || $sk_busy_fn(ctx, wan_ip, u16::to_be(port))
-            {
-                return 0;
-            }
-            let claimed = claim_arena_slot(slot_ptr, port, in_val, wan_ip);
+            let claimed =
+                claim_available_slot!($arena_map, $sk_busy_fn, ctx, wan_ip, port, in_val, {});
             if claimed != 0 {
                 let (is_even, slot, mask) = flowcone_common::port_to_bitmap_coords(port);
                 bitmap_set_bit(if is_even { &$even_map } else { &$odd_map }, slot, mask);
@@ -1266,12 +1256,8 @@ macro_rules! impl_alloc_port {
             // Only a completed empty scan starts backoff; helper errors do not.
             record_allocation_scan_failure(&$backoff_map, epoch);
 
-            if let Some(p) = PORT_FLAGS.get_ptr_mut(0) {
-                unsafe {
-                    if atomic_load_u32(p) == 0 && atomic_cmpxchg_u32(p, 0, 1) == 0 {
-                        $push_exhausted();
-                    }
-                }
+            if claim_pressure_notification() {
+                $push_exhausted();
             }
             0
         }
@@ -1285,7 +1271,6 @@ impl_alloc_port!(
     scan_ports_v4,
     scan_port_word_v4,
     scan_port_bit_v4,
-    release_port_v4,
     BindingValue4,
     &u32,
     host_udp_port_in_use_v4,
@@ -1306,7 +1291,6 @@ impl_alloc_port!(
     scan_ports_v6,
     scan_port_word_v6,
     scan_port_bit_v6,
-    release_port_v6,
     BindingValue6,
     &[u8; 16],
     host_udp_port_in_use_v6,
@@ -1320,10 +1304,10 @@ impl_alloc_port!(
     ALLOC_RETRY_EPOCH_V6_INDEX
 );
 
-// Publish DONE after retiring the slot and its index. Keep rollback temporaries
-// out of the allocator call chain to stay within the BPF stack limit.
+// Only unpublished slots can be rolled back. Keep these temporaries out of
+// the allocator call chain to stay within the BPF stack limit.
 #[inline(never)]
-fn fail_arena_publication<A: PortArenaOps>(slot: *mut A, token: u64, owned_ob: Option<*mut u64>) {
+fn fail_arena_publication<A: PortArenaOps>(slot: *mut A, token: u64) {
     let binding = A::binding(slot);
     let lease_ptr = <A::Value as BindingOps>::lease_ptr(binding);
     let mut before = unsafe { atomic_load_u64(lease_ptr) };
@@ -1370,16 +1354,8 @@ fn fail_arena_publication<A: PortArenaOps>(slot: *mut A, token: u64, owned_ob: O
         report_gc_retry();
         return;
     }
-    if let Some(ptr) = owned_ob {
-        // GC cannot unlink this owned index before DONE or a recovery grace period.
-        let tombstone = arena_token(arena_token_index(token), generation, ARENA_RETIRED);
-        if unsafe { atomic_cmpxchg_u64(ptr, token, tombstone) } != token {
-            report_gc_retry();
-        }
-    } else {
-        // The key names the winner, so recovery must scan for this unindexed slot.
-        report_gc_retry();
-    }
+    // No outbound index belongs to this slot. Let recovery find it by generation.
+    report_gc_retry();
     let before = unsafe { atomic_load_u64(lease_ptr) };
     let done = before | ((LEASE_PUBLISH_DONE as u64) << 32);
     if unsafe { atomic_cmpxchg_u64(lease_ptr, before, done) } != before {
@@ -1414,7 +1390,7 @@ macro_rules! arena_mapping {
             let key: $key = $make_key(&src_ip, src_port);
             // Do not retain the recyclable HASH value pointer.
             let token = unsafe { atomic_load_u64($ob.get_ptr(&key)?) };
-            let (value, slot) = canonical_binding::<_, false>(&$arena, cfg, token, Some(&key))?;
+            let (value, slot) = canonical_binding::<_, false>(&$arena, cfg, token, &key)?;
             refresh_inbound_lease(value, now(), cfg.timeout_sec, !is_short_lived)?;
             Some((arena_token_index(token).to_be(), slot))
         }
@@ -1453,7 +1429,7 @@ macro_rules! arena_mapping {
                     if let Some(existing) = $ob.get_ptr(&key) {
                         let token = unsafe { atomic_load_u64(existing) };
                         if let Some((value, _)) =
-                            canonical_binding::<_, true>(&$arena, cfg, token, Some(&key))
+                            canonical_binding::<_, true>(&$arena, cfg, token, &key)
                             && refresh_inbound_lease(value, request.now, cfg.timeout_sec, !short)
                                 .is_some()
                         {
@@ -1499,7 +1475,7 @@ macro_rules! arena_mapping {
                 if arena_phase(initializing) != ARENA_INITIALIZING
                     || arena_reserved(initializing) != (allocated >> 16) as u16
                 {
-                    fail_arena_publication(slot, token, None);
+                    fail_arena_publication(slot, token);
                     return 0;
                 }
                 <$arena_ty as PortArenaOps>::set_identity(slot, cfg.$config_epoch);
@@ -1514,18 +1490,17 @@ macro_rules! arena_mapping {
                 if lease_phase(pending) != LEASE_PENDING
                     || unsafe { atomic_cmpxchg_u64(lease_ptr, pending, active) } != pending
                 {
-                    fail_arena_publication(slot, token, None);
+                    fail_arena_publication(slot, token);
                     return 0;
                 }
                 // The slot remains invisible to ingress until the key has a unique owner.
                 if $ob.insert(&key, &token, BPF_NOEXIST).is_err() {
-                    fail_arena_publication(slot, token, None);
+                    fail_arena_publication(slot, token);
                     let Some(owner) = $ob.get_ptr(&key) else {
                         return 0;
                     };
                     let winner = unsafe { atomic_load_u64(owner) };
-                    let Some((value, _)) =
-                        canonical_binding::<_, true>(&$arena, cfg, winner, Some(&key))
+                    let Some((value, _)) = canonical_binding::<_, true>(&$arena, cfg, winner, &key)
                     else {
                         return 0;
                     };

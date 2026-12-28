@@ -541,6 +541,10 @@ pub(crate) fn get_ifindex(ifname: &str) -> Option<u32> {
 }
 
 #[cfg(test)]
+#[path = "netlink_dump_tests.rs"]
+pub(crate) mod dump_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

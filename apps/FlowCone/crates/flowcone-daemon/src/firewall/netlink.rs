@@ -148,7 +148,7 @@ static STATIC_V6_MASQ_RANGES: LazyLock<[IpRange; 2]> =
 static STATIC_V6_ULA_RANGES: LazyLock<[IpRange; 1]> = LazyLock::new(|| [v6_range("fc00::/7")]);
 static STATIC_FWD6_RANGE: LazyLock<[IpRange; 1]> = LazyLock::new(|| [v6_range("::/0")]);
 
-pub(crate) struct NetlinkBatch {
+struct NetlinkBatch {
     buf: Vec<u8>,
     seq: u32,
 }
@@ -159,19 +159,18 @@ impl NetlinkBatch {
             buf: Vec::with_capacity(1024),
             seq: 1,
         };
-        batch.push_batch_begin();
+        batch.push_batch_marker(NFNL_MSG_BATCH_BEGIN);
         batch
     }
 
     pub(crate) fn reset(&mut self) {
         self.buf.clear();
-        self.push_batch_begin();
+        self.push_batch_marker(NFNL_MSG_BATCH_BEGIN);
     }
 
-    fn push_batch_begin(&mut self) {
+    fn push_batch_marker(&mut self, kind: u16) {
         self.buf.extend_from_slice(&20u32.to_ne_bytes());
-        self.buf
-            .extend_from_slice(&NFNL_MSG_BATCH_BEGIN.to_ne_bytes());
+        self.buf.extend_from_slice(&kind.to_ne_bytes());
         self.buf.extend_from_slice(&NLM_F_REQUEST.to_ne_bytes());
         self.buf.extend_from_slice(&self.seq.to_ne_bytes());
         self.buf.extend_from_slice(&0u32.to_ne_bytes());
@@ -218,27 +217,31 @@ impl NetlinkBatch {
         self.buf.resize(self.buf.len() + pad, 0);
     }
 
-    pub(crate) fn flush_set(&mut self, family_proto: u8, table: &str, set: &str) {
-        let msg_start = self.buf.len();
-        self.buf.resize(msg_start + 20, 0);
-
+    fn begin_set(&mut self, table: &str, set: &str) -> usize {
+        let start = self.buf.len();
+        self.buf.resize(start + 20, 0);
         self.push_nla_str(NFTA_SET_ELEM_LIST_TABLE, table);
         self.push_nla_str(NFTA_SET_ELEM_LIST_SET, set);
+        start
+    }
 
-        let msg_len = (self.buf.len() - msg_start) as u32;
-        let msg_type = ((NFNL_SUBSYS_NFTABLES as u16) << 8) | NFT_MSG_DELSETELEM;
-        let flags = NLM_F_REQUEST;
-        self.buf[msg_start..msg_start + 4].copy_from_slice(&msg_len.to_ne_bytes());
-        self.buf[msg_start + 4..msg_start + 6].copy_from_slice(&msg_type.to_ne_bytes());
-        self.buf[msg_start + 6..msg_start + 8].copy_from_slice(&flags.to_ne_bytes());
-        self.buf[msg_start + 8..msg_start + 12].copy_from_slice(&self.seq.to_ne_bytes());
-        self.buf[msg_start + 12..msg_start + 16].copy_from_slice(&0u32.to_ne_bytes());
-        self.buf[msg_start + 16] = family_proto;
-        self.buf[msg_start + 17] = 0;
-        self.buf[msg_start + 18] = 0;
-        self.buf[msg_start + 19] = 0;
+    fn finish_set(&mut self, start: usize, family: u8, op: u16, flags: u16) -> u32 {
+        let len = (self.buf.len() - start) as u32;
+        let kind = (u16::from(NFNL_SUBSYS_NFTABLES) << 8) | op;
+        let header = &mut self.buf[start..start + 20];
+        header[..4].copy_from_slice(&len.to_ne_bytes());
+        header[4..6].copy_from_slice(&kind.to_ne_bytes());
+        header[6..8].copy_from_slice(&(NLM_F_REQUEST | flags).to_ne_bytes());
+        let seq = self.seq;
+        header[8..12].copy_from_slice(&seq.to_ne_bytes());
+        header[16] = family;
+        self.seq = seq.wrapping_add(1).max(1);
+        seq
+    }
 
-        self.seq = self.seq.wrapping_add(1).max(1);
+    fn flush_set(&mut self, family: u8, table: &str, set: &str) {
+        let start = self.begin_set(table, set);
+        self.finish_set(start, family, NFT_MSG_DELSETELEM, 0);
     }
 
     pub(crate) fn add_set_elements(
@@ -247,13 +250,10 @@ impl NetlinkBatch {
         table: &str,
         set: &str,
         ranges: &[IpRange],
-        timeout_ms: u64,
-    ) {
-        let msg_start = self.buf.len();
-        self.buf.resize(msg_start + 20, 0);
-
-        self.push_nla_str(NFTA_SET_ELEM_LIST_TABLE, table);
-        self.push_nla_str(NFTA_SET_ELEM_LIST_SET, set);
+        ack: bool,
+    ) -> u32 {
+        let timeout_ms = super::nft::LIVENESS_TIMEOUT_SEC * 1000;
+        let msg_start = self.begin_set(table, set);
 
         let elems_nest = self.start_nested(NFTA_SET_ELEM_LIST_ELEMENTS);
         let mut elem_idx: u16 = 1;
@@ -282,44 +282,8 @@ impl NetlinkBatch {
         }
 
         self.end_nested(elems_nest);
-
-        let msg_len = (self.buf.len() - msg_start) as u32;
-        let msg_type = ((NFNL_SUBSYS_NFTABLES as u16) << 8) | NFT_MSG_NEWSETELEM;
-        let flags = NLM_F_REQUEST | NLM_F_CREATE;
-        self.buf[msg_start..msg_start + 4].copy_from_slice(&msg_len.to_ne_bytes());
-        self.buf[msg_start + 4..msg_start + 6].copy_from_slice(&msg_type.to_ne_bytes());
-        self.buf[msg_start + 6..msg_start + 8].copy_from_slice(&flags.to_ne_bytes());
-        self.buf[msg_start + 8..msg_start + 12].copy_from_slice(&self.seq.to_ne_bytes());
-        self.buf[msg_start + 12..msg_start + 16].copy_from_slice(&0u32.to_ne_bytes());
-        self.buf[msg_start + 16] = family_proto;
-        self.buf[msg_start + 17] = 0;
-        self.buf[msg_start + 18] = 0;
-        self.buf[msg_start + 19] = 0;
-
-        self.seq = self.seq.wrapping_add(1).max(1);
-    }
-
-    pub(crate) fn finish_in_place(&mut self) -> u32 {
-        let ack_seq = self.seq;
-        self.buf.extend_from_slice(&20u32.to_ne_bytes());
-        self.buf
-            .extend_from_slice(&NFNL_MSG_BATCH_END.to_ne_bytes());
-        self.buf
-            .extend_from_slice(&(NLM_F_REQUEST | NLM_F_ACK).to_ne_bytes());
-        self.buf.extend_from_slice(&ack_seq.to_ne_bytes());
-        self.buf.extend_from_slice(&0u32.to_ne_bytes());
-        self.buf.push(0);
-        self.buf.push(0);
-        self.buf
-            .extend_from_slice(&(NFNL_SUBSYS_NFTABLES as u16).to_be_bytes());
-        self.seq = self.seq.wrapping_add(1).max(1);
-        ack_seq
-    }
-
-    #[cfg(test)]
-    pub(crate) fn finish(mut self) -> (Vec<u8>, u32) {
-        let ack_seq = self.finish_in_place();
-        (self.buf, ack_seq)
+        let flags = NLM_F_CREATE | if ack { NLM_F_ACK } else { 0 };
+        self.finish_set(msg_start, family_proto, NFT_MSG_NEWSETELEM, flags)
     }
 }
 
@@ -366,63 +330,36 @@ impl NetlinkLivenessClient {
     }
 
     pub(crate) fn refresh(&mut self, spec: &LivenessRefreshSpec<'_>) -> Result<(), &'static str> {
-        if !(spec.src_v4 || spec.fwd_v4 || spec.src_v6 || spec.fwd_v6) {
-            return Ok(());
-        }
-
-        let timeout_ms = super::nft::LIVENESS_TIMEOUT_SEC * 1000;
+        use super::nft::{SET_FWD4, SET_FWD6, SET_V4, SET_V6};
+        let v6: &[IpRange] = if spec.is_v6_masq {
+            &*STATIC_V6_MASQ_RANGES
+        } else {
+            &*STATIC_V6_ULA_RANGES
+        };
+        let sets: [(bool, &str, &[IpRange]); 4] = [
+            (spec.src_v4, SET_V4, &STATIC_V4_RANGES),
+            (spec.fwd_v4, SET_FWD4, &*STATIC_FWD4_RANGE),
+            (spec.src_v6, SET_V6, v6),
+            (spec.fwd_v6, SET_FWD6, &*STATIC_FWD6_RANGE),
+        ];
+        let mut enabled = sets.into_iter().filter(|s| s.0).peekable();
         self.batch.reset();
-        let proto = spec.family_proto;
-
-        if spec.src_v4 {
-            self.batch.flush_set(proto, spec.table, super::nft::SET_V4);
-            self.batch.add_set_elements(
-                proto,
-                spec.table,
-                super::nft::SET_V4,
-                &STATIC_V4_RANGES,
-                timeout_ms,
-            );
-        }
-        if spec.fwd_v4 {
-            self.batch
-                .flush_set(proto, spec.table, super::nft::SET_FWD4);
-            self.batch.add_set_elements(
-                proto,
-                spec.table,
-                super::nft::SET_FWD4,
-                &*STATIC_FWD4_RANGE,
-                timeout_ms,
-            );
-        }
-        if spec.src_v6 {
-            let v6_ranges: &[IpRange] = if spec.is_v6_masq {
-                &*STATIC_V6_MASQ_RANGES
-            } else {
-                &*STATIC_V6_ULA_RANGES
+        // Linux 6.8 ignores ACK on BATCH_END. Netfilter delivers operation
+        // replies in order after commit or abort, so request just the last one.
+        let ack_seq = loop {
+            let Some((_, set, ranges)) = enabled.next() else {
+                return Ok(());
             };
-            self.batch.flush_set(proto, spec.table, super::nft::SET_V6);
-            self.batch.add_set_elements(
-                proto,
-                spec.table,
-                super::nft::SET_V6,
-                v6_ranges,
-                timeout_ms,
-            );
-        }
-        if spec.fwd_v6 {
-            self.batch
-                .flush_set(proto, spec.table, super::nft::SET_FWD6);
-            self.batch.add_set_elements(
-                proto,
-                spec.table,
-                super::nft::SET_FWD6,
-                &*STATIC_FWD6_RANGE,
-                timeout_ms,
-            );
-        }
-
-        let ack_seq = self.batch.finish_in_place();
+            self.batch.flush_set(spec.family_proto, spec.table, set);
+            let last = enabled.peek().is_none();
+            let seq = self
+                .batch
+                .add_set_elements(spec.family_proto, spec.table, set, ranges, last);
+            if last {
+                break seq;
+            }
+        };
+        self.batch.push_batch_marker(NFNL_MSG_BATCH_END);
         self.ensure_socket()?;
         let sock_fd = self.sock.as_ref().unwrap();
         let res = send_liveness_batch(sock_fd, &self.batch.buf, ack_seq, &mut self.reply_buf);
@@ -432,12 +369,6 @@ impl NetlinkLivenessClient {
         }
         res
     }
-}
-
-#[cfg(test)]
-pub(crate) fn refresh_liveness_netlink(spec: &LivenessRefreshSpec<'_>) -> Result<(), &'static str> {
-    let mut client = NetlinkLivenessClient::new();
-    client.refresh(spec)
 }
 
 fn send_liveness_batch(
@@ -473,10 +404,13 @@ fn send_liveness_batch(
                 u16::from_ne_bytes(reply_buf[offset + 4..offset + 6].try_into().unwrap());
             let nlmsg_seq =
                 u32::from_ne_bytes(reply_buf[offset + 8..offset + 12].try_into().unwrap());
-            if nlmsg_len < 16 || offset + nlmsg_len > n {
+            if nlmsg_len < 16 || nlmsg_len > n - offset {
                 return Err("netlink malformed reply");
             }
-            if nlmsg_type == NLMSG_ERROR && offset + 20 <= n {
+            if nlmsg_type == NLMSG_ERROR {
+                if nlmsg_len < 20 {
+                    return Err("netlink reply too short");
+                }
                 let errno =
                     i32::from_ne_bytes(reply_buf[offset + 16..offset + 20].try_into().unwrap());
                 if errno != 0 {
@@ -486,11 +420,7 @@ fn send_liveness_batch(
                     return Ok(());
                 }
             }
-            let aligned = (nlmsg_len + 3) & !3;
-            if aligned == 0 {
-                return Err("netlink malformed header");
-            }
-            offset += aligned;
+            offset += (nlmsg_len + 3) & !3;
         }
     }
 }
@@ -498,6 +428,15 @@ fn send_liveness_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_ack_cannot_borrow_trailing_zeroes_as_status() {
+        use crate::netlink::dump_tests::{frame, injected_pair};
+        let mut reply = frame(NLMSG_ERROR, 0, 7, &[]);
+        reply.extend([0; 4]);
+        let (sock, _peer) = injected_pair(&[reply]);
+        assert!(send_liveness_batch(&sock.into(), &[1], 7, &mut [0; 2048]).is_err());
+    }
 
     #[test]
     fn test_parse_v4_cidr() {
@@ -538,12 +477,25 @@ mod tests {
         let mut batch = NetlinkBatch::new();
         batch.flush_set(NFPROTO_INET, "fw4", "flowcone_v4");
         let ranges = [v4_range("10.0.0.0/8")];
-        batch.add_set_elements(NFPROTO_INET, "fw4", "flowcone_v4", &ranges, 15000);
-        let (bytes, ack_seq) = batch.finish();
+        batch.add_set_elements(NFPROTO_INET, "fw4", "flowcone_v4", &ranges, true);
+        batch.push_batch_marker(NFNL_MSG_BATCH_END);
+        let bytes = batch.buf;
 
         // Must start with BATCH_BEGIN (type 16, len 20)
         assert!(bytes.len() > 80);
-        assert_eq!(ack_seq, 4);
+        let add = 20 + u32::from_ne_bytes(bytes[20..24].try_into().unwrap()) as usize;
+        assert_eq!(
+            u16::from_ne_bytes(bytes[26..28].try_into().unwrap()),
+            NLM_F_REQUEST
+        );
+        assert_eq!(
+            u16::from_ne_bytes(bytes[add + 6..add + 8].try_into().unwrap()),
+            NLM_F_REQUEST | NLM_F_CREATE | NLM_F_ACK
+        );
+        assert_eq!(
+            u32::from_ne_bytes(bytes[add + 8..add + 12].try_into().unwrap()),
+            3
+        );
         let len0 = u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
         let type0 = u16::from_ne_bytes([bytes[4], bytes[5]]);
         assert_eq!(len0, 20);
@@ -567,6 +519,14 @@ mod tests {
         let last_type = u16::from_ne_bytes([bytes[last_start + 4], bytes[last_start + 5]]);
         assert_eq!(last_len, 20);
         assert_eq!(last_type, NFNL_MSG_BATCH_END);
+        assert_eq!(
+            u16::from_ne_bytes(bytes[last_start + 6..last_start + 8].try_into().unwrap()),
+            NLM_F_REQUEST
+        );
+        assert_eq!(
+            u32::from_ne_bytes(bytes[last_start + 8..last_start + 12].try_into().unwrap()),
+            4
+        );
     }
 
     #[test]
@@ -592,14 +552,35 @@ mod tests {
             fwd_v6: true,
             is_v6_masq: false,
         };
-        refresh_liveness_netlink(&spec).expect("initial refresh");
+        let mut client = NetlinkLivenessClient::new();
+        client.refresh(&spec).expect("initial refresh");
         std::thread::sleep(Duration::from_millis(300));
-        refresh_liveness_netlink(&spec).expect("refresh existing elements");
+        client.refresh(&spec).expect("refresh existing elements");
+
+        // An earlier failure must win over the final operation's ACK.
+        nft_apply("delete set inet flowcone_nl_test flowcone_v4\nflush set inet flowcone_nl_test flowcone_fwd6\n").unwrap();
+        assert_eq!(
+            client.refresh(&spec),
+            Err("netlink batch rejected by kernel")
+        );
+        let last =
+            super::super::nft::nft_output(&["list", "set", "inet", spec.table, "flowcone_fwd6"])
+                .unwrap();
+        assert!(!last.contains("elements ="), "{last}");
+        let only_last = LivenessRefreshSpec {
+            src_v4: false,
+            fwd_v4: false,
+            src_v6: false,
+            ..spec
+        };
+        client
+            .refresh(&only_last)
+            .expect("recover after rejected batch");
 
         // A missing table is only meaningful after proving we can update it.
         nft_apply("delete table inet flowcone_nl_test\n").unwrap();
         assert_eq!(
-            refresh_liveness_netlink(&spec),
+            client.refresh(&spec),
             Err("netlink batch rejected by kernel")
         );
     }
@@ -715,7 +696,8 @@ mod tests {
             fwd_v6: true,
             is_v6_masq: true,
         };
-        refresh_liveness_netlink(&spec).unwrap();
+        let mut client = NetlinkLivenessClient::new();
+        client.refresh(&spec).unwrap();
         for set in [SET_V4, SET_FWD4, SET_V6, SET_FWD6] {
             let raw = dump_test_elements(set);
             eprintln!("before expiry {set}: {raw:?}");
@@ -782,7 +764,7 @@ mod tests {
         assert_eq!(expired_live, live);
         assert!(expired_fallback.iter().all(|&n| n > 0));
 
-        refresh_liveness_netlink(&spec).unwrap();
+        client.refresh(&spec).unwrap();
         let (renewed_live, renewed_fallback) = snapshot(true);
         assert_eq!(renewed_fallback, expired_fallback);
         assert!(renewed_live.iter().zip(live).all(|(&new, old)| new > old));

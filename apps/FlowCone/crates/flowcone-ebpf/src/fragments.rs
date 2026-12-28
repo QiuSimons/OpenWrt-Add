@@ -1,12 +1,8 @@
 //! Fragment indices refer to stable slots retired after a reader grace period.
-use crate::engine::{acquire_arena_header, atomic_cmpxchg_u64, atomic_load_u64};
+use crate::engine::{acquire_arena_header as acquire, atomic_cmpxchg_u64, atomic_load_u64};
 use crate::*;
 use flowcone_common::*;
 
-#[inline(always)]
-unsafe fn acquire(p: *mut u64) -> u64 {
-    unsafe { acquire_arena_header(p) }
-}
 #[inline(always)]
 fn refresh(p: *mut u64, now: u32, first: bool) -> bool {
     let mut old = unsafe { acquire(p) };
@@ -55,14 +51,9 @@ fn key_equal<K>(a: &K, b: &K) -> bool {
 }
 
 macro_rules! family {
-    ($first:ident,$cold:ident,$tail:ident,$key:ty,$value:ty,$slot:ty,$map:ident,$arena:ident,$bits:ident,$matches:expr) => {
+    ($first:ident,$cold:ident,$tail:ident,$key:ty,$value:ty,$map:ident,$arena:ident,$bits:ident) => {
         #[inline(always)]
-        fn $tail(
-            key: &$key,
-            now: u32,
-            first: bool,
-            expected: Option<(&$value, bool)>,
-        ) -> Option<$value> {
+        pub fn $tail(key: &$key, now: u32) -> Option<$value> {
             let token = unsafe { atomic_load_u64($map.get_ptr(key)?) };
             let index = arena_token_index(token) as u32;
             if index >= FRAG_MAP_ENTRIES || arena_token_generation(token) == 0 {
@@ -78,16 +69,12 @@ macro_rules! family {
             if !key_equal(unsafe { &(*ptr).key }, key) {
                 return None;
             }
-            let value = unsafe { (*ptr).value };
-            if let Some((wanted, match_id)) = expected {
-                if !($matches)(&value, wanted, match_id) {
-                    return None;
-                }
-            }
-            if !refresh(unsafe { core::ptr::addr_of_mut!((*ptr).lease) }, now, first) {
+            if !refresh(unsafe { core::ptr::addr_of_mut!((*ptr).lease) }, now, false) {
                 return None;
             }
-            Some(value)
+            // The payload is immutable until GC drains this reader. Copying after
+            // refresh avoids holding the IPv6 address across the CAS loop.
+            Some(unsafe { (*ptr).value })
         }
         #[inline(always)]
         pub fn $first(key: &$key, value: &$value, match_id: bool) -> Option<$value> {
@@ -112,7 +99,7 @@ macro_rules! family {
                 return None;
             }
             let found = unsafe { (*ptr).value };
-            if !($matches)(&found, value, match_id) {
+            if found.ip != value.ip || (match_id && found.wan_id != value.wan_id) {
                 return None;
             }
             if arena_token_phase(token) == ARENA_INITIALIZING {
@@ -155,7 +142,7 @@ macro_rules! family {
                         return 0;
                     }
                     let old = unsafe { (*ptr).value };
-                    if !($matches)(&old, value, match_id) {
+                    if old.ip != value.ip || (match_id && old.wan_id != value.wan_id) {
                         let lease = unsafe { acquire(core::ptr::addr_of_mut!((*ptr).lease)) };
                         let age = value.last_seen.wrapping_sub(lease_seen(lease));
                         if (age as i32) >= 0 && age > FRAG_TIMEOUT_SEC {
@@ -267,64 +254,40 @@ macro_rules! family {
 family!(
     first_in4,
     first_in4_cold,
-    tail_in4_impl,
+    tail_in4,
     FragKey4,
     FragValue4,
-    FragArena4,
     FRAG_IN_V4,
     FRAG_ARENA_IN_V4,
-    FRAG_BITMAP_IN_V4,
-    |a: &FragValue4, b: &FragValue4, id: bool| a.ip == b.ip && (!id || a.wan_id == b.wan_id)
+    FRAG_BITMAP_IN_V4
 );
 family!(
     first_out4,
     first_out4_cold,
-    tail_out4_impl,
+    tail_out4,
     FragKey4,
     FragValue4,
-    FragArena4,
     FRAG_OUT_V4,
     FRAG_ARENA_OUT_V4,
-    FRAG_BITMAP_OUT_V4,
-    |a: &FragValue4, b: &FragValue4, id: bool| a.ip == b.ip && (!id || a.wan_id == b.wan_id)
+    FRAG_BITMAP_OUT_V4
 );
 family!(
     first_in6,
     first_in6_cold,
-    tail_in6_impl,
+    tail_in6,
     FragKey6,
     FragValue6,
-    FragArena6,
     FRAG_IN_V6,
     FRAG_ARENA_IN_V6,
-    FRAG_BITMAP_IN_V6,
-    |a: &FragValue6, b: &FragValue6, id: bool| a.ip == b.ip && (!id || a.wan_id == b.wan_id)
+    FRAG_BITMAP_IN_V6
 );
 family!(
     first_out6,
     first_out6_cold,
-    tail_out6_impl,
+    tail_out6,
     FragKey6,
     FragValue6,
-    FragArena6,
     FRAG_OUT_V6,
     FRAG_ARENA_OUT_V6,
-    FRAG_BITMAP_OUT_V6,
-    |a: &FragValue6, b: &FragValue6, id: bool| a.ip == b.ip && (!id || a.wan_id == b.wan_id)
+    FRAG_BITMAP_OUT_V6
 );
-#[inline(always)]
-pub fn tail_in4(k: &FragKey4, n: u32) -> Option<FragValue4> {
-    tail_in4_impl(k, n, false, None)
-}
-#[inline(always)]
-pub fn tail_out4(k: &FragKey4, n: u32) -> Option<FragValue4> {
-    tail_out4_impl(k, n, false, None)
-}
-#[inline(always)]
-pub fn tail_in6(k: &FragKey6, n: u32) -> Option<FragValue6> {
-    tail_in6_impl(k, n, false, None)
-}
-#[inline(always)]
-pub fn tail_out6(k: &FragKey6, n: u32) -> Option<FragValue6> {
-    tail_out6_impl(k, n, false, None)
-}

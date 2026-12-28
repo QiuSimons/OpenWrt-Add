@@ -142,13 +142,11 @@ fn protocol_path_cost_benchmark() {
                     assert_eq!(&output[..result.data_size_out as usize], expected);
                     samples.push(result.duration.as_nanos());
                 }
-                samples.sort_unstable();
+                let (median, p90) = crate::bench_stats::median_p90(&mut samples);
                 eprintln!(
-                    "PROTOCOL_PATH family={} inbound={inbound} path={name} n={} median_ns={} p90_ns={}",
+                    "PROTOCOL_PATH family={} inbound={inbound} path={name} n={} median_ns={median} p90_ns={p90}",
                     family.number(),
                     samples.len(),
-                    samples[256],
-                    samples[460]
                 );
             }
         }

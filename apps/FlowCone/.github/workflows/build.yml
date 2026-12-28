@@ -56,6 +56,9 @@ jobs:
             openwrt/nat6/files/nat6.init \
             openwrt/nat6/files/nat6-flowcone.init
           shellcheck -s sh openwrt/nat6/files/nat6.hotplug
+          python3 scripts/test-packages.py
+          python3 scripts/test-openwrt.py
+          node scripts/test-luci.cjs
 
   prepare:
     name: Prepare version and matrix
@@ -80,9 +83,11 @@ jobs:
           release_tag="flowcone_${version}"
           release_name="FlowCone ${version}"
 
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          echo "release_tag=${release_tag}" >> "$GITHUB_OUTPUT"
-          echo "release_name=${release_name}" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=${version}"
+            echo "release_tag=${release_tag}"
+            echo "release_name=${release_name}"
+          } >> "$GITHUB_OUTPUT"
 
           echo "Version: ${version}"
           echo "Release tag: ${release_tag}"
@@ -90,18 +95,22 @@ jobs:
       - name: Resolve latest SDK releases
         id: matrix
         shell: bash
+        env:
+          INPUT_MAJORS: ${{ inputs.openwrt_majors }}
         run: |
           set -euo pipefail
 
-          raw_majors="${{ inputs.openwrt_majors }}"
-          majors=$(echo "${raw_majors:-$OPENWRT_MAJORS}" | tr ',' ' ')
+          majors=$(echo "${INPUT_MAJORS:-$OPENWRT_MAJORS}" | tr ',' ' ')
+          [[ "$majors" =~ ^[[:space:]]*[0-9]+([[:space:]]+[0-9]+)*[[:space:]]*$ ]] || { echo "::error::Expected numeric OpenWrt majors"; exit 1; }
           echo "Target major versions: ${majors}"
 
           tags=""
-          for i in {1..3}; do
-            tags=$(git ls-remote --tags --refs https://github.com/openwrt/openwrt.git 2>/dev/null | awk -F'/' '{print $NF}' | sed 's/^v//' || true)
-            [ -n "$tags" ] && break
-            sleep 2
+          for attempt in {1..3}; do
+            if tags=$(git ls-remote --tags --refs https://github.com/openwrt/openwrt.git | awk -F'/' '{print $NF}' | sed 's/^v//') && [ -n "$tags" ]; then
+              break
+            fi
+            tags=""
+            if [ "$attempt" -lt 3 ]; then sleep 2; fi
           done
 
           if [ -z "$tags" ]; then
@@ -111,8 +120,7 @@ jobs:
 
           sdks=()
           for major in $majors; do
-            latest=$(echo "$tags" | grep -E "^${major}\.[0-9.]+$" | sort -V | tail -n 1 || true)
-            [ -z "$latest" ] && latest=$(echo "$tags" | grep -E "^${major}\." | sort -V | tail -n 1 || true)
+            latest=$(printf '%s\n' "$tags" | grep -E "^${major}\.[0-9]+\.[0-9]+$" | sort -V | tail -n 1 || true)
 
             if [ -n "$latest" ]; then
               echo "OpenWrt ${major} -> ${latest}"
@@ -168,6 +176,20 @@ jobs:
           echo "Building flowcone-daemon for target: $RUST_TARGET"
           cargo build --release --locked -p flowcone-daemon --target "$RUST_TARGET"
 
+          python3 - "$RUST_TARGET" <<'PY'
+          import hashlib, pathlib, sys
+          target = sys.argv[1]
+          daemon = pathlib.Path("target", target, "release", "flowcone").read_bytes()
+          bpf = pathlib.Path("crates/flowcone-daemon/ebpf/flowcone-ebpf.bin").read_bytes()
+          machine = {"x86_64": 62, "aarch64": 183, "riscv64gc": 243}[target.split("-")[0]]
+          for label, data, expected in [(target, daemon, machine), ("eBPF", bpf, 247)]:
+              if data[:6] != b"\x7fELF\x02\x01" or int.from_bytes(data[18:20], "little") != expected:
+                  sys.exit(f"Unexpected ELF architecture for {label}")
+              print(f"{label} SHA256: {hashlib.sha256(data).hexdigest()}")
+          if daemon.count(bpf) != 1:
+              sys.exit("Daemon must embed the checked-out eBPF object exactly once")
+          PY
+
           mkdir -p openwrt/flowcone/files
           cp "target/${RUST_TARGET}/release/flowcone" openwrt/flowcone/files/flowcone.bin
           chmod +x openwrt/flowcone/files/flowcone.bin
@@ -209,48 +231,11 @@ jobs:
           NO_SHFMT_CHECK: true
         run: bash .github/actions/sdk-failsafe/run-upstream-entrypoint.sh
 
-      - name: Show built files
-        shell: bash
-        run: |
-          echo "=== Built package files ==="
-          find bin/packages -type f | grep -E '\.(ipk|apk)$' || true
-          echo "==========================="
-
-      - name: Prepare renamed artifacts
-        shell: bash
+      - name: Validate and stage release packages
         env:
           ARCH: ${{ matrix.arch }}
           SDK: ${{ matrix.sdk }}
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          shopt -s nullglob
-          for f in $(find bin/packages -type f \( -name "*.ipk" -o -name "*.apk" \)); do
-            base="$(basename "$f")"
-            ext="${base##*.}"
-            name="${base%.*}"
-
-            # FlowCone packages only.
-            [[ "$base" == *flowcone* || "$base" == nat6* ]] || continue
-
-            # Architecture-independent packages ship once, from the x86_64 job.
-            noarch=0
-            [[ "$name" == *"_all"* || "$name" == *"-noarch"* || "$name" == luci-* || "$name" == nat6* ]] && noarch=1 || true
-            [[ $noarch == 1 && "$ARCH" != x86_64 ]] && continue || true
-
-            # Append the arch only when the package name does not already carry it.
-            suffix=""
-            [[ $noarch == 1 || "$name" == *"$ARCH"* ]] || suffix="-$ARCH"
-
-            # GitHub rewrites `~` to `.` in asset names, so sanitize locally too. The
-            # pattern needs \~ : a bare ~ does not match and the line becomes a no-op.
-            new_name="${name}${suffix}-openwrt-${SDK}.${ext}"
-            new_name="${new_name//\~/.}"
-            cp "$f" "dist/${new_name}"
-          done
-
-          files=(dist/*)
-          [ ${#files[@]} -gt 0 ] || { echo "::error::No package files were copied to dist"; exit 1; }
+        run: python3 scripts/prepare_packages.py "$ARCH" "$SDK"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
@@ -275,31 +260,26 @@ jobs:
           path: release-dist
           merge-multiple: true
 
-      # Every run re-publishes the complete set, so drop whatever is there instead of
-      # trying to match names: GitHub rewrites `~` to `.` on upload, which makes any
-      # name comparison miss and the upload fail with "already_exists".
-      - name: Clear existing release assets
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+      # Overwrite matching assets individually. Never empty a live release before upload.
+      - name: Check downloaded packages
         shell: bash
+        env:
+          SDKS: ${{ needs.prepare.outputs.sdks }}
         run: |
           set -euo pipefail
-          if assets=$(gh release view "$RELEASE_TAG" --json assets -q '.assets[].name' 2>&1); then
-            while IFS= read -r asset; do
-              [ -n "$asset" ] || continue
-              echo "Deleting $asset"
-              gh release delete-asset "$RELEASE_TAG" "$asset" --yes
-            done <<< "$assets"
-          elif [ "$assets" = "release not found" ]; then
-            # A missing/inaccessible repository can also return 404; do not hide it.
-            gh api "repos/$GH_REPO" --silent
-            echo "Release $RELEASE_TAG does not exist yet; no assets to clear."
-          else
-            printf '::error::Failed to inspect release %s: %s\n' "$RELEASE_TAG" "$assets" >&2
-            exit 1
-          fi
+          cd release-dist
+          shopt -s nullglob
+          versions=$(jq -er '.[]' <<< "$SDKS")
+          for sdk in $versions; do
+            for suffix in x86_64 aarch64_generic; do
+              files=(flowcone-*-"$suffix"-openwrt-"$sdk".apk flowcone_*_"$suffix"-openwrt-"$sdk".ipk)
+              [[ ${#files[@]} == 1 && -s "${files[0]}" ]] || { echo "::error::Expected one daemon for $sdk/$suffix"; exit 1; }
+            done
+            for name in nat6 luci-app-flowcone; do
+              files=("$name"[-_]*-openwrt-"$sdk".apk "$name"[-_]*-openwrt-"$sdk".ipk)
+              [[ ${#files[@]} == 1 && -s "${files[0]}" ]] || { echo "::error::Expected one $name for $sdk"; exit 1; }
+            done
+          done
 
       - name: Create or update GitHub release
         uses: softprops/action-gh-release@v3
@@ -307,6 +287,7 @@ jobs:
           tag_name: ${{ needs.prepare.outputs.release_tag }}
           name: ${{ needs.prepare.outputs.release_name }}
           files: release-dist/*
+          fail_on_unmatched_files: true
           overwrite_files: true
           generate_release_notes: true
           token: ${{ secrets.GITHUB_TOKEN }}

@@ -10,7 +10,6 @@ fn running(v4_enabled: bool, effective_v6: u32) -> AppliedState {
         ip6: [0x20; 16],
         effective_v6,
         v4_enabled,
-        v6_masq: effective_v6 == 2,
         liveness: true,
         ifindex: 17,
         present: true,
@@ -51,6 +50,12 @@ fn complete_old_pair_survives_tail_rotation_failure_and_retries() {
     assert!(!state.attachments.needs_retry());
     assert!(state.liveness_active());
     assert!(deadline.is_none());
+
+    // A periodic check must not cancel a pending firewall retry.
+    let pending = Instant::now() + RETRY_INTERVAL;
+    deadline = Some(pending);
+    assert!(!state.record_attachment_result(Ok(()), &mut deadline, || {}, || {}));
+    assert_eq!(deadline, Some(pending));
 }
 
 #[test]
@@ -119,6 +124,25 @@ fn missing_direction_with_failed_repairs_stops_bypass_until_pair_recovers() {
         state.liveness = true;
         assert!(state.liveness_active());
     }
+}
+
+#[test]
+fn retry_can_advance_but_not_postpone_a_due_probe() {
+    let mut deadline = Some(Instant::now() + RETRY_INTERVAL);
+    schedule_retry(&mut deadline, Duration::ZERO);
+    let due = deadline.unwrap();
+    assert!(due <= Instant::now());
+    schedule_retry(&mut deadline, RETRY_INTERVAL);
+    assert_eq!(deadline, Some(due));
+}
+
+#[test]
+fn failed_repair_cannot_delay_a_pending_flush() {
+    let mut state = running(true, 1);
+    let flush = Instant::now() + Duration::from_millis(5);
+    let mut deadline = Some(flush);
+    state.record_attachment_result(repair_failed(true), &mut deadline, || {}, || {});
+    assert_eq!(deadline, Some(flush));
 }
 
 #[test]

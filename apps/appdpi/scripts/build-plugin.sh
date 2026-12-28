@@ -52,7 +52,8 @@ echo "==> 导出应用清单"
 # 面板的「应用树」页读这份文件，不明文解析 300 KB 的 rulepack
 python3 "$ROOT/tools/export_apps.py" \
     --rulepack "$ROOT/rules/appdpi.rulepack" \
-    --out "$ROOT/openwrt/luci-app-appdpi/files/apps.json"
+    --out "$ROOT/openwrt/luci-app-appdpi/files/apps.json" \
+    --strip-orphans
 grep -qx 'openwrt/luci-app-appdpi/files/apps.json' "$ROOT/.gitignore" 2>/dev/null || \
     echo 'openwrt/luci-app-appdpi/files/apps.json' >> "$ROOT/.gitignore"
 

@@ -300,7 +300,7 @@ pub const SESSION_EVENT_RETIRED: u16 = 0x4000;
 #[cfg(not(target_arch = "bpf"))]
 unsafe impl aya::Pod for BindingValue6 {}
 
-/// Session creation notification event.
+/// IPv4 creation or retirement hint. Port zero signals resource pressure.
 /// `key.port` is in network byte order; `port` is allocated in host byte order.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -320,7 +320,7 @@ impl SessionEvent4 {
 #[cfg(not(target_arch = "bpf"))]
 unsafe impl aya::Pod for SessionEvent4 {}
 
-/// Session creation notification event for IPv6.
+/// IPv6 creation or retirement hint. Port zero signals resource pressure.
 /// `key.port` is in network byte order; `port` is allocated in host byte order.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
