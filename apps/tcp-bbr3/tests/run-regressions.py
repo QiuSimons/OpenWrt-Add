@@ -56,6 +56,8 @@ typedef uint64_t u64; typedef uint8_t __u8;
 #define unlikely(x) (x)
 #define likely(x) (x)
 #define noinline __attribute__((noinline))
+#define CONFIG_SYSCTL 1
+#define HZ 1000
 #define BW_SCALE 24
 #define USEC_PER_SEC 1000000
 #define TCP_CLOSE 7
@@ -77,7 +79,27 @@ struct tcp_bbr_info {u32 bbr_bw_lo, bbr_bw_hi, bbr_min_rtt,
 union tcp_cc_info {struct tcp_bbr_info bbr;};
 """
 STUBS = r"""
-struct tcp_sock {u32 delivered, mss_cache;};
+static u32 tcp_jiffies32;
+#define TCP_CA_Loss 4
+#define tcp_plb_update_state_upon_rto(sk,p) ((void)0)
+#define tcp_snd_cwnd(tp) ((tp)->cwnd)
+#define tcp_snd_cwnd_set(tp,v) ((tp)->cwnd=(v))
+#define __net_init
+#define __net_exit
+struct net {struct bbr_net bn;};
+struct ctl_table {void *data;};
+struct ctl_table_header {int id;};
+static struct ctl_table table[2];
+static struct ctl_table_header header;
+static int fail_alloc, fail_register, frees, unregisters, warnings;
+static int bbr_lfn_loss_thresh_pct=1, bbr_lfn_min_rtt_fresh_ms=15000;
+#define net_generic(net,id) (&(net)->bn)
+#define kmemdup(a,n,f) (fail_alloc ? NULL : table)
+#define register_net_sysctl_sz(a,p,t,n) (fail_register ? NULL : &header)
+#define kfree(t) do { if(t) frees++; } while(0)
+#define unregister_net_sysctl_table(h) (unregisters++)
+#define pr_warn_ratelimited(...) (warnings++)
+struct tcp_sock {u32 delivered, mss_cache, cwnd;};
 struct sock {struct bbr *state; struct bbr_ca_priv priv; struct tcp_sock tp; int sk_state;};
 static struct tcp_sock *tcp_sk(struct sock *s) {return &s->tp;}
 static int pct = 1;
@@ -122,18 +144,116 @@ static void reset(void) {
     memset(&rs, 0, sizeof(rs)); sk.state=&b; sk.priv.state=&b;
     b.min_rtt_us=100000; b.mode=BBR_PROBE_BW;
     b.cycle_idx=BBR_BW_PROBE_CRUISE; b.lfn_config_pct=1;
-    b.lfn_round_min_qd=~0U; b.inflight_hi=~0U; b.inflight_lo=~0U;
+    b.inflight_hi=~0U; b.inflight_lo=~0U;
     rs.prior_in_flight=1000; rs.interval_us=100000; rs.rtt_us=100000;
     pct=1; fresh=true;bdp_calls=0;rate_calls=0;init_calls=0;fail_init=false;
     b.sk=&sk;b.bw_hi[0]=1000;b.bw_lo=~0U;sk.tp.mss_cache=1460;sk.sk_state=1;
 }
 static void learned(void) {
-    b.lfn_floor=30; b.lfn_p_cruise=30; b.lfn_cruise_rounds=4;
+    b.lfn_floor=30; b.lfn_has_baseline=1; b.lfn_floor_stamp=tcp_jiffies32; b.lfn_cruise_rounds=4;
 }
 #define CHECK(expr) do { assert(expr); tests++; } while (0)
 """
 TESTS = r"""
+static void sample_round(int phase, u32 qd, u32 flight, u32 total, u32 lost) {
+    b.cycle_idx=phase; rs.rtt_us=100000+qd; rs.prior_in_flight=flight;
+    rs.acked_sacked=total-lost; rs.losses=lost;
+    bbr_lfn_note_sample(&sk,&rs); b.loss_round_start=1;
+    bbr_lfn_round_finish(&sk,b.mode,phase);
+}
+static void cruise(u32 qd, u32 lost) {
+    sample_round(BBR_BW_PROBE_CRUISE,qd,1000,1000,lost);
+}
+static void train(void) {
+    reset();
+    for(int i=0;i<4;i++) cruise(1000,43);
+    assert(b.lfn_floor==30 && b.lfn_p_probe==30 && b.lfn_cruise_rounds==4);
+}
+static void trip_slope(void) {
+    train(); sample_round(BBR_BW_PROBE_UP,1000,1100,1000,80);
+    assert(b.lfn_slope_bad && !b.lfn_cruise_rounds);
+}
+static void test_slope(void) {
+    train();
+    sample_round(BBR_BW_PROBE_UP,1000,8,8,1);
+    CHECK(!b.lfn_slope_bad && b.lfn_p_probe==30);
+    sample_round(BBR_BW_PROBE_UP,1000,499,1000,80);
+    sample_round(BBR_BW_PROBE_UP,1000,1000,8,1);
+    CHECK(!b.lfn_slope_bad && b.lfn_p_probe==30);
+    fresh=false; sample_round(BBR_BW_PROBE_UP,1000,1000,1000,80);fresh=true;
+    rs.delivered_ce=1;sample_round(BBR_BW_PROBE_UP,1000,1000,1000,80);rs.delivered_ce=0;
+    rs.is_app_limited=true;bbr_lfn_note_sample(&sk,&rs);rs.is_app_limited=false;
+    sample_round(BBR_BW_PROBE_UP,1000,1000,1000,80);
+    CHECK(!b.lfn_slope_bad && b.lfn_p_probe==30);
+    b.bw_lo=500;sample_round(BBR_BW_PROBE_UP,5000,250,250,20);
+    CHECK(b.lfn_slope_bad && !b.lfn_cruise_rounds);
+    train();b.bw_hi[0]=8;sample_round(BBR_BW_PROBE_UP,0,8,8,1);
+    CHECK(!b.lfn_slope_bad);
+    trip_slope();
+    for(int i=0;i<7;i++) cruise(3000,30);
+    CHECK(b.lfn_slope_bad && !bbr_lfn_thresh_tenths(&sk));
+    cruise(5000,25);
+    CHECK(!b.lfn_slope_bad && b.lfn_floor==30 && b.lfn_p_probe==30);
+    CHECK(bbr_lfn_thresh_tenths(&sk)==40);
+    trip_slope();
+    for(int i=0;i<7;i++) cruise(3000,30);
+    rs.delivered_ce=1;cruise(3000,30);rs.delivered_ce=0;cruise(3000,30);
+    CHECK(b.lfn_slope_bad);
+    for(int i=0;i<10;i++) cruise(3000,31);
+    CHECK(b.lfn_slope_bad && b.lfn_floor==30);
+    for(int i=0;i<10;i++) sample_round(BBR_BW_PROBE_CRUISE,3000,499,1000,0);
+    CHECK(b.lfn_slope_bad);
+    for(int i=0;i<3;i++) {cruise(2000,30);cruise(3000,30);}
+    CHECK(b.lfn_slope_bad);cruise(2000,30);CHECK(!b.lfn_slope_bad);
+    train();b.bw_hi[0]=100;
+    sample_round(BBR_BW_PROBE_UP,1000,100,51,4);
+    CHECK(!b.lfn_slope_bad && b.lfn_p_probe==30);
+    sample_round(BBR_BW_PROBE_UP,1000,100,52,4);
+    CHECK(b.lfn_slope_bad);
+    trip_slope();
+    for(int i=0;i<7;i++) cruise(3000,30);
+    cruise(5001,0);CHECK(!b.lfn_slow_rounds && b.lfn_slope_bad);
+    for(int i=0;i<7;i++) cruise(3000,30);
+    fresh=false;cruise(3000,30);fresh=true;
+    CHECK(!b.lfn_slow_rounds && b.lfn_slope_bad);
+    for(int i=0;i<7;i++) cruise(3000,30);
+    sample_round(BBR_BW_PROBE_CRUISE,3000,1051,1000,30);
+    CHECK(!b.lfn_slow_rounds && b.lfn_slope_bad);
+    reset();for(int i=0;i<10;i++) cruise(3000,30);
+    CHECK(!b.lfn_floor && !b.lfn_cruise_rounds);
+}
+static void test_history(void) {
+    tcp_jiffies32=~0U-5000;trip_slope();
+    tcp_jiffies32+=59*HZ;
+    for(int i=0;i<8;i++) cruise(3000,30);
+    CHECK(b.lfn_floor==30 && !b.lfn_slope_bad);
+    tcp_jiffies32+=HZ;rs.losses=30;rs.acked_sacked=970;bbr_lfn_note_sample(&sk,&rs);
+    CHECK(!b.lfn_floor && !b.lfn_cruise_rounds && b.lfn_round_invalid);
+    CHECK(!bbr_lfn_round_exempt(&sk,&rs) && b.round_lost==30);
+    tcp_jiffies32=0;train();tcp_jiffies32+=59*HZ;cruise(1000,30);
+    tcp_jiffies32+=2*HZ;cruise(3000,30);CHECK(b.lfn_floor==30);
+    train();rs.losses=100;rs.acked_sacked=900;bbr_lfn_note_sample(&sk,&rs);bbr_undo_cwnd(&sk);
+    CHECK(b.lfn_round_invalid && b.lfn_floor==30 && b.round_lost==100);
+    bbr_lfn_round_finish(&sk,b.mode,b.cycle_idx);
+    CHECK(b.lfn_floor==30 && b.lfn_cruise_rounds==4 && !b.lfn_round_invalid);
+    bbr_set_state(&sk,TCP_CA_Loss);bbr_set_state(&sk,0);bbr_undo_cwnd(&sk);
+    CHECK(!b.lfn_floor && !b.lfn_p_probe && !b.lfn_cruise_rounds && b.lfn_round_invalid);
+    cruise(1000,30);CHECK(!b.lfn_floor);cruise(1000,30);CHECK(b.lfn_cruise_rounds==1);
+    trip_slope();tcp_jiffies32+=60*HZ;cruise(3000,30);
+    CHECK(!b.lfn_slope_bad && !b.lfn_floor);
+}
+static void test_sysctl(void) {
+    struct net ok={0}, nomem={0}, rejected={0};
+    CHECK(!bbr_net_init(&ok) && ok.bn.hdr && table[0].data==&ok.bn.loss_thresh_pct);
+    bbr_net_exit(&ok);CHECK(frees==1 && unregisters==1);
+    fail_alloc=1;CHECK(!bbr_net_init(&nomem) && !nomem.bn.hdr && nomem.bn.loss_thresh_pct==1);
+    bbr_net_exit(&nomem);CHECK(frees==1 && unregisters==1);
+    fail_alloc=0;fail_register=1;
+    CHECK(!bbr_net_init(&rejected) && !rejected.bn.table && rejected.bn.min_rtt_fresh_ms==15000);
+    bbr_net_exit(&rejected);CHECK(frees==2 && unregisters==1 && warnings==2);
+}
 int main(void) {
+    test_slope();test_history();test_sysctl();
     u32 rate; int attr; union tcp_cc_info out;
     struct bbr_context ctx={0};bool update=true;
     reset(); CHECK(!bbr_lfn_calc_rate(0, 7, &rate));
@@ -147,7 +267,7 @@ int main(void) {
     CHECK(bbr_lfn_loss_tolerated(&sk,&rs));
     rs.losses=0; rs.acked_sacked=0; rs.rtt_us=120000;
     bbr_lfn_note_sample(&sk,&rs);
-    CHECK(b.lfn_round_min_qd==0 && b.lfn_round_max_qd==20000);
+    CHECK(b.lfn_round_has_rtt && b.lfn_round_max_qd==20000);
     CHECK(!bbr_lfn_loss_tolerated(&sk,&rs));
     CHECK(!bbr_lfn_round_exempt(&sk,&rs));
     CHECK(b.lfn_cruise_rounds==0);
@@ -166,7 +286,7 @@ int main(void) {
     /* Missing RTT samples and rounds below the packet minimum. */
     reset(); learned(); b.round_lost=30; b.round_acked=970;
     CHECK(!bbr_lfn_loss_tolerated(&sk,&rs));
-    b.lfn_round_min_qd=0; b.round_lost=1; b.round_acked=6;
+    b.lfn_round_has_rtt=1; b.round_lost=1; b.round_acked=6;
     CHECK(!bbr_lfn_loss_tolerated(&sk,&rs));
 
     /* An unfinished loss round must not stop PROBE_UP. */
@@ -289,7 +409,7 @@ int main(void) {
     CHECK(bbr_lfn_loss_tolerated(&sk,&rs));
     rs.rtt_us=105001;rs.losses=0;rs.acked_sacked=0;bbr_lfn_note_sample(&sk,&rs);
     CHECK(!bbr_lfn_loss_tolerated(&sk,&rs));
-    reset();b.mode=BBR_STARTUP;b.round_lost=501;b.round_acked=9499;b.lfn_round_min_qd=0;
+    reset();b.mode=BBR_STARTUP;b.round_lost=501;b.round_acked=9499;b.lfn_round_has_rtt=1;
     CHECK(!bbr_lfn_loss_tolerated(&sk,&rs));
     b.round_lost=500;b.round_acked=9500;b.lfn_round_max_qd=2000;
     CHECK(bbr_lfn_loss_tolerated(&sk,&rs));
@@ -395,13 +515,15 @@ def main():
         assert "!bbr_rs_lost(rs)" in function(source, "bbr_run_fast_path")
         assert "bbr_priv(sk)->diag_bw_valid = false;" in source
         helpers = [
+            "bbr_reset_full_bw", "bbr_is_probing_bandwidth", "bbr_exit_loss_recovery",
+            "bbr_net_init", "bbr_net_exit",
             "bbr_max_bw", "bbr_bw", "bbr_rate_bytes_per_sec",
             "bbr_lfn_class_cap", "bbr_lfn_class_margin", "bbr_lfn_class_roof",
             "bbr_lfn_roof_pkts", "bbr_lfn_bw_probing", "bbr_lfn_calc_rate",
             "bbr_lfn_round_measured", "bbr_lfn_running_rate", "bbr_lfn_ewma_step",
             "bbr_lfn_thresh_tenths", "bbr_lfn_active_thresh",
             "bbr_lfn_loss_tolerated", "bbr_lfn_round_exempt", "bbr_lfn_forget",
-            "bbr_lfn_note_sample", "bbr_lfn_round_reset", "bbr_lfn_round_finish",
+            "bbr_lfn_restore_confidence", "bbr_lfn_note_sample", "bbr_lfn_round_reset", "bbr_lfn_round_finish",
             "bbr_is_inflight_too_high", "bbr_handle_inflight_too_high",
             "bbr_adapt_upper_bounds", "bbr_update_latest_delivery_signals",
             "bbr_run_fast_path", "bbr_update_diag", "bbr_get_info",
@@ -410,12 +532,17 @@ def main():
         generated = PREFIX + "\n" + constants + "\n"
         for name in ("enum bbr_mode {", "enum bbr_pacing_gain_phase {", "enum bbr_ack_phase {", "struct bbr {", "struct bbr_context {"):
             generated += block(source, name) + "\n"
+        generated += block(source, "struct bbr_net {") + "\n"
         generated += block(compat, "struct bbr_ca_priv {") + "\n" + STUBS
         for name in ("bbr_ca_slow", "bbr_ca"):
             accessor = function(source, name)
             accessor = accessor.replace("bbr_ca_slow", "access_slow").replace("bbr_ca(", "access_ca(").replace("bbr_init(", "access_init(")
             generated += accessor + "\n"
-        generated += "\n".join(function(source, name) for name in helpers) + TESTS
+        generated += "\n".join(function(source, name) for name in helpers)
+        callbacks = source.replace("__bpf_kfunc static", "static")
+        for name in ("bbr_undo_cwnd", "bbr_set_state"):
+            generated += "\n" + function(callbacks, name)
+        generated += TESTS
         (work / "probe.c").write_text(generated)
         compiler = os.environ.get("CC", "cc")
         subprocess.run([compiler, "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter",
