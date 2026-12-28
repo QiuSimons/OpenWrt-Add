@@ -40,6 +40,61 @@ module.exports = async function checkSite(driver) {
 			assert.equal(text, [ setups[i < 16 ? 0 : 1], ...chosen ].join(' '));
 		});
 
+		/* A playable-looking poster can hide a missing decoder or a bad URL. */
+		const tour = await page.evaluate(async () => {
+			const dialog = document.getElementById('media');
+			const early = performance.getEntriesByType('resource').filter(r => r.name.includes('/screenshots/vantage-promo')).length;
+			document.getElementById('video-h').click();
+			const video = dialog.querySelector('video');
+			await new Promise((resolve, reject) => {
+				const fail = () => reject(new Error('Tour did not play: ' + video.currentSrc));
+				const timer = setTimeout(fail, 15000);
+				video.querySelector('source:last-of-type').addEventListener('error', fail, { once: true });
+				video.addEventListener('timeupdate', () => {
+					if (video.currentTime >= 0.5) { clearTimeout(timer); resolve(); }
+				});
+			});
+			const result = { early, open: dialog.open, seconds: Math.round(video.duration), width: video.videoWidth };
+			dialog.close();
+			return result;
+		});
+		assert.equal(tour.early, 0, 'no tour asset requested before opening the player');
+		assert.equal(tour.open, true);
+		assert.equal(tour.seconds, 27);
+		assert.ok(tour.width >= 1280);
+
+		const links = await page.evaluate(() => Array.from(document.querySelectorAll('#whats-new a'), a => a.href));
+		const feature = part => {
+			const link = links.find(url => url.includes(part));
+			assert.ok(link && link.startsWith(home + 'demo/'), 'Missing demo link for ' + part);
+			return link;
+		};
+		await page.goto(feature('#walk='));
+		assert.equal(await page.evaluate(async () => {
+			await window.__vantageDemoReady;
+			const view = window.__vantageDemoView;
+			await view.walkLoad;
+			return document.querySelector('.vt-walk')?.textContent.includes('Start the walk') && !view.walk?.running;
+		}), true);
+		await page.goto(feature('#uplink'));
+		assert.equal(await page.evaluate(async () => {
+			await window.__vantageDemoReady;
+			return document.querySelector('.vt-dproxy')?.textContent;
+		}), 'HomeProxy running');
+		await page.goto(feature('show=clients'));
+		assert.equal(await page.evaluate(async () => {
+			await window.__vantageDemoReady;
+			const group = document.querySelector('#vt-clients .vt-sort-group');
+			if (!group?.getClientRects().length) return false;
+			group.click();
+			return group.getAttribute('aria-pressed') === 'true' && document.querySelectorAll('#vt-clients .vt-group').length >= 2;
+		}), true);
+		await page.goto(feature('#support'));
+		assert.equal(await page.evaluate(async () => {
+			await window.__vantageDemoReady;
+			return document.querySelector('.vt-support-pre')?.textContent.includes('Active connections: 412 of 4096');
+		}), true);
+
 		await page.goto(home + 'demo/login.html?scenario=wired&bg=stars');
 		const login = await page.evaluate(() => {
 			const card = document.querySelector('.vt-login-card');
@@ -80,6 +135,33 @@ module.exports = async function checkSite(driver) {
 			return { summary, usage, deferred, loaded, shown: !!document.querySelector('.vt-walk'), started: !!view.walk?.running };
 		});
 		assert.deepEqual(walk, { summary: [ 'IPv4', 'IPv6' ], usage: '412 / 4096', deferred: true, loaded: true, shown: true, started: false });
+
+		/* A selection can save successfully while the actual palette script
+		   is missing from one of the static pages. Check the paint as well. */
+		await page.goto(feature('show=colors'));
+		const colors = await page.evaluate(async () => {
+			await window.__vantageDemoReady;
+			const shell = await L.require('menu-vantage');
+			const root = document.documentElement;
+			const bg = () => getComputedStyle(root).getPropertyValue('--bg').trim();
+			const before = bg();
+			const open = document.querySelector('#vt-tab-colors')?.getAttribute('aria-selected');
+			document.querySelector('input[name="vt-palette"][value="nord"]').click();
+			document.querySelector('.vt-clr-sw[aria-label="Violet"]').click();
+			await shell.lookChain;
+			return { open, palette: root.dataset.vtPalette, changed: bg() !== before,
+				bg: bg(), accent: root.style.getPropertyValue('--accent') };
+		});
+		assert.equal(colors.open, 'true');
+		assert.equal(colors.palette, 'nord');
+		assert.equal(colors.changed, true);
+		assert.ok(colors.accent);
+		await page.goto(home + 'demo/login.html');
+		const saved = await page.evaluate(() => {
+			const root = document.documentElement;
+			return [ root.dataset.vtPalette, getComputedStyle(root).getPropertyValue('--bg').trim(), root.style.getPropertyValue('--accent') ];
+		});
+		assert.deepEqual(saved, [ colors.palette, colors.bg, colors.accent ]);
 		assert.deepEqual(page.consoleErrors, []);
 		assert.deepEqual(page.pageErrors, []);
 	} finally {

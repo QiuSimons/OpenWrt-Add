@@ -82,7 +82,53 @@ test('poll budget: active two-radio dashboard, measured CPU and uplink, no fast 
 		assert.equal(v.cpuShown().pct, 25);
 		assert.deepEqual(v.st.uplinkRate, { rx: 3520000, tx: 928000 });
 		assert.equal(calls.filter(r => r.params.name === 'eth1').length, low ? 0 : 30);
-		assert.equal(calls.length, low ? 106 : 264);
+		/* +1/min over the pre-#7 baseline for one idle luci.vantage proxies check */
+		assert.equal(calls.length, low ? 107 : 265);
+	});
+});
+
+test('proxies: polls every 15s (30s in Low-power) when active, every 60s when empty, and stops when hidden or absent (#7)', async () => {
+	for (const low of [ false, true ]) await dashboard('proxies', low, async (c, v) => {
+		const ticks = [];
+		for (let s = 1; s <= 150; s++) {
+			v.hiddenHero = s > 60 && s <= 120;
+			const calls = await c.step(s);
+			if (calls.some(r => r.object === 'luci.vantage' && r.method === 'proxies')) ticks.push(s);
+		}
+		/* Low-power takes a full sample every 10s, so unhiding at s=121 wakes on s=130 */
+		assert.deepEqual(ticks, low ? [ 30, 60, 130 ] : [ 15, 30, 45, 60, 125, 140 ]);
+	});
+	await dashboard('ap', false, async (c, v) => {
+		const ticks = [];
+		for (let s = 1; s <= 120; s++) {
+			const calls = await c.step(s);
+			if (calls.some(r => r.object === 'luci.vantage' && r.method === 'proxies')) ticks.push(s);
+		}
+		assert.deepEqual(ticks, [ 60, 120 ], 'no suites running: checked once a minute');
+	});
+	await dashboard('proxies', false, async (c, v) => {
+		assert.equal(v.proxiesOff, true, 'older plugin without suites stops further polls');
+		const ticks = [];
+		for (let s = 1; s <= 120; s++) {
+			const calls = await c.step(s);
+			if (calls.some(r => r.object === 'luci.vantage' && r.method === 'proxies')) ticks.push(s);
+		}
+		assert.deepEqual(ticks, []);
+	}, c => {
+		c.change = (object, method, data) => {
+			if (object === 'luci.vantage' && method === 'proxies') delete data.suites;
+		};
+	});
+	await dashboard('proxies', false, async (c, v) => {
+		assert.notEqual(v.proxiesOff, true, 'a lost initial poll does not permanently disable proxies');
+		const calls = await c.step(5);
+		assert.ok(calls.some(r => r.object === 'luci.vantage' && r.method === 'proxies'), 'retries once the router answers');
+		assert.ok(v.m.proxies.length > 0);
+	}, c => {
+		c.change = (object, method) => {
+			if (c.t === 0 && (object === 'system' && method === 'info' || object === 'luci.vantage' && method === 'proxies'))
+				throw new Error('router unreachable');
+		};
 	});
 });
 
@@ -208,7 +254,8 @@ test('Low-power: flapping addresses use the same three reads once and stay withi
 			assert.equal(calls.filter(r => r.object === obj).length, 1, obj);
 		assert.equal(calls.filter(r => r.method === 'routes').length, 1);
 	}
-	assert.equal(count, 154);
+	/* +1/min over the pre-#7 baseline for one idle luci.vantage proxies check */
+	assert.equal(count, 155);
 }));
 
 test('Low-power: losing carrier alone on either WAN invalidates weights even with a healthy DSA conduit', () => dashboard('weighted', true, async (c, v) => {

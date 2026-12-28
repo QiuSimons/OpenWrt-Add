@@ -1322,6 +1322,313 @@ async function runSuite(driver, baseUrl) {
 		} finally { await page.close(); }
 	});
 
+	const phoneSortTest = (query, theme) => run(`Clients sort bar on phones (${theme}): order, direction, grouping, persistence and touch targets`, async () => {
+		const page = await driver.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+		try {
+			await page.goto(baseUrl + '/?' + query);
+			await waitReady(page);
+			const res = await page.evaluate(() => {
+				const bar = document.querySelector('#vt-clients .vt-sort-bar');
+				const thead = document.querySelector('#vt-clients thead');
+				const sel = bar.querySelector('.vt-sort-select');
+				const dir = bar.querySelector('.vt-sort-dir');
+				const grp = bar.querySelector('.vt-sort-group');
+				const macs = () => Array.from(document.querySelectorAll('#vt-clients tbody tr.vt-row')).map(tr => tr.getAttribute('data-mac').slice(-2));
+				const initial = {
+					barDisplay: getComputedStyle(bar).display,
+					theadDisplay: getComputedStyle(thead).display,
+					grpHidden: grp.hidden,
+					selectH: sel.getBoundingClientRect().height,
+					dirH: dir.getBoundingClientRect().height,
+					overflow: document.documentElement.scrollWidth - window.innerWidth
+				};
+				/* sort Wi-Fi by Signal (strongest first: 07 is -46 dBm, 02 is -81 dBm) */
+				sel.value = 'signal';
+				sel.dispatchEvent(new Event('change', { bubbles: true }));
+				const sigDesc = [ macs()[0], macs()[macs().length - 1] ];
+				dir.click();
+				const sigAsc = [ macs()[0], macs()[macs().length - 1] ];
+
+				/* switch to Wired (has VLAN 3, VLAN 30 and untagged br-lan -> By network shown) */
+				const wiredBtn = Array.from(document.querySelectorAll('#vt-clients .vt-kind')).find(b => /Wired/.test(b.textContent));
+				wiredBtn.click();
+				const wiredGrpVisible = !grp.hidden && grp.getAttribute('aria-pressed') === 'false';
+				const grpH = grp.getBoundingClientRect().height;
+				grp.click();
+				const grouped = {
+					pressed: grp.getAttribute('aria-pressed'),
+					selectVal: sel.value,
+					heads: document.querySelectorAll('#vt-clients tbody tr.vt-group').length
+				};
+				grp.click();
+				const ungrouped = {
+					pressed: grp.getAttribute('aria-pressed'),
+					heads: document.querySelectorAll('#vt-clients tbody tr.vt-group').length,
+					overflow: document.documentElement.scrollWidth - window.innerWidth
+				};
+				return { initial, sigDesc, sigAsc, wiredGrpVisible, grpH, grouped, ungrouped };
+			});
+			assert.equal(res.initial.barDisplay, 'flex');
+			assert.equal(res.initial.theadDisplay, 'none');
+			assert.equal(res.initial.grpHidden, false, 'local lan stations + AP stations with unknown network -> By network shown');
+			assert.ok(res.initial.selectH >= 44 && res.initial.dirH >= 44, 'touch controls >= 44px');
+			assert.ok(res.initial.overflow <= 1 && res.ungrouped.overflow <= 1, 'no horizontal overflow');
+			assert.deepEqual(res.sigDesc, [ '07', '02' ]);
+			assert.deepEqual(res.sigAsc, [ '02', '07' ]);
+			assert.equal(res.wiredGrpVisible, true);
+			assert.ok(res.grpH >= 44, 'By network button >= 44px on touch');
+			assert.equal(res.grouped.pressed, 'true');
+			assert.equal(res.grouped.selectVal, 'net');
+			assert.ok(res.grouped.heads >= 2, 'group headings rendered on card layout');
+			assert.deepEqual({ pressed: res.ungrouped.pressed, heads: res.ungrouped.heads }, { pressed: 'false', heads: 0 });
+
+			/* narrow 320px phone with By network shown: still no horizontal overflow */
+			await page.setViewport(320, 700);
+			await waitLayout(page);
+			const narrowOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+			assert.ok(narrowOverflow <= 1, `320px overflow ${narrowOverflow}px`);
+
+			/* desktop width hides the sort bar and shows thead with the saved Wi-Fi sort intact */
+			await page.setViewport(1440, 900);
+			await waitLayout(page);
+			const desk = await page.evaluate(() => {
+				const wifiBtn = Array.from(document.querySelectorAll('#vt-clients .vt-kind')).find(b => /Wi-Fi/.test(b.textContent));
+				wifiBtn.click();
+				return {
+					barDisplay: getComputedStyle(document.querySelector('#vt-clients .vt-sort-bar')).display,
+					theadDisplay: getComputedStyle(document.querySelector('#vt-clients thead')).display,
+					sorted: document.querySelector('#vt-clients th.vt-th-signal').getAttribute('aria-sort')
+				};
+			});
+			assert.deepEqual(desk, { barDisplay: 'none', theadDisplay: 'table-header-group', sorted: 'ascending' });
+			/* saved sort survives reload, then clean up localStorage for later tests */
+			await page.setViewport(390, 844);
+			await page.goto(baseUrl + '/?' + query);
+			await waitReady(page);
+			const reloaded = await page.evaluate(() => {
+				const sel = document.querySelector('#vt-clients .vt-sort-select');
+				const dir = document.querySelector('#vt-clients .vt-sort-dir');
+				const macs = Array.from(document.querySelectorAll('#vt-clients tbody tr.vt-row')).map(tr => tr.getAttribute('data-mac').slice(-2));
+				try { localStorage.removeItem('vantage.sort.v1'); } catch (e) {}
+				return { val: sel.value, label: dir.getAttribute('aria-label'), ends: [ macs[0], macs[macs.length - 1] ] };
+			});
+			assert.deepEqual(reloaded, { val: 'signal', label: 'Ascending, reverse order', ends: [ '02', '07' ] });
+			assert.deepEqual(page.consoleErrors.filter(e => theme !== 'Bootstrap' || !/404 \(Not Found\)/.test(e)), []);
+			assert.deepEqual(page.pageErrors, []);
+		} finally {
+			try { await page.evaluate(() => { localStorage.removeItem('vantage.sort.v1'); }); } catch (e) {}
+			await page.close();
+		}
+	});
+	await phoneSortTest('scenario=router', 'Vantage');
+	await phoneSortTest('scenario=router&theme=bootstrap', 'Bootstrap');
+
+	const supportTest = (query, theme) => run(`Support summary (${theme}): previews clean local text on 320px phone at 150% text and copies`, async () => {
+		const page = await driver.newPage({ viewport: { width: 320, height: 700 }, hasTouch: true });
+		try {
+			await page.goto(baseUrl + '/?' + query + '&text=150');
+			await waitReady(page);
+			const res = await page.evaluate(async () => {
+				const open = document.querySelector('.vt-support-open');
+				const btnH = open.getBoundingClientRect().height;
+				open.click();
+				await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+				const pre = document.querySelector('.vt-support-pre');
+				const copy = document.querySelector('.vt-support-copy');
+				const body = document.querySelector('.vt-drawer-body');
+				const text = pre ? pre.textContent : '';
+				const fits = body ? body.scrollWidth <= body.clientWidth + 1 : false;
+				const copyH = copy ? copy.getBoundingClientRect().height : 0;
+				return {
+					btnH, copyH, fits, hash: location.hash,
+					hasVantage: /^Vantage: \d+\.\d+/m.test(text),
+					hasSampling: /Sampling:\n- Power mode:/.test(text),
+					hasCaps: /Capabilities:\n- Device naming:/.test(text),
+					hasCounts: /Counts:\n- Role:/.test(text),
+					leaked: [ '192.0.2.', '198.51.100.', '203.0.113.', '00:00:5E', 'DocNet', 'doc-ap-hall', 'doc-laptop' ].filter(s => text.includes(s))
+				};
+			});
+			assert.ok(res.btnH >= 44 && res.copyH >= 44, 'touch buttons >= 44px');
+			assert.equal(res.fits, true, 'preview wraps inside 320px drawer at 150% text');
+			assert.equal(res.hash, '#support');
+			assert.equal(res.hasVantage && res.hasSampling && res.hasCaps && res.hasCounts, true);
+			assert.deepEqual(res.leaked, []);
+			assert.deepEqual(page.consoleErrors.filter(e => theme !== 'Bootstrap' || !/404 \(Not Found\)/.test(e)), []);
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+	await supportTest('scenario=router', 'Vantage');
+	await supportTest('scenario=router&theme=bootstrap', 'Bootstrap');
+
+	const proxyTest = (query, theme) => run(`Proxies in network path (${theme}): badges, menu-gated link, phone/compact layout and uplink drawer (#7)`, async () => {
+		const page = await driver.newPage({ viewport: { width: 1440, height: 900 } });
+		try {
+			await page.goto(baseUrl + '/?' + query);
+			await waitReady(page);
+			const readBadges = () => page.evaluate(() => {
+				const box = document.querySelector('.vt-link-proxies');
+				const items = Array.from(box.querySelectorAll('.vt-link-proxy')).map(n => ({
+					tag: n.tagName.toLowerCase(),
+					href: n.getAttribute('href'),
+					on: n.classList.contains('vt-link-proxy-on'),
+					name: n.querySelector('.vt-link-proxy-name').textContent,
+					state: n.querySelector('.vt-link-proxy-state').textContent
+				}));
+				return { hidden: box.hidden, overflow: document.documentElement.scrollWidth - window.innerWidth, items };
+			});
+			const desk = await readBadges();
+			assert.equal(desk.hidden, false);
+			assert.ok(desk.overflow <= 1);
+			assert.deepEqual(desk.items, [
+				{ tag: 'a', href: '/cgi-bin/luci/admin/services/openclash', on: true, name: 'OpenClash', state: 'running' },
+				{ tag: 'span', href: null, on: false, name: 'PassWall', state: 'stopped' },
+				{ tag: 'span', href: null, on: true, name: 'sing-box', state: 'running' }
+			]);
+			/* phone width and compact path keep zero overflow */
+			await page.setViewport(390, 844);
+			await waitLayout(page);
+			assert.ok((await readBadges()).overflow <= 1, 'phone overflow');
+			await page.evaluate(() => window.__vantageView.setPathForm('compact'));
+			await waitLayout(page);
+			assert.ok((await readBadges()).overflow <= 1, 'compact phone overflow');
+			/* Uplink drawer lists the suites */
+			const drawerProxies = await page.evaluate(async () => {
+				document.querySelector('.vt-node-gw').click();
+				await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+				return Array.from(document.querySelectorAll('.vt-drawer .vt-dproxy')).map(d => ({
+					linked: !!d.querySelector('a'),
+					text: d.textContent.trim()
+				}));
+			});
+			assert.deepEqual(drawerProxies, [
+				{ linked: true, text: 'OpenClash running' },
+				{ linked: false, text: 'PassWall stopped' },
+				{ linked: false, text: 'sing-box running' }
+			]);
+			assert.deepEqual(page.consoleErrors.filter(e => theme !== 'Bootstrap' || !/404 \(Not Found\)/.test(e)), []);
+			assert.deepEqual(page.pageErrors, []);
+		} finally {
+			try { await page.evaluate(() => { localStorage.removeItem('vantage.path.v1'); }); } catch (e) {}
+			await page.close();
+		}
+	});
+	await proxyTest('scenario=proxies', 'Vantage');
+	await proxyTest('scenario=proxies&theme=bootstrap', 'Bootstrap');
+
+	await run('Theme palettes & custom colours: predefined dark/light palettes, auto-adapted overrides and theme-color meta', async () => {
+		const page = await driver.newPage({ viewport: { width: 1440, height: 900 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=router&dark=true&palette=nord');
+			await waitReady(page);
+			const nord = await page.evaluate(() => {
+				const cs = getComputedStyle(document.documentElement);
+				return {
+					palette: document.documentElement.getAttribute('data-vt-palette'),
+					bg: cs.getPropertyValue('--bg').trim(),
+					accent: cs.getPropertyValue('--accent').trim(),
+					vAccent: cs.getPropertyValue('--v-accent').trim()
+				};
+			});
+			assert.equal(nord.palette, 'nord');
+			assert.equal(nord.bg, '#242933');
+			assert.equal(nord.accent, '#88c0d0');
+			assert.equal(nord.vAccent, '#88c0d0');
+
+			await page.goto(baseUrl + '/?scenario=router&dark=true&palette=oled&colors=' + encodeURIComponent('accent:38bdf8 warn:f59e0b d.surface:081020'));
+			await waitReady(page);
+			const customDark = await page.evaluate(() => {
+				const cs = getComputedStyle(document.documentElement);
+				return {
+					bg: cs.getPropertyValue('--bg').trim(),
+					accent: cs.getPropertyValue('--accent').trim(),
+					warn: cs.getPropertyValue('--warn').trim(),
+					chart1: cs.getPropertyValue('--v-chart-1').trim(),
+					overflow: document.documentElement.scrollWidth > window.innerWidth + 1
+				};
+			});
+			assert.equal(customDark.bg, 'rgb(8, 16, 32)');
+			assert.equal(customDark.accent, 'rgb(56, 189, 248)');
+			assert.equal(customDark.warn, 'rgb(245, 158, 11)');
+			assert.equal(customDark.overflow, false);
+
+			/* Same shared custom spec auto-adapts cleanly in light mode */
+			await page.goto(baseUrl + '/?scenario=router&dark=false&palette=oled&colors=' + encodeURIComponent('accent:38bdf8 warn:f59e0b surface:081020'));
+			await waitReady(page);
+			const customLight = await page.evaluate(() => {
+				const cs = getComputedStyle(document.documentElement);
+				return {
+					bg: cs.getPropertyValue('--bg').trim(),
+					accentText: cs.getPropertyValue('--accent-text').trim()
+				};
+			});
+			assert.notEqual(customLight.bg, 'rgb(8, 16, 32)', 'shared dark surface auto-adapts to light canvas');
+			assert.notEqual(customLight.accentText, 'rgb(56, 189, 248)', 'bright cyan accent darkens for light-mode AA text');
+
+			/* Clearing custom colors restores OLED light tokens cleanly */
+			await page.evaluate(() => window.vantagePalette.apply({ palette: 'oled', colors: '-' }));
+			const cleared = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--bg').trim());
+			assert.equal(cleared, '#f2f4f7');
+
+			/* Appearance 4-tab header geometry: none of Display/Colors/Dashboard/Updates wrap onto two lines */
+			const tabsOk = await page.evaluate(() => {
+				const box = document.createElement('div');
+				box.className = 'vt-appearance';
+				box.style.top = '16px';
+				box.style.left = '16px';
+				const strip = document.createElement('div');
+				strip.className = 'vt-pref-tabs';
+				for (const title of [ 'Display', 'Colors', 'Dashboard', 'Updates' ]) {
+					const btn = document.createElement('button');
+					btn.type = 'button';
+					btn.className = 'vt-pref-tab';
+					const ico = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+					ico.setAttribute('width', '16');
+					ico.setAttribute('height', '16');
+					const sp = document.createElement('span');
+					sp.setAttribute('data-text', title);
+					sp.textContent = title;
+					btn.append(ico, sp);
+					strip.appendChild(btn);
+				}
+				box.appendChild(strip);
+				/* Opening Colors puts native pickers inside Appearance. An
+				   empty tab strip alone didn't exercise WebKit's layout. */
+				const picker = document.createElement('input');
+				picker.type = 'color';
+				picker.className = 'vt-clr-pick';
+				picker.value = '#38bdf8';
+				box.appendChild(picker);
+				document.body.appendChild(box);
+				const stripRect = strip.getBoundingClientRect();
+				const pickerRect = picker.getBoundingClientRect();
+				const pickerVisible = pickerRect.width > 0 && pickerRect.height > 0;
+				const labels = Array.from(strip.querySelectorAll('.vt-pref-tab > span')).map(sp => {
+					const r = sp.getBoundingClientRect();
+					const lh = parseFloat(getComputedStyle(sp).lineHeight) || 16;
+					return {
+						text: sp.textContent,
+						singleLine: r.height <= lh * 1.35,
+						clipped: r.right > stripRect.right + 1 || r.left < stripRect.left - 1,
+						overflow: sp.scrollWidth > sp.clientWidth + 1
+					};
+				});
+				const boxOverflow = box.scrollWidth > box.clientWidth + 1;
+				box.remove();
+				return { labels, boxOverflow, pickerVisible };
+			});
+			assert.equal(tabsOk.pickerVisible, true, 'native colour picker renders in Appearance');
+			assert.equal(tabsOk.boxOverflow, false, 'Appearance popover has no horizontal overflow');
+			for (const l of tabsOk.labels) {
+				assert.equal(l.singleLine, true, 'Appearance tab stays on one line: ' + l.text);
+				assert.equal(l.clipped, false, 'Appearance tab is not clipped: ' + l.text);
+				assert.equal(l.overflow, false, 'Appearance tab does not overflow: ' + l.text);
+			}
+
+			assert.deepEqual(page.consoleErrors, []);
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+
 	await run('Bootstrap fallback (?theme=bootstrap): renders cleanly without Vantage theme CSS', async () => {
 		const page = await driver.newPage({ viewport: { width: 1280, height: 900 } });
 		try {

@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
-<meta name="description" content="A LuCI theme and live dashboard for OpenWrt. Try four simulated networks in your browser, or install Vantage on OpenWrt 25.12 or 24.10.">
+<meta name="description" content="A LuCI theme and live dashboard for OpenWrt. Try the Wi-Fi walk test, compare uplinks and explore eight colour palettes on four simulated networks.">
 <meta property="og:title" content="Vantage — LuCI theme and dashboard for OpenWrt">
-<meta property="og:description" content="Explore the network path, inspect Wi-Fi clients and follow firewall rules in a live LuCI demo.">
+<meta property="og:description" content="Check Wi-Fi room by room, follow traffic across access points and see what your firewall lets through. Try Vantage in your browser.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://anothadev.github.io/luci-theme-vantage/">
 <meta property="og:image" content="https://anothadev.github.io/luci-theme-vantage/screenshots/dashboard-dark.png">
@@ -50,6 +50,7 @@
 		<a class="brand" href="./"><img src="demo/luci-static/vantage/logo.svg" width="35" height="35" alt="">Vantage</a>
 		<nav id="main-nav" aria-label="Primary">
 			<a href="#showcase">Explore</a>
+			<a href="#whats-new">New in 1.5</a>
 			<a href="#scenarios">Demo networks</a>
 			<a href="#install">Install</a>
 			<a href="https://github.com/anothaDev/luci-theme-vantage/blob/main/docs/INSTALL.md">Docs <svg><use href="#out"/></svg></a>
@@ -91,7 +92,7 @@
 			</svg>
 		</div>
 		<h1>Vantage for OpenWrt</h1>
-		<p>A LuCI theme and live dashboard. See who’s connected, follow traffic across access points and spot weak Wi-Fi links.</p>
+		<p>A LuCI theme and live dashboard. See who’s connected, follow traffic across access points and check Wi-Fi room by room.</p>
 		<div class="actions">
 			<a class="btn primary" href="demo/">Try the live demo <svg><use href="#out"/></svg></a>
 			<a class="btn" href="#install"><svg><use href="#download"/></svg> Install Vantage</a>
@@ -104,44 +105,53 @@
 				<button type="button" role="tab" id="tab-path" aria-selected="true" aria-controls="panel-path"><svg><use href="#dashboard"/></svg> Dashboard</button>
 				<button type="button" role="tab" id="tab-clients" aria-selected="false" aria-controls="panel-clients" tabindex="-1"><svg><use href="#clients"/></svg> Clients</button>
 				<button type="button" role="tab" id="tab-fw" aria-selected="false" aria-controls="panel-fw" tabindex="-1"><svg><use href="#shield"/></svg> Firewall</button>
-				<button type="button" role="tab" id="tab-shell" aria-selected="false" aria-controls="panel-shell" tabindex="-1"><svg><use href="#rail"/></svg> Navigation</button>
+				<button type="button" role="tab" id="tab-shell" aria-selected="false" aria-controls="panel-shell" tabindex="-1"><svg><use href="#rail"/></svg> Theme</button>
 				<button type="button" role="tab" id="tab-luci" aria-selected="false" aria-controls="panel-luci" tabindex="-1"><svg><use href="#pulse"/></svg> Status</button>
 			</div>
 			<button type="button" id="video-h" aria-haspopup="dialog"><svg><use href="#play"/></svg> Watch tour <span>0:27</span></button>
-			<noscript><a href="screenshots/vantage-promo.mp4">Watch tour</a></noscript>
+			<noscript>Watch tour · <a href="screenshots/vantage-promo.mp4">MP4</a> · <a href="screenshots/vantage-promo.webm">WebM</a></noscript>
 		</div>
 		<div class="panel" role="tabpanel" id="panel-path" aria-labelledby="tab-path">
 			<div class="frame">
 				<a class="preview" title="Open in the demo" href="demo/?scenario=home" aria-label="Open dashboard in the demo">
-					<img src="screenshots/dashboard-dark.png" width="2000" height="1255" alt="Vantage dashboard with live traffic, system health and Wi-Fi radios" fetchpriority="high" id="hero-preview-img">
-					<img src="screenshots/network-path.png" width="1920" height="1770" alt="Router and paired access points, their clients and traffic" loading="lazy" decoding="async" hidden>
-					<img src="screenshots/compact-path.png" width="1920" height="1335" alt="Condensed lines for a busy multi-AP network" loading="lazy" decoding="async" hidden>
+					<picture>
+						<source id="hero-phone-light" media="(max-width: 560px) and (prefers-color-scheme: light)" srcset="screenshots/mobile-light.png">
+						<source media="(max-width: 560px)" srcset="screenshots/mobile.png">
+						<source id="hero-desktop-light" media="(prefers-color-scheme: light)" srcset="screenshots/dashboard-light.png">
+						<img src="screenshots/dashboard-dark.png" width="2000" height="1305" alt="Vantage dashboard with live traffic, system health and Wi-Fi radios" fetchpriority="high" id="hero-preview-img">
+					</picture>
+					<img src="screenshots/dual-wan.png" data-demo="demo/?scenario=multiwan#uplink" width="1944" height="858" alt="Two WAN lines with HomeProxy running, active connections and separate IPv4 and IPv6 routes" loading="lazy" decoding="async" hidden>
+					<img src="screenshots/router.png" data-demo="demo/?scenario=wired" width="1578" height="1430" alt="A wired gateway feeding three paired access points, one offline" loading="lazy" decoding="async" hidden>
+					<img src="screenshots/compact-path.png" width="1650" height="1016" alt="Four radios, ten networks and six wired ports in compact view" loading="lazy" decoding="async" hidden>
 				</a>
 				<button type="button" class="icon enlarge" aria-label="Enlarge screenshot" title="Enlarge screenshot" aria-haspopup="dialog"><svg><use href="#expand"/></svg></button>
 			</div>
 			<div class="caption">
-				<div><h2>Follow the network path</h2><p>Trace a connection from the uplink through a switch port or radio to the devices on it. Use Customize to hide or resize tiles, switch to a compact path and choose up to three provider tiles.</p></div>
+				<div><h2>Follow the network path</h2><p>Trace a connection from the uplink to a switch port, radio or paired access point. Use Customize to resize tiles, switch to a compact path and choose up to three provider tiles.</p></div>
 				<div class="views" role="group" aria-label="Screenshots">
 					<button type="button" aria-pressed="true">Overview</button>
-					<button type="button" aria-pressed="false">Network path</button>
+					<button type="button" aria-pressed="false">Dual WAN</button>
+					<button type="button" aria-pressed="false">Access points</button>
 					<button type="button" aria-pressed="false">Compact path</button>
 				</div>
 			</div>
 		</div>
 		<div class="panel" role="tabpanel" id="panel-clients" aria-labelledby="tab-clients" hidden>
 			<div class="frame">
-				<a class="preview" title="Open in the demo" href="demo/?scenario=home#client=00:00:5e:00:53:02" aria-label="Inspect the porch camera in the demo">
-					<img src="screenshots/client-drawer.png" width="2000" height="1255" alt="Device details alongside the client list" loading="lazy" decoding="async">
-					<img src="screenshots/clients-all.png" data-demo="demo/?scenario=home" width="1233" height="720" alt="Wired and wireless devices grouped by connection" loading="lazy" decoding="async" hidden>
+				<a class="preview" title="Open in the demo" href="demo/?scenario=home#client=00:00:5e:00:53:04" aria-label="Inspect a phone in the demo">
+					<img src="screenshots/client-drawer.png" width="1728" height="1335" alt="Wi-Fi signal, traffic and link rates for a phone, with a shortcut to Walk test" loading="lazy" decoding="async">
+					<img class="portrait" src="screenshots/walk-test.png" data-demo="demo/?scenario=home#walk=00:00:5e:00:53:04" width="690" height="1335" alt="A three-room Wi-Fi walk with a change of access point in the bedroom" loading="lazy" decoding="async" hidden>
+					<img class="portrait" src="screenshots/clients-all-phone.png" data-demo="demo/?scenario=home&amp;show=clients" width="780" height="1688" alt="Client cards grouped by network on a phone" loading="lazy" decoding="async" hidden>
 					<img src="screenshots/wireguard-ports.png" data-demo="demo/?scenario=home" width="1920" height="866" alt="Switch ports and WireGuard peers" loading="lazy" decoding="async" hidden>
 				</a>
 				<button type="button" class="icon enlarge" aria-label="Enlarge screenshot" title="Enlarge screenshot" aria-haspopup="dialog"><svg><use href="#expand"/></svg></button>
 			</div>
 			<div class="caption">
-				<div><h2>Find a weak connection</h2><p>Open a client to see its signal, link rates and recent traffic. Give it a name and an icon, or filter the list by network, access point or VLAN.</p></div>
+				<div><h2>Find a weak connection</h2><p>Open a client to see its signal, link rates and recent traffic. Start a Wi-Fi walk test from its details, or sort the list by signal to find other devices struggling to stay connected.</p></div>
 				<div class="views" role="group" aria-label="Screenshots">
 					<button type="button" aria-pressed="true">Client details</button>
-					<button type="button" aria-pressed="false">Device list</button>
+					<button type="button" aria-pressed="false">Walk test</button>
+					<button type="button" aria-pressed="false">Phone</button>
 					<button type="button" aria-pressed="false">Ports and VPN</button>
 				</div>
 			</div>
@@ -164,19 +174,21 @@
 		</div>
 		<div class="panel" role="tabpanel" id="panel-shell" aria-labelledby="tab-shell" hidden>
 			<div class="frame">
-				<a class="preview" title="Open in the demo" href="demo/?scenario=home&amp;show=search" aria-label="Try search in the demo">
-					<img src="screenshots/navigation.png" width="1820" height="1196" alt="Expanded sidebar with pinned pages" loading="lazy" decoding="async">
-					<img src="screenshots/palette.png" width="2000" height="1255" alt="Search palette showing matching pages and devices" loading="lazy" decoding="async" hidden>
-					<img src="screenshots/appearance.png" data-demo="demo/?scenario=home&amp;show=appearance" width="480" height="662" alt="Colour, text and dashboard preferences" loading="lazy" decoding="async" hidden>
+				<a class="preview" title="Open in the demo" href="demo/?scenario=home&amp;show=colors" aria-label="Try colour palettes in the demo">
+					<img src="screenshots/colors.png" width="2000" height="1305" alt="The Nord palette on the dashboard with the Colors tab open" loading="lazy" decoding="async">
+					<img class="portrait" src="screenshots/appearance.png" data-demo="demo/?scenario=home&amp;show=appearance" width="450" height="681" alt="Display settings with the optional hover switch for the collapsed sidebar" loading="lazy" decoding="async" hidden>
+					<img src="screenshots/navigation.png" data-demo="demo/?page=network/firewall/overview" width="1820" height="1196" alt="Expanded sidebar with pinned pages" loading="lazy" decoding="async" hidden>
+					<img src="screenshots/palette.png" data-demo="demo/?scenario=home&amp;show=search" width="2000" height="1315" alt="Search results for pages and devices" loading="lazy" decoding="async" hidden>
 				</a>
 				<button type="button" class="icon enlarge" aria-label="Enlarge screenshot" title="Enlarge screenshot" aria-haspopup="dialog"><svg><use href="#expand"/></svg></button>
 			</div>
 			<div class="caption">
-				<div><h2>Go straight to a device</h2><p>Pin frequent pages to the sidebar. Press <kbd>Ctrl K</kbd> to find a page, client or wireless network. In Appearance, adjust text size, switch colour themes or turn on Low-power router.</p></div>
+				<div><h2>Make LuCI your own</h2><p>Pick a palette for light and dark mode. Pin pages, open the collapsed sidebar on hover if you prefer, or press <kbd>Ctrl K</kbd> to find a page or a device on the dashboard.</p></div>
 				<div class="views" role="group" aria-label="Screenshots">
-					<button type="button" aria-pressed="true">Sidebar</button>
+					<button type="button" aria-pressed="true">Colours</button>
+					<button type="button" aria-pressed="false">Display</button>
+					<button type="button" aria-pressed="false">Sidebar</button>
 					<button type="button" aria-pressed="false">Search</button>
-					<button type="button" aria-pressed="false">Appearance</button>
 				</div>
 			</div>
 		</div>
@@ -185,7 +197,7 @@
 				<a class="preview" title="Open in the demo" href="demo/?page=status/overview" aria-label="Open status in the demo">
 					<img src="screenshots/status-overview.png" width="1920" height="1449" alt="LuCI status with memory, storage and radio details" loading="lazy" decoding="async">
 					<img src="screenshots/channel-analysis.png" width="1920" height="1920" alt="Wi-Fi channel analysis with overlapping networks" loading="lazy" decoding="async" hidden>
-					<img src="screenshots/mobile.png" data-demo="demo/" width="780" height="1688" alt="Vantage dashboard on a narrow phone screen" loading="lazy" decoding="async" hidden>
+					<img class="portrait" src="screenshots/mobile.png" data-demo="demo/" width="780" height="1688" alt="Vantage dashboard on a narrow phone screen" loading="lazy" decoding="async" hidden>
 					<img src="screenshots/login.png" data-demo="demo/login.html?bg=grid" width="1920" height="1000" alt="The Vantage login page with its packet grid" loading="lazy" decoding="async" hidden>
 				</a>
 				<button type="button" class="icon enlarge" aria-label="Enlarge screenshot" title="Enlarge screenshot" aria-haspopup="dialog"><svg><use href="#expand"/></svg></button>
@@ -207,10 +219,42 @@
 			<form method="dialog"><button class="icon" aria-label="Close preview" autofocus><svg><use href="#close"/></svg></button></form>
 		</div>
 		<img alt="" hidden>
-		<video playsinline controls preload="none" poster="screenshots/vantage-promo-poster.png" width="1920" height="1080" aria-label="Vantage dashboard tour" hidden>
-			<source src="screenshots/vantage-promo.mp4" type="video/mp4">
-		</video>
+		<template id="tour">
+			<video playsinline muted controls preload="auto" data-poster="screenshots/vantage-promo-poster.png" width="1920" height="1080" aria-label="Vantage dashboard tour">
+				<source src="screenshots/vantage-promo.mp4" type='video/mp4; codecs="avc1.640029, mp4a.40.2"'>
+				<source src="screenshots/vantage-promo.webm" type='video/webm; codecs="vp9, vorbis"'>
+			</video>
+		</template>
 	</dialog>
+
+	<section id="whats-new" class="wrap split" aria-labelledby="new-h">
+		<div class="intro">
+			<h2 id="new-h">New in 1.5</h2>
+			<p>Carry your phone from room to room and tap each room as you enter. In this example the signal drops to −80 dBm in the bedroom, then recovers as the phone switches access points.</p>
+			<a class="walk-link" href="demo/?scenario=home#walk=00:00:5e:00:53:04">
+				<img src="screenshots/walk-timeline.png" width="672" height="306" alt="Simulated signal trace across the office, kitchen and bedroom" loading="lazy" decoding="async">
+				<span class="guide">Try the Wi-Fi walk test <svg><use href="#out"/></svg></span>
+			</a>
+		</div>
+		<div class="changes">
+			<a href="demo/?scenario=home&amp;show=colors">
+				<h3>Eight colour palettes <svg><use href="#out"/></svg></h3>
+				<p>Start with Nord, OLED or another preset. Adjust accents, status colours and surfaces for both modes or tune each separately.</p>
+			</a>
+			<a href="demo/?scenario=multiwan#uplink">
+				<h3>Uplink details <svg><use href="#out"/></svg></h3>
+				<p>Compare IPv4 and IPv6 routes, check the connection count and see which supported proxy services are running.</p>
+			</a>
+			<a href="demo/?scenario=home&amp;show=clients">
+				<h3>Client sorting on phones <svg><use href="#out"/></svg></h3>
+				<p>Sort by signal or live traffic, reverse the order or group devices by network on a narrow screen.</p>
+			</a>
+			<a href="demo/?scenario=home#support">
+				<h3>Support summary <svg><use href="#out"/></svg></h3>
+				<p>Review versions, settings and counts before copying a report. The summary omits addresses, device names and Wi-Fi names.</p>
+			</a>
+		</div>
+	</section>
 
 	<section id="scenarios" class="wrap split" aria-labelledby="scenarios-h">
 		<div class="intro">
@@ -256,9 +300,9 @@
 				<h3>Included packages</h3>
 				<dl>
 					<dt><code>luci-theme-vantage</code></dt>
-					<dd>LuCI navigation, search and appearance.</dd>
+					<dd>LuCI navigation, search, login backgrounds and colour palettes.</dd>
 					<dt><code>luci-app-vantage</code></dt>
-					<dd>Live dashboard and firewall overview. Also works with the Bootstrap theme.</dd>
+					<dd>Live dashboard, Wi-Fi walk test and firewall overview. Also works with the Bootstrap theme.</dd>
 				</dl>
 			</div>
 		</div>
@@ -297,7 +341,7 @@ opkg update &amp;&amp;
 opkg install luci-theme-vantage luci-app-vantage</pre>
 			</div>
 			<p id="copy-cmd-status" role="status"></p>
-			<p class="translation">Translations are separate packages. Replace &lt;lang&gt; with your language code, such as de or zh-cn.</p>
+			<p class="translation">English is built in. For German, Persian, Polish, Russian, Simplified Chinese or Traditional Chinese, replace &lt;lang&gt; with the <a href="https://github.com/anothaDev/luci-theme-vantage/blob/main/docs/INSTALL.md#languages">language code</a>.</p>
 			<code id="install-i18n-note">apk add luci-i18n-vantage-&lt;lang&gt; luci-i18n-vantage-theme-&lt;lang&gt;</code>
 		</div>
 	</section>
@@ -305,7 +349,8 @@ opkg install luci-theme-vantage luci-app-vantage</pre>
 	<section class="wrap split" id="trust" aria-labelledby="trust-h">
 		<div class="intro"><h2 id="trust-h">Under the hood</h2></div>
 		<div>
-			<p>The theme and dashboard run locally. LuCI access rules separate dashboard reads, name changes and administrative tools. Vantage checks templates, DOM output and permissions in CI.</p>
+			<p>The theme and dashboard run locally. On a stable network, Low-power router samples CPU and traffic every ten seconds and still checks for link and route changes every five seconds.</p>
+			<p>LuCI access rules separate dashboard reads, name changes and administrative tools. Vantage checks templates, DOM output and permissions in CI.</p>
 			<p>Release builds use pinned OpenWrt SDKs. The signed feeds let your package manager verify the index and package hashes.</p>
 			<div class="deep-links">
 				<a href="https://github.com/anothaDev/luci-theme-vantage/blob/main/docs/INSTALL.md#security-notes">Security notes <svg><use href="#out"/></svg></a>

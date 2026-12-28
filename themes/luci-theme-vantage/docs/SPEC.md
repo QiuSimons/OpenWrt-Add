@@ -102,8 +102,10 @@ everywhere: theme dir `vantage`, media URL `/luci-static/vantage`, uci
   one, each kind is ranked on its own under its header and the part that
   holds the best match comes first (the pages on a tie, which then need
   no header). On a phone such a row has its second text under its name.
-  With no listener (any other page, the theme without the dashboard) it
-  lists pages only.
+  With a listener answering, the prompt mentions devices (`Jump to a
+  page, device or action…`); with no listener (any other page, the theme
+  without the dashboard) it asks for a page or action and lists pages
+  only.
 - **Indicators** as pills; the unsaved-changes count is prominent and
   opens the changes dialog. When the bar runs short of room the host
   chip gives way first, and at 900 px and below the pills shrink (the
@@ -137,13 +139,29 @@ everywhere: theme dir `vantage`, media URL `/luci-static/vantage`, uci
   doesn't have → the one it has → auto, so the first click always
   changes the page. It saves as Appearance does.
 - **Appearance** opens under the gear on the Display tab, with Theme,
-  Text size, Logo label, Login background and Motion when unfocused.
+  Text size, Logo label, Login background, Motion when unfocused and
+  Hover to open sidebar (#345, off by default; when enabled for this
+  browser in `localStorage` as `vantage.rail.hover`, hovering a category
+  icon on the collapsed desktop sidebar opens its floating flyout with
+  its submenus already expanded, leaving the pinned sidebar, touch
+  controls and open crumb switcher untouched).
+  The Colors tab offers eight paired light/dark predefined palettes
+  (Vantage, OLED, Nord, Catppuccin, Tokyo Night, Gruvbox, Rosé Pine and
+  Solarized), quick accent presets, and custom colour overrides for
+  Accent, Active, Warning, Error, Info and Surface in either Auto
+  (auto-adapted across dark and light modes for >= 4.5:1 contrast) or
+  separate Dark and Light scopes, with live preview and Reset.
+  Predefined palettes and custom colour overrides (`option palette` and
+  `option colors` in `/etc/config/vantage_theme`, passed as
+  `data-vt-look-palette` and `data-vt-look-colors` and applied before
+  first paint by `palette.js`) also apply to the login page and the
+  dashboard through the `--v-*` tokens.
   When LuCI's menu includes the dashboard, the Dashboard tab offers
   Network path background, Speed units, Client rates (with a button for
   help) and Low-power router. With focus on a tab, Left and Right move
   between tabs and Home and End go to the first and last. Escape closes
   the menu and returns focus to the gear.
-  Display and Dashboard settings are saved on the router for every
+  Display, Colors and Dashboard settings are saved on the router for every
   browser in `/etc/config/vantage_theme` (section `appearance`), by
   sessions holding the theme's rpcd group `luci-theme-vantage` (uci `set`,
   `commit` and `revert` on that config only; rpcd refuses commit and
@@ -599,8 +617,10 @@ percent smaller than the text around it so it looks the same size.
   the end of the search box. The active filter appears as a tag.
   Each list starts in name order until a column header is clicked.
   The browser keeps that choice for each list in `localStorage` (#132: in order
-  of live traffic the rows changed places at every poll). The cards of
-  the narrow layout have no header and keep that order. Sorted by its
+  of live traffic the rows changed places at every poll). When cards
+  replace table headings on narrow tiles, a sort bar offers the same
+  order, direction and "By network" grouping toggle (when the list spans
+  two networks or more), reusing each list's saved sort order. Sorted by its
   Network column, a list that holds clients of two networks or more is
   grouped (#178): a heading a network (its name, the VLAN its rows show,
   the address this device has on it, how many of the rows shown are
@@ -688,8 +708,15 @@ percent smaller than the text around it so it looks the same size.
   its own identity, so a save that finishes late closes only its own):
   client (MAC, host hint, IP, radio/SSID, signal history for the session,
   rates, inactive time), radio (channel, width, noise when real, clients),
-  a line to the internet (link, proto, addresses, counters, rates) and
-  the device (model, firmware, uptime, load). The device's other
+  a line to the internet (link, proto, addresses, counters, rates),
+  the device (model, firmware, uptime, load) and the local **Support
+  summary** (`#support`, opened from the System tile footer or Device
+  details): previews and copies selected software versions (Vantage,
+  firmware, kernel, target, theme), sampling mode, observed capabilities
+  and aggregate counts, built purely from what the page already holds in
+  memory. Addresses, SSIDs, names, error details and provider text are
+  never included, and data hidden by permissions is marked
+  `unavailable`. The device's other
   interfaces (its own networks, a VPN) have no inspector.
 - **Wi-Fi walk test** (#306, `walk.js`). LuCI loads the module on first
   use, including a direct link or a client drawer with a saved walk in
@@ -1750,7 +1777,14 @@ percent smaller than the text around it so it looks the same size.
   for; of two with the same metric the kernel keeps the one added last,
   and a VPN daemon may add its own: the network path needs the kernel's
   answer to tell whether a full-tunnel VPN or its line carries ordinary
-  traffic. Where `network.wireless status` answers with
+  traffic. `proxies` reads procd's `service list` over ubus inside rpcd,
+  filters strictly to an allowlist of known proxy suites (`openclash`,
+  `passwall`, `passwall2`, `mihomo`, `nikki`, `homeproxy`, `sing-box`)
+  and returns only `{ id, running }` booleans (never command arguments,
+  environment variables or other services); the network path shows each
+  present suite and its running state on the main uplink (linking to its
+  LuCI page only when the login's menu grants it) and lists them in the
+  uplink drawer (#7). Where `network.wireless status` answers with
   no radios at all, `wireless` reads the configuration too. Either way
   an interface in AP mode also names the interfaces hostapd made for its
   VLANs, where a password or RADIUS gives a station its VLAN (`vlans`,
@@ -2838,7 +2872,8 @@ measured on few devices so far.
   nothing about the device but the login page's hostname and the HTTPS
   ports its script may move to (none with `luci.main.vantage_https`
   `stay`), and of the
-  Appearance only the colour mode, the Text size, the login background,
+  Appearance only the colour mode, colour palette and validated custom
+  colour overrides, the Text size, the login background,
   whether Low-power router is on and Motion when unfocused. Not in the theme's control: LuCI's core
   `header.ut` prints `L = new LuCI({...})` after the theme header on every
   page, with the LuCI build and package-database time in the `luci.js`

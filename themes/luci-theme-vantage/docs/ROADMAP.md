@@ -73,24 +73,9 @@ login's data and permissions.
 - **Reporting coverage.** Show how many paired APs reported beside local
   health. Link to each last report, age and reason for a gap. Distinguish
   local signal warnings from weak stations observed elsewhere.
-- **Sort on phones.** Offer order, direction and grouping by network
-  when cards replace table headings. Reuse each list's saved sort order.
-- **Search discovery.** Mention devices in the command palette prompt
-  when the current page can search them.
-- **Support summary.** Preview and copy selected software versions,
-  observed capabilities, sampling mode and aggregate counts. Keep it
-  local and exclude addresses, SSIDs, names, arbitrary errors and provider
-  text. Label data hidden by permissions as unavailable.
 
 ## Later
 
-- **Proxies in the network path:** a full-tunnel VPN already shows on its
-  line; name known proxy suites (OpenClash,
-  PassWall, Mihomo, sing-box) with their running state, from a small
-  table of service names. Needs one read-only ACL addition (the list of
-  running services). Suite internals (nodes, rules) stay in their own
-  pages for now; reading them would mean API secrets and HTTP calls from
-  rpcd ([#7](https://github.com/anothaDev/luci-theme-vantage/issues/7)).
 - **One-click actions (v2):** restart a radio, disconnect or block a
   client, enable or disable an SSID. Each action gets its own narrow ACL
   group and a confirmation; the read-only dashboard stays the default.

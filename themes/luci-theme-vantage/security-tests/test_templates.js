@@ -295,8 +295,8 @@ test('header (logged in, 404): titled "Not found", not after the category LuCI r
 test('header: the contract hooks and script order are in place', () => {
 	const html = renderPage({ authed: true, path: ADMIN }).html;
 	const srcs = tokenize(html).tags.filter(t => t.name === 'script' && !t.close).map(t => (t.attrs.find(a => a[0] === 'src') || [])[1]).filter(Boolean);
-	assert.deepEqual(srcs, [ '/luci-static/vantage/text.js', '/cgi-bin/luci/admin/translations/en', '/luci-static/resources/cbi.js' ],
-		'the theme\'s Text size script with its stylesheet, then translations, then cbi.js (before core luci.js)');
+	assert.deepEqual(srcs, [ '/luci-static/vantage/text.js', '/luci-static/vantage/palette.js', '/cgi-bin/luci/admin/translations/en', '/luci-static/resources/cbi.js' ],
+		'the theme\'s Text size and palette scripts with its stylesheet, then translations, then cbi.js (before core luci.js)');
 	assert.ok(html.indexOf('id="maincontent"') > 0 && !/<\/main>[\s\S]*<div id="view">/.test(html), '#view lands inside #maincontent');
 	assert.ok(!/id="view"/.test(engine.render(THEME + '/header', environment({ authed: true, path: ADMIN }).env, { blank_page: false })), 'the theme never emits #view');
 	/* SubstituteVersion (luci.mk) adds ?v= only to "{{ media }}/x.css" / "{{ resource }}/x.js" */
@@ -359,7 +359,7 @@ test('login: fuser is never echoed, hostile inputs change no markup, the hostnam
 	assert.match(evil.html, /<h1 class="vt-login-title">SECRET-HOSTNAME&#34;&#62;&#60;script&#62;/, 'a hostile hostname is encoded');
 	assert.match(renderLogin({ path: ADMIN, noHostname: true }).html, /<h1 class="vt-login-title">Authorization Required<\/h1>/, 'none: as before');
 	assert.deepEqual(evil.calls.ubus, [], 'login page called ubus');
-	assert.deepEqual(evil.calls.uci, [ 'uhttpd.main.listen_https', 'luci.main.vantage_https', 'vantage_theme.appearance.theme', 'vantage_theme.appearance.login', 'vantage_theme.appearance.power', 'vantage_theme.appearance.unfocused', 'vantage_theme.appearance.text', 'system.@system.hostname' ],
+	assert.deepEqual(evil.calls.uci, [ 'uhttpd.main.listen_https', 'luci.main.vantage_https', 'vantage_theme.appearance.theme', 'vantage_theme.appearance.login', 'vantage_theme.appearance.power', 'vantage_theme.appearance.unfocused', 'vantage_theme.appearance.text', 'vantage_theme.appearance.palette', 'vantage_theme.appearance.colors', 'system.@system.hostname' ],
 		'login page read more than the HTTPS ports, the switch for the move to them, the Appearance saved for every browser and the hostname');
 	assert.match(evil.html, /role="alert">Invalid username and\/or password! Please try again\.</, 'generic error for a failed login');
 	assert.ok(!renderLogin({ path: ADMIN }).html.includes('role="alert"'), 'no error before a login attempt');
@@ -406,7 +406,7 @@ test('login with an authentication plugin: its fields, guidance and errors, enco
 		auth_assets: [ { type: 'script', src: '/luci-static/plugins/0123/ui.js' }, { type: 'style', src: '/luci-static/plugins/0123/ui.css' } ] } }).html;
 	assert.match(extra, /<div class="vt-login-plugin"><div class="cbi-value-description">Plugin UI<\/div><\/div>/, 'the plugin\'s own HTML');
 	assert.deepEqual(tokenize(extra).scripts.filter(x => x.attrs.some(a => a[0] === 'src')).map(x => x.attrs.find(a => a[0] === 'src')[1]),
-		[ '/luci-static/vantage/text.js', '/luci-static/vantage/login.js', '/luci-static/plugins/0123/ui.js' ], 'its scripts, the theme\'s two, and nothing else');
+		[ '/luci-static/vantage/text.js', '/luci-static/vantage/palette.js', '/luci-static/vantage/login.js', '/luci-static/plugins/0123/ui.js' ], 'its scripts, the theme\'s three, and nothing else');
 
 	const plain = renderLogin({ path: ADMIN }).html;
 	assert.ok(!/luci_otp|vt-login-plugin|vt-login-info/.test(plain), 'without a plugin (24.10, 25.12): none of it');
@@ -457,6 +457,29 @@ test('Appearance saved for every browser: only values the theme knows reach the 
 	for (const odd of [ HOSTILE, '2', '175', ' 200', '200%', '1.5', '' ]) {
 		assert.equal(text(renderPage({ path: ADMIN, authed: true, look: { text: odd } }).html), '', `header text ${JSON.stringify(odd)}`);
 		assert.equal(text(renderLogin({ path: ADMIN, look: { text: odd } }).html), '', `login text ${JSON.stringify(odd)}`);
+	}
+	/* Palette and custom colours: strictly validated, on the login page too, never on anonymous 404/CSRF */
+	const pal = html => attrOf(html, 'html', 'data-vt-look-palette');
+	const clr = html => attrOf(html, 'html', 'data-vt-look-colors');
+	for (const pid of [ 'vantage', 'oled', 'nord', 'catppuccin', 'tokyo', 'gruvbox', 'rosepine', 'solarized' ]) {
+		assert.equal(pal(renderPage({ path: ADMIN, authed: true, look: { palette: pid } }).html), pid);
+		assert.equal(pal(renderLogin({ path: ADMIN, look: { palette: pid } }).html), pid);
+	}
+	assert.equal(pal(renderPage({ path: ADMIN, look: { palette: 'nord' } }).html), '', 'palette not on anonymous 404');
+	for (const odd of [ HOSTILE, 'Nord', ' nord', 'dracula', 'oled"', [ 'nord' ], {}, 1, '' ]) {
+		assert.equal(pal(renderPage({ path: ADMIN, authed: true, look: { palette: odd } }).html), '', `header palette ${JSON.stringify(odd)}`);
+		assert.equal(pal(renderLogin({ path: ADMIN, look: { palette: odd } }).html), '', `login palette ${JSON.stringify(odd)}`);
+	}
+	for (const ok of [ '-', 'accent:38bdf8', 'accent:38bdf8 ok:10b981 d.surface:0b1020 l.warn:9a5b00' ]) {
+		assert.equal(clr(renderPage({ path: ADMIN, authed: true, look: { colors: ok } }).html), ok);
+		assert.equal(clr(renderLogin({ path: ADMIN, look: { colors: ok } }).html), ok);
+	}
+	assert.equal(clr(renderPage({ path: ADMIN, look: { colors: 'accent:38bdf8' } }).html), '', 'colors not on anonymous 404');
+	const dup = 'accent:38bdf8 accent:ff0000';
+	const tooMany = Array.from({ length: 19 }, (_, i) => 'accent:00000' + (i % 10)).join(' ');
+	for (const odd of [ HOSTILE, 'accent:#38bdf8', 'accent:38BDF8', 'accent:38bdf', 'accent:38bdf80', 'bg:000000', 'x.accent:38bdf8', 'accent:url(x)', dup, tooMany, ' accent:38bdf8', 'accent:38bdf8 ', [ 'accent:38bdf8' ], {}, 1, '' ]) {
+		assert.equal(clr(renderPage({ path: ADMIN, authed: true, look: { colors: odd } }).html), '', `header colors ${JSON.stringify(odd)}`);
+		assert.equal(clr(renderLogin({ path: ADMIN, look: { colors: odd } }).html), '', `login colors ${JSON.stringify(odd)}`);
 	}
 	assert.deepEqual(looks(renderPage({ path: ADMIN, authed: true, look }).html),
 		{ 'data-vt-look-theme': 'dark', 'data-vt-look-login': 'stars', 'data-vt-look-backdrop': 'none', 'data-vt-look-brand': 'hostname' });

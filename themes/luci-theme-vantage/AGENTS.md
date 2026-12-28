@@ -74,7 +74,7 @@ add-ons to it) plus offline tooling. No npm, no
    CSRF) the theme adds nothing about the device, only the login page's
    hostname heading (encoded), the HTTPS ports its script may move to
    (none where `luci.main.vantage_https` is `stay`), colour mode,
-   background, whether
+   colour palette and validated custom colours, background, whether
    Low-power router is on (which stills that background) and Motion when
    not in focus (which lets it move without the focus) (LuCI's core header
    still prints its `L.env` script; that is upstream, see

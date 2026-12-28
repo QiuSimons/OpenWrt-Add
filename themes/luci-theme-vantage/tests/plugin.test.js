@@ -167,6 +167,7 @@ function runShim(cases) {
 			? shim.wirelessReply((c.ubus || {})['network.wireless status'] ?? null, c.wireless_uci ?? null, d => NETDEVS.includes(d), c.ifaces ?? null)
 			: c.method === 'wired' ? wiredShim(c)
 			: c.method === 'routes' ? { routes: shim.routes(c.lookup ?? null) }
+			: c.method === 'proxies' ? { suites: shim.proxies((c.ubus || {})['service list'] ?? null) }
 			: c.method === 'survey' ? { results: shim.survey((c.args || {}).device, (c.survey && typeof c.survey === 'object') ? c.survey[(c.args || {}).device] : null, d => WIFI_NET.includes(d)) }
 			: c.method === 'stations' ? { stations: shim.stations((c.args || {}).device, (c.args || {}).macs, c.wireless_uci ?? null, d => NETDEVS.includes(d),
 				d => WIFI_NET.includes(d) || QCA_NET.includes(d), mac => stationReply(c, (c.args || {}).device, mac)) }
@@ -2042,5 +2043,50 @@ test('device icons: the picker, replay and rpcd agree on manual appliance icons 
 		assert.equal(saved.committed, true);
 		assert.equal(saved.reply.ok, true);
 		assert.equal(saved.sections[0].icon, cases[i].args.icon);
+	}
+});
+
+test('proxies: allowlisted proxy suites return { id, running } only, never argv, env or other services (#7)', () => {
+	const services = {
+		dropbear: { instances: { instance1: { running: true, command: [ '/usr/sbin/dropbear', '-F' ], env: { SECRET: '1' } } } },
+		openclash: { instances: { clash: { running: true, command: [ '/etc/openclash/clash', '-t', 'secret-token' ], env: { API_SECRET: 'xyz' } } } },
+		passwall: { instances: { main: { running: false, command: [ '/usr/bin/xray' ] } } },
+		mihomo: { instances: { a: { running: false }, b: { running: true } } },
+		'sing-box': { instances: {} },
+		unknown_proxy: { instances: { main: { running: true } } }
+	};
+	const cases = [
+		{ method: 'proxies', ubus: { 'service list': services } },
+		{ method: 'proxies', ubus: { 'service list': {} } },
+		{ method: 'proxies', ubus: { 'service list': null } },
+		{ method: 'proxies', ubus: false },
+		{ method: 'proxies', args: { name: 'openclash' }, ubus: { 'service list': services } }
+	];
+	const expected = [
+		{ status: 0, reply: { suites: [
+			{ id: 'openclash', running: true },
+			{ id: 'passwall', running: false },
+			{ id: 'mihomo', running: true },
+			{ id: 'sing-box', running: false }
+		] } },
+		{ status: 0, reply: { suites: [] } },
+		{ status: 0, reply: { suites: [] } },
+		{ status: 0, reply: { suites: [] } },
+		{ status: 2, reply: null }
+	];
+	const replay = runShim(cases);
+	for (let i = 0; i < cases.length; i++) {
+		assert.equal(replay[i].status, expected[i].status);
+		assert.deepEqual(replay[i].reply, expected[i].reply);
+	}
+	/* no secret or extra field leaks */
+	assert.doesNotMatch(JSON.stringify(replay[0].reply), /secret|dropbear|unknown_proxy|command|env|API_SECRET/i);
+	if (UCODE) {
+		const actual = runUcode(cases);
+		for (let i = 0; i < cases.length; i++) {
+			assert.equal(actual[i].status, expected[i].status);
+			assert.deepEqual(norm(actual[i].reply), expected[i].reply);
+		}
+		assert.doesNotMatch(JSON.stringify(actual[0].reply), /secret|dropbear|unknown_proxy|command|env|API_SECRET/i);
 	}
 });

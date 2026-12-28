@@ -403,6 +403,11 @@ function handleUbus(calls, state, opts) {
 		else if (obj === 'luci.vantage' && method === 'routes' && opts.scenario === 'weighted')
 			res = { routes: [ { family: 4, dev: null, metric: 0, multipath: [ { dev: 'eth2.30', weight: 1 }, { dev: 'eth1', weight: 2 } ] } ] };
 		else if (obj === 'luci.vantage' && method === 'routes') res = { routes: routes(kernelLookup(fx.ifaces)) };
+		else if (obj === 'luci.vantage' && method === 'proxies') res = { suites: opts.scenario === 'proxies' ? [
+			{ id: 'openclash', running: true },
+			{ id: 'passwall', running: false },
+			{ id: 'sing-box', running: true }
+		] : [] };
 		else if (obj === 'luci.vantage' && method === 'survey') res = { results: survey(args.device, [
 			{ frequency: 2437, noise: -92 }, { frequency: 5180, noise: -94 }, { frequency: 6135, noise: -95 }
 		].map(survey_info => ({ survey_info })), name => !!fx.iwinfo[name]) };
@@ -435,14 +440,20 @@ function handleUbus(calls, state, opts) {
 function pageHtml(query) {
 	const theme = query.get('theme') === 'bootstrap' ? 'bootstrap' : 'vantage';
 	const text = query.get('text') || '100';
+	const palette = query.get('palette') || '';
+	const colors = query.get('colors') || '';
 	const scenario = query.get('scenario') || 'router';
 	const upnpHold = query.get('upnp_hold') || '';
 	const themeHead = theme === 'vantage'
-		? `<link rel="stylesheet" href="/luci-static/vantage/vantage.css">\n<script src="/luci-static/vantage/text.js"></script>`
+		? `<link rel="stylesheet" href="/luci-static/vantage/vantage.css">\n<script src="/luci-static/vantage/text.js"></script>\n<script src="/luci-static/vantage/palette.js"></script>`
 		: `<style>body { margin: 0; padding: 16px; font-family: system-ui, sans-serif; background: #fff; color: #222; }</style>`;
+	const darkAttr = query.get('dark') === 'true' ? ' data-darkmode="true"' : query.get('dark') === 'false' ? ' data-darkmode="false"' : '';
+	const lookAttrs = darkAttr +
+		(palette ? ` data-vt-look-palette="${palette.replace(/[^a-z]/g, '')}"` : '') +
+		(colors ? ` data-vt-look-colors="${colors.replace(/[^a-z0-9.: -]/g, '')}"` : '');
 
 	return `<!DOCTYPE html>
-<html lang="en" data-vt-theme="dark" data-vt-backdrop="none" data-vt-text="${text}">
+<html lang="en" data-vt-theme="dark" data-vt-backdrop="none" data-vt-text="${text}"${lookAttrs}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -579,7 +590,7 @@ ${themeHead}
 				return Promise.resolve(ok('', {
 					admin: ok('Admin', {
 						status: ok('Status', { overview: ok('Overview'), wireguard: ok('WireGuard'), processes: ok('Processes'), realtime: ok('Realtime Graphs') }),
-						services: ok('Services', { upnp: ok('UPnP') }),
+						services: ok('Services', Object.assign({ upnp: ok('UPnP') }, ${JSON.stringify(scenario === 'proxies')} ? { openclash: ok('OpenClash') } : {})),
 						network: ok('Network', { network: ok('Interfaces'), wireless: ok('Wireless') }),
 						system: ok('System', { system: ok('System') })
 					})

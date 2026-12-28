@@ -157,6 +157,7 @@ function setup(dispatchpath, nodespec, options = {}) {
 	if (options.dhcp) tree.children.admin.children.network = page('Network', {
 		dhcp: page(options.dhcp), ...(options.dns ? { dns: page('DNS') } : {})
 	});
+	if (options.leaf) tree.children.admin.children.dashboard = page('Dashboard');
 	const storage = options.storage || new Map();
 	const local = {
 		getItem: key => storage.get(key) || null,
@@ -713,4 +714,102 @@ test('navigation: an expanded destination keeps its links through the spinner an
 	assert.equal(page.querySelector('[data-form-tab="cache"]'), link, 'matching tabs keep their elements');
 	assert.equal(page.firstChild.querySelector('.vt-nav-loading'), null);
 	assert.equal(page._expanded, true);
+});
+
+test('navigation: hover-to-open collapsed desktop sidebar is opt-in, expands submenus, and leaves pinned/touch/switcher alone (#345)', () => {
+	/* Default off: hovering never opens the flyout */
+	const off = setup([ 'admin', 'system', 'system' ]);
+	off.rail.dispatch('pointerenter', { pointerType: 'mouse' });
+	off.advance(300);
+	assert.equal(off.fly.hidden, true, 'click-to-open stays the default');
+
+	/* Opt-in enabled (per-browser): hovering opens collapsed desktop flyout with submenus expanded */
+	const storage = new Map([ [ 'vantage.rail.hover', 'on' ] ]);
+	const s = setup([ 'admin', 'system', 'system' ], null, { storage, leaf: true });
+	const items = s.document.querySelectorAll('li.vt-rail-item');
+	const statusLi = items.find(li => li.getAttribute('data-cat') === 'status');
+	const systemLi = items.find(li => li.getAttribute('data-cat') === 'system');
+	const leafLi = items.find(li => li.getAttribute('data-cat') === 'dashboard');
+
+	/* Quick crossing does not flash the menu */
+	statusLi.dispatch('pointerenter', { pointerType: 'mouse' });
+	s.advance(30);
+	statusLi.dispatch('pointerleave', { pointerType: 'mouse' });
+	s.advance(200);
+	assert.equal(s.fly.hidden, true, 'quick crossing does not flash flyout open');
+
+	/* Touch pointer does not trigger hover-open */
+	statusLi.dispatch('pointerenter', { pointerType: 'touch' });
+	s.advance(200);
+	assert.equal(s.fly.hidden, true, 'touch ignores hover-open');
+
+	/* Hovering Status opens the floating panel with both Realtime Graphs and System Log submenus expanded */
+	statusLi.dispatch('pointerenter', { pointerType: 'mouse' });
+	s.advance(100);
+	assert.equal(s.fly.hidden, false);
+	assert.equal(s.fly.getAttribute('data-cat'), 'status');
+	const branches = s.fly.querySelector('.vt-fly-list').children.filter(li => li.classList.contains('vt-has-kids') && !li.classList.contains('vt-form-parent'));
+	assert.equal(branches.length, 2);
+	assert.ok(branches.every(b => b._expanded === true), 'submenus are already expanded so nothing shifts under the cursor');
+
+	/* Moving from the rail icon into the flyout cancels close and keeps it open */
+	statusLi.dispatch('pointerleave', { pointerType: 'mouse' });
+	s.advance(100);
+	s.fly.dispatch('pointerenter', { pointerType: 'mouse' });
+	s.advance(500);
+	assert.equal(s.fly.hidden, false, 'entering flyout keeps it open');
+
+	/* Moving directly to another category switches immediately */
+	systemLi.dispatch('pointerenter', { pointerType: 'mouse' });
+	assert.equal(s.fly.getAttribute('data-cat'), 'system', 'switches categories without delay while open');
+
+	/* Clicking a hover-opened category pins it open so leaving does not close it; a second click closes it */
+	systemLi.querySelector('button').click();
+	systemLi.dispatch('pointerleave', { pointerType: 'mouse' });
+	s.advance(500);
+	assert.equal(s.fly.hidden, false, 'clicking pins a hover-opened flyout open');
+	systemLi.querySelector('button').click();
+	assert.equal(s.fly.hidden, true, 'second click closes it');
+
+	/* Moving onto a leaf item (Dashboard) closes a hover-opened flyout after the grace delay */
+	statusLi.dispatch('pointerenter', { pointerType: 'mouse' });
+	s.advance(100);
+	assert.equal(s.fly.hidden, false);
+	leafLi.dispatch('pointerenter', { pointerType: 'mouse' });
+	s.advance(250);
+	assert.equal(s.fly.hidden, true, 'moving to a leaf item closes hover flyout');
+
+	/* Leaving the flyout closes it cleanly */
+	statusLi.dispatch('pointerenter', { pointerType: 'mouse' });
+	s.advance(100);
+	s.fly.dispatch('pointerleave', { pointerType: 'mouse' });
+	s.advance(250);
+	assert.equal(s.fly.hidden, true);
+
+	/* Turning the option off closes any active hover flyout */
+	statusLi.dispatch('pointerenter', { pointerType: 'mouse' });
+	s.advance(100);
+	assert.equal(s.fly.hidden, false);
+	s.shell.setRailHoverPref('off');
+	assert.equal(s.fly.hidden, true);
+	assert.equal(storage.get('vantage.rail.hover'), undefined);
+
+	/* An open crumb switcher is never stolen by hovering the rail */
+	const sw = setup([ 'admin', 'status', 'realtime', 'load' ], null, { storage: new Map([ [ 'vantage.rail.hover', 'on' ] ]) });
+	sw.btn.click();
+	sw.rail.dispatch('pointerenter', { pointerType: 'mouse' });
+	sw.advance(300);
+	assert.ok(isOpen(sw.fly, sw.btn), 'open crumb switcher stays open');
+
+	/* Pinned sidebar and mobile bottom bar are untouched */
+	const pinned = setup([ 'admin', 'system', 'system' ], null, { storage: new Map([ [ 'vantage.rail', 'pinned' ], [ 'vantage.rail.hover', 'on' ] ]) });
+	pinned.rail.dispatch('pointerenter', { pointerType: 'mouse' });
+	pinned.advance(300);
+	assert.equal(pinned.fly.hidden, true, 'pinned sidebar ignores hover flyout');
+
+	const mobile = setup([ 'admin', 'system', 'system' ], null, { storage: new Map([ [ 'vantage.rail.hover', 'on' ] ]) });
+	mobile.shell.mqMobile = { matches: true, addEventListener() {} };
+	mobile.rail.dispatch('pointerenter', { pointerType: 'mouse' });
+	mobile.advance(300);
+	assert.equal(mobile.fly.hidden, true, 'mobile layout ignores hover flyout');
 });

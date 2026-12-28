@@ -44,7 +44,7 @@ func TestHandoffOneUse(t *testing.T) {
 	if _, err = os.Lstat(path); !os.IsNotExist(err) {
 		t.Fatal("snapshot not consumed")
 	}
-	if err = writeUpgrade(path, raw); err != nil {
+	if err = writeRuntime(path, raw); err != nil {
 		t.Fatal(err)
 	}
 	next, got, err = nextUpgrade(dir)
@@ -54,7 +54,7 @@ func TestHandoffOneUse(t *testing.T) {
 	if err = storeUpgrade(dir, snapshotName, next, saved); err != nil {
 		t.Fatal(err)
 	}
-	if err = writeUpgrade(path, bytes.ReplaceAll(readUpgrade(path, maxUpgradeSize), []byte("demo"), []byte("edit"))); err != nil {
+	if err = writeRuntime(path, bytes.ReplaceAll(readUpgrade(path, maxUpgradeSize), []byte("demo"), []byte("edit"))); err != nil {
 		t.Fatal(err)
 	}
 	if _, got, err = nextUpgrade(dir); err != nil || got != nil {

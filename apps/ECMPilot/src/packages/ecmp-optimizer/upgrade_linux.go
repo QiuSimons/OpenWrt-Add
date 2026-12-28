@@ -78,8 +78,8 @@ func privateState(dir string) bool {
 
 // All files live in the root-only runtime directory. A rename publishes either
 // the complete file or nothing. No data from a previous boot goes to flash.
-func writeUpgrade(name string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(name), ".upgrade-")
+func writeRuntime(name string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(name), ".runtime-")
 	if err != nil {
 		return err
 	}
@@ -138,7 +138,7 @@ func storeUpgrade(dir, kind string, key []byte, value any) error {
 	if len(raw) > maxUpgradeSize {
 		return errors.New("oversized upgrade state")
 	}
-	return writeUpgrade(filepath.Join(dir, kind), raw)
+	return writeRuntime(filepath.Join(dir, kind), raw)
 }
 
 func consumeUpgrade(dir, kind string, key []byte, value any) bool {
@@ -189,7 +189,7 @@ func nextUpgrade(dir string) ([]byte, *upgradeState, error) {
 			return nil, nil, err
 		}
 	}
-	if err := writeUpgrade(marker, key); err != nil {
+	if err := writeRuntime(marker, key); err != nil {
 		return nil, nil, err
 	}
 	os.Remove(filepath.Join(dir, requestName))

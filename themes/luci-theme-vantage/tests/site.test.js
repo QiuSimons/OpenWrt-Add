@@ -25,6 +25,29 @@ test('Pages: the demo grants the upstream summary both aggregate counters and ro
 	assert.deepEqual(main.families.map(x => x.family), [ 4, 6 ]);
 });
 
+test('Pages: only the dual-WAN example has a proxy on its main uplink', () => {
+	const win = {};
+	new Function('window', 'Date', read('demo/demo-data.js'))(win, Date);
+	const proxies = scenario => win.VantageDemoData.call(scenario, 'luci.vantage', 'proxies');
+	assert.deepEqual(proxies('multiwan'), [ 0, { suites: [ { id: 'homeproxy', running: true } ] } ]);
+	for (const scenario of [ 'home', 'wired', 'siderouter' ])
+		assert.deepEqual(proxies(scenario), [ 0, { suites: [] } ]);
+});
+
+test('Pages: Reset demo clears colours, sidebar hover and this tab’s walk without clearing unrelated data', () => {
+	function storage(keys) {
+		const entries = new Map([ 'unrelated', ...keys ].map(k => [ k, 'saved' ]));
+		return { getItem: k => entries.get(k), removeItem: k => entries.delete(k), entries };
+	}
+	const localStorage = storage([ 'vantage.palette', 'vantage.palette.own', 'vantage.colors', 'vantage.colors.own', 'vantage.rail.hover' ]);
+	const sessionStorage = storage([ 'vantage.walk.v1' ]);
+	const win = { localStorage, sessionStorage };
+	new Function('window', 'Date', read('demo/demo-data.js'))(win, Date);
+	win.VantageDemoData.reset();
+	for (const store of [ localStorage, sessionStorage ])
+		assert.deepEqual(Array.from(store.entries), [ [ 'unrelated', 'saved' ] ]);
+});
+
 test('Pages: the wired demo supplies usable traffic counters and a conclusive no-switch reply', () => {
 	const model = load('vantage.model'), win = {};
 	let t = 1800000000000;
@@ -64,7 +87,7 @@ test('Pages: only the public entry points and demo assets are assembled', () => 
 test('Pages: every local gallery, login and demo reference resolves under the deployment prefix', () => {
 	for (const page of [ 'index.html', 'demo/index.html', 'demo/login.html' ]) {
 		const html = read(page);
-		for (const [, ref] of html.matchAll(/\b(?:src|href|poster|data-demo)="([^"]+)"/g)) {
+		for (const [, ref] of html.matchAll(/\b(?:src|srcset|href|poster|data-demo)="([^"]+)"/g)) {
 			if (ref.startsWith('https://') || ref.startsWith('#')) continue;
 			const url = new URL(ref, 'https://example.org/luci-theme-vantage/' + page);
 			assert.ok(url.href.startsWith('https://example.org/luci-theme-vantage/'), ref);

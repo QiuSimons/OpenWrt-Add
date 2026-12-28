@@ -10,7 +10,8 @@
 		root.dataset.theme = mode;
 		root.dataset.darkmode = String(dark);
 		const meta = document.querySelector('meta[name="theme-color"]');
-		if (meta) meta.content = dark ? '#0d0e10' : '#f7f8fa';
+		if (window.vantagePalette) window.vantagePalette.apply();
+		else if (meta) meta.content = dark ? '#0d0e10' : '#f7f8fa';
 		for (const button of document.querySelectorAll('[data-switch-theme]')) {
 			button.title = dark ? 'Switch to light mode' : 'Switch to dark mode';
 			button.setAttribute('aria-label', button.title);
@@ -33,6 +34,8 @@
 		}
 	});
 	window.addEventListener('pageshow', sync);
-	window.addEventListener('storage', e => { if (!e.key || e.key === 'vantage.theme') sync(); });
+	window.addEventListener('storage', e => {
+		if (!e.key || [ 'vantage.theme', 'vantage.palette', 'vantage.colors' ].includes(e.key)) sync();
+	});
 	system.addEventListener('change', apply);
 })();

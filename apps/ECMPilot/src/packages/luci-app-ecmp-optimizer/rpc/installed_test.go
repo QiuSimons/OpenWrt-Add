@@ -20,6 +20,19 @@ func TestPackageVersion(t *testing.T) {
 	}
 }
 
+func TestLivePortsSlotKeys(t *testing.T) {
+	for _, slots := range []string{
+		"9 : 61009, 10 : 61010, 16 : 61016",
+		"0x00000009 : 61009, 0x0000000a : 61010, 0x00000010 : 61016",
+	} {
+		table := "map ports_lab {\n  elements = { " + slots + " }\n}\ncounter packets 10 bytes 600 comment \"lab:cursor\""
+		rows := livePorts("lab", []byte(table))
+		if len(rows) != 2 || rows[0]["port"] != 61010 || rows[1]["port"] != 61016 {
+			t.Errorf("slots %s: got %v", slots, rows)
+		}
+	}
+}
+
 func TestPerformancePolicy(t *testing.T) {
 	s := live{Version: expectedVersion}
 	for _, tc := range []struct {

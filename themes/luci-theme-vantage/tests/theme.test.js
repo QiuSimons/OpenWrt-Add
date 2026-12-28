@@ -163,11 +163,14 @@ function appearancePage(rpc = { declare: () => () => Promise.resolve({}) }) {
 		getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
 		removeAttribute(k) { delete this.attrs[k]; }
 		get name() { return this.attrs.name; }
-		get value() { return this.attrs.value; }
+		get value() { return this.attrs.value == null ? '' : this.attrs.value; }
+		set value(v) { this.attrs.value = String(v); }
 		get hidden() { return this.shut; }
 		/* what is hidden cannot keep the focus: it falls to the page */
 		set hidden(on) { this.shut = !!on; if (on && this.contains(doc.activeElement)) doc.activeElement = doc.body; }
 		appendChild(c) { c.parentNode = this; this.children.push(c); return c; }
+		remove() { if (this.parentNode) { const i = this.parentNode.children.indexOf(this); if (i >= 0) this.parentNode.children.splice(i, 1); this.parentNode = null; } }
+		scrollIntoView() {}
 		addEventListener(t, f) { (this.listeners[t] = this.listeners[t] || []).push(f); }
 		fire(t, props) { (this.listeners[t] || []).forEach(f => f({ type: t, target: this, preventDefault() {}, stopPropagation() {}, ...props })); }
 		click() {
@@ -738,7 +741,7 @@ test('Appearance: the templates and the login page read the same keys, in the sa
 	const table = /\nconst LOOK = (\{[\s\S]*?\n\});\n/.exec(src);
 	assert.ok(table, 'found LOOK');
 	const LOOK = new Function('THEME_KEY', 'LOGIN_KEY', 'BACKDROP_KEY', 'return ' + table[1])('vantage.theme', 'vantage.login', 'vantage.backdrop.v1');
-	assert.deepEqual(Object.keys(LOOK), [ 'theme', 'login', 'backdrop', 'power', 'unfocused', 'brand', 'units', 'rates', 'text' ]);
+	assert.deepEqual(Object.keys(LOOK), [ 'theme', 'login', 'backdrop', 'power', 'unfocused', 'brand', 'units', 'rates', 'text', 'palette', 'colors' ]);
 	assert.ok(header.includes("look('brand', [ 'none', 'hostname', 'model' ])"), 'the template keeps the same brand values');
 	assert.ok(header.includes("look('units', [ 'bits', 'bytes' ])"), 'the template keeps the same units values');
 	assert.ok(header.includes("look('theme', 'vantage.theme.own', 'vantage.theme', [ 'auto', 'light', 'dark' ])"));
@@ -1756,7 +1759,7 @@ test('daily update check: this browser\'s alone: never saved for every browser, 
 	/* it is not one of the looks: setLook, the router's attributes and the other-tab sync never see it */
 	const table = /\nconst LOOK = (\{[\s\S]*?\n\});\n/.exec(src);
 	const LOOK = new Function('THEME_KEY', 'LOGIN_KEY', 'BACKDROP_KEY', 'return ' + table[1])('vantage.theme', 'vantage.login', 'vantage.backdrop.v1');
-	assert.deepEqual(Object.keys(LOOK), [ 'theme', 'login', 'backdrop', 'power', 'unfocused', 'brand', 'units', 'rates', 'text' ]);
+	assert.deepEqual(Object.keys(LOOK), [ 'theme', 'login', 'backdrop', 'power', 'unfocused', 'brand', 'units', 'rates', 'text', 'palette', 'colors' ]);
 	assert.doesNotMatch(JSON.stringify(LOOK), /update/);
 	const setPref = src.slice(src.indexOf('\tsetUpdatePref(pref) {'), src.indexOf('\tupdateGroup() {'));
 	assert.doesNotMatch(setPref, /setLook|lookWrite|callLook|LOOK_SYNC/);
@@ -2355,24 +2358,24 @@ test('Appearance: dashboard access can arrive late, with one active tab and no u
 	const visible = role => box.all().filter(e => e.drawn && e.getAttribute('role') === role);
 	const tabs = () => visible('tab');
 	const current = () => tabs().filter(t => t.getAttribute('aria-selected') === 'true');
-	assert.deepEqual(tabs().map(e => e.textContent), [ 'Display', 'Updates' ]);
+	assert.deepEqual(tabs().map(e => e.textContent), [ 'Display', 'Colors', 'Updates' ]);
 	assert.equal(current()[0], tabs()[0]);
 	assert.equal(p.at(), 'vt-colour=auto');
 	assert.equal(p.radio('vt-units', 'bits'), undefined);
-	tabs()[0].fire('keydown', { key: 'ArrowRight' });
-	assert.equal(p.doc.activeElement, tabs()[1]);
-	assert.deepEqual(current(), [ tabs()[1] ]);
+	tabs()[0].fire('keydown', { key: 'End' });
+	assert.equal(p.doc.activeElement, tabs()[2]);
+	assert.deepEqual(current(), [ tabs()[2] ]);
 	assert.equal(visible('tabpanel').length, 1);
 	assert.match(visible('tabpanel')[0].textContent, /GitHub Pages/);
 	dashboard = true;
 	shell.syncDashboardTab();
 	shell.syncDashboardTab();
-	assert.deepEqual(tabs().map(e => e.textContent), [ 'Display', 'Dashboard', 'Updates' ]);
-	assert.deepEqual(current(), [ tabs()[2] ]);
-	assert.equal(p.doc.activeElement, tabs()[2]);
+	assert.deepEqual(tabs().map(e => e.textContent), [ 'Display', 'Colors', 'Dashboard', 'Updates' ]);
+	assert.deepEqual(current(), [ tabs()[3] ]);
+	assert.equal(p.doc.activeElement, tabs()[3]);
 	assert.equal(box.all().filter(e => e.name === 'vt-units').length, 2);
-	tabs()[2].fire('keydown', { key: 'ArrowLeft' });
-	assert.deepEqual(current(), [ tabs()[1] ]);
+	tabs()[3].fire('keydown', { key: 'ArrowLeft' });
+	assert.deepEqual(current(), [ tabs()[2] ]);
 	assert.ok(p.radio('vt-backdrop', 'grid').drawn);
 	assert.ok(!p.radio('vt-login', 'grid').drawn);
 	const info = box.all().find(e => e.getAttribute('aria-controls') === 'vt-rates-help');
@@ -2383,9 +2386,9 @@ test('Appearance: dashboard access can arrive late, with one active tab and no u
 	assert.equal(info.getAttribute('aria-expanded'), 'true');
 	info.click();
 	assert.equal(help.hidden, true);
-	tabs()[1].fire('keydown', { key: 'End' });
-	assert.deepEqual(current(), [ tabs()[2] ]);
-	tabs()[2].fire('keydown', { key: 'ArrowRight' });
+	tabs()[2].fire('keydown', { key: 'End' });
+	assert.deepEqual(current(), [ tabs()[3] ]);
+	tabs()[3].fire('keydown', { key: 'ArrowRight' });
 	assert.deepEqual(current(), [ tabs()[0] ]);
 	for (const tab of tabs()) {
 		tab.click();
@@ -2399,28 +2402,33 @@ test('Appearance: dashboard access can arrive late, with one active tab and no u
 	assert.deepEqual(current(), [ tabs()[0] ]);
 });
 
-test('Appearance: switches follow their setting, including external changes and the local daily check', () => {
+test('Appearance: switches follow their setting, including external changes and browser-only toggles', () => {
 	const p = appearancePage(), shell = p.shell;
 	shell.hasDashboard = () => true;
 	shell.openAppearance(p.gear);
 	const tabs = shell.appear.all().filter(e => e.getAttribute('role') === 'tab');
-	assert.equal(tabs.length, 3);
-	for (const [ i, name, key, on ] of [ [ 0, 'vt-unfocused', 'vantage.unfocused.own', 'moving' ],
-		[ 1, 'vt-power', 'vantage.power.own', 'low' ], [ 2, 'vt-update', 'vantage.update.auto', 'on' ] ]) {
-		tabs[i].click();
+	assert.equal(tabs.length, 4);
+	const cases = [
+		[ 0, 0, 2, 'vt-unfocused', 'vantage.unfocused.own', 'moving', null ],
+		[ 0, 1, 2, 'vt-rail-hover', 'vantage.rail.hover', 'on', 'vt-rail-hover-help' ],
+		[ 2, 0, 1, 'vt-power', 'vantage.power.own', 'low', null ],
+		[ 3, 0, 1, 'vt-update', 'vantage.update.auto', 'on', 'vt-update-help' ]
+	];
+	for (const [ tabIdx, swIdx, swCount, name, key, on, helpId ] of cases) {
+		tabs[tabIdx].click();
 		const switches = shell.appear.all().filter(e => e.drawn && e.getAttribute('role') === 'switch');
-		assert.equal(switches.length, 1);
-		const toggle = switches[0];
+		assert.equal(switches.length, swCount);
+		const toggle = switches[swIdx];
 		assert.equal(toggle.getAttribute('aria-checked'), 'false');
 		assert.equal(p.radio(name, on).drawn, false);
-		if (i === 2) assert.equal(toggle.getAttribute('aria-describedby'), 'vt-update-help');
+		if (helpId) assert.equal(toggle.getAttribute('aria-describedby'), helpId);
 		toggle.click();
 		assert.equal(toggle.getAttribute('aria-checked'), 'true');
 		assert.equal(p.store[key], on);
 		assert.equal(p.radio(name, on).checked, true);
 		delete p.store[key];
-		if (i === 0) delete p.store['vantage.unfocused'];
-		if (i === 1) delete p.store['vantage.power'];
+		if (name === 'vt-unfocused') delete p.store['vantage.unfocused'];
+		if (name === 'vt-power') delete p.store['vantage.power'];
 		shell.syncAppearance();
 		assert.equal(toggle.getAttribute('aria-checked'), 'false');
 	}
@@ -2459,4 +2467,38 @@ test('Appearance: retrying a failed switch save keeps its value and returns focu
 	assert.equal(shell.appearNote.hidden, true);
 	assert.equal(toggle.getAttribute('aria-checked'), 'true');
 	assert.equal(shell.root.getAttribute('data-vt-look-unfocused'), 'moving');
+});
+
+test('command palette: mentions devices in prompt and aria-label only when the page answers vantage:palette', () => {
+	const p = appearancePage(), shell = p.shell;
+	shell.entries = [ { title: 'Overview', path: 'Status', group: 'Status', segs: [ 'admin', 'status', 'overview' ] } ];
+	shell.hasDashboard = () => false;
+
+	/* no listener: pages and actions only */
+	shell.openPalette();
+	assert.equal(shell.pal.input.getAttribute('placeholder'), 'Jump to a page or action…');
+	assert.equal(shell.pal.input.getAttribute('aria-label'), 'Search pages');
+	shell.pal.input.value = 'zzz';
+	shell.filterPalette();
+	assert.equal(shell.pal.list.textContent, 'No matching pages');
+	shell.closePalette();
+
+	/* page answers vantage:palette (even with an empty list for a query) */
+	let active = true;
+	p.window.addEventListener('vantage:palette', ev => {
+		if (active && ev.detail && typeof ev.detail.add === 'function') ev.detail.add([]);
+	});
+	shell.openPalette();
+	assert.equal(shell.pal.input.getAttribute('placeholder'), 'Jump to a page, device or action…');
+	assert.equal(shell.pal.input.getAttribute('aria-label'), 'Search pages and devices');
+	shell.pal.input.value = 'zzz';
+	shell.filterPalette();
+	assert.equal(shell.pal.list.textContent, 'Nothing found');
+	/* if the listener stops answering, the prompt reverts */
+	active = false;
+	shell.filterPalette();
+	assert.equal(shell.pal.input.getAttribute('placeholder'), 'Jump to a page or action…');
+	assert.equal(shell.pal.input.getAttribute('aria-label'), 'Search pages');
+	assert.equal(shell.pal.list.textContent, 'No matching pages');
+	shell.closePalette();
 });

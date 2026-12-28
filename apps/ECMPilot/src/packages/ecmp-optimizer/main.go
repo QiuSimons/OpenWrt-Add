@@ -817,6 +817,20 @@ func run(key []byte, incoming *upgradeState, hadMarker bool) (outgoing *upgradeS
 	}
 }
 
+// Keep the last daemon error across syslog rotation. A subsequent lock
+// failure must not overwrite the error that caused the original exit.
+func daemonFatal(file string, cause any) {
+	if len(os.Args) == 1 && privateState(stateDir) {
+		const limit = 2048
+		message := time.Now().Format(time.RFC3339) + " " + fmt.Sprint(cause)
+		if len(message) >= limit {
+			message = message[:limit-4] + "..."
+		}
+		_ = writeRuntime(stateDir+"/"+file, []byte(message+"\n"))
+	}
+	log.Fatal(cause)
+}
+
 func main() {
 	if len(os.Args) == 3 && os.Args[1] == "prepare-upgrade" {
 		if err := prepareUpgrade(os.Args[2]); err != nil {
@@ -836,11 +850,11 @@ func main() {
 	}
 	lock, err := os.OpenFile(stateDir+"/lock", os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
-		log.Fatal(err)
+		daemonFatal("last_start_error", err)
 	}
 	defer lock.Close()
 	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
-		log.Fatal("stop the running optimizer first")
+		daemonFatal("last_start_error", "stop the running optimizer first")
 	}
 	if len(os.Args) == 2 && os.Args[1] == "withdraw" {
 		if err = nft("delete table " + table + "\n"); err != nil {
@@ -851,11 +865,11 @@ func main() {
 	_, fenceErr := os.Stat(stateDir + "/started")
 	key, incoming, err := nextUpgrade(stateDir)
 	if err != nil {
-		log.Fatal(err)
+		daemonFatal("last_start_error", err)
 	}
 	outgoing, err := run(key, incoming, fenceErr == nil)
 	if err != nil {
-		log.Fatal(err)
+		daemonFatal("last_error", err)
 	}
 	persistUpgrade(key, outgoing)
 }

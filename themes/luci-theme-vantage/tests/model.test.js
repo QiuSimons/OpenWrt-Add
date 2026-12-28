@@ -3539,3 +3539,24 @@ test('resolveUplink: keeps half-duplex speed on wired ethernet', () => {
 	const up = model.resolveUplink([ wan ], devs, []);
 	assert.deepEqual(up.speed, { mbps: 100, duplex: 'half' });
 });
+
+test('proxies: keeps allowlisted suites in canonical order, drops unknown ids and duplicates (#7)', () => {
+	assert.deepEqual(model.proxies(null), []);
+	assert.deepEqual(model.proxies({ suites: 'bad' }), []);
+	assert.deepEqual(model.proxies({ suites: [
+		{ id: 'sing-box', running: true },
+		{ id: 'dropbear', running: true },
+		{ id: 'openclash', running: true },
+		{ id: 'openclash', running: false },
+		{ id: 'passwall', running: false },
+		{ id: 'passwall2', running: 'yes' },
+		{ id: 'nikki', running: true },
+		{ id: '__proto__', running: true }
+	] }), [
+		{ id: 'openclash', name: 'OpenClash', running: true, page: [ 'admin', 'services', 'openclash' ] },
+		{ id: 'passwall', name: 'PassWall', running: false, page: [ 'admin', 'services', 'passwall' ] },
+		{ id: 'passwall2', name: 'PassWall 2', running: false, page: [ 'admin', 'services', 'passwall2' ] },
+		{ id: 'nikki', name: 'Nikki', running: true, page: [ 'admin', 'services', 'nikki' ] },
+		{ id: 'sing-box', name: 'sing-box', running: true, page: null }
+	]);
+});

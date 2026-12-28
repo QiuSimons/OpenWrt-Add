@@ -79,12 +79,33 @@ const POLICY = {
 	crash: {},
 	wired: {},
 	routes: {},
+	proxies: {},
 	survey: { device: 'string' },
 	stations: { device: 'string', macs: 'array' },
 	set_alias: { mac: 'string', name: 'string', icon: 'string' },
 	set_port: { device: 'string', name: 'string', icon: 'string' },
 	set_quiet: { mac: 'string', quiet: 'boolean' }
 };
+
+const PROXY_SERVICES = [ 'openclash', 'passwall', 'passwall2', 'mihomo', 'nikki', 'homeproxy', 'sing-box' ];
+
+function proxies(reply) {
+	const out = [];
+	if (!reply || typeof reply !== 'object' || Array.isArray(reply)) return out;
+	for (const id of PROXY_SERVICES) {
+		const svc = Object.prototype.hasOwnProperty.call(reply, id) ? reply[id] : null;
+		if (!svc || typeof svc !== 'object' || Array.isArray(svc)) continue;
+		const inst = svc.instances;
+		let running = false;
+		if (inst && typeof inst === 'object' && !Array.isArray(inst)) {
+			for (const i of Object.values(inst)) {
+				if (i && typeof i === 'object' && i.running === true) { running = true; break; }
+			}
+		}
+		out.push({ id, running });
+	}
+	return out;
+}
 
 function normMac(v) {
 	if (typeof v !== 'string') return null;
@@ -682,8 +703,9 @@ function call(store, method, args) {
 		const dump = typeof store.ifaceDump === 'function' ? store.ifaceDump() : ((store.data('network.interface', 'dump', {}) || {}).interface || null);
 		return { result: [ 0, { routes: routes(kernelLookup(dump)) } ] };
 	}
+	if (method === 'proxies') return { result: [ 0, { suites: proxies(store.data('service', 'list', {})) } ] };
 	if (store.uciSeed) store.uciSeed(CONFIG, { main: { '.anonymous': false, '.type': 'vantage', '.name': 'main' } });
 	return { result: [ 0, (method === 'set_quiet' ? setQuiet : method === 'set_port' ? setPort : setAlias)(storeCursor(store), args) ] };
 }
 
-module.exports = { OBJECT, POLICY, MAX_ALIASES, MAX_QUIET, MAX_PORT_NAMES, MAX_SURVEY, MAX_STATIONS, NAME_MAX, ICONS, normMac, validateName, reduceWireless, wirelessFromConfig, configRadios, wirelessReply, apVlans, thermal, crash, wired, neighbours, routes, kernelLookup, survey, stations, setAlias, setQuiet, setPort, argsOk, call };
+module.exports = { OBJECT, POLICY, PROXY_SERVICES, MAX_ALIASES, MAX_QUIET, MAX_PORT_NAMES, MAX_SURVEY, MAX_STATIONS, NAME_MAX, ICONS, normMac, validateName, reduceWireless, wirelessFromConfig, configRadios, wirelessReply, apVlans, thermal, crash, wired, neighbours, routes, proxies, kernelLookup, survey, stations, setAlias, setQuiet, setPort, argsOk, call };

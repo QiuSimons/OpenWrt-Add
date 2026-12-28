@@ -201,7 +201,7 @@ func (s live) snapshot() object {
 
 var (
 	cursorRE = regexp.MustCompile("counter packets ([0-9]+) ")
-	slotRE   = regexp.MustCompile("([0-9]+) : ([0-9]+)")
+	slotRE   = regexp.MustCompile(`\b(0x[[:xdigit:]]+|[0-9]+) : ([0-9]+)`)
 )
 
 // Read the cursor and its NAT map together. Do not infer RTT or previous use
@@ -234,9 +234,9 @@ func livePorts(target string, table []byte) []object {
 			break
 		}
 		for _, m := range slotRE.FindAllStringSubmatch(line, -1) {
-			i, _ := strconv.Atoi(m[1])
+			i, err := strconv.ParseInt(m[1], 0, 64)
 			port, _ := strconv.Atoi(m[2])
-			if i >= cursor && port >= 61000 && port <= 65535 {
+			if err == nil && i >= int64(cursor) && port >= 61000 && port <= 65535 {
 				rows = append(rows, object{"port": port, "state": "available"})
 			}
 		}

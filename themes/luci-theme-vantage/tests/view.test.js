@@ -2176,6 +2176,46 @@ test('a network\'s VLAN interfaces: their station lists every poll and nothing e
 	}
 });
 
+/* hardware offload (e.g. mt76 WED) can bypass netdev counters while station counters still advance */
+test('an AP interface whose netdev rate trails its stations: radio and network rates take the larger per direction', async () => {
+	const ifc = ifname => ({ ifname, section: ifname, config: { mode: 'ap', ssid: 'S-' + ifname } });
+	const saved = { L: global.L, window: global.window, now: Date.now };
+	let t = 1.8e12, step = 0;
+	Date.now = () => t;
+	global.L = { env: {}, require: () => new Promise(() => {}), resolveDefault: (p, d) => Promise.resolve(p).then(v => v == null ? d : v, () => d) };
+	global.window = { sessionStorage: { getItem: () => null, setItem() {} }, localStorage: { getItem: () => null, setItem() {} } };
+	const sta = (mac, rx, tx) => ({ mac, signal: -50, rx: { bytes: rx, rate: 866700 }, tx: { bytes: tx, rate: 866700 } });
+	const calls = {
+		'luci.vantage wireless': () => Promise.resolve({ radio1: { up: true, config: { band: '5g' }, interfaces: [ ifc('phy1-ap0'), ifc('phy1-ap1') ] } }),
+		'network.device status': () => Promise.resolve({
+			'phy1-ap0': { statistics: { rx_bytes: step * 1000, tx_bytes: 0 } },
+			'phy1-ap1': { statistics: { rx_bytes: step * 12500, tx_bytes: step * 2500 } }
+		}),
+		'system info': () => Promise.resolve({ localtime: t / 1000 }),
+		'iwinfo assoclist': device => Promise.resolve({
+			'phy1-ap0': [ sta('00:00:5E:00:53:11', step * 10000, step * 50000), sta('00:00:5E:00:53:12', step * 5000, step * 30000) ],
+			'phy1-ap1': [ sta('00:00:5E:00:53:13', step * 2500, step * 5000) ]
+		}[device] || []),
+		'iwinfo info': () => Promise.resolve({ channel: 36, bssid: '00:00:5E:00:53:A0' })
+	};
+	for (const ifn of [ 'phy1-ap0', 'phy1-ap1' ]) for (const m of [ 'get_clients', 'get_status' ])
+		calls['hostapd.' + ifn + ' ' + m] = () => Promise.resolve(m === 'get_status' ? { bssid: '00:00:5e:00:53:a0', ssid: 'S', channel: 36, freq: 5180 } : { clients: {} });
+	Object.assign(REPLIES, calls);
+	try {
+		const self = Object.create(view);
+		self.initState({ board: {}, canWrite: false, canRdns: false, mdns: null });
+		self.ingest(await self.fetch());
+		t += 5000; step = 1;
+		self.ingest(await self.fetch());
+		assert.deepEqual(self.st.ssidRates['phy1-ap0'], { rx: 24000, tx: 128000 }, 'offloaded network falls back to local station sum');
+		assert.deepEqual(self.st.ssidRates['phy1-ap1'], { rx: 20000, tx: 8000 }, 'asymmetric network takes max per direction');
+		assert.deepEqual(self.st.radioRates.radio1, { rx: 44000, tx: 136000 }, 'radio sums per-interface max of netdev and local stations per direction');
+	} finally {
+		global.L = saved.L; global.window = saved.window; Date.now = saved.now;
+		for (const k of Object.keys(calls)) delete REPLIES[k];
+	}
+});
+
 /* Qualcomm's qcawificfg80211 (QSDK firmware such as QWRT): its driver answers no station dump, so iwinfo's
    assoclist has 0 bytes for every station; the plugin asks it for each station (luci.vantage stations) */
 test('a qcawificfg80211 radio from the config: its stations\' traffic from luci.vantage stations; a counter going back starts the rate over', async () => {
@@ -6158,6 +6198,108 @@ test('All clients: Link orders the displayed downlink alongside wired port speed
 	assert.deepEqual(order(), [ '01', '32', '33', '02' ]);
 }));
 
+test('Clients sort bar on narrow cards: order, direction, By network grouping and saved sorts per list', () => withClientsDom(() => {
+	const box = { v: null };
+	const savedStorage = global.window.localStorage, savedDocListen = global.document.addEventListener;
+	global.window.localStorage = { getItem: k => k === 'vantage.sort.v1' ? box.v : null, setItem: (k, v) => { if (k === 'vantage.sort.v1') box.v = String(v); } };
+	global.document.addEventListener = () => {};
+	try {
+		const m = offModel();
+		/* two distinct networks on Wi-Fi and two on Wired */
+		m.clients[0].network = 'lan'; m.clients[0].signal = -50;
+		m.clients[1].network = 'guest'; m.clients[1].signal = -78;
+		m.wiredHosts[0].network = 'lan'; m.wiredHosts[0].vlan = 3;
+		m.wiredHosts[1].network = 'iot'; m.wiredHosts[1].vlan = 20;
+		const self = Object.create(dview);
+		self.el = {};
+		self.ui = { sorts: { wifi: { key: 'name', dir: 1 }, wired: { key: 'name', dir: 1 }, all: { key: 'name', dir: 1 } }, kind: 'wifi', chip: 'all', filter: '', drawer: null };
+		self.st = { staRates: {}, devRates: {}, gone: [], named: Object.create(null) };
+		self.m = m;
+		self.aliases = OFF_NAMES;
+		self.quiet = {};
+		self.lastRaw = {};
+		m.clients.forEach(c => { c.exp = { score: 90, level: 'ok', grade: 'Excellent', reason: '', short: '' }; });
+		self.buildClients();
+		const insert = self.el.tbody.insertBefore.bind(self.el.tbody);
+		self.el.tbody.insertBefore = (n, ref) => { if (self.el.tbody.childNodes.includes(n)) self.el.tbody.removeChild(n); n.parentNode = self.el.tbody; return insert(n, ref); };
+		self.paintClients();
+
+		const macs = () => self.el.tbody.children.filter(tr => !tr.classList.contains('vt-group')).map(tr => tr.getAttribute('data-mac').slice(-2));
+		const groups = () => self.el.tbody.children.filter(tr => tr.classList.contains('vt-group')).map(tr => tr.find('vt-group-name')[0].textContent);
+
+		assert.equal(self.el.sortBar.hidden, false);
+		assert.deepEqual(self.el.sortSelect.children.map(o => o.getAttribute('value')), [ 'name', 'signal', 'ssid', 'rate', 'live', 'exp', 'time' ]);
+		assert.equal(self.el.sortSelect.value, 'name');
+		assert.equal(self.el.sortGroup.hidden, false, 'two Wi-Fi networks: By network shown');
+		assert.equal(self.el.sortGroup.getAttribute('aria-pressed'), 'false');
+
+		/* polling with the same columns does not rebuild the select options */
+		const optsBefore = self.el.sortSelect.children.slice();
+		self.paintClients();
+		assert.ok(self.el.sortSelect.children.every((o, i) => o === optsBefore[i]), 'options preserved across polls');
+
+		/* choose Signal from select -> strongest first (-50 before -78) */
+		self.el.sortSelect.value = 'signal';
+		self.el.sortSelect.on.change({ target: self.el.sortSelect });
+		assert.deepEqual(self.ui.sorts.wifi, { key: 'signal', dir: -1 });
+		assert.deepEqual(macs(), [ '01', '02' ]);
+		assert.equal(self.el.sortDir.getAttribute('aria-label'), 'Descending, reverse order');
+
+		/* flip direction -> weakest first */
+		self.el.sortDir.on.click();
+		assert.deepEqual(self.ui.sorts.wifi, { key: 'signal', dir: 1 });
+		assert.deepEqual(macs(), [ '02', '01' ]);
+		assert.equal(self.el.sortDir.getAttribute('aria-label'), 'Ascending, reverse order');
+
+		/* toggle By network ON -> groups appear, select reflects Network, persisted to localStorage */
+		self.el.sortGroup.on.click();
+		assert.deepEqual(self.ui.sorts.wifi, { key: 'ssid', dir: 1 });
+		assert.equal(self.el.sortSelect.value, 'ssid');
+		assert.equal(self.el.sortGroup.getAttribute('aria-pressed'), 'true');
+		assert.deepEqual(groups(), [ 'guest', 'lan' ]);
+		assert.deepEqual(JSON.parse(box.v).wifi, { key: 'ssid', dir: 1 });
+
+		/* flip direction while grouped -> reverses group order */
+		self.el.sortDir.on.click();
+		assert.deepEqual(groups(), [ 'lan', 'guest' ]);
+		assert.equal(self.el.sortGroup.getAttribute('aria-pressed'), 'true');
+
+		/* toggle By network OFF -> restores previous Signal ascending sort */
+		self.el.sortGroup.on.click();
+		assert.deepEqual(self.ui.sorts.wifi, { key: 'signal', dir: 1 });
+		assert.equal(self.el.sortSelect.value, 'signal');
+		assert.equal(self.el.sortGroup.getAttribute('aria-pressed'), 'false');
+		assert.deepEqual(groups(), []);
+		assert.deepEqual(macs(), [ '02', '01' ]);
+
+		/* switch to Wired: options rebuild for Wired columns and Wired keeps its own sort */
+		self.ui.kind = 'wired';
+		self.paintClients();
+		assert.deepEqual(self.el.sortSelect.children.map(o => o.getAttribute('value')), [ 'name', 'link', 'net', 'live', 'seen' ]);
+		assert.equal(self.el.sortSelect.value, 'name');
+		assert.equal(self.el.sortGroup.hidden, false);
+		self.el.sortGroup.on.click();
+		assert.deepEqual(self.ui.sorts.wired, { key: 'net', dir: 1 });
+		assert.deepEqual(groups(), [ 'iot', 'lan' ]);
+		assert.deepEqual(JSON.parse(box.v).wifi, { key: 'signal', dir: 1 }, 'Wi-Fi sort preserved in storage');
+
+		/* single-network list hides By network */
+		m.wiredHosts[1].network = 'lan'; m.wiredHosts[1].vlan = 3;
+		self.paintClients();
+		assert.equal(self.el.sortGroup.hidden, true);
+		assert.deepEqual(groups(), []);
+
+		/* Offline list hides the whole sort bar */
+		self.markOffline(m, {}, null);
+		self.ui.chip = 'offline';
+		self.paintClients();
+		assert.equal(self.el.sortBar.hidden, true);
+	} finally {
+		global.window.localStorage = savedStorage;
+		global.document.addEventListener = savedDocListen;
+	}
+}));
+
 test('offline: a quick filter beside the others, only while a named device is in neither list; its rows by name with the alias\'s name, icon and MAC', () => withClientsDom(() => {
 	const m = offModel(OFF_LEFT);
 	const self = clientsPage(m);
@@ -8226,4 +8368,214 @@ test('paired AP: observed link warning and frame counts reach the row and drawer
 	delete station.txPackets;
 	delete station.txFailed;
 	assert.doesNotMatch(draw().body.textContent, /Frames to device/);
+}));
+
+test('Support summary: includes versions, sampling, capabilities and counts, excludes sensitive/provider/error text, and marks hidden data unavailable', t => {
+	const savedL = global.L;
+	global.L = { env: { media: '/luci-static/vantage' }, url: (...p) => '/cgi-bin/luci/' + p.join('/') };
+	t.after(() => { global.L = savedL; });
+
+	/* deep links: #support and #support=<arbitrary> open support without taking arbitrary id */
+	assert.deepEqual(openFor('#support').opened, [ [ 'support', 'support' ] ]);
+	assert.deepEqual(openFor('#support=%3Cb%3Eevil').opened, [ [ 'support', 'support' ] ]);
+
+	withFakeDom(() => {
+		global.window.setTimeout = () => 0;
+		const self = Object.create(dview);
+		self.el = { drawerSay: new FNode('span'), drawerBody: new FNode('div') };
+		self.chartStyle = 'mirror';
+		self.pathForm = 'compact';
+		self.lay = { tier: 'wide' };
+		self.canWrite = true;
+		self.collectorPerm = true;
+		self.wgAnswered = true;
+		self.upnpAnswered = true;
+		self.statusRead = true;
+		self.connections = { count: 142, max: 16384 };
+		self.hwGot = true;
+		self.tileAll = [ 'tailnet', 'dns' ];
+		self.lastRaw = {};
+		self.m = {
+			wired: false,
+			device: {
+				model: 'Secret-Hardware-Model-9000',
+				hostname: 'my-private-router',
+				firmware: 'OpenWrt 25.12.6 r28427-6df0e3d02a',
+				kernel: '6.6.86',
+				target: 'mediatek/filogic',
+				system: 'Secret Board SoC'
+			},
+			uplinks: [ { iface: 'wan_secret', ipv4: [ '203.0.113.10/24' ], gateway: '203.0.113.1', dns: [ '198.51.100.53' ], tunnel: { iface: 'wg_priv', proto: 'wireguard' } } ],
+			networks: [ { name: 'lan_secret', ipv4: '192.0.2.1/24' }, { name: 'guest_secret', ipv4: '198.51.100.1/24' } ],
+			radios: [ { id: 'radio0', up: true }, { id: 'radio1', up: false } ],
+			ssids: [ { id: 'phy0-ap0', ssid: 'MySecretSSID-5G' } ],
+			clients: [
+				{ mac: '00:00:5e:00:53:01', name: 'Alices-Phone', ssid: 'MySecretSSID-5G', ips: [ '192.0.2.44' ] },
+				{ mac: '00:00:5e:00:53:02', name: 'Bobs-Laptop', ssid: 'MySecretSSID-5G', ips: [ '2001:db8::45' ], ap: { id: 'ap1', name: 'Hallway-AP', addr: '192.0.2.10' } }
+			],
+			wiredHosts: [ { mac: '00:00:5e:00:53:31', name: 'Basement-NAS', port: 'lan1', ips: [ '192.0.2.50' ] } ],
+			ports: [ { name: 'lan1', link: true }, { name: 'lan2', link: false } ],
+			accessPoints: [
+				{ id: 'ap1', name: 'Hallway-AP', addr: '192.0.2.10', state: 'ok' },
+				{ id: 'ap2', name: 'Attic-AP', addr: '192.0.2.11', state: 'offline', error: 'ssh-secret-error-detail' }
+			],
+			extra: [ 'xtailnet' ]
+		};
+		self.st = {
+			rdnsOff: false,
+			mdnsOff: false,
+			traffic: { acct: true },
+			wg: [ { name: 'wg_priv', peers: [ { name: 'peer-secret' }, { name: 'peer-two' } ] } ],
+			upnp: { maps: [ { extPort: 443, intClient: '192.0.2.99', descr: 'secret-forward' } ] },
+			temps: [ { name: 'cpu-secret-sensor', celsius: 55 } ],
+			crash: { pstore: true, last: { kind: 'oops', reason: 'Oops: secret-panic-msg', fn: 'secret_kernel_fn', module: 'secret_mod' } },
+			ext: { tailnet: { data: { title: 'SecretTailnet', summary: 'tailnet-secret.ts.net', rows: [ { label: 'node', value: 'secret-node' } ] } } },
+			lastErr: 'RPC secret failure message'
+		};
+
+		const text = self.supportSummary();
+		assert.match(text, /^Vantage: \d+\.\d+\.\d+/m);
+		assert.ok(text.includes('Firmware: OpenWrt 25.12.6 r28427-6df0e3d02a'));
+		assert.ok(text.includes('Kernel: 6.6.86'));
+		assert.ok(text.includes('Target: mediatek/filogic'));
+		assert.ok(text.includes('Theme: vantage'));
+		assert.ok(text.includes('- Power mode: standard'));
+		assert.ok(text.includes('- Client rates: 5s'));
+		assert.ok(text.includes('- Network path: compact'));
+		assert.ok(text.includes('- Chart style: mirror'));
+		assert.ok(text.includes('- Layout tier: wide'));
+		assert.ok(text.includes('- Device naming: available'));
+		assert.ok(text.includes('- Reverse DNS: available'));
+		assert.ok(text.includes('- Per-device traffic: active'));
+		assert.ok(text.includes('- Paired access points: active'));
+		assert.ok(text.includes('- WireGuard: active'));
+		assert.ok(text.includes('- UPnP: active'));
+		assert.ok(text.includes('- Status counters: active'));
+		assert.ok(text.includes('- Switch counters: active'));
+		assert.ok(text.includes('- Provider tiles: 1 active of 2 permitted'));
+		assert.ok(text.includes('- Uplinks: 1 (1 full-tunnel)'));
+		assert.ok(text.includes('- Radios: 2 (1 up)'));
+		assert.ok(text.includes('- Wi-Fi clients: 1 local, 1 via APs'));
+		assert.ok(text.includes('- Wired devices: 1'));
+		assert.ok(text.includes('- Ports: 2 (1 up)'));
+		assert.ok(text.includes('- Paired APs: 1 of 2 reporting'));
+		assert.ok(text.includes('- WireGuard: 1 tunnels, 2 peers'));
+		assert.ok(text.includes('- UPnP: 1 maps'));
+		assert.ok(text.includes('- Active connections: 142 of 16384'));
+		assert.ok(text.includes('- Provider tiles: 1 of 2'));
+		assert.ok(text.includes('- Thermal zones: 1'));
+
+		/* none of the sensitive identifiers, names, addresses, errors or provider text may appear */
+		for (const forbidden of [
+			'Secret-Hardware-Model-9000', 'my-private-router', 'Secret Board SoC',
+			'wan_secret', '203.0.113.10', '203.0.113.1', '198.51.100.53', 'wg_priv',
+			'lan_secret', 'guest_secret', '192.0.2.', '2001:db8::45', '00:00:5e',
+			'MySecretSSID-5G', 'Alices-Phone', 'Bobs-Laptop', 'Basement-NAS',
+			'Hallway-AP', 'Attic-AP', 'ssh-secret-error-detail',
+			'peer-secret', 'secret-forward', 'cpu-secret-sensor',
+			'secret-panic-msg', 'secret_kernel_fn', 'secret_mod',
+			'tailnet', 'SecretTailnet', 'secret-node', 'RPC secret failure message'
+		]) assert.ok(!text.includes(forbidden), `summary leaked "${forbidden}"`);
+
+		/* Copy button copies the preview text and updates button + screen-reader status */
+		let copied = null;
+		self.copyText = (s, node) => { copied = { s, node }; return { then: cb => { cb(true); } }; };
+		const drawer = self.drawerSupport();
+		const root = new FNode('div');
+		append(root, drawer.body);
+		self.el.drawerBody = root;
+		const copyBtn = root.find('vt-support-copy')[0];
+		assert.equal(copyBtn.textContent, 'Copy summary');
+		copyBtn.on.click();
+		assert.equal(copied.s, text);
+		assert.equal(copied.node.tag, 'pre');
+		assert.equal(copyBtn.textContent, 'Copied');
+
+		/* restricted login: every permission-hidden capability and count says unavailable, never 0 */
+		const restricted = Object.create(dview);
+		restricted.canWrite = false;
+		restricted.collectorPerm = false;
+		restricted.wgAnswered = false;
+		restricted.upnpAnswered = false;
+		restricted.statusRead = false;
+		restricted.tileAll = null;
+		restricted.m = { wired: true, device: {}, uplinks: [], networks: [], radios: [], ssids: [], clients: [], wiredHosts: [], ports: [], accessPoints: [], extra: [] };
+		restricted.st = { rdnsOff: true, mdnsOff: true, wg: [], upnp: null, crash: null, temps: [] };
+		const rText = restricted.supportSummary();
+		for (const line of [
+			'- Device naming: unavailable',
+			'- Reverse DNS: unavailable',
+			'- Per-device traffic: unavailable',
+			'- Paired access points: unavailable',
+			'- WireGuard: unavailable',
+			'- UPnP: unavailable',
+			'- Status counters: unavailable',
+			'- Provider tiles: unavailable',
+			'- mDNS: unavailable',
+			'- Kernel pstore: unavailable',
+			'- Paired APs: unavailable',
+			'- WireGuard: unavailable',
+			'- UPnP: unavailable',
+			'- Active connections: unavailable',
+			'- Provider tiles: unavailable'
+		]) assert.ok(rText.includes(line), `restricted summary missing "${line}"`);
+		/* builds locally without any RPC or fetch calls */
+		const drawerSrc = fs.readFileSync(path.join(RES, 'vantage/drawer.js'), 'utf8');
+		const block = drawerSrc.slice(drawerSrc.indexOf('supportSummary: function'), drawerSrc.indexOf('deviceNets: function'));
+		assert.doesNotMatch(block, /fetch|XMLHttpRequest|rpc\.|call[A-Z]\w*\(/);
+	});
+});
+
+test('Proxies in the network path and uplink drawer: running/stopped badges, menu-gated links and poll stability (#7)', t => withFakeDom(() => {
+	const savedL = global.L;
+	global.L = { url: (...p) => '/cgi-bin/luci/' + p.join('/') };
+	t.after(() => { global.L = savedL; });
+	const self = Object.create(dview);
+	self.hasPage = page => Array.isArray(page) && page[2] === 'openclash';
+	self.pageLink = (page, label) => self.hasPage(page) ? E('a', { 'class': 'vt-btn', 'href': L.url.apply(L, page) }, [ label ]) : '';
+	const h = { proxies: new FNode('span'), proxySig: '' };
+	h.proxies.hidden = true;
+
+	/* empty: stays hidden */
+	self.paintProxies(h, []);
+	assert.equal(h.proxies.hidden, true);
+	assert.equal(h.proxies.children.length, 0);
+
+	/* suites: OpenClash linked (in menu), PassWall plain span (not in menu), sing-box plain span (no page) */
+	const suites = [
+		{ id: 'openclash', name: 'OpenClash', running: true, page: [ 'admin', 'services', 'openclash' ] },
+		{ id: 'passwall', name: 'PassWall', running: false, page: [ 'admin', 'services', 'passwall' ] },
+		{ id: 'sing-box', name: 'sing-box', running: true, page: null }
+	];
+	self.paintProxies(h, suites);
+	assert.equal(h.proxies.hidden, false);
+	assert.equal(h.proxies.children.length, 3);
+	assert.deepEqual(h.proxies.children.map(n => [ n.tag, n.getAttribute('href'), n.classList.contains('vt-link-proxy-on'), n.textContent ]), [
+		[ 'a', '/cgi-bin/luci/admin/services/openclash', true, 'OpenClashrunning' ],
+		[ 'span', null, false, 'PassWallstopped' ],
+		[ 'span', null, true, 'sing-boxrunning' ]
+	]);
+
+	/* unchanged poll preserves badge DOM nodes */
+	const firstKids = h.proxies.children.slice();
+	self.paintProxies(h, suites);
+	assert.ok(h.proxies.children.every((n, i) => n === firstKids[i]), 'unchanged proxies keep existing nodes');
+
+	/* Uplink drawer lists the suites and links only menu-permitted ones */
+	self.m = {
+		uplink: { iface: 'wan', dev: 'eth1', l3dev: 'eth1', up: true, carrier: true, proto: 'dhcp', ipv4: [ '203.0.113.10/24' ], ipv6: [], dns: [], stats: {} },
+		uplinks: [],
+		proxies: suites
+	};
+	self.m.uplinks = [ self.m.uplink ];
+	self.st = { uplinkRate: null, devRates: {}, hist: { net: {} } };
+	const root = new FNode('div');
+	append(root, self.drawerUplink('').body);
+	const rows = root.find('vt-dproxy');
+	assert.equal(rows.length, 3);
+	assert.equal(rows[0].children[0].tag, 'a');
+	assert.equal(rows[0].children[0].getAttribute('href'), '/cgi-bin/luci/admin/services/openclash');
+	assert.equal(rows[1].children[0].tag, 'span');
+	assert.match(rows[1].textContent, /PassWall.*stopped/);
+	assert.match(rows[2].textContent, /sing-box.*running/);
 }));

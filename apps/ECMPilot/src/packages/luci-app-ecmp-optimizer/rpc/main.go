@@ -95,7 +95,7 @@ func run(args []string, input io.Reader) any {
 
 // The package manager and the running core must agree on the protocol.
 // Release builds inject the exact package revision into this binary.
-var expectedVersion = "1.5.0-r1"
+var expectedVersion = "1.6.0-r1"
 
 func installed() string {
 	for _, path := range []string{"/lib/apk/db/installed", "/usr/lib/opkg/status"} {

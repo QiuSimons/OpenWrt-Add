@@ -1,0 +1,31 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# procd waits one interval after every exit. Add only the remaining delay,
+# then exec the core so procd still signals and tracks it directly.
+state=$1
+threshold=$2
+interval=$3
+limit=300
+next=$interval
+if [ -s "$state" ] && read -r reset delay < "$state"; then
+	read -r uptime _ < /proc/uptime
+	if [ "${uptime%.*}" -lt "$reset" ] && [ "$delay" -gt "$interval" ] && [ "$delay" -le "$limit" ]; then
+		extra=$((delay - interval))
+		echo "retry in ${extra}s" >&2
+		sleep "$extra" &
+		pid=$!
+		trap 'kill "$pid" 2>/dev/null; exit 0' TERM INT
+		trap 'kill "$pid" 2>/dev/null; delay=$interval' HUP
+		wait "$pid"
+		trap - TERM INT HUP
+	else
+		delay=$interval
+	fi
+	next=$((delay * 2))
+	[ "$next" -le "$limit" ] || next=$limit
+fi
+
+# Measure the stable run from exec, excluding this sleep and procd's wait.
+read -r uptime _ < /proc/uptime
+(umask 077; echo "$((${uptime%.*} + threshold + interval)) $next" > "$state")
+exec /usr/sbin/ecmp-optimizer

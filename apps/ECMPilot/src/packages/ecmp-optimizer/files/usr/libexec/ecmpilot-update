@@ -11,8 +11,16 @@ if [ "${1:-}" = schedule ]; then
         if [ "$(date +%H)" = 04 ] && [ "$last" != "$today" ]; then
             last=$today
             if mkdir /var/lock/ecmpilot-update 2>/dev/null; then
-                /bin/sh /usr/libexec/ecmpilot-update || logger -t ecmpilot-update "Update deferred (exit $?)"
+                /bin/sh /usr/libexec/ecmpilot-update || {
+                    rc=$?
+                    # The installer logs the rollback or recovery instructions.
+                    case "$rc" in
+                        7|8) ;;
+                        *) logger -t ecmpilot-update "Update deferred (exit $rc)" ;;
+                    esac
+                }
                 rmdir /var/lock/ecmpilot-update
+                /etc/init.d/ecmpilot-update enabled || exit 0
             fi
         fi
         sleep 1800
@@ -53,13 +61,13 @@ grep -Fqx "$installer  install-router.sh" SHA256SUMS
 grep -Fqx "version='${tag#v}'" install-router.sh
 grep -Fqx "key_sha='$key'" install-router.sh
 /etc/init.d/ecmpilot-update enabled || exit 0
-sh ./install-router.sh upgrade --non-interactive --yes || {
+sh ./install-router.sh upgrade --auto-update --non-interactive --yes || {
     rc=$?
-    # Leave recovery to the operator after a partial package transaction.
-    if [ "$rc" = 8 ]; then
-        /etc/init.d/ecmpilot-update disable
-        logger -t ecmpilot-update "Manual recovery required. Automatic updates disabled."
-    fi
+    # Never retry a failed package change unattended, even if the installer
+    # could not finish its own cleanup.
+    case "$rc" in
+        7|8) /etc/init.d/ecmpilot-update disable || logger -t ecmpilot-update "Cannot disable updates" ;;
+    esac
     exit "$rc"
 }
 logger -t ecmpilot-update "Upgraded to $tag"

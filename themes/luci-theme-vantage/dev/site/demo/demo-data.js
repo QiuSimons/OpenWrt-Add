@@ -56,11 +56,13 @@
 		try {
 			window.sessionStorage.removeItem(STORE_KEY);
 			window.sessionStorage.removeItem('vantage.hist.v1');
+			window.sessionStorage.removeItem('vantage.walk.v1');
 			window.sessionStorage.removeItem('vantage.demo.hist.scenario');
 		} catch (e) {}
 		try {
 			[
 				'vantage.theme', 'vantage.theme.own', 'vantage.rail', 'vantage.nav.pins', 'vantage.nav.branches',
+				'vantage.rail.hover', 'vantage.palette', 'vantage.palette.own', 'vantage.colors', 'vantage.colors.own',
 				'vantage.backdrop', 'vantage.backdrop.own', 'vantage.backdrop.v1',
 				'vantage.login', 'vantage.login.own', 'vantage.power', 'vantage.power.own',
 				'vantage.unfocused', 'vantage.unfocused.own', 'vantage.units', 'vantage.units.own',
@@ -685,6 +687,8 @@
 		if (obj === 'network.interface' && method === 'dump') return [ 0, { 'interface': fx.ifaces } ];
 		if (obj === 'network.device' && method === 'status') return [ 0, args.name ? (fx.devs[args.name] || {}) : fx.devs ];
 		if (obj === 'luci.vantage' && method === 'wireless') return scenario === 'wired' ? [ 0 ] : [ 0, fx.wifi ];
+		if (obj === 'luci.vantage' && method === 'proxies')
+			return [ 0, { suites: scenario === 'multiwan' ? [ { id: 'homeproxy', running: true } ] : [] } ];
 		if (obj === 'luci.vantage' && method === 'thermal') {
 			var temp = 47200 + Math.round(1400 * Math.sin((Date.now() - startMs) / 6000));
 			return [ 0, { zones: [ { name: 'cpu-thermal', temp: temp }, { name: 'wifi-5g', temp: temp + 4100 } ] } ];

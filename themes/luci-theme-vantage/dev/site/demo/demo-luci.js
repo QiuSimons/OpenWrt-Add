@@ -1037,7 +1037,13 @@
 			if (pageKey === 'dashboard') {
 				var show = params.get('show');
 				if (show === 'search') document.getElementById('vt-search-btn').click();
-				if (show === 'appearance') document.getElementById('vt-look').click();
+				if (show === 'appearance' || show === 'colors') document.getElementById('vt-look').click();
+				if (show === 'colors') {
+					var tab = document.getElementById('vt-tab-colors');
+					tab.click();
+					tab.focus();
+				}
+				if (show === 'clients') window.__vantageDemoView.visitClients();
 			}
 			return views;
 		}).catch(function(err) {

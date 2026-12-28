@@ -389,12 +389,12 @@ test('client rates every 2 s: from the poll\'s clients to the lane\'s rates, two
 	assert.deepEqual(c.painted, [ 'paintClients', 'paintTalkers' ], 'the list and Top talkers; no client\'s details are open');
 	/* 1 s on: the full poll, over its own 5 s; A faster in that last second, B idle */
 	c.t += 1000;
-	Object.assign(c.bytes, { [A]: 7000, wl0: 5000 });
+	Object.assign(c.bytes, { [A]: 7000, wl0: 8000 });
 	await c.poll();
 	const last = c.self.st.clientHist[A].slice(-1)[0];
 	assert.deepEqual(last.slice(1), [ 50, 22400, 11200 ], 'the history: the poll\'s own rate, over its 5 s');
 	assert.deepEqual(c.self.st.staRates[A], { rx: 8000, tx: 16000 }, 'shown: the lane\'s, a second old');
-	assert.deepEqual(c.self.st.ssidRates.wl0, { rx: 8000, tx: 24000 }, 'a network\'s traffic: its interface\'s counters, as always');
+	assert.deepEqual(c.self.st.ssidRates.wl0, { rx: 12800, tx: 38400 }, 'a network\'s traffic: its full-poll counters, not the lane\'s');
 	assert.deepEqual(c.self.st.devRates.lan1, { rx: 4000, tx: 12000 }, 'the port: the lane\'s');
 	assert.deepEqual(c.self.st.devRates.lan2, { rx: 8000, tx: 24000 }, 'a port the lane does not read: the poll\'s');
 	/* a failed call: no rate across it; the other network goes on */

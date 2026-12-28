@@ -123,9 +123,9 @@ h1 { font-size: clamp(50px, 5.3vw, 82px); line-height: 1.07; letter-spacing: -.0
 #video-h { white-space: nowrap; padding-inline: 10px; }
 #video-h span { font-size: 12px; color: var(--subtle); font-family: var(--mono); }
 .frame { position: relative; border-radius: 17px; padding: 6px; background: var(--surface); border: 1px solid var(--edge); box-shadow: 0 16px 48px -16px var(--shadow); }
-.preview { border-radius: 11px; display: block; position: relative; overflow: hidden; aspect-ratio: 2000 / 1255; background: var(--bg); box-shadow: 0 0 0 1px var(--line); }
+.preview { border-radius: 11px; display: block; position: relative; overflow: hidden; aspect-ratio: 2000 / 1305; background: var(--bg); box-shadow: 0 0 0 1px var(--line); }
 .preview img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center top; }
-.preview img:is([src$="appearance.png"],[src$="/mobile.png"],[src$="wireguard-ports.png"],[src$="/login.png"]) { object-fit: contain; object-position: center; }
+.preview img:is(.portrait,[src$="wireguard-ports.png"],[src$="dual-wan.png"],[src$="router.png"],[src$="/login.png"]) { object-fit: contain; object-position: center; }
 .preview:hover { box-shadow: 0 0 0 1px var(--signal); }
 .enlarge { position: absolute; right: 16px; bottom: 16px; background: var(--surface); border: 1px solid var(--edge); box-shadow: 0 2px 6px var(--shadow); }
 .caption { gap: 28px; justify-content: space-between; padding: 34px 0 clamp(56px,6vw,98px); }
@@ -145,9 +145,20 @@ dialog video { max-height: 82dvh; }
 dialog img.zoom { max-width: none; max-height: none; cursor: zoom-out; }
 dialog img { cursor: zoom-in; }
 
-/* Network choices and package setup */
+/* Feature links open the matching controls in the simulated network. */
 .split { border-top: 1px solid var(--line); display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.4fr); gap: 8%; padding-block: clamp(52px,6vw,96px); }
 .intro p { margin: 16px 0; max-width: 36ch; }
+.walk-link { display: block; max-width: 28rem; }
+.walk-link img { display: block; width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--line); }
+.walk-link .guide { margin-top: 12px; }
+.changes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px 8%; align-content: center; }
+.changes a { padding-block: 18px; border-top: 1px solid var(--edge); }
+.changes h3 { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.changes svg { width: 16px; height: 16px; color: var(--subtle); }
+.changes p { font-size: 15px; margin-top: 8px; }
+.changes a:hover :is(h3,svg), .walk-link:hover { color: var(--link); }
+
+/* Network choices and package setup */
 #scenarios .deep-links { display: grid; grid-template-columns: repeat(2, max-content); }
 .deep-links { flex-wrap: wrap; gap: 12px 24px; max-width: 365px; margin-top: 24px; }
 .deep-links a, .guide { width: fit-content; gap: 5px; font-size: 14px; font-weight: 580; }
@@ -183,7 +194,7 @@ legend { font-size: 17px; font-weight: 610; margin-bottom: 14px; padding: 0; }
 .warning { display: flex; gap: 10px; margin: 28px 0 15px; }
 .warning strong { color: var(--ink); }
 .warning svg { margin-top: 2px; color: var(--link); }
-.warning a { color: var(--ink); text-decoration: underline; text-underline-offset: .15em; }
+.warning a, .translation a { color: var(--ink); text-decoration: underline; text-underline-offset: .15em; }
 .command { border: 1px solid var(--edge); background: var(--surface); border-radius: 11px; font-size: 14px; }
 .cmd-head { justify-content: space-between; border-bottom: 1px solid var(--line); padding: 5px 15px; color: var(--body); }
 #copy-cmd-btn { gap: 6px; font-weight: 550; min-height: 36px; color: var(--ink); }
@@ -212,6 +223,7 @@ footer { border-top: 1px solid var(--line); }
 	.gallery-head { font-size: 13px; gap: 8px; }
 	.tabs button svg, #video-h span { display: none; }
 	.split { grid-template-columns: minmax(0,1fr); gap: 36px; }
+	.changes { gap: 10px 6%; }
 	.intro p { max-width: 60ch; }
 	.deep-links { max-width: none; }
 	#packages { margin-top: 24px; }
@@ -270,8 +282,11 @@ footer { border-top: 1px solid var(--line); }
 	.west { mask-image: linear-gradient(90deg, black 62%, transparent 76%); }
 	.east { mask-image: linear-gradient(90deg, transparent 26%, black 40%); }
 	.preview { aspect-ratio: 1.45; }
+	.preview:has(.portrait:not([hidden])) { aspect-ratio: 3 / 4; }
 	#panel-path .preview:has(#hero-preview-img:not([hidden])) { aspect-ratio: 780 / 1688; }
 	#panel-path .preview #hero-preview-img { object-fit: cover; object-position: center top; }
+	.changes { grid-template-columns: 1fr; gap: 0; }
+	.changes a:last-child { padding-bottom: 0; }
 	#packages dl { display: block; }
 	dd { margin-bottom: 12px; }
 	.networks a { gap: 16px; padding-inline: 0; }

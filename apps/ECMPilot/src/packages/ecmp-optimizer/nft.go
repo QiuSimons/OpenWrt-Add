@@ -53,8 +53,10 @@ func (d *daemon) install() string {
 	c, w := d.cfg, d.link
 	setup, action := d.ordinaryNAT()
 	retries := strings.Repeat(fmt.Sprintf("\nadd rule %s try_%s jump issue_%s", table, c.name, c.name), 7)
+	// numgen emits a host-order u32. nft 1.1.7 can byte-swap nonzero
+	// keys with typeof numgen. The mark type only specifies the key format.
 	return setup + fmt.Sprintf(`add set %[1]s live_%[2]s { type ipv4_addr; flags timeout; }
-add map %[1]s ports_%[2]s { typeof numgen inc mod 2147483647 : tcp sport; }
+add map %[1]s ports_%[2]s { type mark : inet_service; }
 add chain %[1]s issue_%[2]s
 add chain %[1]s try_%[2]s
 add chain %[1]s select_%[2]s

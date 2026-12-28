@@ -67,7 +67,7 @@ function buildSite(outDir) {
 	copyDir(
 		path.join(ROOT, 'docs', 'screenshots'),
 		path.join(out, 'screenshots'),
-		name => /\.(?:png|mp4)$/.test(name)
+		name => /\.(?:png|mp4|webm)$/.test(name)
 	);
 
 	const demo = path.join(ROOT, 'dev', 'site', 'demo');

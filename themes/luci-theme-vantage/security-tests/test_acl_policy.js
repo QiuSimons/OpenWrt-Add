@@ -279,8 +279,10 @@ const READ_UBUS = {
 	/* LuCI's own: swconfig dev <switch> show, the switch name quoted */
 	'luci': [ 'getSwconfigPortState' ],
 	/* stations: a qcawificfg80211 radio's station counters, one
-	   GET_STATION a station (its driver answers no station dump) */
-	'luci.vantage': [ 'crash', 'routes', 'stations', 'survey', 'thermal', 'wired', 'wireless' ],
+	   GET_STATION a station (its driver answers no station dump);
+	   proxies: running state of allowlisted proxy suites from procd's
+	   service list (never command arguments, env or other services) */
+	'luci.vantage': [ 'crash', 'proxies', 'routes', 'stations', 'survey', 'thermal', 'wired', 'wireless' ],
 	/* the app's executable plugin: a DSA switch chip's own byte counters,
 	   ethtool -S on each of the device's DSA ports (#156; PORTS_* below) */
 	'luci.vantage.ports': [ 'counters' ],
@@ -588,7 +590,7 @@ test('the plugin registers exactly the granted luci.vantage methods, writes conf
 	for (const g of Object.values(acl)) for (const kind of [ 'read', 'write' ])
 		for (const m of ((g[kind] || {}).ubus || {})[PLUGIN_OBJECT] || []) granted.add(m);
 	assert.deepEqual(methods, [ ...granted ].sort());
-	assert.deepEqual(methods, [ 'crash', 'routes', 'set_alias', 'set_port', 'set_quiet', 'stations', 'survey', 'thermal', 'wired', 'wireless' ]);
+	assert.deepEqual(methods, [ 'crash', 'proxies', 'routes', 'set_alias', 'set_port', 'set_quiet', 'stations', 'survey', 'thermal', 'wired', 'wireless' ]);
 	assert.ok(pairs(acl[READ_GROUP].read.ubus).has(PLUGIN_OBJECT + ' wireless'));
 	assert.ok(pairs(acl[READ_GROUP].read.ubus).has(PLUGIN_OBJECT + ' thermal'));
 	assert.ok(pairs(acl[WRITE_GROUP].write.ubus).has(PLUGIN_OBJECT + ' set_alias'));
@@ -742,14 +744,27 @@ function checkPluginSource(src) {
 	for (const m of sws[0].replace(walk, '').matchAll(/(?<!\\)\bs\b(\.\w+|\[|\))?/g))
 		assert.ok([ '.device', '.vid', '.vlan', '.ports' ].includes(m[1]), `"${m[0]}": a switch_vlan section is read as s.device, s.vid, s.vlan and s.ports only${REWORD}`);
 
-	/* ubus: one connection for the one call, network.wireless status */
+	/* ubus: two read-only connections, network.wireless status and service list */
 	assert.deepEqual([ ...src.matchAll(/^.*\b(connect|conn|disconnect)\b.*$/gm) ].map(m => m[0].trim()), [
 		"import { connect } from 'ubus';",
 		'const conn = connect();',
 		"let reply = conn?.call('network.wireless', 'status');",
+		'conn?.disconnect();',
+		'const conn = connect();',
+		"let reply = conn?.call('service', 'list');",
 		'conn?.disconnect();'
-	], `the ubus connection may only read network.wireless status and disconnect${REWORD}`);
-	assert.equal([ ...src.matchAll(/\.\s*call\b/g) ].length, 1, 'one .call');
+	], `the ubus connection may only read network.wireless status or service list and disconnect${REWORD}`);
+	assert.equal([ ...src.matchAll(/\.\s*call\b/g) ].length, 2, 'two .call');
+	/* proxies(): allowlisted service names only; only { id, running } leaves the plugin */
+	assert.ok(src.split('\n').includes("const PROXY_SERVICES = [ 'openclash', 'passwall', 'passwall2', 'mihomo', 'nikki', 'homeproxy', 'sing-box' ];"), 'PROXY_SERVICES allowlist pinned');
+	const prx = /^function proxies\(reply\) \{\n[\s\S]*?\n\}$/m.exec(src);
+	assert.ok(prx, 'proxies()');
+	assert.ok(prx[0].includes('\tfor (let id in PROXY_SERVICES) {\n\t\tlet svc = reply[id];\n'), 'proxies() walks PROXY_SERVICES only');
+	assert.ok(prx[0].includes('\t\tlet inst = svc.instances, running = false;\n'), 'proxies() reads svc.instances only');
+	assert.ok(prx[0].includes('\t\t\t\tif (type(i) == \'object\' && i.running === true) {\n'), 'proxies() reads i.running === true only');
+	assert.ok(prx[0].includes('\t\tpush(out, { id, running });\n'), 'proxies() outputs { id, running } only');
+	assert.doesNotMatch(prx[0], /\b(command|env|data|respawn|pid)\b/, 'proxies() never touches process details');
+	assert.equal([ ...prx[0].matchAll(/\bpush\s*\(/g) ].length, 1, 'proxies() has one push');
 
 	/* rtnl: three requests, the read-only dump of the bridge forwarding
 	   database, the read-only dump of a family's neighbours, IPv4 and
@@ -840,6 +855,9 @@ test('the plugin source rules catch writes, other configs and calls, and names p
 		'ubus call in double quotes': add('connect()?.call("uci", "set", {});'),
 		'ubus connection passed on': plugin.replace('conn?.disconnect();', 'let other = conn;\n\t\t\tconn?.disconnect();'),
 		'ubus call on a computed object': add('let o = \'file\'; connect()?.call(o, \'write\', {});'),
+		'proxies calls service delete': plugin.replace("conn?.call('service', 'list')", "conn?.call('service', 'delete')"),
+		'proxies leaks instance command': plugin.replace('push(out, { id, running });', 'push(out, { id, running, command: svc.instances });'),
+		'proxies widens allowlist': plugin.replace("const PROXY_SERVICES = [ 'openclash', 'passwall', 'passwall2', 'mihomo', 'nikki', 'homeproxy', 'sing-box' ];", "const PROXY_SERVICES = [ 'openclash', 'dropbear' ];"),
 		'process by reference': add('let s = system; s(\'reboot\');'),
 		'builtin call()': add('call(print, null, null, \'x\');'),
 		'builtin by name': add('global[\'sys\' + \'tem\'](\'reboot\');'),
