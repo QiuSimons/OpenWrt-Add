@@ -240,59 +240,18 @@ sync_ecmpilot() {
 # ------------------------------------------------------------------------------
 # appdpi (引擎、LuCI 面板、数据包与可选地理库)
 # ------------------------------------------------------------------------------
-appdpi_data_ready() {
-    local openwrt="$1"
-    # 与上游 gen-oui-data.sh 的完整性下限一致，避免复用缺失或截断的厂商库。
-    [ -s "$openwrt/appdpi-cdn/files/cdn.txt" ] &&
-        [ -s "$openwrt/geoip-zxipv6wry/ipv6wry.db" ] &&
-        [ -s "$openwrt/appdpi-oui/files/oui.txt" ] &&
-        [ "$(wc -l < "$openwrt/appdpi-oui/files/oui.txt")" -gt 50000 ]
-}
-
 sync_appdpi() {
     local target="apps/appdpi"
     log_info "正在同步: $target (appdpi/appdpi)..."
     local tmp_dir
-    tmp_dir="$(mktemp -d)"
+    tmp_dir="$(mktemp -d)" || return 1
     local src="$tmp_dir/appdpi"
+    local openwrt="$src/openwrt"
 
     if clone_repo "https://github.com/appdpi/appdpi" "$src" "main"; then
-        local openwrt="$src/openwrt"
-        local data="$tmp_dir/data"
-        local deployed="$REPO_ROOT/$target"
-        local data_date="" data_ok=0 pkg
-        local data_pkgs=(appdpi-cdn appdpi-oui geoip-ip2region-v4 geoip-ip2region-v6 geoip-qqwry geoip-zxipv6wry)
-
-        # 去掉上游 .gitignore，否则生成的 apps.json 会被忽略。
+        # 数据准备只修改暂存副本；上游的 Makefile、脚本和其他文件始终用最新版。
         rm -f "$src/.gitignore"
-
-        [ ! -f "$deployed/openwrt/.data-refresh-date" ] || read -r data_date < "$deployed/openwrt/.data-refresh-date"
-        # 数据包只在每周刷新或首次同步时更新，其余日期沿用已发布的数据。
-        if [ "${APPDI_REFRESH_DATA:-0}" != "1" ] && [ -n "$data_date" ] &&
-           appdpi_data_ready "$deployed/openwrt"; then
-            for pkg in "${data_pkgs[@]}"; do
-                rm -rf "${openwrt:?}/$pkg"
-                cp -a "$deployed/openwrt/$pkg" "$openwrt/$pkg" || break
-            done
-            if appdpi_data_ready "$openwrt"; then
-                printf '%s\n' "$data_date" > "$openwrt/.data-refresh-date"
-                data_ok=1
-            fi
-        fi
-        if [ "$data_ok" -ne 1 ]; then
-            data_date="$(TZ=Asia/Shanghai date +%Y.%m.%d)"
-            if sh "$src/scripts/prepare-ci-data.sh" "$data" &&
-               mkdir -p "$openwrt/appdpi-cdn/files" "$openwrt/appdpi-oui/files" &&
-               cp "$data/cdn.txt" "$openwrt/appdpi-cdn/files/cdn.txt" &&
-               cp "$data/oui.txt" "$openwrt/appdpi-oui/files/oui.txt" &&
-               cp "$data/ipv6wry.db" "$openwrt/geoip-zxipv6wry/ipv6wry.db" &&
-               appdpi_data_ready "$openwrt" &&
-               printf '%s\n' "$data_date" > "$openwrt/.data-refresh-date"; then
-                data_ok=1
-            fi
-        fi
-
-        if [ "$data_ok" -eq 1 ] &&
+        if python3 "$REPO_ROOT/core/scripts/appdpi_data.py" "$src" "$REPO_ROOT/$target" &&
            python3 "$src/tools/export_apps.py" --rulepack "$src/rules/appdpi.rulepack" \
                 --out "$openwrt/luci-app-appdpi/files/apps.json" --strip-orphans; then
             # 包目录外的源码用快照摘要失效；数据包按刷新日单独打标。
@@ -302,11 +261,9 @@ sync_appdpi() {
                 ! -path 'openwrt/.data-refresh-date' -print0 |
                 LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)" || tree_hash=""
             if [ -n "$tree_hash" ]; then
+                local pkg
                 for pkg in appdpi appdpi-rulepack appdpi-urlpack luci-app-appdpi luci-i18n-appdpi-zh-cn; do
                     printf '%s\n' "$tree_hash" > "$openwrt/$pkg/.upstream-source-hash"
-                done
-                for pkg in "${data_pkgs[@]}"; do
-                    printf 'data-%s\n' "$data_date" > "$openwrt/$pkg/.upstream-source-hash"
                 done
                 deploy_dir "$src" "$REPO_ROOT/$target"
                 rm -rf "$tmp_dir"

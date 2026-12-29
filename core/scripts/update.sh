@@ -296,7 +296,7 @@ if [ -n "$TARGET_ONLY" ]; then
         "sync_${pkg_base//-/_}"
     else
         conf_file="$(get_packages_conf)"
-        line="$(grep -E "^[[:space:]]*([a-zA-Z0-9_-]+/)?$pkg_base[[:space:]]*\|" "$conf_file" 2>/dev/null | head -n 1)"
+        line="$(grep -E "^[[:space:]]*([a-zA-Z0-9_-]+/)?${pkg_base}[[:space:]]*\|" "$conf_file" 2>/dev/null | head -n 1)"
         if [ -n "$line" ]; then
             rel_path="$(echo "$line" | awk -F'|' '{print $1}' | tr -d '[:space:]')"
             url="$(echo "$line" | awk -F'|' '{print $2}' | tr -d '[:space:]')"
@@ -306,6 +306,10 @@ if [ -n "$TARGET_ONLY" ]; then
             log_err "未在 packages.conf 或 custom.sh 中找到对应插件: $TARGET_ONLY"
             exit 1
         fi
+    fi
+    # 同日重跑不能靠旧日期判定本次刷新成功。
+    if [ "$local_func" = sync_appdpi ] && [ "$FAIL_COUNT" -gt 0 ]; then
+        exit 1
     fi
     run_post_processing
     print_summary

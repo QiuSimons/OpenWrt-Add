@@ -24,6 +24,13 @@ if [ -d /feed/vmlinux-btf ] && ! command -v pahole >/dev/null; then
     install_tools dwarves llvm || install_tools pahole llvm
 fi
 
+# ZX 改由上游自行下载时，SDK 必须能解开 7z；有快照时不安装。
+if [ -f /feed/appdpi/openwrt/geoip-zxipv6wry/Makefile ] &&
+   [ ! -s /feed/appdpi/openwrt/geoip-zxipv6wry/ipv6wry.db ] &&
+   ! command -v 7z && ! command -v 7za && ! command -v 7zr; then
+    install_tools p7zip-full || install_tools 7zip
+fi
+
 if [ -d /ccache ]; then
     chown -R buildbot /ccache
     if [ ! -x staging_dir/host/bin/ccache ]; then
@@ -61,7 +68,7 @@ export CI=""
 export GITHUB_ACTIONS=""
 export UPSTREAM_URL="${UPSTREAM_URL:-https://downloads.openwrt.org}"
 
-# appdpi 直接用 /feed 快照：版本固定为刷新日，zx 数据库已在同步时解好。
+# appdpi 版本固定为刷新日；仅在有 ZX 快照时指定预解压文件。
 if [ -d /feed/appdpi ]; then
     export APPDFI_SRC_DIR=/feed/appdpi
     data_version="$(cat /feed/appdpi/openwrt/.data-refresh-date 2>/dev/null || true)"
