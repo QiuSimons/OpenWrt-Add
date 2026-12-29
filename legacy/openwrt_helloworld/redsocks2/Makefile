@@ -12,7 +12,7 @@ PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/semigodking/redsocks.git
 PKG_SOURCE_DATE:=2026-09-10
 PKG_SOURCE_VERSION:=afca1de29e36005d7f90c7b003abd5b3efc20964
-PKG_MIRROR_HASH:=skip
+PKG_MIRROR_HASH:=1eb2ccf4bb9a63d187000f00c25fae54379243925cbbf15294f373cae9a7c703
 
 PKG_MAINTAINER:=semigodking <semigodking@gmail.com>
 PKG_LICENSE:=Apache-2.0
