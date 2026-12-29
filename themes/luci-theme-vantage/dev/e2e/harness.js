@@ -137,13 +137,14 @@ function makeFixtures(state, opts) {
 			route: [ { target: '::', mask: 0, nexthop: 'fe80::1' } ],
 			'dns-server': [ '2001:db8::53' ] });
 	}
-	if (opts.scenario === 'multiwan' || opts.scenario === 'weighted' || opts.scenario === 'failover') {
+	if ([ 'multiwan', 'weighted', 'failover', 'preference' ].includes(opts.scenario)) {
 		ifaces.push({
 			'interface': 'wanb', up: true, proto: 'dhcp', l3_device: 'eth2.30', device: 'eth2.30',
 			'ipv4-address': [ { address: '203.0.113.18', mask: 28 } ],
 			route: [ { target: '0.0.0.0', mask: 0, nexthop: '203.0.113.17', metric: 20 } ]
 		});
 		ifaces[0]['ipv4-address'][0].mask = 28;
+		if (opts.scenario === 'preference') ifaces[0].route[0].metric = 10;
 		if (opts.scenario === 'failover') {
 			ifaces[ifaces.length - 1].interface = 'backup';
 			if (tick === 2 || tick === 3) {
@@ -400,6 +401,8 @@ function handleUbus(calls, state, opts) {
 		else if (obj === 'luci' && method === 'getSwconfigPortState') res = { result: fx.switchState[args.switch] || [] };
 		else if (obj === 'luci.vantage' && method === 'routes' && opts.scenario === 'failover')
 			res = { routes: [ fx.ifaces[0].up ? { family: 4, dev: 'eth1', metric: 0 } : { family: 4, dev: 'eth2.30', metric: 20 } ] };
+		else if (obj === 'luci.vantage' && method === 'routes' && opts.scenario === 'preference' && state.tick === 2)
+			res = { routes: [ { family: 4, dev: 'eth2.30', metric: 3 } ] };
 		else if (obj === 'luci.vantage' && method === 'routes' && opts.scenario === 'weighted')
 			res = { routes: [ { family: 4, dev: null, metric: 0, multipath: [ { dev: 'eth2.30', weight: 1 }, { dev: 'eth1', weight: 2 } ] } ] };
 		else if (obj === 'luci.vantage' && method === 'routes') res = { routes: routes(kernelLookup(fx.ifaces)) };

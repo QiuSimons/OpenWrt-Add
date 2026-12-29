@@ -185,7 +185,7 @@ together, before dependencies. Overlay compression affects actual usage.
 | OpenWrt | Download | Installed |
 |---|---:|---:|
 | 25.12 | 415 KB | 1.34 MB |
-| 24.10 | 411 KB | 1.45 MB |
+| 24.10 | 412 KB | 1.45 MB |
 
 ### Browser
 

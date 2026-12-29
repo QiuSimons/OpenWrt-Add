@@ -7,6 +7,17 @@ packages are listed at
 <https://github.com/anothaDev/luci-theme-vantage/releases> and in the
 [signed repositories](https://anothadev.github.io/luci-theme-vantage/).
 
+## 1.5.1 - 2026-12-28
+
+- **Collapsed sidebar** (#345, #382). With **Hover to open sidebar**
+  enabled, hover over **Network** to reach **Interfaces → Devices** and
+  other tab shortcuts without opening each submenu. Pinned navigation
+  and touch controls still open on click or tap.
+- **Multi-WAN** (#383). When a lower-metric default route outside netifd
+  moves traffic to another active WAN, the dashboard now follows it.
+  Open the uplink details to see the effective metric alongside the
+  configured metric and gateway. Vantage leaves routing unchanged.
+
 ## 1.5.0 - 2026-12-28
 
 - **[Wi-Fi walk test](docs/screenshots/README.md#wi-fi-walk-test)** (#306).

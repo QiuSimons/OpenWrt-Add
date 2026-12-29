@@ -338,6 +338,98 @@ test('extraUplinks: failover by metric, the backup line beside the main one with
 	assert.deepEqual(model.extraUplinks(ifaces, {}, [], null), []);
 });
 
+test('a better kernel default switches lines without a netifd change and restores the original order', () => {
+	const primary = wanIf('wan', 'eth1', 10), other = wanIf('lte', 'wwan0', 20);
+	const alias = { interface: 'lte6', l3_device: 'wwan0', up: true, proto: 'dhcpv6', metric: 50,
+		route: [ { target: '::', mask: 0, nexthop: 'fe80::1' } ] };
+	const devs = { eth1: { carrier: true }, wwan0: { carrier: true } };
+	for (const ifaces of [ [ LAN, primary, other, alias ], [ alias, other, primary, LAN ] ]) {
+		const linesAt = (dev, metric) => model.build({ ifaces, devs, routes: [ { family: 4, dev, metric } ] }).uplinks;
+		const order = list => list.map(x => [ x.iface, x.metric ]);
+		const normal = [ [ 'wan', 10 ], [ 'lte', 20 ] ];
+		assert.deepEqual(order(linesAt('eth1', 10)), normal);
+		for (const metric of [ 5, 0 ]) {
+			const lines = linesAt('wwan0', metric);
+			assert.deepEqual(order(lines), [ [ 'lte', metric ], [ 'wan', 10 ] ]);
+			assert.deepEqual(lines[0].families.map(f => [ f.family, f.metric ]), [ [ 4, metric ], [ 6, 50 ] ]);
+			assert.equal(lines[0].configuredMetric, 20);
+			assert.equal(lines[0].configuredGateway, '203.0.113.21');
+			assert.equal(lines[0].gateway, null, 'the kernel lookup does not report the new next hop');
+			assert.deepEqual(lines[0].families.map(f => f.gateway), [ null, 'fe80::1' ]);
+			assert.equal(lines[0].statsDev, 'wwan0');
+			assert.deepEqual(lines[0].ipv4, [ '203.0.113.22/29' ]);
+		}
+		assert.deepEqual(order(linesAt('eth1', 10)), normal);
+		assert.equal(other.metric, 20, 'the netifd reply is unchanged');
+	}
+});
+
+test('a lower metric needs one unambiguous live line in the winning address family', () => {
+	const a = wanIf('wan', 'eth1', 10), b = wanIf('wanb', 'eth2', 20);
+	const via = { family: 4, dev: 'eth2', metric: 2 };
+	const pick = (routes, override, device, extra = []) => model.build({
+		ifaces: [ a, { ...b, ...override }, ...extra ], devs: { eth2: device || {} }, routes
+	}).uplink;
+	for (const bad of [ [], null, [ null ], [ via, via ], [ via, { ...via, dev: 'eth1' } ],
+		...[ { dev: null }, { dev: 'unknown' }, { family: 6 }, { family: '4' }, { multipath: [] },
+			{ metric: '2' }, { metric: NaN }, { metric: -1 }, { metric: 1.5 }, { metric: 10 }, { metric: 20 } ]
+			.map(change => [ { ...via, ...change } ]) ])
+		assert.equal(pick(bad).iface, 'wan', JSON.stringify(bad));
+	for (const change of [ { up: false }, { pending: true }, { ip4table: 100 }, { route: [] },
+		{ proto: 'wireguard' }, { proto: 'dslite' }, { l3_device: 'pppoe-wanb' } ])
+		assert.equal(pick([ via ], change).iface, 'wan');
+	for (const d of [ { carrier: false }, { up: false }, { devtype: 'wireguard' } ])
+		assert.equal(pick([ via ], null, d).iface, 'wan');
+	assert.equal(pick([ via ], null, null, [ { ...b, interface: 'alias' } ]).iface, 'wan');
+	assert.equal(pick([ via ], null, null, [ wanIf('vpn', 'wg0', 1, { proto: 'wireguard' }) ]).iface, 'wanb');
+	const local = { ...a, interface: 'lan', proto: 'static' };
+	const alias = { interface: 'lan6', device: 'eth1', up: true, proto: 'dhcpv6', route: [ { target: '::', mask: 0 } ] };
+	const ap = model.build({ ifaces: [ local, alias ], devs: {}, routes: [ { ...via, dev: 'eth1' } ] });
+	assert.equal(ap.uplink.gateway, '203.0.113.11', 'an unchanged AP line keeps its gateway');
+	assert.equal(ap.uplink.configuredMetric, undefined);
+});
+
+test('a kernel default cannot promote a PPPoE session or VLAN with a disconnected port', () => {
+	const primary = wanIf('wan', 'eth1', 10);
+	for (const [ dev, iface ] of [
+		[ 'eth2.30', {} ], [ 'uplink', {} ],
+		[ 'pppoe-backup', { proto: 'pppoe', device: 'eth2' } ],
+		[ 'pppoe-backup', { proto: 'pppoe', device: 'eth2.30' } ]
+	]) {
+		const ifaces = [ primary, wanIf('backup', dev, 20, iface) ];
+		const devs = { eth2: { carrier: true }, 'eth2.30': { devtype: 'vlan' },
+			uplink: { devtype: 'vlan', parent: 'eth2' } };
+		const routes = [ { family: 4, dev, metric: 2 } ];
+		const lines = () => model.build({ ifaces, devs, routes }).uplinks.map(x => [ x.iface, x.metric ]);
+		assert.deepEqual(lines(), [ [ 'backup', 2 ], [ 'wan', 10 ] ]);
+		devs.eth2.carrier = false;
+		assert.deepEqual(lines(), [ [ 'wan', 10 ], [ 'backup', 20 ] ]);
+	}
+});
+
+test('a better IPv6 route can move an IPv6-only line but never outranks an IPv4 default', () => {
+	const inet6 = (iface, dev, metric) => ({ interface: iface, l3_device: dev, up: true, proto: 'dhcpv6',
+		route: [ { target: '::', mask: 0, metric, nexthop: 'fe80::1' } ] });
+	const v6 = [ inet6('fiber', 'eth1', 100), inet6('mobile', 'wwan0', 200) ];
+	const via = { family: 6, dev: 'wwan0', metric: 50 };
+	const main = model.resolveUplink(v6, {}, [], null, [ via ]);
+	assert.deepEqual([ main.iface, main.metric, main.configuredMetric ], [ 'mobile', 50, 200 ]);
+	assert.equal(model.resolveUplink(v6, {}, [], null, [ { ...via, metric: 0 } ]).iface, 'fiber', 'IPv6 metric zero means 1024');
+	const mixed = [ ...v6, wanIf('wan', 'eth3', 110) ];
+	assert.equal(model.resolveUplink(mixed, {}, [], null, [ via ]).iface, 'wan');
+});
+
+test('a kernel default on a bridge cannot identify the physical port from a configured next hop', () => {
+	const ifaces = [ wanIf('wan', 'eth1', 10), wanIf('backup', 'br-up', 20) ];
+	const devs = { eth1: {}, 'br-up': { type: 'bridge', 'bridge-members': [ 'lan3', 'lan4' ] },
+		lan3: { carrier: true, devtype: 'ethernet' }, lan4: { carrier: true, devtype: 'ethernet' } };
+	const raw = { ifaces, devs, routes: [ { family: 4, dev: 'br-up', metric: 1 } ] };
+	const main = model.build(raw).uplink;
+	assert.equal(main.iface, 'backup');
+	assert.equal(main.port, null);
+	assert.equal(main.statsDev, 'br-up', 'do not guess the first active port');
+});
+
 test('IPv4 route weights require a complete match to distinct live uplinks (#270)', () => {
 	const ifaces = [ LAN, wanIf('wanb', 'eth2', 20), wanIf('wan', 'eth1', 10) ];
 	const hops = [ { dev: 'eth2', weight: 1 }, { dev: 'eth1', weight: 2 } ];

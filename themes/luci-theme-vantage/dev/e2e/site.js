@@ -56,6 +56,46 @@ async function checkPhoneColors(driver, home, width, expectedRows) {
 	} finally { await page.close(); }
 }
 
+/* The collapsed menu should expose the form shortcuts as well as LuCI
+   pages on the first hover, before any click on a chevron (#345). */
+async function checkHoverMenu(driver, home) {
+	const page = await driver.newPage({ viewport: { width: 1280, height: 720 } });
+	try {
+		await page.goto(home + 'demo/');
+		const point = await page.evaluate(async () => {
+			await window.__vantageDemoReady;
+			const gear = document.getElementById('vt-look');
+			gear.click();
+			document.querySelector('button[aria-describedby="vt-rail-hover-help"]').click();
+			gear.click();
+			const r = document.querySelector('#vt-rail-list [data-cat="network"] > button').getBoundingClientRect();
+			return [ r.left + r.width / 2, r.top + r.height / 2 ];
+		});
+		await page.moveMouse(...point);
+		const menu = await page.evaluate(async () => {
+			const fly = document.getElementById('vt-flyout');
+			const end = performance.now() + 3000;
+			while (fly.hidden && performance.now() < end) await new Promise(r => requestAnimationFrame(r));
+			const reachable = link => {
+				const r = link.getBoundingClientRect();
+				return r.height > 0 && link.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+			};
+			const devices = fly.querySelector('[data-route="network/network"] [data-form-tab="device"]');
+			const first = reachable(devices);
+			const list = fly.querySelector('.vt-fly-list');
+			list.scrollTop = list.scrollHeight;
+			return {
+				devices: first && devices.hash === '#vt-tab=device',
+				last: reachable(fly.querySelector('[data-route="network/diagnostics"] [data-form-tab="nslookup"]')),
+				closed: Array.from(fly.querySelectorAll('.vt-nav-expand[aria-expanded="false"]'), el => el.getAttribute('aria-label'))
+			};
+		});
+		assert.deepEqual(menu, { devices: true, last: true, closed: [] });
+		assert.deepEqual(page.consoleErrors, []);
+		assert.deepEqual(page.pageErrors, []);
+	} finally { await page.close(); }
+}
+
 /* Pages serves the demo under the repository name. An absolute URL would
    leave this directory and fail in the browser as it would on Pages. */
 module.exports = async function checkSite(driver) {
@@ -66,6 +106,7 @@ module.exports = async function checkSite(driver) {
 	const home = 'http://127.0.0.1:' + server.address().port + '/luci-theme-vantage/';
 	let page;
 	try {
+		await checkHoverMenu(driver, home);
 		await checkPhoneColors(driver, home, 320, [ 4, 4 ]);
 		await checkPhoneColors(driver, home, 322, [ 4, 4 ]);
 		await checkPhoneColors(driver, home, 352, [ 8 ]);

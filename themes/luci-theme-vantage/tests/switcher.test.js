@@ -60,6 +60,7 @@ class El {
 	get className() { return this.attrs.class || ''; }
 	get id() { return this.attrs.id || ''; }
 	get lastChild() { return this.children[this.children.length - 1] || null; }
+	get lastElementChild() { return this.children.findLast(c => c.tagName) || null; }
 	get firstChild() { return this.children[0] || null; }
 	get textContent() { return this.children.map(c => c.nodeType === 3 ? c.data : c.textContent).join(''); }
 	set textContent(v) { this.children.forEach(c => { c.parentNode = null; }); this.children = []; if (v) this.appendChild(this.ownerDocument.createTextNode(v)); }
@@ -714,6 +715,35 @@ test('navigation: an expanded destination keeps its links through the spinner an
 	assert.equal(page.querySelector('[data-form-tab="cache"]'), link, 'matching tabs keep their elements');
 	assert.equal(page.firstChild.querySelector('.vt-nav-loading'), null);
 	assert.equal(page._expanded, true);
+});
+
+test('navigation: hover exposes nested form tabs while loading and preserves a manual collapse when the real tabs arrive (#345)', () => {
+	const storage = new Map([ [ 'vantage.rail.hover', 'on' ] ]);
+	const { shell, document, window, fly, advance } = setup([ 'admin', 'network', 'dhcp' ], null, { dhcp: 'DHCP', dns: true, storage });
+	const view = document.body.appendChild(new El(document, 'div'));
+	view.setAttribute('id', 'view');
+	view.firstElementChild = view.appendChild(new El(document, 'div'));
+	view.firstElementChild.classList.add('spinning');
+	window.MutationObserver = class {};
+	const cat = document.querySelector('[data-cat="network"]');
+	cat.dispatch('pointerenter', { pointerType: 'mouse' });
+	advance(100);
+	const dhcp = fly.querySelector('[data-route="network/dhcp"]');
+	const tab = key => dhcp.querySelector('[data-form-tab="' + key + '"]');
+	assert.ok(dhcp.querySelector('.vt-nav-loading'));
+	assert.ok(tab('dnsmasq/tagsparent/settags')?.getClientRects().length, 'the nested shortcut is visible before the form arrives');
+	assert.ok(fly.querySelector('[data-form-tab="dnsrecords/hosts"]').getClientRects().length);
+	assert.equal(cat.querySelector('.vt-nav-expand').getAttribute('aria-expanded'), 'false', 'the inline tree is unchanged');
+	tab('dnsmasq/tagsparent').parentNode.querySelector('.vt-nav-expand').click();
+	const extra = { key: 'other', title: 'Other', subs: [ { key: 'other/tab', title: 'Tab', subs: [] } ] };
+	shell.formBranch(dhcp, [ ...shell.tabHints['network/dhcp'], extra ]);
+	assert.equal(dhcp.querySelector('.vt-nav-loading'), null);
+	assert.equal(tab('dnsmasq/tagsparent/settags').getClientRects().length, 0, 'keep the user’s collapse');
+	assert.ok(tab('other/tab').getClientRects().length, 'newly discovered tabs also start open');
+	shell.formBranch(dhcp, []);
+	assert.equal(dhcp.querySelector('.vt-nav-expand'), null, 'the loaded page has no shortcuts');
+	shell.formBranch(dhcp, [ extra ]);
+	assert.ok(tab('other/tab').getClientRects().length, 'a newly populated form opens in the hover flyout');
 });
 
 test('navigation: hover-to-open collapsed desktop sidebar is opt-in, expands submenus, and leaves pinned/touch/switcher alone (#345)', () => {

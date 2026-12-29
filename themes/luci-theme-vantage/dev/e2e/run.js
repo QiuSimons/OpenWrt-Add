@@ -153,6 +153,9 @@ async function launchCdpChromium(bin) {
 				async setViewport(w, h) {
 					await setViewport(w, h, !!opts.hasTouch);
 				},
+				async moveMouse(x, y) {
+					await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+				},
 				async forcedColors(on) {
 					await cdp.send('Emulation.setEmulatedMedia', { features: [ { name: 'forced-colors', value: on ? 'active' : 'none' } ] });
 				},
@@ -203,6 +206,7 @@ async function launchPlaywrightBrowser(pw, name) {
 				pageErrors,
 				async goto(url) { await page.goto(url, { waitUntil: 'load' }); },
 				async setViewport(w, h) { await page.setViewportSize({ width: Math.round(w), height: Math.round(h) }); },
+				async moveMouse(x, y) { await page.mouse.move(x, y); },
 				async forcedColors(on) { await page.emulateMedia({ forcedColors: on ? 'active' : 'none' }); },
 				async evaluate(fn, arg) { return arg === undefined ? page.evaluate(fn) : page.evaluate(fn, arg); },
 				async close() { await ctx.close(); }
@@ -1233,6 +1237,37 @@ async function runSuite(driver, baseUrl) {
 				await waitLayout(page);
 				assert.deepEqual(await state(), i === 2 ? both : [ '203.0.113.18', 'Gateway 203.0.113.17', '192.0.2.1', 1 ]);
 			}
+			assert.deepEqual(page.consoleErrors, []);
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+
+	await run('Multi-WAN: a better default outside netifd moves the path and preserves the configured route in details', async () => {
+		const page = await driver.newPage({ viewport: { width: 1440, height: 900 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=preference');
+			await waitReady(page);
+			const path = () => page.evaluate(() => {
+				const main = document.querySelector('.vt-node-gw:not(.vt-node-line)');
+				return [ main.querySelector('.vt-node-title').textContent, main.title,
+					document.querySelector('.vt-node-line .vt-node-title').textContent ];
+			});
+			const normal = [ '203.0.113.10', 'Gateway 203.0.113.1', '203.0.113.18' ];
+			assert.deepEqual(await path(), normal);
+			await page.evaluate(() => window.__vantageTriggerPoll());
+			await waitLayout(page);
+			assert.deepEqual(await path(), [ '203.0.113.18', '', '203.0.113.10' ]);
+			const details = await page.evaluate(() => {
+				window.__vantageView.openDrawer('uplink', '');
+				return Object.fromEntries(Array.from(document.querySelectorAll('.vt-drawer .vt-kv'), row =>
+					[ row.querySelector('dt').textContent, row.querySelector('dd').textContent ]));
+			});
+			assert.equal(details['Route metric'], '3');
+			assert.equal(details['Configured metric'], '20');
+			assert.ok(details['Configured gateway'].includes('203.0.113.17'));
+			await page.evaluate(async () => { window.__vantageView.closeDrawer(); await window.__vantageTriggerPoll(); });
+			await waitLayout(page);
+			assert.deepEqual(await path(), normal);
 			assert.deepEqual(page.consoleErrors, []);
 			assert.deepEqual(page.pageErrors, []);
 		} finally { await page.close(); }

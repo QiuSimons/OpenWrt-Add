@@ -543,6 +543,62 @@ for (const failure of [ 'rejected', 'null', 'missing', 'invalid', 'persistent' ]
 		assert.deepEqual(weights(), failure === 'persistent' ? [ undefined, undefined ] : [ 2, 1 ]);
 	}));
 
+test('a kernel-only WAN change needs a current lookup, including on the Low-power intermediate tick', async () => {
+	for (const low of [ false, true ]) await dashboard('multiwan', low, async (c, v) => {
+		const main = { family: 4, dev: 'eth1', metric: 10 };
+		const other = { family: 4, dev: 'eth2.30', metric: 5 };
+		let routes = [ main ];
+		c.change = (object, method, data) => {
+			if (method === 'dump') data.interface[0].route[0].metric = main.metric;
+			if (method === 'routes') data.routes = routes;
+		};
+		const lines = () => v.m.uplinks.map(x => x.iface);
+		await c.step(10);
+		assert.deepEqual(lines(), [ 'wan', 'wanb' ]);
+		routes = [ other ];
+		const changed = await c.step(15);
+		assert.equal(changed.filter(r => r.method === 'routes').length, 1);
+		assert.deepEqual(lines(), [ 'wanb', 'wan' ]);
+		assert.equal(v.m.uplink.metric, 5);
+		routes = null;
+		await c.step(20);
+		assert.deepEqual(lines(), [ 'wan', 'wanb' ], 'a cached lower metric cannot promote the backup');
+		routes = [ other ];
+		await c.step(25);
+		assert.deepEqual(lines(), [ 'wanb', 'wan' ], 'the same fresh answer can promote it again');
+		routes = [];
+		await c.step(30);
+		assert.deepEqual(lines(), [ 'wan', 'wanb' ]);
+		assert.deepEqual(v.lastRaw.routes, []);
+	});
+});
+
+test('a late sample of the old primary cannot overwrite the promoted line or its chart', () => dashboard('multiwan', false, async (c, v) => {
+	let resume;
+	c.change = (object, method, data, params) => {
+		if (method === 'dump') data.interface[0].route[0].metric = 10;
+		if (method === 'routes') data.routes = [ c.t === 15 ? { family: 4, dev: 'eth2.30', metric: 3 } : { family: 4, dev: 'eth1', metric: 10 } ];
+		if (object === 'network.device' && params.name === 'eth1' && c.t === 14)
+			return new Promise(resolve => { resume = resolve; });
+	};
+	await c.step(10);
+	await c.step(12);
+	const late = c.step(14);
+	await c.step(15);
+	assert.equal(v.m.uplink.iface, 'wanb');
+	const history = v.st.hist.net['up:wanb'].slice();
+	const rate = v.st.uplinkRate;
+	assert.ok(rate && history.length);
+	assert.deepEqual(history.at(-1).slice(1), [ rate.rx, rate.tx ]);
+	resume();
+	await late;
+	assert.deepEqual(v.st.hist.net['up:wanb'], history);
+	assert.deepEqual(v.st.uplinkRate, rate);
+	await c.step(20);
+	assert.equal(v.m.uplink.iface, 'wan');
+	assert.deepEqual(v.chartSeries().slice(0, 2).map(s => s.key), [ 'up:wan', 'up:wanb' ]);
+}));
+
 test('Low-power: an empty route list is a valid probe result', () => dashboard('weighted', true, async (c, v) => {
 	await c.step(10);
 	c.change = (o, m, data) => { if (m === 'routes') data.routes = []; };
