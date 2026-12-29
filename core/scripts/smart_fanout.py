@@ -1,112 +1,74 @@
 #!/usr/bin/env python3
-"""Route and fan out APK packages to target architectures based on metadata."""
-import os, re, shutil, sys, argparse, tarfile, zlib
+"""只按 SDK 读取的明确架构分发。单一公开目录只允许一个 SDK。"""
+import argparse
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
 
-ARM64 = ['aarch64_generic', 'aarch64_cortex-a53', 'aarch64_cortex-a72', 'aarch64_cortex-a76', 'aarch64_cortex-a55']
-ARCH_RE = re.compile(r'(aarch64_cortex-a\d+|aarch64_generic|aarch64|x86_64|i386_pentium4|arm_cortex-a\d+[a-z0-9_]*|mipsel_[a-z0-9_]+|mips_24kc|riscv64_generic|_all(?=\.apk$)|-all-)')
-ARCH_V3_RE = re.compile(rb'\b(aarch64_generic|aarch64|x86_64|i386_pentium4|arm_cortex-a\d+[a-z0-9_]*|mipsel_[a-z0-9_]+|mips_24kc|riscv64_generic|noarch|all)\b')
+ARM64 = ("aarch64_generic", "aarch64_cortex-a53", "aarch64_cortex-a55",
+         "aarch64_cortex-a72", "aarch64_cortex-a76")
+TARGETS = ("x86_64", *ARM64)
 
 
-def get_apk_arch(path):
-    """Determine target architecture from APK v3 ADB header, .PKGINFO, or path."""
-    # 1. Try APK v3 (ADB format)
-    try:
-        with open(path, 'rb') as f:
-            data = f.read(4096)
-        if data.startswith(b'ADBd'):
-            d = zlib.decompressobj(-zlib.MAX_WBITS)
-            decomp = d.decompress(data[4:4096])
-            m = ARCH_V3_RE.search(decomp[:1024])
-            if m:
-                a = m.group(1).decode('ascii')
-                if a in ('all', 'noarch'):
-                    return 'all'
-                if a in ('aarch64', 'aarch64_generic'):
-                    return 'aarch64_generic'
-                return a
-    except Exception:
-        pass
+def metadata(path, apk):
+    subprocess.run([apk, "verify", "--allow-untrusted", path], check=True)
+    result = subprocess.check_output([apk, "adbdump", "--format", "json", path])
+    return json.loads(result)["info"]
 
-    # 2. Try APK v2 (.PKGINFO in tar/tar.gz)
-    try:
-        with tarfile.open(path, 'r:*') as tar:
-            for m in tar.getmembers():
-                if m.name in ('.PKGINFO', 'PKGINFO'):
-                    f = tar.extractfile(m)
-                    if f:
-                        for line in f.read().decode('utf-8', errors='ignore').splitlines():
-                            if line.startswith('arch ='):
-                                a = line.split('=', 1)[1].strip()
-                                if a in ('all', 'noarch'):
-                                    return 'all'
-                                if a in ('aarch64', 'aarch64_generic'):
-                                    return 'aarch64_generic'
-                                return a
-    except Exception:
-        pass
 
-    # Infer architecture from parent directory or filename
-    m = ARCH_RE.search(path)
-    if m:
-        a = m.group(1)
-        if a in ('_all', '-all-'):
-            return 'all'
-        if a in ('aarch64', 'aarch64_generic'):
-            return 'aarch64_generic'
-        return a
-
-    # UI and translations default to architecture-independent
-    name = os.path.basename(path)
-    if name.startswith(('luci-', 'translations-')):
-        return 'all'
-
-    return None
+def plan(paths, read_info, alias_generic=True):
+    outputs = {}
+    sdks = set()
+    for path in sorted(paths):
+        origin = re.fullmatch(r"apks-(.+?)-([0-9][0-9.]+)", path.parent.name)
+        if origin:
+            sdks.add(origin[2])
+            if len(sdks) > 1:
+                raise ValueError(f"同一发布目录混入多个 SDK: {sorted(sdks)}")
+        info = read_info(path)
+        arch = info["arch"]
+        if arch == "aarch64":
+            arch = "aarch64_generic"
+        if arch in ("all", "noarch"):
+            targets = TARGETS
+        elif arch not in TARGETS:
+            raise ValueError(f"未知架构 {arch}: {path}")
+        elif origin and origin[1] != arch:
+            raise ValueError(f"产物与构建架构不一致: {arch} / {path}")
+        else:
+            targets = ARM64 if alias_generic and arch == "aarch64_generic" else (arch,)
+        for target in targets:
+            key = target, info["name"], info["version"]
+            if key in outputs:
+                other, other_arch = outputs[key]
+                # 同一 SDK 的两个矩阵都会构建通用包。按排序固定来源，不覆盖已选文件。
+                if arch in ("all", "noarch") and arch == other_arch and origin and other.parent != path.parent:
+                    continue
+                raise ValueError(f"重复产物 {key}: {other}, {path}")
+            outputs[key] = path, arch
+    if not outputs:
+        raise ValueError("没有可发布的 APK")
+    return outputs
 
 
 def main():
-    p = argparse.ArgumentParser()
-    p.add_argument('src')
-    p.add_argument('out')
-    p.add_argument('--alias-generic', action=argparse.BooleanOptionalAction, default=True, help='Fan out aarch64_generic to all aarch64 targets')
-    a = p.parse_args()
-
-    os.makedirs(a.out, exist_ok=True)
-    apks = [os.path.join(r, f) for r, _, fs in os.walk(a.src) for f in fs if f.endswith('.apk')]
-    if not apks:
-        print('[WARN] no apk found in ' + a.src)
-        return 0
-
-    targets = set(ARM64) | {'x86_64'}
-    for d in targets:
-        os.makedirs(os.path.join(a.out, d), exist_ok=True)
-
-    for f in apks:
-        n = os.path.basename(f)
-        arch = get_apk_arch(f)
-
-        if arch is None or arch == 'all':
-            # Architecture-independent package
-            for t in targets:
-                shutil.copy2(f, os.path.join(a.out, t, n))
-            print('  [all] ' + n)
-        elif arch in ('aarch64_generic', 'aarch64'):
-            # aarch64 binary
-            dst_archs = ARM64 if a.alias_generic else ['aarch64_generic']
-            for t in dst_archs:
-                shutil.copy2(f, os.path.join(a.out, t, n))
-            print('  [arm64] ' + n)
-        elif arch == 'x86_64':
-            # x86_64 binary
-            shutil.copy2(f, os.path.join(a.out, 'x86_64', n))
-            print('  [x86_64] ' + n)
-        else:
-            os.makedirs(os.path.join(a.out, arch), exist_ok=True)
-            shutil.copy2(f, os.path.join(a.out, arch, n))
-            print('  [' + arch + '] ' + n)
-
-    print('[INFO] Smart fan-out completed for %d apks' % len(apks))
-    return 0
+    parser = argparse.ArgumentParser()
+    parser.add_argument("src", type=Path)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--apk", default="apk")
+    parser.add_argument("--alias-generic", action=argparse.BooleanOptionalAction, default=True)
+    args = parser.parse_args()
+    outputs = plan(args.src.rglob("*.apk"), lambda path: metadata(path, args.apk), args.alias_generic)
+    for (arch, _, _), (path, _) in outputs.items():
+        dst = args.out / arch / path.name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.exists():
+            raise ValueError(f"拒绝覆盖 {dst}")
+        shutil.copy2(path, dst)
+    print(f"已校验并分发 {len(outputs)} 份 APK")
 
 
-if __name__ == '__main__':
-    sys.exit(main())
+if __name__ == "__main__":
+    main()

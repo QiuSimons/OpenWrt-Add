@@ -93,24 +93,19 @@ for entry in "${PACKAGES[@]}"; do
     continue
   fi
 
-  if grep -q "$MARKER" "$mk" 2>/dev/null; then
-    log "SKIP $reldir (已注入)"
-    continue
-  fi
-
   if [ -n "$PREBUILT_HOST" ]; then
     dir="${pname:-$(basename "$reldir")}"
     pdir="$PREBUILT_HOST/$dir/bin"
-    [ -d "$pdir" ] || die "缺少预编译产物: $pdir（prebuild 与 apply 的包清单不同步）"
-    if [ "$kind" = rust ]; then
-      [ -f "$pdir/$binname" ] || die "缺少预编译二进制: $pdir/$binname"
-    elif grep -q 'golang-package.mk' "$mk"; then
-      compgen -G "$pdir/*" >/dev/null || die "预编译目录为空: $pdir"
-    else
-      for b in ${binname//,/ }; do
-        [ -f "$pdir/$b" ] || die "缺少预编译二进制: $pdir/$b"
-      done
-    fi
+    for b in ${binname//,/ }; do
+      [ -s "$pdir/$b" ] || die "预编译产物缺失或为空: $pdir/$b"
+    done
+    # APK 指纹仅遍历 feed 包目录，必须把实际外部输入带入；不记录主机路径。
+    (cd "$pdir" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) > "$FEED/$reldir/.prebuilt-inputs"
+  fi
+
+  if grep -q "$MARKER" "$mk" 2>/dev/null; then
+    log "SKIP $reldir (已注入)"
+    continue
   fi
 
   python3 - "$mk" "$kind" "$MARKER" "$PREBUILT" "$pname" "$binname" <<'PY' || die "patch failed: $mk"

@@ -66,6 +66,10 @@ if ! verify_archive "$ARCHIVE"; then
   mv -f "${ARCHIVE}.part" "$ARCHIVE"
 fi
 echo "Verified official SDK archive: ${ARCHIVE_NAME}"
+if [[ "$LOCAL_IMAGE" == --archive-only ]]; then
+  printf '%s\n' "$ARCHIVE" > "$RUNNER_TEMP/sdk-archive.path"
+  exit 0
+fi
 
 DOCKERFILE="${WORK_DIR}/Dockerfile"
 cat > "$DOCKERFILE" <<'DOCKERFILE_EOF'

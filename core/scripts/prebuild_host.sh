@@ -15,6 +15,26 @@ OUT="${2:-prebuilt}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
+# 第五列是构建函数，最后一列覆盖包目录外的构建输入。
+declare -A sources=() input_roots=()
+builders=()
+declare -a mihomo_packages=()
+inputs=(core/scripts/prebuild_host.sh core/assets/prebuilt-packages.conf)
+while IFS='|' read -r directory kind name bins handler input; do
+  [[ -n "$directory" && "$directory" != "#"* ]] || continue
+  handler=${handler:-$name}; input=${input:-$directory}
+  [[ $handler =~ ^[a-z0-9_-]+$ && -n $input && -n $kind && -n $bins ]] || { echo "无效预编译定义: $directory" >&2; exit 1; }
+  sources[$name]="apps/$directory"
+  input_roots[$name]="apps/$input"
+  [[ $handler != mihomo ]] || mihomo_packages+=("$name")
+  inputs+=("apps/$input")
+  [[ " ${builders[*]} " == *" $handler "* ]] || builders+=("$handler")
+done < <(tr -d ' \t\r' < core/assets/prebuilt-packages.conf)
+if [[ $ARCH == --key ]]; then
+  git ls-files -s -z -- "${inputs[@]}" | sha256sum | cut -d' ' -f1
+  exit 0
+fi
+
 case "$ARCH" in
   x86_64)          GOARCH=amd64 ; RUST_TARGET=x86_64-unknown-linux-musl ;;
   aarch64_generic) GOARCH=arm64 ; RUST_TARGET=aarch64-unknown-linux-musl ;;
@@ -177,7 +197,7 @@ write_stamp() {
 # ==============================================================================
 
 prebuild_frp() {
-  local mk=apps/imm_pkg/frp/Makefile
+  local mk="${sources[frp]}/Makefile"
   [ -f "$mk" ] || { log "SKIP frp (包已移除)"; return 0; }
 
   resolve_source "$mk"
@@ -204,7 +224,7 @@ prebuild_frp() {
 }
 
 prebuild_mosdns() {
-  local mk=apps/luci-app-mosdns/mosdns/Makefile
+  local mk="${sources[mosdns]}/Makefile"
   [ -f "$mk" ] || { log "SKIP mosdns (包已移除)"; return 0; }
 
   resolve_source "$mk"
@@ -231,8 +251,8 @@ prebuild_mosdns() {
 
 prebuild_mihomo() {
   local pkg dir src out ldflags sig
-  for pkg in mihomo-meta mihomo-alpha; do
-    dir="apps/OpenWrt-mihomo/$pkg"
+  for pkg in "${mihomo_packages[@]}"; do
+    dir="${sources[$pkg]}"
     [ -f "$dir/Makefile" ] || { log "SKIP $pkg (包已移除)"; continue; }
 
     resolve_source "$dir/Makefile"
@@ -262,7 +282,7 @@ prebuild_mihomo() {
 }
 
 prebuild_singbox() {
-  local mk=apps/imm_pkg/sing-box/Makefile
+  local mk="${sources[sing-box]}/Makefile"
   [ -f "$mk" ] || { log "SKIP sing-box (包已移除)"; return 0; }
 
   resolve_source "$mk"
@@ -297,7 +317,7 @@ prebuild_singbox() {
 }
 
 prebuild_einat() {
-  local mk=apps/openwrt-einat-ebpf/Makefile
+  local mk="${sources[einat-ebpf]}/Makefile"
   [ -f "$mk" ] || { log "SKIP einat-ebpf (包已移除)"; return 0; }
 
   resolve_source "$mk"
@@ -340,13 +360,13 @@ prebuild_einat() {
 flowcone_sig() {
   (
     cd "$REPO_ROOT"
-    git ls-files -s apps/FlowCone 2>/dev/null || find apps/FlowCone -type f -exec sha256sum {} +
-    git status --porcelain apps/FlowCone 2>/dev/null || true
+    git ls-files -s "${input_roots[flowcone]}" 2>/dev/null || find "${input_roots[flowcone]}" -type f -exec sha256sum {} +
+    git status --porcelain "${input_roots[flowcone]}" 2>/dev/null || true
   ) | sha256sum | awk '{print $1}'
 }
 
 prebuild_flowcone() {
-  local dir="$REPO_ROOT/apps/FlowCone" out="$OUT/flowcone/bin"
+  local dir="$REPO_ROOT/${input_roots[flowcone]}" out="$OUT/flowcone/bin"
   [ -d "$dir/crates/flowcone-daemon" ] || { log "SKIP flowcone (包已移除)"; return 0; }
 
   local sig
@@ -371,11 +391,11 @@ prebuild_flowcone() {
 }
 
 prebuild_honk() {
-  local mk=apps/luci-app-daeuniverse/honk/Makefile
+  local mk="${sources[honk]}/Makefile"
   [ -f "$mk" ] || { log "SKIP honk (包已移除)"; return 0; }
 
-  local script="$REPO_ROOT/apps/luci-app-daeuniverse/honk/build_honk_core.sh"
-  local toolchain="$REPO_ROOT/apps/luci-app-daeuniverse/honk/honk_toolchain.sh"
+  local script="$REPO_ROOT/${sources[honk]}/build_honk_core.sh"
+  local toolchain="$REPO_ROOT/${sources[honk]}/honk_toolchain.sh"
   [ -x "$script" ] || die "honk prebuild script not found: $script"
 
   local src_ver
@@ -406,7 +426,7 @@ prebuild_honk() {
 }
 
 prebuild_ecmpilot() {
-  local dir="$REPO_ROOT/apps/ECMPilot" out="$OUT/ecmpilot/bin" sig
+  local dir="$REPO_ROOT/${sources[ecmpilot]}" out="$OUT/ecmpilot/bin" sig
   [ -f "$dir/Makefile" ] || return 0
   sig="$(cd "$dir" && find src build.sh -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
   if is_cached ecmpilot "$sig" "$out/ecmp-optimizer" "$out/luci.ecmp_optimizer"; then
@@ -421,7 +441,7 @@ prebuild_ecmpilot() {
 }
 
 prebuild_dae() {
-  local dir="$REPO_ROOT/apps/luci-app-daeuniverse/dae"
+  local dir="$REPO_ROOT/${sources[dae]}"
   local mk="$dir/Makefile"
   [ -f "$mk" ] || { log "SKIP dae (包已移除)"; return 0; }
 
@@ -471,17 +491,13 @@ want() {
 main() {
   log "repo=$REPO_ROOT out=$OUT goarch=$GOARCH rust_target=$RUST_TARGET"
 
-  # honk 先跑并立即清 target，避免和 FlowCone/einat 的 Rust 产物叠磁盘
-  want honk     && prebuild_honk
-  want frp      && prebuild_frp
-  want mosdns   && prebuild_mosdns
-  want mihomo   && prebuild_mihomo
-  want sing-box && prebuild_singbox
-  want einat    && prebuild_einat
-  want flowcone && prebuild_flowcone
-  want ecmpilot && prebuild_ecmpilot
-  want dae      && prebuild_dae
-  true
+  local handler fn
+  for handler in "${builders[@]}"; do
+    want "$handler" || continue
+    fn="prebuild_${handler//-/}"
+    declare -F "$fn" >/dev/null || die "缺少构建函数: $fn"
+    "$fn"
+  done
 
   ( cd "$OUT" && find . -type f ! -name 'manifest.txt' ! -name '.*' ! -name '*.stamp*' | sed 's|^\./||' | sort ) > "$OUT/manifest.txt"
   log "产物清单:"

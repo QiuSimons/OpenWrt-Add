@@ -10,6 +10,7 @@ import re
 import shutil
 import sys
 import tarfile
+import zlib
 
 
 def compute_source_fingerprint(dir_path: pathlib.Path) -> str:
@@ -26,6 +27,10 @@ def compute_source_fingerprint(dir_path: pathlib.Path) -> str:
 
     for root, dirs, files in os.walk(dir_path, followlinks=False):
         dirs[:] = sorted([d for d in dirs if d not in ignored_names])
+        for name in dirs:
+            link = pathlib.Path(root, name)
+            if link.is_symlink():
+                entries.append((str(link.relative_to(dir_path)), f"link:{os.readlink(link)}"))
         for f in sorted(files):
             if f in ignored_names or f.endswith(('.tmp', '.swp', '.pyc')):
                 continue
@@ -40,8 +45,8 @@ def compute_source_fingerprint(dir_path: pathlib.Path) -> str:
                     with open(fpath, 'rb') as fp:
                         chash = hashlib.sha256(fp.read()).hexdigest()
                     entries.append((relpath, f"file:{st.st_size}:{chash}"))
-            except Exception:
-                continue
+            except OSError as exc:
+                raise OSError(f"cannot fingerprint {fpath}") from exc
 
     entries.sort(key=lambda x: x[0])
     hasher = hashlib.sha256()
@@ -106,34 +111,23 @@ def parse_makefile_packages(makefile_path: pathlib.Path) -> set:
 
 
 def is_valid_apk(apk_path: pathlib.Path) -> bool:
-    """Verify APK file existence, minimum size, and valid header."""
-    if not apk_path.is_file():
-        return False
-    size = apk_path.stat().st_size
-    if size < 128:
+    """快速拒绝空文件、错误格式与截断流；发布前再用 SDK apk verify 校验。"""
+    if not apk_path.is_file() or apk_path.stat().st_size < 128:
         return False
     try:
-        with open(apk_path, 'rb') as fp:
-            header = fp.read(512)
-        # APK v3 (ADB block: ADBd)
-        if header.startswith(b'ADBd'):
-            import zlib
-            d = zlib.decompressobj(-zlib.MAX_WBITS)
-            return len(d.decompress(header[4:])) > 0
-        if header.startswith(b'ADB'):
-            return True
-        # Gzip (APK v2)
-        if header.startswith(b'\x1f\x8b'):
-            return True
-        # Zstd
-        if header.startswith(b'\x28\xb5\x2f\xfd'):
-            return True
-        # Tar
-        if len(header) >= 262 and header[257:262] == b'ustar':
-            return True
-        with tarfile.open(apk_path, 'r:*') as tf:
-            return len(tf.getmembers()) > 0
-    except Exception:
+        with apk_path.open("rb") as fp:
+            magic = fp.read(4)
+            if magic == b"ADB.":
+                return fp.read(4) == b"pckg"
+            if magic == b"ADBd":
+                stream = zlib.decompressobj(-zlib.MAX_WBITS)
+                header = b""
+                while chunk := fp.read(65536):
+                    header = (header + stream.decompress(chunk))[:8]
+                return stream.eof and header == b"ADB.pckg"
+        with tarfile.open(apk_path, "r:*") as archive:
+            return ".PKGINFO" in archive.getnames()
+    except (OSError, EOFError, tarfile.TarError, zlib.error):
         return False
 
 
@@ -177,6 +171,15 @@ def get_safe_package_dirs(custom_dir: pathlib.Path) -> list:
     return res
 
 
+def required_packages(path, packageinfo, expected):
+    """规划和写回必须使用完全相同的多产物映射。"""
+    names = set(packageinfo.get(path.name, ()))
+    names.update(parse_makefile_packages(path / "Makefile"))
+    if expected:
+        return (names | {path.name}) & expected
+    return names or {path.name}
+
+
 def plan(args):
     """Plan incremental build targets against cache and source fingerprints."""
     custom_dir = pathlib.Path(args.package_dir)
@@ -214,28 +217,11 @@ def plan(args):
 
     for d in package_dirs:
         pkg_dir_name = d.name
-        try:
-            real_path = d.resolve()
-        except Exception:
-            real_path = d
-
-        # Collect produced binary packages
-        produced_pkgs = set()
-        if pkg_dir_name in dir_to_pkgs:
-            produced_pkgs.update(dir_to_pkgs[pkg_dir_name])
-        mk_pkgs = parse_makefile_packages(real_path / 'Makefile')
-        produced_pkgs.update(mk_pkgs)
-        if not produced_pkgs:
-            produced_pkgs.add(pkg_dir_name)
-
-        # Filter against defconfig-enabled packages
-        if expected:
-            needed = (produced_pkgs | {pkg_dir_name}) & expected
-            if not needed:
-                skipped.append(pkg_dir_name)
-                continue
-        else:
-            needed = produced_pkgs
+        real_path = d.resolve(strict=True)
+        needed = required_packages(d, dir_to_pkgs, expected)
+        if not needed:
+            skipped.append(pkg_dir_name)
+            continue
 
         curr_fp = compute_source_fingerprint(real_path)
         cached_fp = fingerprints.get(pkg_dir_name)
@@ -262,9 +248,7 @@ def plan(args):
 
         if is_hit:
             for apk in cached_apks_for_pkg:
-                dst = artifacts_bin / apk.name
-                if not dst.exists() or dst.stat().st_size != apk.stat().st_size:
-                    shutil.copy2(apk, dst)
+                shutil.copy2(apk, artifacts_bin / apk.name)
             hits.append((pkg_dir_name, len(cached_apks_for_pkg)))
         else:
             targets_to_build.append(f"package/feeds/custom/{pkg_dir_name}/compile")
@@ -322,25 +306,10 @@ def save(args):
 
     for d in package_dirs:
         pkg_dir_name = d.name
-        try:
-            real_path = d.resolve()
-        except Exception:
-            real_path = d
-
-        produced_pkgs = set()
-        if pkg_dir_name in dir_to_pkgs:
-            produced_pkgs.update(dir_to_pkgs[pkg_dir_name])
-        mk_pkgs = parse_makefile_packages(real_path / 'Makefile')
-        produced_pkgs.update(mk_pkgs)
-        if not produced_pkgs:
-            produced_pkgs.add(pkg_dir_name)
-
-        if expected:
-            needed = (produced_pkgs | {pkg_dir_name}) & expected
-            if not needed:
-                continue
-        else:
-            needed = produced_pkgs
+        real_path = d.resolve(strict=True)
+        needed = required_packages(d, dir_to_pkgs, expected)
+        if not needed:
+            continue
 
         all_present = True
         new_apks = []

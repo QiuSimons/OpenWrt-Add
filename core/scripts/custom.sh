@@ -13,6 +13,24 @@ if ! type log_info >/dev/null 2>&1; then
     log_err()  { echo -e "\033[31m[ERROR]\033[0m $*"; }
 fi
 
+# 正向应用和“已包含”分开判断；上下文漂移不得发布半套补丁。
+apply_patch_checked() {
+    local dir="$1" patch_file="$PATCH_DIR/$2" strip="${3:-1}"
+    local -a opts=(-d "$dir" -p"$strip" --fuzz=0 -l -i "$patch_file")
+    if patch "${opts[@]}" --dry-run --batch -N; then
+        patch "${opts[@]}" --batch -N
+    elif patch "${opts[@]}" --dry-run -R -f; then
+        log_info "上游已包含 $2"
+    else
+        log_err "补丁不适用: $2"; return 1
+    fi
+}
+
+reject_sync() {
+    rm -rf -- "$1"
+    record_failure "$REPO_ROOT/$2"
+}
+
 # ------------------------------------------------------------------------------
 # OpenAppFilter
 # ------------------------------------------------------------------------------
@@ -20,16 +38,13 @@ sync_openappfilter() {
     local target="legacy/OpenAppFilter"
     log_info "正在同步: $target (sbwml/OpenAppFilter:v6)..."
     local tmp_dir
-    tmp_dir="$(mktemp -d)"
+    tmp_dir="$(mktemp -d)" || return 1
 
     if clone_repo "https://github.com/sbwml/OpenAppFilter" "$tmp_dir/OpenAppFilter" "v6"; then
         sed -i 's/\r$//' "$tmp_dir/OpenAppFilter/open-app-filter/src/appfilter_ubus.c" 2>/dev/null || true
-        if [ -f "$PATCH_DIR/OpenAppFilter-disable-auto-load-engine.patch" ]; then
-            (cd "$tmp_dir" && patch -l -p0 < "$PATCH_DIR/OpenAppFilter-disable-auto-load-engine.patch" 2>/dev/null) || log_warn "OpenAppFilter patch 跳过或已包含"
-        fi
-        deploy_dir "$tmp_dir/OpenAppFilter" "$REPO_ROOT/$target"
-        rm -rf "$tmp_dir"
-        return 0
+        apply_patch_checked "$tmp_dir" OpenAppFilter-disable-auto-load-engine.patch 0 || { reject_sync "$tmp_dir" "$target"; return 1; }
+        finish_sync "$tmp_dir" "$tmp_dir/OpenAppFilter" "$REPO_ROOT/$target"
+        return $?
     fi
     record_failure "$REPO_ROOT/$target"
     rm -rf "$tmp_dir"
@@ -43,31 +58,34 @@ sync_helloworld() {
     local target="legacy/openwrt_helloworld"
     log_info "正在同步: $target (聚合插件)..."
     local tmp_dir
-    tmp_dir="$(mktemp -d)"
+    tmp_dir="$(mktemp -d)" || return 1
 
     if clone_repo "https://github.com/sbwml/openwrt_helloworld" "$tmp_dir/openwrt_helloworld"; then
         if [ -f "$PATCH_DIR/dns2socks-Makefile" ]; then
             mkdir -p "$tmp_dir/openwrt_helloworld/dns2socks"
-            cp -f "$PATCH_DIR/dns2socks-Makefile" "$tmp_dir/openwrt_helloworld/dns2socks/Makefile"
+            cp -f "$PATCH_DIR/dns2socks-Makefile" "$tmp_dir/openwrt_helloworld/dns2socks/Makefile" || { reject_sync "$tmp_dir" "$target"; return 1; }
         fi
 
         rm -rf "$tmp_dir/openwrt_helloworld"/{luci-app-ssr-plus,luci-app-passwall,simple-obfs,lua-neturl,sing-box,luci-app-mihomo,mihomo,luci-app-nikki,nikki,luci-app-homeproxy,luci-app-openclash,luci-app-daed,daed,luci-app-dae,dae,v2ray-geodata}
 
         if clone_repo "https://github.com/fw876/helloworld" "$tmp_dir/fw_helloworld"; then
-            cp -rf "$tmp_dir/fw_helloworld/lua-neturl" "$tmp_dir/openwrt_helloworld/"
-            cp -rf "$tmp_dir/fw_helloworld/simple-obfs" "$tmp_dir/openwrt_helloworld/"
-            cp -rf "$tmp_dir/fw_helloworld/luci-app-ssr-plus" "$tmp_dir/openwrt_helloworld/"
+            cp -rf "$tmp_dir/fw_helloworld/lua-neturl" "$tmp_dir/openwrt_helloworld/" || { reject_sync "$tmp_dir" "$target"; return 1; }
+            cp -rf "$tmp_dir/fw_helloworld/simple-obfs" "$tmp_dir/openwrt_helloworld/" || { reject_sync "$tmp_dir" "$target"; return 1; }
+            cp -rf "$tmp_dir/fw_helloworld/luci-app-ssr-plus" "$tmp_dir/openwrt_helloworld/" || { reject_sync "$tmp_dir" "$target"; return 1; }
             sed -i 's/result.insecure = "0"/result.insecure = "1"/g' "$tmp_dir/openwrt_helloworld/luci-app-ssr-plus/root/usr/share/shadowsocksr/subscribe.lua" 2>/dev/null || true
+        else
+            reject_sync "$tmp_dir" "$target"; return 1
         fi
 
         if clone_repo "https://github.com/Openwrt-Passwall/openwrt-passwall" "$tmp_dir/passwall"; then
-            cp -rf "$tmp_dir/passwall/luci-app-passwall" "$tmp_dir/openwrt_helloworld/"
+            cp -rf "$tmp_dir/passwall/luci-app-passwall" "$tmp_dir/openwrt_helloworld/" || { reject_sync "$tmp_dir" "$target"; return 1; }
             sed -i '/select PACKAGE_trojan-plus/{N;s/default y/default n/;}' "$tmp_dir/openwrt_helloworld/luci-app-passwall/Makefile" 2>/dev/null || true
+        else
+            reject_sync "$tmp_dir" "$target"; return 1
         fi
 
-        deploy_dir "$tmp_dir/openwrt_helloworld" "$REPO_ROOT/$target"
-        rm -rf "$tmp_dir"
-        return 0
+        finish_sync "$tmp_dir" "$tmp_dir/openwrt_helloworld" "$REPO_ROOT/$target"
+        return $?
     fi
     record_failure "$REPO_ROOT/$target"
     rm -rf "$tmp_dir"
@@ -81,13 +99,12 @@ sync_openwrt_pkgs() {
     local target="legacy/openwrt_pkgs"
     log_info "正在同步: $target..."
     local tmp_dir
-    tmp_dir="$(mktemp -d)"
+    tmp_dir="$(mktemp -d)" || return 1
 
     if clone_repo "https://github.com/sbwml/openwrt_pkgs" "$tmp_dir/openwrt_pkgs"; then
         rm -rf "$tmp_dir/openwrt_pkgs/luci-app-ramfree" "$tmp_dir/openwrt_pkgs/luci-app-zerotier"
-        deploy_dir "$tmp_dir/openwrt_pkgs" "$REPO_ROOT/$target"
-        rm -rf "$tmp_dir"
-        return 0
+        finish_sync "$tmp_dir" "$tmp_dir/openwrt_pkgs" "$REPO_ROOT/$target"
+        return $?
     fi
     record_failure "$REPO_ROOT/$target"
     rm -rf "$tmp_dir"
@@ -101,13 +118,12 @@ sync_openclash() {
     local target="legacy/OpenClash"
     log_info "正在同步: $target..."
     local tmp_dir
-    tmp_dir="$(mktemp -d)"
+    tmp_dir="$(mktemp -d)" || return 1
 
     if clone_repo "https://github.com/vernesong/OpenClash" "$tmp_dir/OpenClash"; then
         rm -rf "$tmp_dir/OpenClash/luci-app-openclash/root/etc/openclash/GeoSite.dat"
-        deploy_dir "$tmp_dir/OpenClash" "$REPO_ROOT/$target"
-        rm -rf "$tmp_dir"
-        return 0
+        finish_sync "$tmp_dir" "$tmp_dir/OpenClash" "$REPO_ROOT/$target"
+        return $?
     fi
     record_failure "$REPO_ROOT/$target"
     rm -rf "$tmp_dir"
@@ -122,18 +138,13 @@ sync_mentohust_openwrt_ipk() {
     local target="apps/MentoHUST-OpenWrt-ipk"
     log_info "正在同步: $target (KyleRicardo/MentoHUST-OpenWrt-ipk + gcc14 patch)..."
     local tmp_dir
-    tmp_dir="$(mktemp -d)"
+    tmp_dir="$(mktemp -d)" || return 1
 
     if clone_repo "https://github.com/KyleRicardo/MentoHUST-OpenWrt-ipk" "$tmp_dir/MentoHUST-OpenWrt-ipk"; then
-        if [ -f "$PATCH_DIR/mentohust-gcc14-size_t.patch" ]; then
-            (cd "$tmp_dir/MentoHUST-OpenWrt-ipk" && \
-             patch -p1 -N < "$PATCH_DIR/mentohust-gcc14-size_t.patch" 2>/dev/null) || \
-             log_warn "mentohust-gcc14-size_t.patch 跳过或已包含"
-        fi
+        apply_patch_checked "$tmp_dir/MentoHUST-OpenWrt-ipk" mentohust-gcc14-size_t.patch || { reject_sync "$tmp_dir" "$target"; return 1; }
 
-        deploy_dir "$tmp_dir/MentoHUST-OpenWrt-ipk" "$REPO_ROOT/$target"
-        rm -rf "$tmp_dir"
-        return 0
+        finish_sync "$tmp_dir" "$tmp_dir/MentoHUST-OpenWrt-ipk" "$REPO_ROOT/$target"
+        return $?
     fi
     record_failure "$REPO_ROOT/$target"
     rm -rf "$tmp_dir"
@@ -147,18 +158,14 @@ sync_einat_ebpf() {
     local target="apps/openwrt-einat-ebpf"
     log_info "正在同步: $target..."
     local tmp_dir
-    tmp_dir="$(mktemp -d)"
+    tmp_dir="$(mktemp -d)" || return 1
 
     if clone_repo "https://github.com/muink/openwrt-einat-ebpf" "$tmp_dir/openwrt-einat-ebpf"; then
-        (
-            cd "$tmp_dir/openwrt-einat-ebpf" || exit 1
-            [ -f "$PATCH_DIR/einat-ebpf-nat66-1.patch" ] && patch -p1 -N < "$PATCH_DIR/einat-ebpf-nat66-1.patch" 2>/dev/null || true
-            [ -f "$PATCH_DIR/einat-ebpf-nat66-2.patch" ] && patch -p1 -N < "$PATCH_DIR/einat-ebpf-nat66-2.patch" 2>/dev/null || true
-            sed -i 's/=60/=99/g' ./files/einat.init 2>/dev/null || true
-        )
-        deploy_dir "$tmp_dir/openwrt-einat-ebpf" "$REPO_ROOT/$target"
-        rm -rf "$tmp_dir"
-        return 0
+        apply_patch_checked "$tmp_dir/openwrt-einat-ebpf" einat-ebpf-nat66-1.patch || { reject_sync "$tmp_dir" "$target"; return 1; }
+        apply_patch_checked "$tmp_dir/openwrt-einat-ebpf" einat-ebpf-nat66-2.patch || { reject_sync "$tmp_dir" "$target"; return 1; }
+        sed -i 's/=60/=99/g' "$tmp_dir/openwrt-einat-ebpf/files/einat.init" || { reject_sync "$tmp_dir" "$target"; return 1; }
+        finish_sync "$tmp_dir" "$tmp_dir/openwrt-einat-ebpf" "$REPO_ROOT/$target"
+        return $?
     fi
     record_failure "$REPO_ROOT/$target"
     rm -rf "$tmp_dir"
@@ -172,15 +179,12 @@ sync_luci_einat() {
     local target="apps/luci-app-einat"
     log_info "正在同步: $target..."
     local tmp_dir
-    tmp_dir="$(mktemp -d)"
+    tmp_dir="$(mktemp -d)" || return 1
 
     if clone_repo "https://github.com/muink/luci-app-einat" "$tmp_dir/luci-app-einat"; then
-        if [ -f "$PATCH_DIR/luci-app-einat-nat66.patch" ]; then
-            (cd "$tmp_dir/luci-app-einat" && patch -p1 -N < "$PATCH_DIR/luci-app-einat-nat66.patch" 2>/dev/null) || true
-        fi
-        deploy_dir "$tmp_dir/luci-app-einat" "$REPO_ROOT/$target"
-        rm -rf "$tmp_dir"
-        return 0
+        apply_patch_checked "$tmp_dir/luci-app-einat" luci-app-einat-nat66.patch || { reject_sync "$tmp_dir" "$target"; return 1; }
+        finish_sync "$tmp_dir" "$tmp_dir/luci-app-einat" "$REPO_ROOT/$target"
+        return $?
     fi
     record_failure "$REPO_ROOT/$target"
     rm -rf "$tmp_dir"
@@ -194,13 +198,11 @@ sync_openwrt_bandix() {
     local target="apps/openwrt-bandix"
     log_info "正在同步: $target..."
     local tmp_dir
-    tmp_dir="$(mktemp -d)"
+    tmp_dir="$(mktemp -d)" || return 1
 
     if clone_repo "https://github.com/timsaya/openwrt-bandix" "$tmp_dir/openwrt-bandix"; then
-        sed -i 's/PKG_HASH:=.*/PKG_HASH:=skip/g' "$tmp_dir/openwrt-bandix/openwrt-bandix/Makefile" 2>/dev/null || true
-        deploy_dir "$tmp_dir/openwrt-bandix" "$REPO_ROOT/$target"
-        rm -rf "$tmp_dir"
-        return 0
+        finish_sync "$tmp_dir" "$tmp_dir/openwrt-bandix" "$REPO_ROOT/$target"
+        return $?
     fi
     record_failure "$REPO_ROOT/$target"
     rm -rf "$tmp_dir"
@@ -228,9 +230,9 @@ sync_ecmpilot() {
             release=$(<"$target/RELEASE")
             diff -qr -x RELEASE "$target" "$src" >/dev/null || release=$((release + 1))
         fi
-        if echo "$release" > "$src/RELEASE" && deploy_dir "$src" "$target"; then
-            rm -rf "$tmp"
-            return 0
+        if echo "$release" > "$src/RELEASE"; then
+            finish_sync "$tmp" "$src" "$target"
+            return $?
         fi
     fi
     rm -rf "$tmp"
@@ -263,11 +265,11 @@ sync_appdpi() {
             if [ -n "$tree_hash" ]; then
                 local pkg
                 for pkg in appdpi appdpi-rulepack appdpi-urlpack luci-app-appdpi luci-i18n-appdpi-zh-cn; do
-                    printf '%s\n' "$tree_hash" > "$openwrt/$pkg/.upstream-source-hash"
+                    [ -d "$openwrt/$pkg" ] || continue
+                    printf '%s\n' "$tree_hash" > "$openwrt/$pkg/.upstream-source-hash" || { reject_sync "$tmp_dir" "$target"; return 1; }
                 done
-                deploy_dir "$src" "$REPO_ROOT/$target"
-                rm -rf "$tmp_dir"
-                return 0
+                finish_sync "$tmp_dir" "$src" "$REPO_ROOT/$target"
+                return $?
             fi
         fi
         log_warn "appdpi 数据准备失败，保留旧版本"
@@ -284,7 +286,7 @@ sync_argon_theme() {
     local target="themes/luci-theme-argon"
     log_info "正在同步: $target (master)..."
     local tmp_dir
-    tmp_dir="$(mktemp -d)"
+    tmp_dir="$(mktemp -d)" || return 1
 
     if clone_repo "https://github.com/jerrykuku/luci-theme-argon" "$tmp_dir/luci-theme-argon" "master"; then
         local css="$tmp_dir/luci-theme-argon/htdocs/luci-static/argon/css/cascade.css"
@@ -292,9 +294,8 @@ sync_argon_theme() {
             sed -i 's/26rem/30rem/g' "$css" 2>/dev/null || true
             sed -i 's/\.login-page \.login-container{margin-left:0rem !important;width:100%}/.login-page .login-container{margin-left:0rem !important;width:100%;height:auto!important;position:fixed;top:0;bottom:0;overflow-y:auto}/' "$css" 2>/dev/null || true
         fi
-        deploy_dir "$tmp_dir/luci-theme-argon" "$REPO_ROOT/$target"
-        rm -rf "$tmp_dir"
-        return 0
+        finish_sync "$tmp_dir" "$tmp_dir/luci-theme-argon" "$REPO_ROOT/$target"
+        return $?
     fi
     record_failure "$REPO_ROOT/$target"
     rm -rf "$tmp_dir"
@@ -308,16 +309,13 @@ sync_unblockmusic() {
     local target="apps/luci-app-unblockneteasemusic"
     log_info "正在同步: $target..."
     local tmp_dir
-    tmp_dir="$(mktemp -d)"
+    tmp_dir="$(mktemp -d)" || return 1
 
     if clone_repo "https://github.com/UnblockNeteaseMusic/luci-app-unblockneteasemusic" "$tmp_dir/luci-app-unblockneteasemusic"; then
         sed -i 's, +node,,g' "$tmp_dir/luci-app-unblockneteasemusic/Makefile" 2>/dev/null || true
-        if [ -f "$PATCH_DIR/luci-app-unblockneteasemusic-node.patch" ]; then
-            (cd "$tmp_dir/luci-app-unblockneteasemusic" && patch -p1 -N < "$PATCH_DIR/luci-app-unblockneteasemusic-node.patch" 2>/dev/null) || true
-        fi
-        deploy_dir "$tmp_dir/luci-app-unblockneteasemusic" "$REPO_ROOT/$target"
-        rm -rf "$tmp_dir"
-        return 0
+        apply_patch_checked "$tmp_dir/luci-app-unblockneteasemusic" luci-app-unblockneteasemusic-node.patch || { reject_sync "$tmp_dir" "$target"; return 1; }
+        finish_sync "$tmp_dir" "$tmp_dir/luci-app-unblockneteasemusic" "$REPO_ROOT/$target"
+        return $?
     fi
     record_failure "$REPO_ROOT/$target"
     rm -rf "$tmp_dir"
@@ -331,16 +329,15 @@ sync_taskplan() {
     local target="apps/luci-app-taskplan"
     log_info "正在同步: $target..."
     local tmp_dir
-    tmp_dir="$(mktemp -d)"
+    tmp_dir="$(mktemp -d)" || return 1
 
     if clone_repo "https://github.com/sirpdboy/luci-app-taskplan" "$tmp_dir/luci-app-taskplan"; then
         local menu_file="$tmp_dir/luci-app-taskplan/luci-app-taskplan/root/usr/share/luci/menu.d/luci-app-taskplan.json"
         if [ -f "$menu_file" ]; then
             sed -i 's/admin\/control\/taskplan/admin\/system\/taskplan/g' "$menu_file" 2>/dev/null || true
         fi
-        deploy_dir "$tmp_dir/luci-app-taskplan" "$REPO_ROOT/$target"
-        rm -rf "$tmp_dir"
-        return 0
+        finish_sync "$tmp_dir" "$tmp_dir/luci-app-taskplan" "$REPO_ROOT/$target"
+        return $?
     fi
     record_failure "$REPO_ROOT/$target"
     rm -rf "$tmp_dir"
@@ -353,15 +350,18 @@ sync_taskplan() {
 sync_uugamebooster() {
     log_info "正在同步: uugamebooster 与 luci-app-uugamebooster (按需提取)..."
     local tmp_dir
-    tmp_dir="$(mktemp -d)"
+    tmp_dir="$(mktemp -d)" || return 1
     local fail=0
 
     if sparse_clone "https://github.com/coolsnowwolf/luci" "$tmp_dir/luci" "applications/luci-app-uugamebooster"; then
         if [ -d "$tmp_dir/luci/applications/luci-app-uugamebooster" ]; then
-            mkdir -p "$tmp_dir/luci-app-uugamebooster"
-            cp -rf "$tmp_dir/luci/applications/luci-app-uugamebooster/"* "$tmp_dir/luci-app-uugamebooster/"
-            sed -i 's|\.\./\.\.|$(TOPDIR)/feeds/luci|g' "$tmp_dir/luci-app-uugamebooster/Makefile" 2>/dev/null || true
-            deploy_dir "$tmp_dir/luci-app-uugamebooster" "$REPO_ROOT/apps/luci-app-uugamebooster"
+            local ui="$tmp_dir/luci/applications/luci-app-uugamebooster"
+            if sed -i 's|\.\./\.\.|$(TOPDIR)/feeds/luci|g' "$ui/Makefile"; then
+                deploy_dir "$ui" "$REPO_ROOT/apps/luci-app-uugamebooster" || fail=1
+            else
+                record_failure "$REPO_ROOT/apps/luci-app-uugamebooster"
+                fail=1
+            fi
         else
             record_failure "$REPO_ROOT/apps/luci-app-uugamebooster"
             fail=1
@@ -373,9 +373,7 @@ sync_uugamebooster() {
 
     if sparse_clone "https://github.com/coolsnowwolf/packages" "$tmp_dir/packages" "net/uugamebooster"; then
         if [ -d "$tmp_dir/packages/net/uugamebooster" ]; then
-            mkdir -p "$tmp_dir/uugamebooster"
-            cp -rf "$tmp_dir/packages/net/uugamebooster/"* "$tmp_dir/uugamebooster/"
-            deploy_dir "$tmp_dir/uugamebooster" "$REPO_ROOT/apps/uugamebooster"
+            deploy_dir "$tmp_dir/packages/net/uugamebooster" "$REPO_ROOT/apps/uugamebooster" || fail=1
         else
             record_failure "$REPO_ROOT/apps/uugamebooster"
             fail=1
@@ -396,13 +394,12 @@ sync_ap_modem() {
     local target="apps/luci-app-ap-modem"
     log_info "正在同步: $target..."
     local tmp_dir
-    tmp_dir="$(mktemp -d)"
+    tmp_dir="$(mktemp -d)" || return 1
 
     if sparse_clone "https://github.com/linkease/openwrt-app-actions" "$tmp_dir/upstream" "applications/luci-app-ap-modem"; then
         if [ -d "$tmp_dir/upstream/applications/luci-app-ap-modem" ]; then
-            deploy_dir "$tmp_dir/upstream/applications/luci-app-ap-modem" "$REPO_ROOT/$target"
-            rm -rf "$tmp_dir"
-            return 0
+            finish_sync "$tmp_dir" "$tmp_dir/upstream/applications/luci-app-ap-modem" "$REPO_ROOT/$target"
+            return $?
         fi
     fi
     record_failure "$REPO_ROOT/$target"
@@ -416,7 +413,7 @@ sync_ap_modem() {
 sync_immortalwrt_luci() {
     log_info "正在同步: immortalwrt LuCI 模块 (ramfree, arpbind, zerotier, 3cat)..."
     local tmp_dir
-    tmp_dir="$(mktemp -d)"
+    tmp_dir="$(mktemp -d)" || return 1
 
     local subpaths=(
         "applications/luci-app-ramfree"
@@ -452,7 +449,7 @@ sync_immortalwrt_luci() {
 sync_lede_pkg() {
     log_info "正在同步: lede_pkg (r8168, fullconenat-nft)..."
     local tmp_dir
-    tmp_dir="$(mktemp -d)"
+    tmp_dir="$(mktemp -d)" || return 1
 
     local subpaths=(
         "package/network/services/fullconenat-nft"
@@ -460,13 +457,8 @@ sync_lede_pkg() {
     )
 
     if sparse_clone "https://github.com/coolsnowwolf/lede" "$tmp_dir/upstream" "${subpaths[@]}"; then
-        mkdir -p "$tmp_dir/invasive_fullcone"
-        cp -rf "$tmp_dir/upstream/package/network/services/fullconenat-nft" "$tmp_dir/invasive_fullcone/"
-        deploy_dir "$tmp_dir/invasive_fullcone/fullconenat-nft" "$REPO_ROOT/invasive/fullconenat-nft"
-
-        mkdir -p "$tmp_dir/apps_lede/r8168"
-        cp -rf "$tmp_dir/upstream/package/kernel/r8168" "$tmp_dir/apps_lede/"
-        deploy_dir "$tmp_dir/apps_lede/r8168" "$REPO_ROOT/apps/lede_pkg/r8168"
+        deploy_dir "$tmp_dir/upstream/package/network/services/fullconenat-nft" "$REPO_ROOT/invasive/fullconenat-nft"
+        deploy_dir "$tmp_dir/upstream/package/kernel/r8168" "$REPO_ROOT/apps/lede_pkg/r8168"
 
         rm -rf "$tmp_dir"
         return 0
@@ -484,7 +476,7 @@ sync_imm_pkg() {
     local target="apps/imm_pkg"
     log_info "正在同步: $target (sing-box, frp, cpulimit 及核心依赖)..."
     local tmp_dir
-    tmp_dir="$(mktemp -d)"
+    tmp_dir="$(mktemp -d)" || return 1
 
     local subpaths=(
         "utils/cpulimit"
@@ -504,79 +496,25 @@ sync_imm_pkg() {
         mkdir -p "$tmp_dir/$target"
         for sub in "${subpaths[@]}"; do
             local dir_name="$(basename "$sub")"
-            if [ -d "$tmp_dir/upstream/$sub" ]; then
-                cp -rf "$tmp_dir/upstream/$sub" "$tmp_dir/$target/$dir_name"
-            fi
+            cp -a "$tmp_dir/upstream/$sub" "$tmp_dir/$target/$dir_name" || { reject_sync "$tmp_dir" "$target"; return 1; }
         done
 
         local sing_mk="$tmp_dir/$target/sing-box/Makefile"
-        if [ -f "$sing_mk" ]; then
-            sed -i 's|\.\./\.\./|$(TOPDIR)/feeds/packages/|' "$sing_mk" 2>/dev/null || true
-        fi
+        sed -i 's|\.\./\.\./|$(TOPDIR)/feeds/packages/|' "$sing_mk" || { reject_sync "$tmp_dir" "$target"; return 1; }
 
         local frp_mk="$tmp_dir/$target/frp/Makefile"
-        if [ -f "$frp_mk" ]; then
-            sed -i '/etc/d' "$frp_mk" 2>/dev/null || true
-            sed -i '/defaults/{N;d;}' "$frp_mk" 2>/dev/null || true
-            sed -i 's|\.\./\.\.|$(TOPDIR)/feeds/packages|g' "$frp_mk" 2>/dev/null || true
-            sed -i 's/ node\/host//;/Build\/Compile/,/endef/d' "$frp_mk" 2>/dev/null || true
-            sed -i '/golang-package.mk/i GO_PKG_TAGS:=noweb' "$frp_mk" 2>/dev/null || true
-        fi
+        sed -i '/etc/d' "$frp_mk" &&
+            sed -i '/defaults/{N;d;}' "$frp_mk" &&
+            sed -i 's|\.\./\.\.|$(TOPDIR)/feeds/packages|g' "$frp_mk" &&
+            sed -i 's/ node\/host//;/Build\/Compile/,/endef/d' "$frp_mk" &&
+            sed -i '/golang-package.mk/i GO_PKG_TAGS:=noweb' "$frp_mk" || { reject_sync "$tmp_dir" "$target"; return 1; }
 
-        deploy_dir "$tmp_dir/$target" "$REPO_ROOT/$target"
-        rm -rf "$tmp_dir"
-        return 0
+        finish_sync "$tmp_dir" "$tmp_dir/$target" "$REPO_ROOT/$target"
+        return $?
     fi
     record_failure "$REPO_ROOT/$target"
     rm -rf "$tmp_dir"
     return 1
-}
-
-# ------------------------------------------------------------------------------
-# 上游 release 选择：默认含 rc；同版本正式版优先于 rc，只有 rc 时取 rc 号最大。
-# OPENWRT_MAJORS 可指定多条大版本线，未指定时只取主版本最大的一条。
-# 不用 sort -V：它把 -rcN 排在正式版之后。
-# ------------------------------------------------------------------------------
-resolve_reference_versions() {
-    local majors="${OPENWRT_MAJORS:-}"
-    local listing
-    listing="$(curl -fsSL --retry 2 -m 20 "${OPENWRT_RELEASES_URL:-https://downloads.openwrt.org/releases/}" 2>/dev/null \
-        | grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-[Rr][Cc][0-9]+)?/' | sed 's#/##' | sort -u || true)"
-    [ -n "$listing" ] || return 0
-
-    if [ "${OPENWRT_ALLOW_RC:-1}" != "1" ]; then
-        listing="$(printf '%s\n' "$listing" | grep -viE -- '-rc[0-9]+$' || true)"
-        [ -n "$listing" ] || return 0
-    fi
-
-    printf '%s\n' "$listing" | awk -v majors="$majors" '
-        function key(v,   a, b, n, rc, fin) {
-            rc = 0; fin = 1
-            n = split(v, a, "-[Rr][Cc]")
-            if (n > 1) { rc = a[2] + 0; fin = 0 }
-            split(a[1], b, ".")
-            return sprintf("%06d%06d%06d%d%06d", b[1] + 0, b[2] + 0, b[3] + 0, fin, rc)
-        }
-        BEGIN {
-            n = split(majors, want, " ")
-            for (i = 1; i <= n; i++) allow[want[i]] = 1
-            have_allow = (majors != "")
-        }
-        {
-            major = $0; sub(/\..*/, "", major)
-            if (have_allow && !(major in allow)) next
-            k = key($0)
-            if (!(major in bestkey) || k > bestkey[major]) { best[major] = $0; bestkey[major] = k }
-        }
-        END {
-            if (!have_allow && length(best) > 1) {
-                top = ""
-                for (m in best) { if (top == "" || m + 0 > top + 0) top = m }
-                print best[top]
-                exit
-            }
-            for (m in best) print best[m]
-        }'
 }
 
 # ------------------------------------------------------------------------------
@@ -588,8 +526,7 @@ align_colliding_releases() {
 
     local versions="${OPENWRT_VERSIONS:-}"
     if [ -z "$versions" ]; then
-        versions="$(resolve_reference_versions | sort -V | tr '\n' ' ')"
-        versions="$(echo $versions)"
+        versions="$(bash "$REPO_ROOT/core/scripts/resolve_sdk.sh")" || versions=""
     fi
     if [ -z "$versions" ]; then
         log_warn "release 对齐跳过：无法解析上游 release"

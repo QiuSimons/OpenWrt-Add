@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       openwrt_majors:
-        description: 'OpenWrt major versions to build (space-separated, e.g. 25)'
+        description: 'Single OpenWrt major for this feed (e.g. 25)'
         required: false
-        default: '25'
+        default: ''
         type: string
   push:
     branches:
@@ -21,9 +21,6 @@ permissions:
   pages: write
   id-token: write
 
-env:
-  OPENWRT_MAJORS: '25'
-
 jobs:
   resolve-sdks:
     name: Resolve Target SDK Matrix
@@ -33,6 +30,9 @@ jobs:
     steps:
       - name: Checkout Source
         uses: actions/checkout@v7
+
+      - name: Check Add maintenance contracts
+        run: bash core/scripts/check.sh
 
       - name: Verify feed signing key
         env:
@@ -53,41 +53,13 @@ jobs:
       - name: Resolve Latest SDK Releases (No GitHub API)
         id: matrix
         shell: bash
+        env:
+          REQUESTED_MAJOR: ${{ inputs.openwrt_majors }}
         run: |
           set -euo pipefail
-
-          raw_majors="${{ inputs.openwrt_majors }}"
-          majors=$(echo "${raw_majors:-$OPENWRT_MAJORS}" | tr ',' ' ')
-          echo "Target major versions: ${majors}"
-
-          # Resolve latest release tags
-          tags=""
-          for i in {1..3}; do
-            tags=$(git ls-remote --tags --refs https://github.com/openwrt/openwrt.git 2>/dev/null | awk -F'/' '{print $NF}' | sed 's/^v//' || true)
-            [ -n "$tags" ] && break
-            sleep 2
-          done
-
-          if [ -z "$tags" ]; then
-            echo "::error::Failed to fetch tags from https://github.com/openwrt/openwrt.git"
-            exit 1
-          fi
-
-          sdks=()
-          for major in $majors; do
-            latest=$(echo "$tags" | grep -E "^${major}.[0-9.]+$" | sort -V | tail -n 1 || true)
-            [ -z "$latest" ] && latest=$(echo "$tags" | grep -E "^${major}." | sort -V | tail -n 1 || true)
-
-            if [ -n "$latest" ]; then
-              echo "OpenWrt ${major} -> ${latest}"
-              sdks+=("$latest")
-            else
-              echo "::error::No OpenWrt release tag found for major: ${major}"
-              exit 1
-            fi
-          done
-
-          echo "sdks=$(jq -nc --args '$ARGS.positional' -- "${sdks[@]}")" >> "$GITHUB_OUTPUT"
+          version=$(bash core/scripts/resolve_sdk.sh "$REQUESTED_MAJOR")
+          echo "OpenWrt $version"
+          echo "sdks=[\"$version\"]" >> "$GITHUB_OUTPUT"
 
   prebuild:
     name: Prebuild ${{ matrix.arch }} binaries on host
@@ -103,12 +75,18 @@ jobs:
       - name: Checkout Source Code
         uses: actions/checkout@v7
 
+      - name: Resolve prebuilt inputs from package list
+        id: inputs
+        run: |
+          digest=$(bash core/scripts/prebuild_host.sh --key)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
       - name: Restore prebuilt binaries
         id: prebuilt-cache
         uses: actions/cache@v6
         with:
           path: prebuilt
-          key: prebuilt-bin-${{ matrix.arch }}-${{ hashFiles('core/scripts/prebuild_host.sh', 'core/assets/prebuilt-packages.conf', 'apps/imm_pkg/frp/Makefile', 'apps/luci-app-mosdns/mosdns/Makefile', 'apps/OpenWrt-mihomo/**/Makefile', 'apps/imm_pkg/sing-box/Makefile', 'apps/openwrt-einat-ebpf/Makefile', 'apps/ECMPilot/**', 'apps/FlowCone/Cargo.lock', 'apps/FlowCone/crates/**', 'apps/FlowCone/openwrt/**/Makefile', 'apps/luci-app-daeuniverse/dae/**', 'apps/luci-app-daeuniverse/honk/**') }}
+          key: prebuilt-bin-${{ matrix.arch }}-${{ steps.inputs.outputs.digest }}
           restore-keys: |
             prebuilt-bin-${{ matrix.arch }}-
 
@@ -199,7 +177,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/go/pkg/mod
-          key: prebuild-gomod-${{ matrix.arch }}-${{ hashFiles('apps/imm_pkg/frp/Makefile', 'apps/luci-app-mosdns/mosdns/Makefile', 'apps/OpenWrt-mihomo/**/Makefile', 'apps/imm_pkg/sing-box/Makefile', 'apps/luci-app-daeuniverse/dae/**') }}
+          key: prebuild-gomod-${{ matrix.arch }}-${{ steps.inputs.outputs.digest }}
           restore-keys: |
             prebuild-gomod-${{ matrix.arch }}-
 
@@ -210,7 +188,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: prebuild-cargo-${{ matrix.arch }}-${{ hashFiles('apps/openwrt-einat-ebpf/Makefile', 'apps/luci-app-daeuniverse/honk/Makefile', 'apps/FlowCone/Cargo.lock') }}
+          key: prebuild-cargo-${{ matrix.arch }}-${{ steps.inputs.outputs.digest }}
           restore-keys: |
             prebuild-cargo-${{ matrix.arch }}-
 
@@ -218,10 +196,6 @@ jobs:
         if: steps.prebuilt-cache.outputs.cache-hit != 'true'
         shell: bash
         run: ./core/scripts/prebuild_host.sh "${{ matrix.arch }}" prebuilt
-
-      # Exercise the shared build script on cache hits too, using native fixtures.
-      - name: Test ECMPilot version injection
-        run: python3 -m unittest discover -s core/scripts -p 'test_ecmpilot_versions.py'
 
       - name: Upload prebuilt binaries
         uses: actions/upload-artifact@v7
@@ -260,12 +234,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p staging_feed artifacts dl node_prebuilt
-          cp -a apps/* staging_feed/ 2>/dev/null || true
-          cp -a themes/* staging_feed/ 2>/dev/null || true
+          cp -a apps/. staging_feed/
+          cp -a themes/. staging_feed/
           if [ -d staging_feed/feeds_packages_lang_node-prebuilt ]; then
             cp -a staging_feed/feeds_packages_lang_node-prebuilt/. node_prebuilt/
             rm -rf staging_feed/feeds_packages_lang_node-prebuilt
           fi
+          python3 core/scripts/appdpi_data.py --stage staging_feed/appdpi/openwrt
           REPO_ROOT=staging_feed bash core/scripts/fix_translations.sh
           echo "Package Makefiles in feed: $(find staging_feed -name Makefile -not -path '*/src/*' | wc -l)"
 
@@ -394,7 +369,7 @@ jobs:
         with:
           name: apks-${{ matrix.arch }}-${{ matrix.sdk }}
           path: dist/*.apk
-          if-no-files-found: warn
+          if-no-files-found: error
 
       - name: Save Incremental Package Cache
         if: success() && hashFiles('cached_apks/fingerprints.json') != ''
@@ -425,11 +400,25 @@ jobs:
       - name: Download All Built APKs
         uses: actions/download-artifact@v8
         with:
+          pattern: apks-*
           path: raw_artifacts
 
-      - name: Execute Smart Fan-out
+      - name: Prepare cached SDK for indexing
+        id: sdk-image
+        uses: ./.github/actions/cache-sdk
+        with:
+          arch: x86_64
+          sdk: ${{ fromJson(needs.resolve-sdks.outputs.sdks)[0] }}
+
+      - name: Verify APKs and route by SDK metadata
         run: |
-          python3 core/scripts/smart_fanout.py raw_artifacts public
+          mkdir -p public
+          docker run --rm --entrypoint python3 --user "$(id -u):$(id -g)" \
+            -v "${PWD}/raw_artifacts:/raw:ro" -v "${PWD}/public:/public" \
+            -v "${PWD}/core/scripts/smart_fanout.py:/smart_fanout.py:ro" \
+            "${{ steps.sdk-image.outputs.image }}" /smart_fanout.py /raw /public \
+            --apk /builder/staging_dir/host/bin/apk
+
 
       - name: Setup Signing Keys
         env:
@@ -450,13 +439,6 @@ jobs:
           }
           mkdir -p public/keys
           cp certs/custom-feed.rsa.pub public/keys/custom-feed.rsa.pub
-
-      - name: Prepare cached SDK for indexing
-        id: sdk-image
-        uses: ./.github/actions/cache-sdk
-        with:
-          arch: x86_64
-          sdk: ${{ fromJson(needs.resolve-sdks.outputs.sdks)[0] }}
 
       - name: Generate Signed Index (packages.adb) for Each Architecture
         shell: bash

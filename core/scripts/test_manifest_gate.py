@@ -3,6 +3,7 @@
 
 核心约定：单个插件编译不过只告警、不阻塞；只有整体性故障（清单为空 / 零产物）才拒绝发布。
 """
+import unittest
 import io
 import pathlib
 import shutil
@@ -96,6 +97,11 @@ def main():
         print('\n=== manifest 闸门 5 项场景测试全部通过 ===')
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+class ScenarioTests(unittest.TestCase):
+    def test_scenarios(self):
+        main()
 
 
 if __name__ == '__main__':

@@ -29,9 +29,7 @@ jobs:
           done
 
       - name: Sync and Standardize Packages
-        run: |
-          chmod +x core/scripts/*.sh core/tools/*.sh 2>/dev/null || true
-          bash core/scripts/update.sh
+        run: bash core/scripts/update.sh
 
       - name: Commit changes
         id: commit
@@ -43,8 +41,8 @@ jobs:
           before="$(git rev-parse HEAD)"
           feed_changed=false
 
-          if [ -n "$(git status --porcelain)" ]; then
-            git add .
+          git add -- apps themes invasive legacy
+          if ! git diff --cached --quiet; then
             git commit -m "Update $(date +'%Y/%m/%d %H:%M:%S %Z')"
 
             # feed 只由 apps/ 与 themes/ 装配；legacy/、core/ 的改动不必重建
@@ -61,13 +59,11 @@ jobs:
           fi
 
           echo "feed_changed=${feed_changed}" >> "$GITHUB_OUTPUT"
-        continue-on-error: true
 
       - name: Push changes
         id: push
         run: |
           git push "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" HEAD:master
-        continue-on-error: true
 
       # GITHUB_TOKEN 产生的 push 事件不会触发其它工作流（防递归），
       # 而 workflow_dispatch 是官方豁免的两种事件之一，所以显式派发一次。

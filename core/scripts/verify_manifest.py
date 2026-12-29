@@ -6,35 +6,15 @@
 - 个别插件没产出：只告警、照常发布——一个插件编译不过不该阻塞其它插件的更新；
 - 缓存里还有该包上一次成功产物时顺手回填，避免失败的插件从 feed 里消失；
 - allowlist(core/assets/build-allow-missing.conf) 内的缺失不告警；
-- 只有"预期包一个都产不出来"时才拒绝发布，避免用空源覆盖线上 feed。
+- 无有效当前产物时拒绝发布；已命中指纹的包属于当前产物，故障回填则不算。
 """
 import argparse
+import os
 import pathlib
 import shutil
 import sys
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from incremental_build import find_apks_for_pkg  # noqa: E402  (复用 APK 前缀/完整性校验)
-
-
-def load_list(path):
-    """读取每行一个条目、允许 # 注释与行尾注释的清单。"""
-    p = pathlib.Path(path)
-    if not p.is_file():
-        return set()
-    items = set()
-    for raw in p.read_text(encoding='utf-8').splitlines():
-        line = raw.split('#', 1)[0].strip()
-        if line:
-            items.add(line)
-    return items
-
-
-def produced(names, package):
-    """apk 文件名形如 <pkg>-<version>...，版本以数字开头。"""
-    prefix = package + '-'
-    return any(n.startswith(prefix) and n[len(prefix):len(prefix) + 1].isdigit()
-               for n in names)
+from incremental_build import find_apks_for_pkg, is_valid_apk, load_manifest
 
 
 def main():
@@ -47,23 +27,30 @@ def main():
                     help='上一次成功产物的缓存目录；本次没编译出来的包用它顶替，feed 不掉包')
     args = ap.parse_args()
 
-    expected = load_list(args.expected)
+    expected = load_manifest(pathlib.Path(args.expected))
     if not expected:
         print(f'::error::预期包清单为空或缺失: {args.expected}')
         print('::error::（容器内 defconfig 阶段未生成清单，说明编译提前崩了）')
         return 1
 
-    allowed = load_list(args.allow_missing)
+    allowed = load_manifest(pathlib.Path(args.allow_missing))
     apk_dir = pathlib.Path(args.apk_dir)
     apk_dir.mkdir(parents=True, exist_ok=True)
-    names = sorted(p.name for p in apk_dir.glob('*.apk'))
+    invalid = [p.name for p in apk_dir.glob("*.apk") if not is_valid_apk(p)]
+    if invalid:
+        print("::error::无效 APK:", ", ".join(sorted(invalid)))
+        return 1
+    current = {p for p in expected if find_apks_for_pkg(apk_dir, p)}
+    if not current:
+        print("::error::预期包一个都没有产出，拒绝只发布历史版本")
+        return 1
 
     fallback_dir = pathlib.Path(args.fallback_dir) if args.fallback_dir else None
     if fallback_dir is not None and not fallback_dir.is_dir():
         fallback_dir = None
 
     tolerated, carried, blocking = [], [], []
-    for pkg in sorted(p for p in expected if not produced(names, p)):
+    for pkg in sorted(expected - current):
         found = find_apks_for_pkg(fallback_dir, pkg) if fallback_dir is not None else []
         fallback = max(found, key=lambda f: (f.stat().st_mtime, f.name)) if found else None
         if pkg in allowed:
@@ -72,13 +59,11 @@ def main():
             dst = apk_dir / fallback.name
             if not dst.exists():
                 shutil.copy2(fallback, dst)
-                names.append(fallback.name)
             carried.append(f'{pkg} {fallback.name}')
         else:
             blocking.append(pkg)
 
-    covered = [p for p in expected if produced(names, p)]
-    print(f'预期包数: {len(expected)}    产出: {len(covered)}    '
+    print(f'预期包数: {len(expected)}    产出: {len(current)}    '
           f'顶替: {len(carried)}    未产出: {len(blocking)}')
     if tolerated:
         print('allowlist 内缺失（忽略）: ' + ', '.join(tolerated))
@@ -94,11 +79,14 @@ def main():
         for p in blocking:
             print('  - ' + p)
 
-    if not covered:
-        print('::error::预期包一个都没有产出，拒绝发布空软件源')
-        return 1
-
-    print('manifest 闸门放行')
+    status = "降级发布" if carried or blocking else "正常发布"
+    summary = f"{status}：当前 {len(current)}，回填 {len(carried)}，缺失 {len(blocking)}，豁免 {len(tolerated)}"
+    print(summary)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+            print(summary, file=out)
+            for pkg in carried + blocking:
+                print(f"- {pkg}", file=out)
     return 0
 
 

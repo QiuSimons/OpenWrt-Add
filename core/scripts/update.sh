@@ -103,27 +103,34 @@ sparse_clone() {
     fi
 }
 
-# 部署目录 (移动临时目录到目标位置，并记录成功指标)
+# 预处理只作用于候选树；替换失败时恢复旧目录。
 deploy_dir() {
-    local src="$1"
-    local dest="$2"
-    local pkg_name
-    pkg_name="$(basename "$dest")"
-    local parent_dir
-    parent_dir="$(dirname "$dest")"
-
-    if [ ! -d "$src" ]; then
-        record_failure "$dest"
-        return 1
+    local src="$1" dest="$2" rel stage next
+    rel="${dest#"$REPO_ROOT/"}"
+    if [[ ! -d "$src" || "$rel" == "$dest" || "$rel" == *..* || "$rel" != */* ]]; then
+        record_failure "$dest"; return 1
     fi
-
-    mkdir -p "$parent_dir"
-    rm -rf "$dest"
-    mv "$src" "$dest"
-    SUCCESS_PKGS+=("$pkg_name")
-    SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
-    log_info "  -> 成功就绪: $dest"
-    return 0
+    mkdir -p "${dest%/*}" && stage=$(mktemp -d "${dest%/*}/sync-XXXXXXXX") || {
+        record_failure "$dest"; return 1
+    }
+    next="$stage/new/$rel"
+    if mkdir -p "${next%/*}" && mv -T -- "$src" "$next" &&
+       run_post_processing "$stage/new" &&
+       { [ ! -e "$dest" ] || mv -T -- "$dest" "$stage/old"; } &&
+       mv -T -- "$next" "$dest"; then
+        rm -rf -- "$stage"
+        SUCCESS_PKGS+=("${dest##*/}")
+        ((++SUCCESS_COUNT))
+        log_info "  -> 成功就绪: $dest"
+        return 0
+    fi
+    if [ -e "$stage/old" ] && ! mv -T -- "$stage/old" "$dest"; then
+        log_err "无法回滚 $dest，旧版本保留在 $stage/old，禁止自动提交"
+        exit 1
+    fi
+    rm -rf -- "$stage"
+    record_failure "$dest"
+    return 1
 }
 
 # 记录失败指标并保留旧版本提示
@@ -142,7 +149,12 @@ record_failure() {
     return 1
 }
 
-export -f clone_repo sparse_clone deploy_dir record_failure log_info log_warn log_err
+finish_sync() {
+    local rc=0
+    deploy_dir "$2" "$3" || rc=$?
+    rm -rf -- "$1"
+    return "$rc"
+}
 
 source "$SCRIPT_DIR/custom.sh"
 
@@ -155,12 +167,10 @@ sync_declared_pkg() {
 
     log_info "正在同步: $rel_path ($url)..."
     local tmp_dir
-    tmp_dir="$(mktemp -d)"
+    tmp_dir="$(mktemp -d)" || return 1
 
     if clone_repo "$url" "$tmp_dir/$pkg_name" "$branch"; then
-        deploy_dir "$tmp_dir/$pkg_name" "$REPO_ROOT/$rel_path"
-        rm -rf "$tmp_dir"
-        return 0
+        finish_sync "$tmp_dir" "$tmp_dir/$pkg_name" "$REPO_ROOT/$rel_path"
     else
         record_failure "$REPO_ROOT/$rel_path"
         rm -rf "$tmp_dir"
@@ -182,8 +192,8 @@ sync_all_declared() {
     local conf_file
     conf_file="$(get_packages_conf)"
     if [ ! -f "$conf_file" ]; then
-        log_warn "未找到配置文件: $conf_file"
-        return 0
+        log_err "未找到配置文件: $conf_file"
+        return 1
     fi
 
     while IFS= read -r line || [ -n "$line" ]; do
@@ -191,32 +201,24 @@ sync_all_declared() {
         [[ "$line" =~ ^[[:space:]]*$ ]] && continue
 
         local rel_path url branch
-        rel_path="$(echo "$line" | awk -F'|' '{print $1}' | tr -d '[:space:]')"
-        url="$(echo "$line" | awk -F'|' '{print $2}' | tr -d '[:space:]')"
-        branch="$(echo "$line" | awk -F'|' '{print $3}' | tr -d '[:space:]')"
+        IFS="|" read -r rel_path url branch <<< "${line//[[:space:]]/}"
+        if [[ -z $rel_path || -z $url ]]; then
+            log_err "清单缺少路径或 URL：$line"
+            return 1
+        fi
 
-        [ -z "$rel_path" ] || [ -z "$url" ] && continue
-
-        sync_declared_pkg "$rel_path" "$url" "$branch"
+        sync_declared_pkg "$rel_path" "$url" "$branch" || continue
     done < "$conf_file"
+    return 0
 }
 
 run_post_processing() {
-    echo ""
-    log_info "${CLR_BOLD}>>> 开始执行全局规则修复与环境标准化...${CLR_RESET}"
-
-    find "$REPO_ROOT" -mindepth 2 -name ".git" -type d ! -path "$REPO_ROOT/.git*" -exec rm -rf {} + 2>/dev/null || true
-    bash "$SCRIPT_DIR/remove_upx.sh"
-    bash "$SCRIPT_DIR/create_acl.sh"
-    bash "$SCRIPT_DIR/move_to_services.sh"
-    bash "$SCRIPT_DIR/apply_whitelist.sh"
-    bash "$SCRIPT_DIR/fix_relative_includes.sh"
-    bash "$SCRIPT_DIR/fix_translations.sh"
-    bash "$SCRIPT_DIR/patch_singbox_tiny.sh"
-    bash "$SCRIPT_DIR/fix_pkg_version.sh"
-    bash "$SCRIPT_DIR/fix_permissions.sh"
-
-    log_info "${CLR_BOLD}>>> 全局规则修复与环境标准化完成${CLR_RESET}"
+    local step
+    for step in remove_upx create_acl move_to_services apply_whitelist fix_relative_includes fix_translations patch_singbox_tiny fix_pkg_version; do
+        REPO_ROOT="$1" bash "$SCRIPT_DIR/$step.sh" || {
+            log_err "$step 失败，取消部署"; return 1
+        }
+    done
 }
 
 print_summary() {
@@ -264,6 +266,7 @@ TARGET_ONLY=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --only)
+            [ -n "${2:-}" ] || { log_err "--only 缺少包名"; exit 2; }
             TARGET_ONLY="$2"
             shift 2
             ;;
@@ -290,39 +293,31 @@ if [ -n "$TARGET_ONLY" ]; then
     target_clean="${target_clean//-/_}"
     local_func="sync_${target_clean}"
 
-    if type "$local_func" >/dev/null 2>&1; then
-        $local_func
-    elif type "sync_${pkg_base//-/_}" >/dev/null 2>&1; then
-        "sync_${pkg_base//-/_}"
+    rc=0
+    if declare -F "$local_func" >/dev/null; then
+        "$local_func" || rc=$?
     else
-        conf_file="$(get_packages_conf)"
-        line="$(grep -E "^[[:space:]]*([a-zA-Z0-9_-]+/)?${pkg_base}[[:space:]]*\|" "$conf_file" 2>/dev/null | head -n 1)"
-        if [ -n "$line" ]; then
-            rel_path="$(echo "$line" | awk -F'|' '{print $1}' | tr -d '[:space:]')"
-            url="$(echo "$line" | awk -F'|' '{print $2}' | tr -d '[:space:]')"
-            branch="$(echo "$line" | awk -F'|' '{print $3}' | tr -d '[:space:]')"
-            sync_declared_pkg "$rel_path" "$url" "$branch"
-        else
-            log_err "未在 packages.conf 或 custom.sh 中找到对应插件: $TARGET_ONLY"
-            exit 1
-        fi
+        conf_file=$(get_packages_conf)
+        line=$(awk -F'|' -v key="$TARGET_ONLY" '
+            /^[[:space:]]*#/ { next }
+            { gsub(/[[:space:]]/, "", $1); n=split($1,a,"/") }
+            $1 == key || a[n] == key { print $1 "|" $2 "|" $3; matches++ }
+            END { if (matches != 1) exit 1 }
+        ' "$conf_file") || { log_err "未找到唯一包：$TARGET_ONLY"; exit 1; }
+        IFS="|" read -r rel_path url branch <<< "${line//[[:space:]]/}"
+        sync_declared_pkg "$rel_path" "$url" "$branch" || rc=$?
     fi
-    # 同日重跑不能靠旧日期判定本次刷新成功。
-    if [ "$local_func" = sync_appdpi ] && [ "$FAIL_COUNT" -gt 0 ]; then
-        exit 1
-    fi
-    run_post_processing
     print_summary
+    if ((rc != 0 || FAIL_COUNT != 0 || SUCCESS_COUNT == 0)); then exit 1; fi
     exit 0
 fi
 
 log_info "${CLR_BOLD}>>> 开始同步基础插件清单 (packages.conf)...${CLR_RESET}"
-sync_all_declared
+sync_all_declared || exit 1
 
 echo ""
 log_info "${CLR_BOLD}>>> 开始同步定制插件与大仓子包 (custom.sh)...${CLR_RESET}"
 run_all_custom_sync
 
-run_post_processing
 print_summary
-exit 0
+((SUCCESS_COUNT > 0)) || { log_err "没有任何同步成功，停止发布"; exit 1; }

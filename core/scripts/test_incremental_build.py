@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """OpenWrt-Add 增量编译逻辑验证测试。"""
 import gzip
+import unittest
 import io
 import json
 import os
@@ -331,6 +332,11 @@ Version: 1.10.0-1
 
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
+
+
+class ScenarioTests(unittest.TestCase):
+    def test_scenarios(self):
+        main()
 
 
 if __name__ == '__main__':

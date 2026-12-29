@@ -22,7 +22,8 @@ class SnapshotTest(unittest.TestCase):
         self.root = Path(tmp.name)
         self.src, self.old = self.root / "src", self.root / "old"
         self.pkg, self.cdn, self.zx = data.PACKAGES
-        self.inputs = {self.pkg: b"oui\n" * 50001, self.cdn: b"cdn\n" * 301,
+        self.inputs = {self.pkg: b"".join(f"{i:06X}\tvendor\n".encode() for i in range(50001)),
+                       self.cdn: b"cdn\n" * 301,
                        self.zx: b"IPDB" + bytes(1048576)}
         for pkg in data.PACKAGES:
             directory = self.src / "openwrt" / pkg.directory
@@ -50,8 +51,9 @@ class SnapshotTest(unittest.TestCase):
     def test_keep_new_recipe_reuse_only_files(self):
         recipe = self.src / "openwrt/appdpi-oui/Makefile"
         recipe.write_text("# new")
-        with patch.object(subprocess, "run", side_effect=AssertionError):
+        with patch.object(subprocess, "run", wraps=subprocess.run) as run:
             self.prepare()
+            run.assert_called_once()
         self.assertEqual(recipe.read_text(), "# new")
         self.assertEqual((self.src / "openwrt" / data.STAMP).read_text(), "2025.01.01\n")
         for pkg in data.PACKAGES:
@@ -68,7 +70,7 @@ class SnapshotTest(unittest.TestCase):
         self.assertTrue(self.target(self.zx).read_bytes().endswith(b"bundled"))
 
     def test_weekly_refresh_replaces_data_not_recipes(self):
-        (self.root / "oui.txt").write_bytes(self.inputs[self.pkg] + b"updated")
+        (self.root / "oui.txt").write_bytes(self.inputs[self.pkg] + b"# updated")
         self.prepare(refresh=True)
         self.assertTrue(self.target(self.pkg).read_bytes().endswith(b"updated"))
         self.assertNotEqual((self.src / "openwrt" / data.STAMP).read_text(), "2025.01.01\n")
@@ -86,7 +88,7 @@ class SnapshotTest(unittest.TestCase):
     def test_bundled_only_needs_no_script_or_sdk(self):
         for pkg in data.PACKAGES:
             self.target(pkg).parent.mkdir(exist_ok=True)
-            self.target(pkg).write_bytes(self.inputs[pkg] + b"from upstream")
+            self.target(pkg).write_bytes(self.inputs[pkg] + b"# from upstream")
         self.script.write_text("exit 1")
         with patch.object(subprocess, "run", side_effect=AssertionError):
             self.prepare(refresh=True)
@@ -123,6 +125,20 @@ class SnapshotTest(unittest.TestCase):
         self.assertFalse((self.src / "openwrt" / data.STAMP).exists())
         old = self.old / "openwrt" / self.pkg.directory / self.pkg.source
         self.assertEqual(old.read_bytes(), self.inputs[self.pkg])
+
+    def test_repair_only_one_database(self):
+        (self.old / "openwrt" / self.pkg.directory / self.pkg.source).unlink()
+        self.prepare()
+        data.stage_versions(self.src / "openwrt")
+        self.assertTrue((self.src / "openwrt/appdpi-cdn/Makefile").read_text().startswith("DATA_VERSION:=2025.01.01\n"))
+        self.assertFalse((self.src / "openwrt/appdpi-oui/Makefile").read_text().startswith("DATA_VERSION:=2025.01.01\n"))
+
+    def test_invalid_oui_repeated_rows(self):
+        path = self.root / "oui.txt"
+        path.write_bytes(b"000000\tvendor\n" * 50001)
+        self.assertFalse(self.pkg.valid(path))
+        path.write_bytes(b"oops\n" * 50001)
+        self.assertFalse(self.pkg.valid(path))
 
     @unittest.skipUnless(os.environ.get("APPDPI_SDK_ARCHIVE"), "需提供已校验的 SDK")
     def test_real_apks_no_generator(self):

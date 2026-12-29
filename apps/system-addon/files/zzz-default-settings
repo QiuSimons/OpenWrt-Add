@@ -95,18 +95,14 @@ done
 #bandix
 [ -f /etc/config/bandix ] && uci set bandix.general.log_level='error' && uci commit bandix
 
-#appdpi
-if [ "$(uci -q get appdpi.persist)" = 'persist' ]; then
-    series_dir=$(uci -q get appdpi.persist.series_dir)
-    traffic_dir=$(uci -q get appdpi.persist.traffic_dir)
-
-    [ "$series_dir" != '/tmp/appdpi/state/series' ] &&
-        [ "$traffic_dir" != '/tmp/appdpi/state/traffic' ] &&
-        [ "$(uci -q get appdpi.main.enabled)" = '1' ] &&
-        uci set appdpi.main.enabled='0'
-
-    [ -z "$series_dir" ] && uci set appdpi.persist.series_dir='/tmp/appdpi/state/series'
-    [ -z "$traffic_dir" ] && uci set appdpi.persist.traffic_dir='/tmp/appdpi/state/traffic'
+# 只在两个持久化目录均未配置时初始化，升级不覆盖用户的路径和启用选择。
+if [ "$(uci -q get appdpi.persist)" = 'persist' ] &&
+    [ -z "$(uci -q get appdpi.persist.series_dir)" ] &&
+    [ -z "$(uci -q get appdpi.persist.traffic_dir)" ]; then
+    uci set appdpi.main.enabled='0'
+    uci set appdpi.persist.series_dir='/tmp/appdpi/state/series'
+    uci set appdpi.persist.traffic_dir='/tmp/appdpi/state/traffic'
+    uci commit appdpi
 fi
 
 #软链接

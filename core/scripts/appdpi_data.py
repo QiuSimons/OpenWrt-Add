@@ -27,7 +27,18 @@ class Package:
         with path.open("rb") as f:
             if self.directory == "geoip-zxipv6wry":
                 return f.read(4) == b"IPDB" and path.stat().st_size > 1048576
-            return sum(1 for _ in f) > (50000 if self.directory == "appdpi-oui" else 300)
+            if self.directory != "appdpi-oui":
+                return sum(1 for _ in f) > 300
+            # 行数不能区分数据库、错误页面或反复拼接的片段。
+            prefixes = set()
+            for row in f:
+                if not row.strip() or row.startswith(b"#"):
+                    continue
+                prefix, _, vendor = row.rstrip().partition(b"\t")
+                if len(prefix) not in (6, 7, 9) or not re.fullmatch(b"[0-9A-Fa-f]+", prefix) or not vendor.strip():
+                    return False
+                prefixes.add(prefix.upper())
+            return len(prefixes) > 50000
 
 
 PACKAGES = (
@@ -40,27 +51,32 @@ MARKER = ".upstream-source-hash"
 PREPARE = "scripts/prepare-ci-data.sh"
 
 
-# 仅在迁移到自下载或刷新自下载包时使用；与正式 feed 一样按 APK 验收。
-SDK_URL = ("https://downloads.openwrt.org/releases/25.12.7/targets/x86/64/"
-           "openwrt-sdk-25.12.7-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst")
-SDK_SHA256 = "361302a2b1b006e4391155ad604f14f394f6e2d7ce6e196a959c786158e5dde7"
+def sdk_archive(work):
+    archive = os.environ.get("APPDPI_SDK_ARCHIVE")
+    if archive:
+        expected = os.environ.get("APPDPI_SDK_SHA256", "")
+        if not re.fullmatch("[0-9a-f]{64}", expected):
+            raise ValueError("本地 SDK 需同时提供官方 APPDPI_SDK_SHA256")
+        with open(archive, "rb") as src:
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: src.read(1024 * 1024), b""):
+                digest.update(chunk)
+        if digest.hexdigest() != expected:
+            raise ValueError("appdpi SDK 校验失败")
+        return Path(archive)
+    scripts = Path(__file__).resolve().parent
+    version = subprocess.check_output(["bash", scripts / "resolve_sdk.sh"], text=True).strip()
+    helper = scripts.parents[1] / ".github/actions/sdk-failsafe/build-official-sdk-image.sh"
+    subprocess.run(["bash", helper, "x86_64", version, "--archive-only"],
+                   env=dict(os.environ, RUNNER_TEMP=str(work)), check=True)
+    return Path((work / "sdk-archive.path").read_text().strip())
 
 
 def verify_native(src, packages, work, date):
     """脚本未产出不能证明能自行下载。用独立 SDK 构建、解包并验证真实安装文件。"""
     sdk = work / "sdk"
     sdk.mkdir()
-    archive = os.environ.get("APPDPI_SDK_ARCHIVE")
-    if not archive:
-        archive = work / "sdk.tar.zst"
-        subprocess.run(["curl", "-fsSL", "--retry", "2", "--max-time", "300",
-                        "-o", archive, SDK_URL], check=True)
-    with open(archive, "rb") as f:
-        digest = hashlib.sha256()
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            digest.update(chunk)
-    if digest.hexdigest() != SDK_SHA256:
-        raise ValueError("appdpi SDK 校验失败")
+    archive = sdk_archive(work)
     subprocess.run(["tar", "-xf", archive, "--strip-components=1", "-C", sdk], check=True)
     env = dict(os.environ, DATA_VERSION=date, APPDFI_SRC_DIR=str(src))
     for key in ("OUI_PREBUILT", "CDN_PREBUILT", "ZXIPV6WRY_PREBUILT"):
@@ -97,7 +113,7 @@ def prepare(src, previous, work, refresh):
     # 复用的是已验证的来源，而不是旧包目录。native 仅在规则未变且非刷新日免测。
     data = work / "data"
     data.mkdir()
-    bundled_changed = False
+    dates = {}
     modes = {}
     pending = []
     for pkg in PACKAGES:
@@ -106,17 +122,20 @@ def prepare(src, previous, work, refresh):
             continue  # 上游已移除该包，不从旧树复活它。
         target = directory / pkg.source
         marker = (cached / MARKER).read_text().strip() if (cached / MARKER).is_file() else ""
+        origin, _, old_date = marker.partition("-")
+        reusable = (not refresh and unchanged and same_file(directory / "Makefile", cached / "Makefile")
+                    and re.fullmatch(r"[0-9]{4}[.][0-9]{2}[.][0-9]{2}", old_date))
         if target.exists():
             if not pkg.valid(target):
                 raise ValueError(f"上游内置数据无效: {target}")
             modes[pkg] = "bundled"
-            if not same_file(target, cached / pkg.source):
-                bundled_changed = True
-        elif not refresh and unchanged and marker == f"native-{date}" and same_file(
-                directory / "Makefile", cached / "Makefile"):
+            if reusable and same_file(target, cached / pkg.source):
+                dates[pkg] = old_date
+        elif reusable and origin == "native":
             modes[pkg] = "native"
-        elif (not refresh and unchanged and script.is_file() and marker == f"data-{date}"
-              and pkg.valid(cached / pkg.source)):
+            dates[pkg] = old_date
+        elif reusable and script.is_file() and origin == "data" and pkg.valid(cached / pkg.source):
+            dates[pkg] = old_date
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(cached / pkg.source, target)
             modes[pkg] = "data"
@@ -144,22 +163,39 @@ def prepare(src, previous, work, refresh):
         shutil.copy2(source, target)
         modes[pkg] = "data"
 
-    if refresh or pending or bundled_changed:
+    if refresh:
         date = today
     if native:
         print("appdpi: SDK 验证自下载包:", *(p.name for p in native), flush=True)
-        verify_native(src, native, work, date)
+        verify_native(src, native, work, today)
     for directory in current.glob("geoip-*"):
-        if (directory / "Makefile").is_file():
+        if (directory / "Makefile").is_file() and directory.name not in {p.directory for p in modes}:
             (directory / MARKER).write_text(f"data-{date}\n")
     for pkg, mode in modes.items():
-        print(f"appdpi: {pkg.directory} -> {mode} ({date})")
-        (current / pkg.directory / MARKER).write_text(f"{mode}-{date}\n")
+        version = dates.get(pkg, today)
+        print(f"appdpi: {pkg.directory} -> {mode} ({version})")
+        (current / pkg.directory / MARKER).write_text(f"{mode}-{version}\n")
     (current / STAMP).write_text(f"{date}\n")
+
+
+def stage_versions(current):
+    """只修改临时 feed；保留未刷新的数据库版本，不改上游源码。"""
+    for marker in current.glob(f"*/{MARKER}"):
+        match = re.fullmatch(r"(?:data|native|bundled)-([0-9]{4}[.][0-9]{2}[.][0-9]{2})",
+                             marker.read_text().strip())
+        if match:
+            recipe = marker.parent / "Makefile"
+            line = f"DATA_VERSION:={match[1]}\n"
+            text = recipe.read_text()
+            if not text.startswith(line):
+                recipe.write_text(line + text)
 
 
 if __name__ == "__main__":
     try:
+        if sys.argv[1] == "--stage":
+            stage_versions(Path(sys.argv[2]))
+            sys.exit(0)
         with TemporaryDirectory(prefix="appdpi-data-") as tmp:
             prepare(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(tmp),
                     os.environ.get("APPDI_REFRESH_DATA") == "1")

@@ -33,7 +33,8 @@ git clone https://github.com/QiuSimons/OpenWrt-Add.git package/custom
 OpenWrt-Add/
 ├── .github/workflows/
 │   ├── Update_PKG.yml        # 定时同步上游源码 (每天 04:23 UTC+8 / 20:23 UTC)
-│   └── build-feed.yml        # 编译 APK 软件源与 ImageBuilder 离线包
+│   ├── refresh-appdpi-data.yml # 每周刷新数据
+│   └── build-feed.yml        # 回归、编译、验证与签名发布
 ├── core/                     # 管理总目录 (构建脚本、离线补丁、规则与工具)
 │   ├── scripts/              # 自动化同步主控及后处理脚本
 │   │   ├── update.sh         # 主同步脚本 (支持全量与单包同步)
@@ -46,7 +47,9 @@ OpenWrt-Add/
 │   │   ├── apply_whitelist.sh# MosDNS / Passwall 直连白名单追加
 │   │   ├── fix_relative_includes.sh # 修复 Makefile 相对 include 路径
 │   │   ├── patch_singbox_tiny.sh # 配置 sing-box 默认编译变体为 tiny
-│   │   ├── fix_permissions.sh# 权限规范化
+│   │   ├── check.sh          # 本地与 CI 共用的回归入口
+│   │   ├── resolve_sdk.sh    # 按主版本选取最新稳定版
+│   │   ├── appdpi_data.py    # 数据来源、复用和自下载验证
 │   │   ├── build_in_container.sh # SDK 容器内: feeds、defconfig 与 package/compile
 │   │   ├── prebuild_host.sh  # runner 上交叉编译 Go/Rust 组件，免容器工具链引导
 │   │   ├── apply_prebuilt.sh # 把预编译二进制注入 feed 的包 Makefile
@@ -76,14 +79,14 @@ apps/luci-app-demo | https://github.com/example/luci-app-demo
 ```
 
 ### 2. 删除/禁用插件
-在 `core/scripts/packages.conf` 中找到对应插件行，行首加 `#` 注释掉即可。
+注释 `core/scripts/packages.conf` 中的行只会**停止同步**。要从 feed 删除，还要删除原目录，并检查预编译清单及依赖。
 
 ### 3. 需要定制的插件
 需要打 patch、改 Makefile、或者只从上游大仓库提取指定子目录的包（如 `imm_pkg`、`lede_pkg`、`OpenAppFilter`、`openwrt_helloworld` 等），处理函数写在 `core/scripts/custom.sh` 中。补丁文件统一放在 `core/patches/` 目录。
 
 ### 4. 本地测试
 
-测试单个插件同步（几秒完成，支持输入包名或相对路径）：
+单包模式按包名或相对路径匹配；聚合包以处理函数为单位。只在新候选树中执行标准化，不扫描或修改无关包。
 ```bash
 ./core/scripts/update.sh --only luci-app-mosdns
 ```
@@ -92,6 +95,17 @@ apps/luci-app-demo | https://github.com/example/luci-app-demo
 ```bash
 ./core/scripts/update.sh
 ```
+单包失败返回非零。全量同步允许部分失败，逐包保留旧版并在摘要列出。部署时先把候选树放到同一文件系统，再备份、切换、检查结果。回滚失败立即停止并输出备份路径；不要提交遗留的 `sync-*`，请先恢复。不要并发运行两个本地同步进程。
+
+### 5. 提交前检查
+
+```bash
+bash core/scripts/check.sh
+```
+
+需要 Linux、Bash、Python 3.9+、Go 1.22+、Git、patch 和常用 GNU 工具。安装 ShellCheck 时也会检查脚本。常规检查使用临时样例，不运行路由器部署逻辑。额外验证真实 SDK 时设置 `APPDPI_SDK_ARCHIVE` 和 `APPDPI_SDK_SHA256`（官方 x86_64 主机 SDK 归档及其发布摘要）。`ADD_TEST_APK` 可指定 SDK 的 apk 绝对路径。未提供的集成环境会明确跳过。
+
+普通插件只改 `packages.conf`；特殊同步在 `custom.sh`。新预编译组件在 `core/assets/prebuilt-packages.conf` 登记输入和输出，在 `prebuild_host.sh` 写对应构建函数。清单同时驱动缓存键、构建顺序和注入，二进制内容计入 APK 指纹。
 
 ---
 
@@ -103,26 +117,22 @@ apps/luci-app-demo | https://github.com/example/luci-app-demo
 
 ## 二进制 APK 软件源与 ImageBuilder 使用
 
-本仓库提供 GitHub Actions 工作流（`.github/workflows/build-feed.yml`），可将 `apps/` 目录下的软件包编译为 `.apk`，并按架构生成各分支软件源及 ImageBuilder 离线包。
+公开源使用稳定的架构目录，一次只允许一个 OpenWrt 主版本（默认 25）。手动输入 `openwrt_majors` 时填单个整数。正式构建和原生数据验证使用 `resolve_sdk.sh` 解析稳定版，下载 SDK 归档时校验发行摘要。
 
 构建管线要点：
 
-- Go / Rust 组件（sing-box、mihomo-meta、mihomo-alpha、frp、mosdns、einat-ebpf、flowcone、dae、honk）在 runner 上交叉编译，
-  apply_prebuilt.sh 只改写对应 Makefile 的 Build/Compile，DEPENDS、conffiles、install 等元数据仍以仓库内 Makefile 为准。
+- 预编译组件由清单驱动，按架构在 runner 上构建。注入只修改临时 feed，不回写仓库。
 - [ECMPilot](https://github.com/nxtrace/ECMPilot) 提供 `ecmp-optimizer` 和 `luci-app-ecmp-optimizer`，服务默认关闭。上游正式支持 x86_64，aarch64 为实验性支持。
   软件源安装只需选 `luci-app-ecmp-optimizer`，自动依赖核心，面板内置中英文。
   `bash core/scripts/update.sh --only ECMPilot` 用 Node.js 和 npm 构建面板，快照存放在 `apps/ECMPilot/src`。编译固件不需要 Node.js，CI 预编译核心和 LuCI RPC。
 - appdpi 由 custom.sh 同步到 apps/appdpi，每天跟随上游源码与规则重生成 apps.json；容器内用 APPDFI_SRC_DIR=/feed/appdpi 编译快照，不再拉取上游。
-  发布 appdpi、luci-app-appdpi、luci-i18n-appdpi-zh-cn、appdpi-rulepack、appdpi-urlpack、appdpi-cdn，以及四个可选的 appdpi-geoip-* 包。
-  CDN 与地理库只在每周的 refresh-appdpi-data.yml（可手动触发）或首次同步时刷新，版本固定为刷新日（.data-refresh-date），不随构建日或源码变动重编。
-  v4/v6/qqwry 的数据在 SDK 编译时下载，zxipv6wry 使用刷新时解好的 ipv6wry.db；不装地理库不影响引擎。
+  OUI、CDN、ZX 分别识别上游内置文件、脚本产物或已验证的原生下载。仅复用文件，不用旧目录覆盖新规则。生成脚本非零退出视为故障；脚本缺失或未提供某项时用独立 SDK 构建并检查该 APK。新增数据库或更名需更新 `appdpi_data.py` 的 `PACKAGES` 约定。
+  `refresh-appdpi-data.yml` 每周刷新。`.data-refresh-date` 表示整批刷新日，数据包的 `.upstream-source-hash` 记录来源和各自版本日期，仅在打包副本设置 `DATA_VERSION`。单库补齐不抬高其他库版本。
 - 其余包（含依赖目标内核 BTF 的 vmlinux-btf）在 OpenWrt SDK 容器内正常编译。
 - SDK 使用 OpenWrt 原生 `CONFIG_CCACHE`，按架构和 SDK 版本复用插件及依赖的 C/C++ 编译结果，每组上限 512 MB。
   首次构建按需预热，全部命中 APK 缓存时跳过编译。`make -C` 仍会运行，实际命中率看构建日志 `ccache.log`。
-- 单个插件编译不过只告警、不阻塞：该插件在增量缓存里有上一版 apk 时直接顶替（feed 不掉包），
-  其它插件照常编译并更新；确认无法在某 SDK 内构建的包可登记到 core/assets/build-allow-missing.conf。
-- 只有「预期包一个都产不出来」（defconfig 后清单为空，或全部无产物）才会中止发布，避免用空的残缺源覆盖线上 feed。
-- prebuild_host.sh 的版本号与源码地址从各包 Makefile 解析，跟随每日同步自动更新。
+- 验收分为正常、降级、拒绝三类。允许个别缺包并优先回填历史包；`core/assets/build-allow-missing.conf` 只豁免明确的缺失项。有效的指纹命中算当前产物，故障回填不算。清单为空、没有任何当前产物、损坏、未知架构、混入多个 SDK 或签名索引失败时拒绝发布。
+- 分发读取 SDK 的 APK 元数据，不按目录猜架构。`all` / `noarch` 在同一 SDK 的多个架构重复构建时，按来源路径排序选择第一份；专用包不得覆盖已有产物。
 
 ### 1. 路由器在线安装
 

@@ -5,7 +5,7 @@
 set -euo pipefail
 
 REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
-WHITELIST_FILE="$REPO_ROOT/core/assets/whitelist-domains.txt"
+WHITELIST_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../assets" && pwd)/whitelist-domains.txt"
 
 if [ ! -f "$WHITELIST_FILE" ]; then
     exit 0
