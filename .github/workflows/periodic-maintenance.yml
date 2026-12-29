@@ -1,0 +1,118 @@
+name: Periodic Maintenance
+
+on:
+  schedule:
+    - cron: '37 18 * * 0'  # 北京时间周一 02:37
+  workflow_dispatch:
+    inputs:
+      task:
+        description: Maintenance task
+        type: choice
+        required: true
+        default: all
+        options:
+          - all
+          - v2ray-geodata
+          - appdpi
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: periodic-maintenance
+  cancel-in-progress: false
+
+jobs:
+  maintain:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: master
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Bump v2ray-geodata release
+        id: geo
+        if: inputs.task != 'appdpi'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          file=apps/v2ray-geodata/Makefile
+          version=$(TZ=Asia/Shanghai date +%Y%m%d)
+          [[ $(grep -c '^PKG_RELEASE:=' "$file") == 1 ]] || { echo '::error::无法定位唯一 PKG_RELEASE'; exit 1; }
+          sed -i "s/^PKG_RELEASE:=.*/PKG_RELEASE:=$version/" "$file"
+          echo "v2ray-geodata: PKG_RELEASE=$version"
+
+      - name: Refresh AppDPI databases
+        id: appdpi
+        if: inputs.task != 'v2ray-geodata'
+        continue-on-error: true
+        env:
+          APPDI_REFRESH_DATA: '1'
+        run: |
+          set -euo pipefail
+          today=$(TZ=Asia/Shanghai date +%Y.%m.%d)
+          for attempt in 1 2 3; do
+            rc=0
+            bash core/scripts/update.sh --only appdpi || rc=$?
+            stamp=""
+            if [[ -f apps/appdpi/openwrt/.data-refresh-date ]]; then
+              stamp=$(<apps/appdpi/openwrt/.data-refresh-date)
+            fi
+            if [[ $rc == 0 && $stamp == "$today" ]]; then exit 0; fi
+            echo "::warning::第 $attempt 次刷新未完成（rc=$rc，快照日期 ${stamp:-none}）"
+            if (( attempt < 3 )); then sleep $((attempt * 10)); fi
+          done
+          exit 1
+
+      - name: Commit successful updates together
+        id: publish
+        env:
+          GEO: ${{ steps.geo.outcome }}
+          APPDPI: ${{ steps.appdpi.outcome }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "v2ray-geodata: $GEO · AppDPI: $APPDPI" >> "$GITHUB_STEP_SUMMARY"
+          paths=()
+          if [[ $GEO == success ]]; then paths+=(apps/v2ray-geodata/Makefile); fi
+          if [[ $APPDPI == success ]]; then paths+=(apps/appdpi); fi
+          if (( ${#paths[@]} == 0 )); then exit 0; fi
+          git add -- "${paths[@]}"
+          if git diff --cached --quiet -- "${paths[@]}"; then
+            echo "没有数据变化，不提交或派发构建"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: periodic data maintenance $(TZ=Asia/Shanghai date +%F)" -- "${paths[@]}"
+          gh auth setup-git --hostname github.com
+          for attempt in 1 2 3; do
+            if git push origin HEAD:master; then
+              echo "pushed=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if (( attempt < 3 )); then
+              git fetch origin master
+              git rebase --autostash origin/master
+            fi
+          done
+          exit 1
+
+      # GITHUB_TOKEN 推送不会触发 push 工作流。只在成功推送后派发一次。
+      - name: Trigger feed build
+        if: steps.publish.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run build-feed.yml --ref master
+
+      - name: Report failed maintenance tasks
+        if: ${{ !cancelled() && (steps.geo.outcome == 'failure' || steps.appdpi.outcome == 'failure') }}
+        run: |
+          echo "::error::维护任务失败，请检查对应步骤；失败项未纳入提交。"
+          exit 1
