@@ -60,9 +60,18 @@ Honk 默认 DNS 使用上游新版 Tier 2 管线（`cache {}`、`resolver {}` �
 
 ## 内核需求
 
-- **honk** 运行依赖：`kmod-sched-core`、`kmod-sched-bpf`、`kmod-veth`、`kmod-nft-queue`、`v2ray-geoip`、`v2ray-geosite`、`ca-bundle`，以及内核 BTF（或 `vmlinux-btf`）。
+- **honk** 运行依赖：`kmod-sched-core`、`kmod-sched-bpf`、`kmod-veth`、`kmod-tun`、`kmod-nft-queue`、`v2ray-geoip`、`v2ray-geosite`、`ca-bundle`，以及内核 BTF（或 `vmlinux-btf`）。
 - **dae (kdae)** 运行依赖：`kmod-sched-core`、`kmod-sched-bpf`、`kmod-veth`、`v2ray-geoip`、`v2ray-geosite`、`ca-bundle`，以及内核 BTF（或 `vmlinux-btf`）；不需要 AF_XDP 或 `kmod-nft-queue`。
 - 自编译 OpenWrt 固件内核建议开启：`CONFIG_KERNEL_CGROUP_BPF=y`、`CONFIG_KERNEL_BPF_EVENTS=y`、`CONFIG_KERNEL_KPROBES=y`、`CONFIG_KERNEL_KPROBE_EVENTS=y`、`CONFIG_KERNEL_DEBUG_INFO_BTF=y`。
+
+### honk TUN 端点模式
+
+预编译的 `honk-core` 已包含 `ebpf` 功能集和 TUN 数据路径，但 TUN 是独立的 L3 端点模式，不是给现有 TC 配置加一个开关：
+
+- **不要沿用 TC 的网卡配置。** 去掉所有 include 中的 `global.lan_interface`、`global.wan_interface`，显式设置 `global.nfqueue_enable: false`，再配置 `datapath { tun { ... } }`。TUN 不捕获 LAN 转发流量，也不使用 `dae0`/`daens`。字段与路由要求以上游的 [全局与数据路径配置参考](https://github.com/daeuniverse/honk/blob/main/doc/zh/reference/global.md#linux-tun-endpoint) 为准。
+- **内核与 sysctl。** `/dev/net/tun` 由本包的 `kmod-tun` 依赖提供。启用 IPv4 TUN 前，操作者须将 `net.ipv4.conf.all.rp_filter` 设为 `0` 或 `2`；honk 不会写入这个全局值，严格模式 `1` 会拒绝启动。
+- **进程名规则。** 路由中的 `pname(...)` 在 TUN 下要求 `host_facts: true` 和 `queues: 1`（`ebpf` 构建已带 `packet-ebpf`）；`host_facts` 还要求内核时间命名空间可用，自编译固件请开启 `CONFIG_KERNEL_TIME_NS=y`。上游当前版本会检查时间命名空间和单调时钟偏移；接口缺失时同样报 `Host requires zero current monotonic offset`。无法使用 `host_facts` 的主机须先移除 `pname(...)` 规则，`mac(...)` 和非零路由 mark 在 TUN 下不可用。
+- **路由拓扑预检。** 上游对现有 RPDB 规则和 main/local 路由有严格限制，不满足时会在创建 TUN 前退出。常见原因包括额外策略规则（例如其他组网软件的 IPv6 规则）、经未支持的虚拟接口的 main 路由，以及缺少可用默认路由/源地址。对应日志为 `TUN resource preflight`，不要把它误判为二进制缺少 TUN 支持。切换后检查服务日志中的 `TUN datapath ready`，不能仅凭进程存在判断已就绪。
 
 ## 编译
 
