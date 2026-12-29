@@ -10,7 +10,7 @@ import urllib.parse
 import urllib.request
 from collections import defaultdict
 
-# Only keys owned by build-feed.yml / setup-zig are eligible. Unknown caches
+# Only keys owned by build-feed.yml are eligible. Unknown caches
 # and other refs are deliberately untouched. Group by SDK/toolchain version,
 # not just architecture, so building multiple releases remains supported.
 KEY_PATTERNS = [
@@ -20,7 +20,6 @@ KEY_PATTERNS = [
     re.compile(r"(?P<family>prebuild-zig-(?:aarch64_generic|x86_64)-[0-9][0-9A-Za-z.+-]*)-[0-9a-f]{64}"),
     re.compile(r"(?P<family>sdk-image-v1-Linux-X64-(?:aarch64_generic|x86_64)-[0-9][0-9A-Za-z._-]*)-[0-9a-f]{64}"),
     re.compile(r"(?P<family>sdk-ready-v2-Linux-X64-(?:aarch64_generic|x86_64)-[0-9][0-9A-Za-z._-]*)-[0-9a-f]{64}-[0-9a-f]{64}"),
-    re.compile(r"(?P<family>setup-zig-cache-v2-prebuild-zig-x86_64-linux-[0-9][0-9A-Za-z.+-]*)--[0-9]+-[0-9]+"),
 ]
 
 
@@ -33,15 +32,6 @@ def cache_family(key):
     return None
 
 
-def zig_replaced(family, groups):
-    prefix = "setup-zig-cache-v2-prebuild-zig-x86_64-linux-"
-    if not family.startswith(prefix):
-        return False
-    version = family[len(prefix):]
-    return all(f"prebuild-zig-{arch}-{version}" in groups
-               for arch in ("x86_64", "aarch64_generic"))
-
-
 def select_obsolete(caches, ref, keep=1):
     if keep < 1:
         raise ValueError('keep must be at least 1')
@@ -51,11 +41,11 @@ def select_obsolete(caches, ref, keep=1):
         if cache['ref'] == ref and family and cache.get('size_in_bytes', 0) > 0:
             groups[family].append(cache)
     obsolete = []
-    for family, entries in sorted(groups.items()):
+    for _, entries in sorted(groups.items()):
         # Access time would keep obsolete snapshots alive merely because an old
         # run restored them; generation is determined by creation time instead.
         entries.sort(key=lambda entry: (entry['created_at'], entry['id']), reverse=True)
-        obsolete.extend(entries if zig_replaced(family, groups) else entries[keep:])
+        obsolete.extend(entries[keep:])
     return obsolete
 
 

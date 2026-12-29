@@ -44,7 +44,7 @@ class CacheCleanupTests(unittest.TestCase):
             'prebuild-cargo-shared-' + 'c'*64: 'prebuild-cargo-shared',
             'prebuild-gomod-shared-' + 'd'*64: 'prebuild-gomod-shared',
             'sdk-image-v1-Linux-X64-x86_64-25.12.6-' + 'e'*64: 'sdk-image-v1-Linux-X64-x86_64-25.12.6',
-            'setup-zig-cache-v2-prebuild-zig-x86_64-linux-0.17.1--123-1': 'setup-zig-cache-v2-prebuild-zig-x86_64-linux-0.17.1',
+            'prebuild-zig-x86_64-0.17.1-' + 'f'*64: 'prebuild-zig-x86_64-0.17.1',
         }
         for key, family in examples.items():
             with self.subTest(key=key):
@@ -67,14 +67,13 @@ class CacheCleanupTests(unittest.TestCase):
             other = entry(3, f"prebuild-{kind}-custom")
             self.assertEqual(select_obsolete([old, new, other], REF), [old])
 
-    def test_legacy_zig_waits_for_both_replacements(self):
-        old = entry(1)
-        old["key"] = "setup-zig-cache-v2-prebuild-zig-x86_64-linux-0.17.1--123-1"
-        x = entry(2, "prebuild-zig-x86_64-0.17.1")
-        arm = entry(3, "prebuild-zig-aarch64_generic-0.17.1")
-        self.assertEqual(select_obsolete([old, x], REF), [])
-        self.assertEqual(select_obsolete([old, x, arm], REF), [old])
-        self.assertEqual(select_obsolete([arm, x, entry(4, "prebuild-zig-x86_64-0.17.1")], REF), [x])
+    def test_zig_keeps_latest_per_target_and_compiler_version(self):
+        old = entry(1, "prebuild-zig-x86_64-0.17.1")
+        arm = entry(2, "prebuild-zig-aarch64_generic-0.17.1")
+        upgraded = entry(3, "prebuild-zig-x86_64-0.18.0")
+        self.assertEqual(select_obsolete([old, arm, upgraded], REF), [])
+        new = entry(4, "prebuild-zig-x86_64-0.17.1")
+        self.assertEqual(select_obsolete([old, arm, upgraded, new], REF), [old])
 
     def test_partial_generation_or_api_result_does_not_replace_good_cache(self):
         self.assertEqual(select_obsolete([entry(1), dict(entry(2), size_in_bytes=0)], REF), [])
