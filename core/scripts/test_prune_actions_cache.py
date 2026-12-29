@@ -41,8 +41,8 @@ class CacheCleanupTests(unittest.TestCase):
             'x86_64-25.12.6-apks-' + 'a'*40 + '-123-2': 'x86_64-25.12.6-apks',
             'x86_64-25.12.6-ccache-' + 'b'*40 + '-456-1': 'x86_64-25.12.6-ccache',
             'prebuilt-bin-aarch64_generic-' + 'b'*64: 'prebuilt-bin-aarch64_generic',
-            'prebuild-cargo-x86_64-' + 'c'*64: 'prebuild-cargo-x86_64',
-            'prebuild-gomod-x86_64-' + 'd'*64: 'prebuild-gomod-x86_64',
+            'prebuild-cargo-shared-' + 'c'*64: 'prebuild-cargo-shared',
+            'prebuild-gomod-shared-' + 'd'*64: 'prebuild-gomod-shared',
             'sdk-image-v1-Linux-X64-x86_64-25.12.6-' + 'e'*64: 'sdk-image-v1-Linux-X64-x86_64-25.12.6',
             'setup-zig-cache-v2-prebuild-zig-x86_64-linux-0.17.1--123-1': 'setup-zig-cache-v2-prebuild-zig-x86_64-linux-0.17.1',
         }
@@ -60,14 +60,12 @@ class CacheCleanupTests(unittest.TestCase):
         self.assertEqual(select_obsolete([raw, ready], REF), [raw])
         self.assertEqual(select_obsolete([raw], REF), [])
 
-    def test_migrate_downloads_only_when_shared_is_nonempty(self):
+    def test_only_shared_download_generations_are_managed(self):
         for kind in ("gomod", "cargo"):
-            old = [entry(1, f"prebuild-{kind}-x86_64"), entry(2, f"prebuild-{kind}-aarch64_generic")]
-            new = entry(3, f"prebuild-{kind}-shared")
-            self.assertEqual(select_obsolete(old, REF), [])
-            self.assertEqual(select_obsolete(old + [dict(new, size_in_bytes=0)], REF), [])
-            self.assertEqual(select_obsolete(old + [dict(new, ref="refs/heads/other")], REF), [])
-            self.assertCountEqual(select_obsolete(old + [new], REF), old)
+            old = entry(1, f"prebuild-{kind}-shared")
+            new = entry(2, f"prebuild-{kind}-shared")
+            other = entry(3, f"prebuild-{kind}-custom")
+            self.assertEqual(select_obsolete([old, new, other], REF), [old])
 
     def test_legacy_zig_waits_for_both_replacements(self):
         old = entry(1)

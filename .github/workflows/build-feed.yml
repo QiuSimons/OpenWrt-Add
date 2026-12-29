@@ -153,13 +153,20 @@ jobs:
           version: ${{ steps.honk-pins.outputs.zig_version }}
           use-cache: false
 
+      - name: Key Zig objects by the installed compiler, not the requested channel
+        id: zig
+        if: steps.plan.outputs.honk == '1'
+        run: |
+          version=$(zig version)
+          echo "prefix=prebuild-zig-${{ matrix.arch }}-$version-" >> "$GITHUB_OUTPUT"
+
       - name: Restore target Zig cache
         if: steps.plan.outputs.honk == '1'
         uses: actions/cache/restore@v6
         with:
           path: .zig-cache
-          key: prebuild-zig-${{ matrix.arch }}-${{ steps.honk-pins.outputs.zig_version }}-latest
-          restore-keys: prebuild-zig-${{ matrix.arch }}-${{ steps.honk-pins.outputs.zig_version }}-
+          key: ${{ steps.zig.outputs.prefix }}latest
+          restore-keys: ${{ steps.zig.outputs.prefix }}
 
       - name: Restore shared gomod downloads
         id: gomod
@@ -170,14 +177,6 @@ jobs:
           key: prebuild-gomod-shared-latest
           restore-keys: prebuild-gomod-shared-
 
-      - name: Bootstrap gomod from previous per-target cache
-        if: steps.plan.outputs.go == '1' && !steps.gomod.outputs.cache-matched-key
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/go/pkg/mod
-          key: prebuild-gomod-${{ matrix.arch }}-latest
-          restore-keys: prebuild-gomod-${{ matrix.arch }}-
-
       - name: Restore shared cargo downloads
         id: cargo
         if: steps.plan.outputs.rust == '1'
@@ -186,16 +185,6 @@ jobs:
           path: ~/.cargo/registry/cache
           key: prebuild-cargo-shared-latest
           restore-keys: prebuild-cargo-shared-
-
-      - name: Bootstrap cargo from previous per-target cache
-        if: steps.plan.outputs.rust == '1' && !steps.cargo.outputs.cache-matched-key
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: prebuild-cargo-${{ matrix.arch }}-latest
-          restore-keys: prebuild-cargo-${{ matrix.arch }}-
 
       - name: Snapshot restored payloads
         id: before
@@ -230,7 +219,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: .zig-cache
-          key: prebuild-zig-${{ matrix.arch }}-${{ steps.honk-pins.outputs.zig_version }}-${{ steps.after.outputs.zig }}
+          key: ${{ steps.zig.outputs.prefix }}${{ steps.after.outputs.zig }}
 
       - name: Save changed binaries
         if: steps.after.outputs.bin != ''
@@ -278,7 +267,6 @@ jobs:
           path: ${{ runner.temp }}/incoming
 
       - name: Restore shared gomod downloads
-        id: gomod
         if: contains(needs.prebuild.outputs.x86_64, 'gomod') || contains(needs.prebuild.outputs.aarch64_generic, 'gomod')
         uses: actions/cache/restore@v6
         with:
@@ -288,7 +276,6 @@ jobs:
             prebuild-gomod-shared-
 
       - name: Restore shared cargo downloads
-        id: cargo
         if: contains(needs.prebuild.outputs.x86_64, 'cargo') || contains(needs.prebuild.outputs.aarch64_generic, 'cargo')
         uses: actions/cache/restore@v6
         with:

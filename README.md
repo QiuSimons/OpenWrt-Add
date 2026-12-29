@@ -138,8 +138,8 @@ bash core/scripts/check.sh
 ### 缓存生命周期
 
 - 预编译先恢复对应架构最近的二进制，再按每个组件的来源、构建函数及工具链版本判断是否重建。Go 和 Rust 只在对应组件缺失时恢复依赖，honk 命中时不启动 Zig。
-- 两架构共享 Go 模块下载和 Cargo 的 `.crate` 归档，不合并解压树、可变索引或 Git 工作目录。两个 runner 只交付新增文件；单一合并任务按相对路径和内容去重，基线不一致或同名不同内容时不覆盖共享缓存。首轮可从旧架构缓存迁移。冷启动时并行 runner 仍可能同时下载同一缺失依赖。
-- Zig 安装包由 setup-zig 共享；Zig 编译目录按目标架构和编译器版本隔离。OpenWrt 的 `dl` 可能含同名不同内容的归档，和 APK、ccache 一样保持 SDK + 架构隔离。
+- 两架构共享 Go 模块下载和 Cargo 的 `.crate` 归档，不合并解压树、可变索引或 Git 工作目录。两个 runner 只交付新增文件；单一合并任务按相对路径和内容去重，基线不一致或同名不同内容时不覆盖共享缓存。冷启动时并行 runner 仍可能同时下载同一缺失依赖。
+- Zig 安装包由 setup-zig 共享；Zig 编译目录按目标架构和 `zig version` 返回的实际版本隔离。OpenWrt 的 `dl` 可能含同名不同内容的归档，和 APK、ccache 一样保持 SDK + 架构隔离。
 - GitHub 缓存不可原地修改。用前缀恢复，在本地增量更新，内容未变不上传；变化时保存完整新快照，旧代暂时保留。`Clean build caches` 仅由本仓库 master 的编译工作流结束事件触发，没有定时任务。按创建时间保留每个已知兼容族最新一份非空缓存，不动其他分支和未知键。
 - 只读试算：已配置 `GH_TOKEN` 后运行 `python3 core/scripts/prune_actions_cache.py --repo QiuSimons/OpenWrt-Add --ref refs/heads/master`，默认不执行删除。
 

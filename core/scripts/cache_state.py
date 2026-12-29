@@ -101,9 +101,8 @@ def main():
         state = work / f"cache-before-{kind}.json"
         if args.op == "before":
             if shared:
-                matched = os.getenv(f"{kind.upper()}_KEY", "")
-                # One-time import of the old per-target download objects.
-                data = downloads(kind, root) if matched.startswith(f"prebuild-{kind}-shared-") else {}
+                # A cold runner may already contain files not present in the shared archive.
+                data = downloads(kind, root) if os.getenv(f"{kind.upper()}_KEY") else {}
             else:
                 data = digest(payload(kind, root))
             state.write_text(json.dumps(data))

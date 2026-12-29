@@ -82,7 +82,7 @@ class RollingCaches(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "previous snapshot"):
             merge("cargo", self.root, self.incoming)
 
-    def test_cold_migration_warm_hit_and_single_arch_update(self):
+    def test_cold_start_warm_hit_and_single_arch_update(self):
         paths = ["gomod=cache"]
         self.write(self.root / "example.org/mod/@v/v1.zip")
         self.state("before", paths, GOMOD_KEY="")
@@ -167,6 +167,12 @@ class RollingCaches(unittest.TestCase):
         self.assertTrue((self.root / "live-1.apk").is_file())
         self.assertFalse((self.root / "removed-1.apk").exists())
         self.assertEqual(json.loads((self.root / "fingerprints.json").read_text()), {})
+
+    def test_zig_cache_uses_installed_version(self):
+        feed = (SCRIPTS.parents[1] / ".github/workflows/build-feed.yml").read_text()
+        self.assertIn("restore-keys: ${{ steps.zig.outputs.prefix }}", feed)
+        self.assertIn("key: ${{ steps.zig.outputs.prefix }}${{ steps.after.outputs.zig }}", feed)
+        self.assertNotIn("from previous per-target cache", feed)
 
     def test_cleanup_workflow_contract(self):
         wf = SCRIPTS.parents[1] / ".github/workflows"

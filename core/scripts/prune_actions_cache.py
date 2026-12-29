@@ -16,7 +16,7 @@ from collections import defaultdict
 KEY_PATTERNS = [
     re.compile(r"(?P<family>(?:aarch64_generic|x86_64)-[0-9][0-9A-Za-z._-]*-(?:dl|apks|ccache))-[0-9a-f]{40,64}(?:-[0-9]+){0,2}"),
     re.compile(r"(?P<family>prebuilt-bin-(?:aarch64_generic|x86_64))-[0-9a-f]{64}"),
-    re.compile(r"(?P<family>prebuild-(?:gomod|cargo)-(?:shared|aarch64_generic|x86_64))-[0-9a-f]{64}"),
+    re.compile(r"(?P<family>prebuild-(?:gomod|cargo)-shared)-[0-9a-f]{64}"),
     re.compile(r"(?P<family>prebuild-zig-(?:aarch64_generic|x86_64)-[0-9][0-9A-Za-z.+-]*)-[0-9a-f]{64}"),
     re.compile(r"(?P<family>sdk-image-v1-Linux-X64-(?:aarch64_generic|x86_64)-[0-9][0-9A-Za-z._-]*)-[0-9a-f]{64}"),
     re.compile(r"(?P<family>sdk-ready-v2-Linux-X64-(?:aarch64_generic|x86_64)-[0-9][0-9A-Za-z._-]*)-[0-9a-f]{64}-[0-9a-f]{64}"),
@@ -33,17 +33,13 @@ def cache_family(key):
     return None
 
 
-def superseded(family, groups):
-    """Retire legacy keys only after their replacements actually exist on this ref."""
-    legacy = re.fullmatch(r"prebuild-(gomod|cargo)-(?:aarch64_generic|x86_64)", family)
-    if legacy:
-        return f"prebuild-{legacy[1]}-shared" in groups
-    zig = "setup-zig-cache-v2-prebuild-zig-x86_64-linux-"
-    if family.startswith(zig):
-        version = family[len(zig):]
-        return all(f"prebuild-zig-{arch}-{version}" in groups
-                   for arch in ("x86_64", "aarch64_generic"))
-    return False
+def zig_replaced(family, groups):
+    prefix = "setup-zig-cache-v2-prebuild-zig-x86_64-linux-"
+    if not family.startswith(prefix):
+        return False
+    version = family[len(prefix):]
+    return all(f"prebuild-zig-{arch}-{version}" in groups
+               for arch in ("x86_64", "aarch64_generic"))
 
 
 def select_obsolete(caches, ref, keep=1):
@@ -59,7 +55,7 @@ def select_obsolete(caches, ref, keep=1):
         # Access time would keep obsolete snapshots alive merely because an old
         # run restored them; generation is determined by creation time instead.
         entries.sort(key=lambda entry: (entry['created_at'], entry['id']), reverse=True)
-        obsolete.extend(entries if superseded(family, groups) else entries[keep:])
+        obsolete.extend(entries if zig_replaced(family, groups) else entries[keep:])
     return obsolete
 
 
