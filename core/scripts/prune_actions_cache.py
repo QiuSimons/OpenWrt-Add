@@ -16,7 +16,8 @@ from collections import defaultdict
 KEY_PATTERNS = [
     re.compile(r"(?P<family>(?:aarch64_generic|x86_64)-[0-9][0-9A-Za-z._-]*-(?:dl|apks|ccache))-[0-9a-f]{40,64}(?:-[0-9]+){0,2}"),
     re.compile(r"(?P<family>prebuilt-bin-(?:aarch64_generic|x86_64))-[0-9a-f]{64}"),
-    re.compile(r"(?P<family>prebuild-(?:gomod|cargo)-(?:aarch64_generic|x86_64))-[0-9a-f]{64}"),
+    re.compile(r"(?P<family>prebuild-(?:gomod|cargo)-(?:shared|aarch64_generic|x86_64))-[0-9a-f]{64}"),
+    re.compile(r"(?P<family>prebuild-zig-(?:aarch64_generic|x86_64)-[0-9][0-9A-Za-z.+-]*)-[0-9a-f]{64}"),
     re.compile(r"(?P<family>sdk-image-v1-Linux-X64-(?:aarch64_generic|x86_64)-[0-9][0-9A-Za-z._-]*)-[0-9a-f]{64}"),
     re.compile(r"(?P<family>sdk-ready-v2-Linux-X64-(?:aarch64_generic|x86_64)-[0-9][0-9A-Za-z._-]*)-[0-9a-f]{64}-[0-9a-f]{64}"),
     re.compile(r"(?P<family>setup-zig-cache-v2-prebuild-zig-x86_64-linux-[0-9][0-9A-Za-z.+-]*)--[0-9]+-[0-9]+"),
@@ -32,20 +33,33 @@ def cache_family(key):
     return None
 
 
+def superseded(family, groups):
+    """Retire legacy keys only after their replacements actually exist on this ref."""
+    legacy = re.fullmatch(r"prebuild-(gomod|cargo)-(?:aarch64_generic|x86_64)", family)
+    if legacy:
+        return f"prebuild-{legacy[1]}-shared" in groups
+    zig = "setup-zig-cache-v2-prebuild-zig-x86_64-linux-"
+    if family.startswith(zig):
+        version = family[len(zig):]
+        return all(f"prebuild-zig-{arch}-{version}" in groups
+                   for arch in ("x86_64", "aarch64_generic"))
+    return False
+
+
 def select_obsolete(caches, ref, keep=1):
     if keep < 1:
         raise ValueError('keep must be at least 1')
     groups = defaultdict(list)
     for cache in caches:
         family = cache_family(cache['key'])
-        if cache['ref'] == ref and family:
+        if cache['ref'] == ref and family and cache.get('size_in_bytes', 0) > 0:
             groups[family].append(cache)
     obsolete = []
     for family, entries in sorted(groups.items()):
         # Access time would keep obsolete snapshots alive merely because an old
         # run restored them; generation is determined by creation time instead.
         entries.sort(key=lambda entry: (entry['created_at'], entry['id']), reverse=True)
-        obsolete.extend(entries[keep:])
+        obsolete.extend(entries if superseded(family, groups) else entries[keep:])
     return obsolete
 
 
@@ -75,13 +89,21 @@ class GitHubCacheAPI:
 
     def list_caches(self, ref):
         caches = {}
-        page = 1
+        page, total = 1, None
         while True:
-            query = urllib.parse.urlencode({'ref': ref, 'per_page': 100, 'page': page})
-            entries = self.request('?' + query)['actions_caches']
+            query = urllib.parse.urlencode({"ref": ref, "per_page": 100, "page": page,
+                                            "sort": "created_at", "direction": "desc"})
+            payload = self.request("?" + query)
+            count = payload.get("total_count")
+            if total is not None and total != count:
+                raise RuntimeError("cache list changed during pagination; refusing to delete")
+            total = count
+            entries = payload["actions_caches"]
             for entry in entries:
-                caches[entry['id']] = entry
+                caches[entry["id"]] = entry
             if len(entries) < 100:
+                if total is not None and len(caches) != total:
+                    raise RuntimeError("incomplete cache listing; refusing to delete")
                 return list(caches.values())
             page += 1
 

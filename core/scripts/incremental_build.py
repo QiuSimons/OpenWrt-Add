@@ -303,6 +303,7 @@ def save(args):
 
     saved_count = 0
     package_dirs = get_safe_package_dirs(custom_dir)
+    active = set()
 
     for d in package_dirs:
         pkg_dir_name = d.name
@@ -311,6 +312,7 @@ def save(args):
         if not needed:
             continue
 
+        active.add(pkg_dir_name)
         all_present = True
         new_apks = []
         for p in needed:
@@ -347,6 +349,13 @@ def save(args):
             saved_count += 1
         else:
             fingerprints.pop(pkg_dir_name, None)
+
+    # Retire removed packages, but keep the last usable APK of a failed active target.
+    if expected and active:
+        fingerprints = {name: value for name, value in fingerprints.items() if name in active}
+        for apk in cache_dir.glob("*.apk"):
+            if not any(re.match(re.escape(name) + r"-[0-9]", apk.name) for name in expected):
+                apk.unlink()
 
     tmp_fp = cache_dir / 'fingerprints.json.tmp'
     tmp_fp.write_text(json.dumps(fingerprints, indent=2, sort_keys=True), encoding='utf-8')

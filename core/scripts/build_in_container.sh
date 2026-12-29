@@ -260,9 +260,6 @@ if [ -n "$targets" ]; then
     fi
     if [ "${#cache_opts[@]}" -gt 0 ]; then
         staging_dir/host/bin/ccache -s | tee /artifacts/logs/ccache.log || echo "::warning::ccache stats unavailable"
-        if staging_dir/host/bin/ccache --print-stats | grep -E '^cache_miss[[:space:]]+[1-9]'; then
-            touch /artifacts/ccache-updated
-        fi
     fi
 else
     echo "=== [INCREMENTAL] All packages cached, skip compile ==="

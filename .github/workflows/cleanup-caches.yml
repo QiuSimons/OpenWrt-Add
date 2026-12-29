@@ -1,0 +1,30 @@
+name: Clean build caches
+
+on:
+  workflow_run:
+    workflows: ['Build APK Feed & ImageBuilder Bundle']
+    types: [completed]
+    branches: [master]
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: clean-build-caches-master
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    if: github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      # Do not check out the triggering SHA or consume its artifacts in this privileged job.
+      - uses: actions/checkout@v7
+        with:
+          ref: master
+          persist-credentials: false
+      - name: Keep the latest complete generation per cache family
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 core/scripts/prune_actions_cache.py --ref refs/heads/master --keep 1 --apply

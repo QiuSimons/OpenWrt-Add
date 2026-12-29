@@ -16,24 +16,21 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
 # 第五列是构建函数，最后一列覆盖包目录外的构建输入。
-declare -A sources=() input_roots=()
+declare -A sources=() input_roots=() kinds=() recipe_hash=() handlers=()
+[[ -s core/assets/prebuilt-packages.conf ]] || { echo "缺少预编译清单" >&2; exit 1; }
 builders=()
 declare -a mihomo_packages=()
-inputs=(core/scripts/prebuild_host.sh core/assets/prebuilt-packages.conf)
 while IFS='|' read -r directory kind name bins handler input; do
   [[ -n "$directory" && "$directory" != "#"* ]] || continue
   handler=${handler:-$name}; input=${input:-$directory}
   [[ $handler =~ ^[a-z0-9_-]+$ && -n $input && -n $kind && -n $bins ]] || { echo "无效预编译定义: $directory" >&2; exit 1; }
   sources[$name]="apps/$directory"
   input_roots[$name]="apps/$input"
+  kinds[$name]="$kind"
+  handlers[$name]="$handler"
   [[ $handler != mihomo ]] || mihomo_packages+=("$name")
-  inputs+=("apps/$input")
   [[ " ${builders[*]} " == *" $handler "* ]] || builders+=("$handler")
 done < <(tr -d ' \t\r' < core/assets/prebuilt-packages.conf)
-if [[ $ARCH == --key ]]; then
-  git ls-files -s -z -- "${inputs[@]}" | sha256sum | cut -d' ' -f1
-  exit 0
-fi
 
 case "$ARCH" in
   x86_64)          GOARCH=amd64 ; RUST_TARGET=x86_64-unknown-linux-musl ;;
@@ -51,7 +48,9 @@ OUT="$(cd "$OUT" && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-log() { printf '[prebuild:%s] %s\n' "$ARCH" "$*"; }
+log() {
+  if [[ ${PLAN_ONLY:-} != 1 || $1 == MISS* ]]; then printf '[prebuild:%s] %s\n' "$ARCH" "$*"; fi
+}
 die() { printf '::error::[prebuild:%s] %s\n' "$ARCH" "$*" >&2; exit 1; }
 
 # 解析 Makefile 中的源码信息
@@ -160,17 +159,31 @@ assert_elf() {
   esac
 }
 
-# ------------------------------------------------------------------------------
-# 缓存印章：记录 ARCH + 脚本哈希 + 源码签名，签名未变时跳过编译
-# ------------------------------------------------------------------------------
-SCRIPT_HASH="$(sha256sum "${BASH_SOURCE[0]}" | awk '{print $1}')"
+# Plan with exactly the same component signatures used for building. No network in plan mode.
+declare -A misses=()
+stamp() {
+  local pkg="$1" sig="$2"
+  printf '%s %s %s\n' "$ARCH" "${recipe_hash[$pkg]}" "$sig"
+}
 
 is_cached() {
+  if valid_cached "$@"; then return 0; fi
+  if [[ ${PLAN_ONLY:-} == 1 ]]; then
+    local pkg="$1"
+    misses[${kinds[$pkg]}]=1
+    misses[$pkg]=1
+    log "MISS $pkg"
+    return 0
+  fi
+  return 1
+}
+
+valid_cached() {
   local pkg="$1" sig="$2"; shift 2
   local stamp_file="$OUT/$pkg/.stamp"
 
   [ -f "$stamp_file" ] || return 1
-  [ "$(cat "$stamp_file" 2>/dev/null)" = "$ARCH $SCRIPT_HASH $sig" ] || return 1
+  [[ $(<"$stamp_file") == "$(stamp "$pkg" "$sig")" ]] || return 1
 
   local f
   for f in "$@"; do
@@ -189,7 +202,7 @@ is_cached() {
 write_stamp() {
   local pkg="$1" sig="$2"
   mkdir -p "$OUT/$pkg"
-  printf '%s %s %s\n' "$ARCH" "$SCRIPT_HASH" "$sig" > "$OUT/$pkg/.stamp"
+  stamp "$pkg" "$sig" > "$OUT/$pkg/.stamp"
 }
 
 # ==============================================================================
@@ -403,7 +416,7 @@ prebuild_honk() {
   [ -n "$src_ver" ] || die "HONK_SRC_VERSION not found in $mk"
 
   local script_hash
-  script_hash="$(sha256sum "$script" "$toolchain" | sha256sum | awk '{print $1}')"
+  script_hash="$(sha256sum "$script" "$toolchain" | cut -d' ' -f1 | sha256sum | awk '{print $1}')"
   local sig="${src_ver}_${script_hash}"
   local out="$OUT/honk/bin"
 
@@ -422,7 +435,7 @@ prebuild_honk() {
   write_stamp honk "$sig"
 
   # 源码与 target 只在本次构建需要，清掉给后面的 Rust 包腾磁盘
-  rm -rf apps/luci-app-daeuniverse/honk/honk-src
+  rm -rf "${sources[honk]}/honk-src"
 }
 
 prebuild_ecmpilot() {
@@ -491,13 +504,42 @@ want() {
 main() {
   log "repo=$REPO_ROOT out=$OUT goarch=$GOARCH rust_target=$RUST_TARGET"
 
-  local handler fn
+  local handler fn pkg toolchain recipe dir kind
+  for pkg in "${!sources[@]}"; do
+    handler=${handlers[$pkg]}
+    want "$handler" || continue
+    [[ -f "${sources[$pkg]}/Makefile" ]] || continue
+    fn="prebuild_${handler//-/}"
+    declare -F "$fn" >/dev/null || die "缺少构建函数: $fn"
+    case "${kinds[$pkg]}" in
+      go) toolchain=$(go env GOVERSION); recipe=$(declare -f gobuild) ;;
+      rust) toolchain=$(rustc -V); recipe="$RUST_TARGET" ;;
+      *) die "不支持的构建类型: ${kinds[$pkg]}" ;;
+    esac
+    recipe_hash[$pkg]=$( {
+      printf '%s\n' "$toolchain" "$recipe" "$GOARCH" "$CGO_ENABLED"
+      declare -f "$fn"
+      case "$handler" in frp|mosdns|mihomo|sing-box|einat) declare -f resolve_source fetch_source ;; esac
+    } | sha256sum | cut -d' ' -f1)
+  done
   for handler in "${builders[@]}"; do
     want "$handler" || continue
     fn="prebuild_${handler//-/}"
-    declare -F "$fn" >/dev/null || die "缺少构建函数: $fn"
     "$fn"
   done
+  if [[ ${PLAN_ONLY:-} == 1 ]]; then
+    for kind in go rust honk; do
+      echo "$kind=${misses[$kind]:-0}" >> "${GITHUB_OUTPUT:?}"
+    done
+    return 0
+  fi
+  if [[ -z ${PREBUILD_ONLY:-} ]]; then
+    for dir in "$OUT"/*/; do
+      [[ -f "$dir/.stamp" && ! -L "${dir%/}" ]] || continue
+      pkg=$(basename "$dir")
+      if [[ -z ${sources[$pkg]:-} || ! -f ${sources[$pkg]}/Makefile ]]; then rm -rf -- "$dir"; fi
+    done
+  fi
 
   ( cd "$OUT" && find . -type f ! -name 'manifest.txt' ! -name '.*' ! -name '*.stamp*' | sed 's|^\./||' | sort ) > "$OUT/manifest.txt"
   log "产物清单:"

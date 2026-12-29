@@ -60,6 +60,31 @@ class CacheCleanupTests(unittest.TestCase):
         self.assertEqual(select_obsolete([raw, ready], REF), [raw])
         self.assertEqual(select_obsolete([raw], REF), [])
 
+    def test_migrate_downloads_only_when_shared_is_nonempty(self):
+        for kind in ("gomod", "cargo"):
+            old = [entry(1, f"prebuild-{kind}-x86_64"), entry(2, f"prebuild-{kind}-aarch64_generic")]
+            new = entry(3, f"prebuild-{kind}-shared")
+            self.assertEqual(select_obsolete(old, REF), [])
+            self.assertEqual(select_obsolete(old + [dict(new, size_in_bytes=0)], REF), [])
+            self.assertEqual(select_obsolete(old + [dict(new, ref="refs/heads/other")], REF), [])
+            self.assertCountEqual(select_obsolete(old + [new], REF), old)
+
+    def test_legacy_zig_waits_for_both_replacements(self):
+        old = entry(1)
+        old["key"] = "setup-zig-cache-v2-prebuild-zig-x86_64-linux-0.17.1--123-1"
+        x = entry(2, "prebuild-zig-x86_64-0.17.1")
+        arm = entry(3, "prebuild-zig-aarch64_generic-0.17.1")
+        self.assertEqual(select_obsolete([old, x], REF), [])
+        self.assertEqual(select_obsolete([old, x, arm], REF), [old])
+        self.assertEqual(select_obsolete([arm, x, entry(4, "prebuild-zig-x86_64-0.17.1")], REF), [x])
+
+    def test_partial_generation_or_api_result_does_not_replace_good_cache(self):
+        self.assertEqual(select_obsolete([entry(1), dict(entry(2), size_in_bytes=0)], REF), [])
+        api = GitHubCacheAPI("owner/repo", "test-token")
+        with patch.object(api, "request", return_value={"total_count": 3, "actions_caches": [entry(1)]}):
+            with self.assertRaisesRegex(RuntimeError, "incomplete"):
+                api.list_caches(REF)
+
     def test_refuses_zero_retention(self):
         with self.assertRaises(ValueError):
             select_obsolete([], REF, keep=0)

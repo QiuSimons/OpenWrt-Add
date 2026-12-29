@@ -34,6 +34,7 @@ OpenWrt-Add/
 ├── .github/workflows/
 │   ├── Update_PKG.yml        # 定时同步上游源码 (每天 04:23 UTC+8 / 20:23 UTC)
 │   ├── periodic-maintenance.yml # 周期维护：v2ray-geodata 与 AppDPI
+│   ├── cleanup-caches.yml    # 构建完成（含失败、取消）后回收旧缓存
 │   └── build-feed.yml        # 回归、编译、验证与签名发布
 ├── core/                     # 管理总目录 (构建脚本、离线补丁、规则与工具)
 │   ├── scripts/              # 自动化同步主控及后处理脚本
@@ -105,7 +106,7 @@ bash core/scripts/check.sh
 
 需要 Linux、Bash、Python 3.9+、Go 1.22+、Git、patch 和常用 GNU 工具。安装 ShellCheck 时也会检查脚本。常规检查使用临时样例，不运行路由器部署逻辑。额外验证真实 SDK 时设置 `APPDPI_SDK_ARCHIVE` 和 `APPDPI_SDK_SHA256`（官方 x86_64 主机 SDK 归档及其发布摘要）。`ADD_TEST_APK` 可指定 SDK 的 apk 绝对路径。未提供的集成环境会明确跳过。
 
-普通插件只改 `packages.conf`；特殊同步在 `custom.sh`。新预编译组件在 `core/assets/prebuilt-packages.conf` 登记输入和输出，在 `prebuild_host.sh` 写对应构建函数。清单同时驱动缓存键、构建顺序和注入，二进制内容计入 APK 指纹。
+普通插件只改 `packages.conf`；特殊同步在 `custom.sh`。新预编译组件在 `core/assets/prebuilt-packages.conf` 登记输入和输出，在 `prebuild_host.sh` 写对应构建函数。清单同时驱动组件规划、构建顺序和注入，二进制内容计入 APK 指纹。
 
 ---
 
@@ -130,10 +131,17 @@ bash core/scripts/check.sh
   OUI、CDN、ZX 分别识别上游内置文件、脚本产物或已验证的原生下载。仅复用文件，不用旧目录覆盖新规则。生成脚本非零退出视为故障；脚本缺失或未提供某项时用独立 SDK 构建并检查该 APK。新增数据库或更名需更新 `appdpi_data.py` 的 `PACKAGES` 约定。
   `.data-refresh-date` 表示整批刷新日，数据包的 `.upstream-source-hash` 记录来源和各自版本日期，仅在打包副本设置 `DATA_VERSION`。单库补齐不抬高其他库版本。
 - 其余包（含依赖目标内核 BTF 的 vmlinux-btf）在 OpenWrt SDK 容器内正常编译。
-- SDK 使用 OpenWrt 原生 `CONFIG_CCACHE`，按架构和 SDK 版本复用插件及依赖的 C/C++ 编译结果，每组上限 512 MB。
-  首次构建按需预热，全部命中 APK 缓存时跳过编译。`make -C` 仍会运行，实际命中率看构建日志 `ccache.log`。
+- SDK 使用 OpenWrt 原生 `CONFIG_CCACHE`，按架构和 SDK 版本复用插件及依赖的 C/C++ 编译结果，每组上限 512 MB。APK 全部命中时跳过编译；仅访问时间或 ccache 计数变化不触发上传。
 - 验收分为正常、降级、拒绝三类。允许个别缺包并优先回填历史包；`core/assets/build-allow-missing.conf` 只豁免明确的缺失项。有效的指纹命中算当前产物，故障回填不算。清单为空、没有任何当前产物、损坏、未知架构、混入多个 SDK 或签名索引失败时拒绝发布。
 - 分发读取 SDK 的 APK 元数据，不按目录猜架构。`all` / `noarch` 在同一 SDK 的多个架构重复构建时，按来源路径排序选择第一份；专用包不得覆盖已有产物。
+
+### 缓存生命周期
+
+- 预编译先恢复对应架构最近的二进制，再按每个组件的来源、构建函数及工具链版本判断是否重建。Go 和 Rust 只在对应组件缺失时恢复依赖，honk 命中时不启动 Zig。
+- 两架构共享 Go 模块下载和 Cargo 的 `.crate` 归档，不合并解压树、可变索引或 Git 工作目录。两个 runner 只交付新增文件；单一合并任务按相对路径和内容去重，基线不一致或同名不同内容时不覆盖共享缓存。首轮可从旧架构缓存迁移。冷启动时并行 runner 仍可能同时下载同一缺失依赖。
+- Zig 安装包由 setup-zig 共享；Zig 编译目录按目标架构和编译器版本隔离。OpenWrt 的 `dl` 可能含同名不同内容的归档，和 APK、ccache 一样保持 SDK + 架构隔离。
+- GitHub 缓存不可原地修改。用前缀恢复，在本地增量更新，内容未变不上传；变化时保存完整新快照，旧代暂时保留。`Clean build caches` 仅由本仓库 master 的编译工作流结束事件触发，没有定时任务。按创建时间保留每个已知兼容族最新一份非空缓存，不动其他分支和未知键。
+- 只读试算：已配置 `GH_TOKEN` 后运行 `python3 core/scripts/prune_actions_cache.py --repo QiuSimons/OpenWrt-Add --ref refs/heads/master`，默认不执行删除。
 
 ### 1. 路由器在线安装
 

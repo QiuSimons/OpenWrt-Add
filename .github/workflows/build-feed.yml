@@ -64,6 +64,9 @@ jobs:
   prebuild:
     name: Prebuild ${{ matrix.arch }} binaries on host
     runs-on: ubuntu-latest
+    outputs:
+      x86_64: ${{ steps.after.outputs.x86_64 }}
+      aarch64_generic: ${{ steps.after.outputs.aarch64_generic }}
     strategy:
       fail-fast: false
       matrix:
@@ -75,20 +78,12 @@ jobs:
       - name: Checkout Source Code
         uses: actions/checkout@v7
 
-      - name: Resolve prebuilt inputs from package list
-        id: inputs
-        run: |
-          digest=$(bash core/scripts/prebuild_host.sh --key)
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-
       - name: Restore prebuilt binaries
-        id: prebuilt-cache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: prebuilt
-          key: prebuilt-bin-${{ matrix.arch }}-${{ steps.inputs.outputs.digest }}
-          restore-keys: |
-            prebuilt-bin-${{ matrix.arch }}-
+          key: prebuilt-bin-${{ matrix.arch }}-latest
+          restore-keys: prebuilt-bin-${{ matrix.arch }}-
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -97,40 +92,24 @@ jobs:
           check-latest: true
           cache: false
 
+      - name: Plan components using their build stamps
+        id: plan
+        env:
+          PLAN_ONLY: '1'
+        run: bash core/scripts/prebuild_host.sh "${{ matrix.arch }}" prebuilt
+
       - name: Resolve honk toolchain pins
         id: honk-pins
-        if: steps.prebuilt-cache.outputs.cache-hit != 'true'
-        shell: bash
+        if: steps.plan.outputs.honk == '1'
         run: |
-          set -euo pipefail
-          mk=apps/luci-app-daeuniverse/honk/Makefile
-          if [ -f "$mk" ] && grep -q '^HONK_SRC_VERSION:=' "$mk"; then
-            script_hash="$(sha256sum apps/luci-app-daeuniverse/honk/build_honk_core.sh apps/luci-app-daeuniverse/honk/honk_toolchain.sh | sha256sum | awk '{print $1}')"
-            prebuild_hash="$(sha256sum core/scripts/prebuild_host.sh | awk '{print $1}')"
-            src_ver="$(sed -n 's/^HONK_SRC_VERSION:=[[:space:]]*//p' "$mk" | tr -d ' \r\n')"
-            expected="${{ matrix.arch }} ${prebuild_hash} ${src_ver}_${script_hash}"
-            stamp_file="prebuilt/honk/.stamp"
-            bin_file="prebuilt/honk/bin/honk-core"
-            if [ -f "$stamp_file" ] && [ -s "$bin_file" ] && [ "$(cat "$stamp_file" 2>/dev/null)" = "$expected" ]; then
-              echo "honk is already cached and up to date (${src_ver}); skipping toolchain setup"
-              echo "available=true" >> "$GITHUB_OUTPUT"
-              echo "needed=false" >> "$GITHUB_OUTPUT"
-            else
-              echo "honk build needed (${src_ver}); resolving toolchain pins"
-              ./apps/luci-app-daeuniverse/honk/honk_toolchain.sh | tee "$RUNNER_TEMP/honk-toolchain.env"
-              . "$RUNNER_TEMP/honk-toolchain.env"
-              echo "zig_version=${ZIG_VERSION}" >> "$GITHUB_OUTPUT"
-              echo "available=true" >> "$GITHUB_OUTPUT"
-              echo "needed=true" >> "$GITHUB_OUTPUT"
-            fi
-          else
-            echo "honk Makefile not on the native build model; skip toolchain pins"
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "needed=false" >> "$GITHUB_OUTPUT"
-          fi
+          ./apps/luci-app-daeuniverse/honk/honk_toolchain.sh | tee "$RUNNER_TEMP/honk-toolchain.env"
+          . "$RUNNER_TEMP/honk-toolchain.env"
+          echo "zig_version=${ZIG_VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Install cross toolchain
-        if: steps.prebuilt-cache.outputs.cache-hit != 'true'
+        if: steps.plan.outputs.go == '1' || steps.plan.outputs.rust == '1'
+        env:
+          NEED_RUST: ${{ steps.plan.outputs.rust }}
         shell: bash
         run: |
           set -euo pipefail
@@ -144,17 +123,18 @@ jobs:
           need zstd zstd
           need cmake cmake
           need readelf binutils
-          # honk-core 的 BoringSSL/bindgen 依赖及 einat bpf 头文件依赖
-          sudo apt-get install -y -qq --no-install-recommends libclang-dev libbpf-dev
-          if [ "${{ matrix.arch }}" = "aarch64_generic" ]; then
-            need aarch64-linux-gnu-gcc gcc-aarch64-linux-gnu
-            rustup target add aarch64-unknown-linux-musl
-            echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
-          else
-            rustup target add x86_64-unknown-linux-musl
+          if [[ $NEED_RUST == 1 ]]; then
+            sudo apt-get install -y -qq --no-install-recommends libclang-dev libbpf-dev
+            if [ "${{ matrix.arch }}" = "aarch64_generic" ]; then
+              need aarch64-linux-gnu-gcc gcc-aarch64-linux-gnu
+              rustup target add aarch64-unknown-linux-musl
+              echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
+            else
+              rustup target add x86_64-unknown-linux-musl
+            fi
           fi
 
-          if [ -f "$RUNNER_TEMP/honk-toolchain.env" ] && [ "${{ steps.honk-pins.outputs.needed }}" = "true" ]; then
+          if [ -f "$RUNNER_TEMP/honk-toolchain.env" ]; then
             . "$RUNNER_TEMP/honk-toolchain.env"
             curl -fsSL --retry 3 -o /tmp/bpf-linker.tar.zst \
               "https://github.com/aya-rs/bpf-linker/releases/download/v${BPF_LINKER_VERSION}/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
@@ -167,35 +147,110 @@ jobs:
           llvm-strip --version | head -n 1
 
       - name: Setup Zig for musl C/C++ cross-compilation
-        if: steps.prebuilt-cache.outputs.cache-hit != 'true' && steps.honk-pins.outputs.available == 'true' && steps.honk-pins.outputs.needed == 'true'
+        if: steps.plan.outputs.honk == '1'
         uses: mlugg/setup-zig@v2
         with:
           version: ${{ steps.honk-pins.outputs.zig_version }}
+          use-cache: false
 
-      - name: Cache Go module downloads
-        if: steps.prebuilt-cache.outputs.cache-hit != 'true'
-        uses: actions/cache@v6
+      - name: Restore target Zig cache
+        if: steps.plan.outputs.honk == '1'
+        uses: actions/cache/restore@v6
+        with:
+          path: .zig-cache
+          key: prebuild-zig-${{ matrix.arch }}-${{ steps.honk-pins.outputs.zig_version }}-latest
+          restore-keys: prebuild-zig-${{ matrix.arch }}-${{ steps.honk-pins.outputs.zig_version }}-
+
+      - name: Restore shared gomod downloads
+        id: gomod
+        if: steps.plan.outputs.go == '1'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod/cache/download
+          key: prebuild-gomod-shared-latest
+          restore-keys: prebuild-gomod-shared-
+
+      - name: Bootstrap gomod from previous per-target cache
+        if: steps.plan.outputs.go == '1' && !steps.gomod.outputs.cache-matched-key
+        uses: actions/cache/restore@v6
         with:
           path: ~/go/pkg/mod
-          key: prebuild-gomod-${{ matrix.arch }}-${{ steps.inputs.outputs.digest }}
-          restore-keys: |
-            prebuild-gomod-${{ matrix.arch }}-
+          key: prebuild-gomod-${{ matrix.arch }}-latest
+          restore-keys: prebuild-gomod-${{ matrix.arch }}-
 
-      - name: Cache cargo registry
-        if: steps.prebuilt-cache.outputs.cache-hit != 'true'
-        uses: actions/cache@v6
+      - name: Restore shared cargo downloads
+        id: cargo
+        if: steps.plan.outputs.rust == '1'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cargo/registry/cache
+          key: prebuild-cargo-shared-latest
+          restore-keys: prebuild-cargo-shared-
+
+      - name: Bootstrap cargo from previous per-target cache
+        if: steps.plan.outputs.rust == '1' && !steps.cargo.outputs.cache-matched-key
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: prebuild-cargo-${{ matrix.arch }}-${{ steps.inputs.outputs.digest }}
-          restore-keys: |
-            prebuild-cargo-${{ matrix.arch }}-
+          key: prebuild-cargo-${{ matrix.arch }}-latest
+          restore-keys: prebuild-cargo-${{ matrix.arch }}-
 
-      - name: Prebuild host binaries
-        if: steps.prebuilt-cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: ./core/scripts/prebuild_host.sh "${{ matrix.arch }}" prebuilt
+      - name: Snapshot restored payloads
+        id: before
+        env:
+          GO_NEEDED: ${{ steps.plan.outputs.go }}
+          RUST_NEEDED: ${{ steps.plan.outputs.rust }}
+          ZIG_NEEDED: ${{ steps.plan.outputs.honk }}
+          GOMOD_KEY: ${{ steps.gomod.outputs.cache-matched-key }}
+          CARGO_KEY: ${{ steps.cargo.outputs.cache-matched-key }}
+        run: |
+          paths=(bin=prebuilt)
+          if [[ $GO_NEEDED == 1 ]]; then paths+=("gomod=$HOME/go/pkg/mod/cache/download"); fi
+          if [[ $RUST_NEEDED == 1 ]]; then paths+=("cargo=$HOME/.cargo/registry/cache"); fi
+          if [[ $ZIG_NEEDED == 1 ]]; then paths+=(zig=.zig-cache); fi
+          python3 core/scripts/cache_state.py before "${paths[@]}"
+          printf 'CACHE_PATHS=%s\n' "${paths[*]}" >> "$GITHUB_ENV"
+
+      - name: Build missing binaries and retire removed packages
+        run: bash core/scripts/prebuild_host.sh "${{ matrix.arch }}" prebuilt
+
+      - name: Detect changed payloads and new dependencies
+        id: after
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          read -ra paths <<< "$CACHE_PATHS"
+          python3 core/scripts/cache_state.py after "${paths[@]}"
+
+      - name: Save changed Zig objects
+        if: steps.after.outputs.zig != ''
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: .zig-cache
+          key: prebuild-zig-${{ matrix.arch }}-${{ steps.honk-pins.outputs.zig_version }}-${{ steps.after.outputs.zig }}
+
+      - name: Save changed binaries
+        if: steps.after.outputs.bin != ''
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: prebuilt
+          key: prebuilt-bin-${{ matrix.arch }}-${{ steps.after.outputs.bin }}
+
+      - name: Send only new dependency files to the shared writer
+        if: steps.after.outputs.gomod || steps.after.outputs.cargo
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: deps-${{ matrix.arch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/delta/
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
 
       - name: Upload prebuilt binaries
         uses: actions/upload-artifact@v7
@@ -204,6 +259,77 @@ jobs:
           path: prebuilt
           if-no-files-found: error
           retention-days: 1
+
+  # Both targets read the same downloads; only this job may publish their union.
+  merge-downloads:
+    needs: prebuild
+    if: needs.prebuild.outputs.x86_64 || needs.prebuild.outputs.aarch64_generic
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: deps-*-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/incoming
+
+      - name: Restore shared gomod downloads
+        id: gomod
+        if: contains(needs.prebuild.outputs.x86_64, 'gomod') || contains(needs.prebuild.outputs.aarch64_generic, 'gomod')
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod/cache/download
+          key: prebuild-gomod-shared-latest
+          restore-keys: |
+            prebuild-gomod-shared-
+
+      - name: Restore shared cargo downloads
+        id: cargo
+        if: contains(needs.prebuild.outputs.x86_64, 'cargo') || contains(needs.prebuild.outputs.aarch64_generic, 'cargo')
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cargo/registry/cache
+          key: prebuild-cargo-shared-latest
+          restore-keys: |
+            prebuild-cargo-shared-
+
+      - name: Merge both targets without overwriting conflicting modules
+        id: merge
+        env:
+          X86_DELTA: ${{ needs.prebuild.outputs.x86_64 }}
+          ARM_DELTA: ${{ needs.prebuild.outputs.aarch64_generic }}
+        run: |
+          check_delta() {
+            local arch=$1 types=$2 item
+            for item in ${types//,/ }; do
+              test -d "$RUNNER_TEMP/incoming/deps-$arch-$GITHUB_RUN_ATTEMPT/$item" || {
+                echo "::error::Missing cache delta: $arch/$item"; exit 1
+              }
+            done
+          }
+          check_delta x86_64 "$X86_DELTA"
+          check_delta aarch64_generic "$ARM_DELTA"
+          python3 core/scripts/cache_state.py merge "gomod=$HOME/go/pkg/mod/cache/download" "cargo=$HOME/.cargo/registry/cache"
+
+      - name: Publish shared gomod
+        if: steps.merge.outputs.gomod != ''
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ~/go/pkg/mod/cache/download
+          key: prebuild-gomod-shared-${{ steps.merge.outputs.gomod }}
+
+      - name: Publish shared cargo
+        if: steps.merge.outputs.cargo != ''
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cargo/registry/cache
+          key: prebuild-cargo-shared-${{ steps.merge.outputs.cargo }}
 
   build-packages:
     name: Build ${{ matrix.arch }}-openwrt-${{ matrix.sdk }}
@@ -258,21 +384,19 @@ jobs:
         shell: bash
         run: ./core/scripts/apply_prebuilt.sh staging_feed /prebuilt prebuilt
 
-      - name: Cache OpenWrt Package Downloads (dl)
-        uses: actions/cache@v6
+      - name: Restore SDK downloads
+        uses: actions/cache/restore@v6
         with:
           path: dl
-          key: ${{ matrix.arch }}-${{ matrix.sdk }}-dl-${{ hashFiles('staging_feed/**/Makefile') }}
-          restore-keys: |
-            ${{ matrix.arch }}-${{ matrix.sdk }}-dl-
+          key: ${{ matrix.arch }}-${{ matrix.sdk }}-dl-latest
+          restore-keys: ${{ matrix.arch }}-${{ matrix.sdk }}-dl-
 
       - name: Restore Incremental Package Cache
         uses: actions/cache/restore@v6
         with:
           path: cached_apks
-          key: ${{ matrix.arch }}-${{ matrix.sdk }}-apks-${{ github.sha }}
-          restore-keys: |
-            ${{ matrix.arch }}-${{ matrix.sdk }}-apks-
+          key: ${{ matrix.arch }}-${{ matrix.sdk }}-apks-latest
+          restore-keys: ${{ matrix.arch }}-${{ matrix.sdk }}-apks-
 
       - name: Restore SDK compiler cache
         id: ccache
@@ -280,13 +404,17 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/openwrt-ccache
-          key: ${{ matrix.arch }}-${{ matrix.sdk }}-ccache-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ matrix.arch }}-${{ matrix.sdk }}-ccache-latest
           restore-keys: ${{ matrix.arch }}-${{ matrix.sdk }}-ccache-
 
       - name: Ensure Cache and Working Directories
         shell: bash
         run: |
           mkdir -p cached_apks artifacts "${{ runner.temp }}/openwrt-ccache"
+
+      - name: Snapshot SDK cache payloads
+        id: before
+        run: python3 core/scripts/cache_state.py before dl=dl apks=cached_apks "ccache=$RUNNER_TEMP/openwrt-ccache"
 
       - name: Prepare cached OpenWrt SDK
         id: sdk-image
@@ -320,7 +448,7 @@ jobs:
       - name: Restore artifact ownership
         if: always()
         shell: bash
-        run: sudo chown -R "$USER:$USER" artifacts cached_apks "${{ runner.temp }}/openwrt-ccache"
+        run: sudo chown -R "$USER:$USER" artifacts cached_apks dl "${{ runner.temp }}/openwrt-ccache"
 
       - name: Show Built Files
         if: always()
@@ -371,21 +499,33 @@ jobs:
           path: dist/*.apk
           if-no-files-found: error
 
-      - name: Save Incremental Package Cache
-        if: success() && hashFiles('cached_apks/fingerprints.json') != ''
+      - name: Detect SDK cache changes
+        id: after
+        run: python3 core/scripts/cache_state.py after dl=dl apks=cached_apks "ccache=$RUNNER_TEMP/openwrt-ccache"
+
+      - name: Save changed SDK downloads
+        if: steps.after.outputs.dl != ''
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: dl
+          key: ${{ matrix.arch }}-${{ matrix.sdk }}-dl-${{ steps.after.outputs.dl }}
+
+      - name: Save changed incremental APKs
+        if: steps.after.outputs.apks != '' && hashFiles('cached_apks/fingerprints.json') != ''
         continue-on-error: true
         uses: actions/cache/save@v6
         with:
           path: cached_apks
-          key: ${{ matrix.arch }}-${{ matrix.sdk }}-apks-${{ github.sha }}-${{ github.run_id }}
+          key: ${{ matrix.arch }}-${{ matrix.sdk }}-apks-${{ steps.after.outputs.apks }}
 
-      - name: Save SDK compiler cache
-        if: success() && hashFiles('artifacts/ccache-updated') != ''
+      - name: Save changed compiler objects
+        if: steps.after.outputs.ccache != ''
         continue-on-error: true
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/openwrt-ccache
-          key: ${{ steps.ccache.outputs.cache-primary-key }}
+          key: ${{ matrix.arch }}-${{ matrix.sdk }}-ccache-${{ steps.after.outputs.ccache }}
 
   publish-feed:
     name: Smart Fan-out, Sign & Deploy Feed
@@ -481,29 +621,10 @@ jobs:
             if gh release upload latest-packages dist/openwrt-add-apks-bundle.tar.gz --clobber --repo "${{ github.repository }}"; then
               exit 0
             fi
-            sleep 5
+            if (( attempt < 3 )); then sleep 5; fi
           done
           exit 1
 
-  cleanup-caches:
-    name: Prune old CI cache generations
-    needs: [prebuild, build-packages, publish-feed]
-    # Job completion includes actions/cache post-save hooks. Cleanup must wait
-    # for every producer, including failed jobs, but not delay feed deployment.
-    if: ${{ always() && !cancelled() }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: write
-    steps:
-      - name: Checkout Source Code
-        uses: actions/checkout@v7
-      - name: Keep the latest cache per family and ref
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 core/scripts/prune_actions_cache.py --keep 1 --apply
-
-  # 构建失败时不发布、不部署；缓存清理不影响发布依赖链。
   deploy-feed:
     name: Deploy to GitHub Pages
     needs: publish-feed
