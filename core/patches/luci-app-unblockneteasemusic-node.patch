@@ -8,12 +8,12 @@ Subject: [PATCH] Update unblockneteasemusic
  1 file changed, 2 insertions(+)
 
 diff --git a/root/etc/init.d/unblockneteasemusic b/root/etc/init.d/unblockneteasemusic
-index 5b680d3d..1d8787a8 100755
+index c2b4069c..129b2c5c 100755
 --- a/root/etc/init.d/unblockneteasemusic
 +++ b/root/etc/init.d/unblockneteasemusic
-@@ -16,6 +16,8 @@ IPT_N="iptables -t nat"
- IPT_INPUT_RULE="unm_input_rule"
- FW4="$(command -v fw4)"
+@@ -24,6 +24,8 @@ FW4="$(command -v fw4)"
+ 	DNSMASQ_DIR="/tmp/dnsmasq.d"
+ fi
  
 +if [ "$(uci get unblockneteasemusic.config.enable)" = "1" ] && ! command -v node &> /dev/null; then opkg update &> /dev/null && opkg install node &> /dev/null; fi
 +

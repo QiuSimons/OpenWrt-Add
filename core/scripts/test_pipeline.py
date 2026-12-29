@@ -86,6 +86,77 @@ class PipelineTests(unittest.TestCase):
         self.invoke("bash", "-c", cmd, success=False)
         self.assertEqual(f.read_text(), "different\n")
 
+    def test_remove_upx_only_commands(self):
+        self.env["REPO_ROOT"] = str(self.root)
+        mk = self.root / "file browser/Makefile"
+        mk.parent.mkdir()
+        keep = "define Package/upx\nifneq ($(CONFIG_COMPRESS_UPX),)\n\tother-upx file\n\t# upx file\n"
+        mk.write_text(keep + "\tupx --best file\n\t$(STAGING_DIR_HOST)/bin/upx --lzma file\nendif\n")
+        for _ in range(2):
+            self.invoke("bash", SCRIPTS / "remove_upx.sh")
+            self.assertEqual(mk.read_text(), keep + "endif\n")
+
+    def test_patch_context_drift_is_bounded(self):
+        patches = self.root / "core/patches"
+        patches.mkdir(parents=True)
+        (patches / "change").write_text(
+            "--- a/f\n+++ b/f\n@@ -1,7 +1,7 @@\n a\n b\n c\n-old\n+new\n d\n e\n f\n")
+        cmd = f'REPO_ROOT="$PWD"; source "{SCRIPTS}/custom.sh"; apply_patch_checked . change'
+        path = self.root / "f"
+        for fuzz in (1, 2, 3):
+            with self.subTest(fuzz=fuzz):
+                rows = ["a", "b", "c", "old", "d", "e", "f"]
+                rows[:fuzz] = ["drift"] * fuzz
+                before = "\n".join(rows) + "\n"
+                path.write_text(before)
+                out = self.invoke("bash", "-c", cmd, success=fuzz <= 2)
+                if fuzz <= 2:
+                    self.assertIn(f"fuzz={fuzz}", out)
+                    self.invoke("bash", "-c", cmd)
+                    self.assertEqual(path.read_text(), before.replace("old", "new"))
+                else:
+                    self.assertEqual(path.read_text(), before)
+                self.assertFalse((self.root / "f.orig").exists())
+
+    def test_luci_patches_on_current_context(self):
+        fixtures = [
+            ("luci-app-einat-nat66.patch", "htdocs/luci-static/resources/view/einat.js", [
+                "\t\to.default = o.disabled;",
+                "\t\to.rmempty = false;",
+                "",
+                "\t\t//o = s.option(form.Flag, 'nat66', _('NAT66'));",
+                "\t\t//o.default = o.disabled;",
+                "\t\t//o.rmempty = false;",
+                "",
+                "\t\to = s.option(form.MultiValue, 'l4', _('Protocol'));",
+                "\t\to.default = ['udp', 'tcp'];",
+            ], "nat66"),
+            ("luci-app-unblockneteasemusic-node.patch", "root/etc/init.d/unblockneteasemusic", [
+                "\tDNSMASQ_DIR=\"/tmp/dnsmasq.d\"",
+                "fi",
+                "",
+                "is_enabled() {",
+                "\tlocal enabled",
+                "\tconfig_get_bool enabled \"$1\" \"$2\" \"${3:-0}\"",
+            ], "command -v node"),
+        ]
+        for patch, relative, lines, marker in fixtures:
+            with self.subTest(patch=patch):
+                path = self.root / relative
+                path.parent.mkdir(parents=True)
+                text = "\n".join(lines) + "\n"
+                path.write_text(text)
+                cmd = f'source "{SCRIPTS}/custom.sh"; apply_patch_checked . {patch}'
+                self.env["REPO_ROOT"] = str(SCRIPTS.parents[1])
+                first = self.invoke("bash", "-c", cmd)
+                self.assertNotIn("fuzz=", first)
+                applied = path.read_text()
+                self.assertNotEqual(applied, text)
+                self.assertEqual(applied.count(marker), 1)
+                self.assertNotIn("//o = s.option", applied)
+                self.invoke("bash", "-c", cmd)
+                self.assertEqual(path.read_text(), applied)
+
     def test_binary_inputs_invalidate_apk(self):
         package = self.root / "feed/demo"
         package.mkdir(parents=True)

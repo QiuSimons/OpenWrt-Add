@@ -1,1 +1,3 @@
 *.patch -text
+# Unified diff 的上下文标记是空格，后面允许保留源码的制表符缩进。
+core/patches/*.patch whitespace=-space-before-tab

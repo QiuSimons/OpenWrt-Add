@@ -13,17 +13,26 @@ if ! type log_info >/dev/null 2>&1; then
     log_err()  { echo -e "\033[31m[ERROR]\033[0m $*"; }
 fi
 
-# 正向应用和“已包含”分开判断；上下文漂移不得发布半套补丁。
+# 先精确匹配，最多忽略两行外围上下文。反向试套也用于确认已应用，避免重复插入。
 apply_patch_checked() {
-    local dir="$1" patch_file="$PATCH_DIR/$2" strip="${3:-1}"
-    local -a opts=(-d "$dir" -p"$strip" --fuzz=0 -l -i "$patch_file")
-    if patch "${opts[@]}" --dry-run --batch -N; then
-        patch "${opts[@]}" --batch -N
-    elif patch "${opts[@]}" --dry-run -R -f; then
-        log_info "上游已包含 $2"
-    else
-        log_err "补丁不适用: $2"; return 1
-    fi
+    local dir="$1" patch_file="$PATCH_DIR/$2" strip="${3:-1}" fuzz
+    local -a opts=(-d "$dir" -p"$strip" -l --no-backup-if-mismatch -i "$patch_file")
+    [ -s "$patch_file" ] || { log_err "补丁缺失: $2"; return 1; }
+    for fuzz in 0 1 2; do
+        if patch "${opts[@]}" --fuzz="$fuzz" --dry-run -R -f -s >/dev/null; then
+            log_info "上游已包含 $2 (fuzz=$fuzz)"
+            return 0
+        fi
+        if patch "${opts[@]}" --fuzz="$fuzz" --dry-run --batch -N -s >/dev/null; then
+            if (( fuzz > 0 )); then log_warn "$2 上下文漂移，使用 fuzz=$fuzz"; fi
+            patch "${opts[@]}" --fuzz="$fuzz" --batch -N || return 1
+            patch "${opts[@]}" --fuzz="$fuzz" --dry-run -R -f -s || {
+                log_err "补丁应用后校验失败: $2"; return 1
+            }
+            return 0
+        fi
+    done
+    log_err "补丁不适用: $2"; return 1
 }
 
 reject_sync() {

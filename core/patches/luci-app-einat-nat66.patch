@@ -8,10 +8,10 @@ Subject: [PATCH] nat66
  1 file changed, 3 insertions(+), 3 deletions(-)
 
 diff --git a/htdocs/luci-static/resources/view/einat.js b/htdocs/luci-static/resources/view/einat.js
-index ff92063..ca0a81c 100644
+index 571e75c..5357b36 100644
 --- a/htdocs/luci-static/resources/view/einat.js
 +++ b/htdocs/luci-static/resources/view/einat.js
-@@ -130,9 +130,9 @@ return view.extend({
+@@ -158,9 +158,9 @@ return view.extend({
  		o.default = o.disabled;
  		o.rmempty = false;
  
@@ -22,5 +22,5 @@ index ff92063..ca0a81c 100644
 +		o.default = o.disabled;
 +		o.rmempty = false;
  
- 		o = s.option(widgets.DeviceSelect, 'ifname', _('External interface'));
- 		o.multiple = false;
+ 		o = s.option(form.MultiValue, 'l4', _('Protocol'));
+ 		o.default = ['udp', 'tcp'];
