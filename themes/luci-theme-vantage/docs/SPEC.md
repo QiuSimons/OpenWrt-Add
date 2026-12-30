@@ -1016,14 +1016,17 @@ percent smaller than the text around it so it looks the same size.
   bridge's port): what that port carries for the access point's other
   networks is bridged on and counted once. The result reads a little high (the kernel counts a few bytes
   less a packet on the VLAN's device), and the counters since boot in
-  the line's details stay the device's. The main line, where it is one
-  port of a swconfig switch (its VLAN reaches this device as the line's
+  the line's details stay the device's. Any line that maps to one
+  dedicated port of a swconfig switch (its VLAN reaches this device as the line's
   device, tagged or untagged, and has that one port, which is in no
-  other VLAN of the switch: `model.lineChip`), is counted by that
+  other VLAN of the switch: `model.lineChip`), or a DSA WAN port whose
+  conduit shares a LAN VLAN where `luci.vantage.ports` reports the port's
+  own MIB counters, is counted by that
   port's own counters where the device gives them
-  (`luci.vantage.ports`, below, which reads the port the board file
-  names as WAN): the chip counts the line and nothing else, with or
-  without flow offloading. A port another VLAN uses too (IPTV beside
+  (`luci.vantage.ports`, below): the chip counts the line and nothing else, with or
+  without flow offloading. Where flow offloading is known to be off, a
+  PPPoE session or a DSA port over a shared device uses its own counters
+  instead of subtracting the VLANs. A port another VLAN uses too (IPTV beside
   the internet) is not taken: the chip would count both. The line is
   the chip's from the port's first reading, which gives no rate yet,
   and never shows another line's or the kernel's meanwhile. A poll that
@@ -1034,13 +1037,19 @@ percent smaller than the text around it so it looks the same size.
   last named it. The fast lane leaves such a line to the poll, and an
   answer of its own that comes in late, or for a device that is no
   longer the line's, changes nothing.
-  The other lines to the internet stay the kernel's.
-  Known limit, where the chip's counters are not to be had: with software flow
-  offloading the kernel does not count on a VLAN's device what an
-  offloaded connection brings in on it, only what it sends out there
-  (measured on 24.10's kernel, a bridge over the VLAN's device): the
-  line's upload is right, and its download still includes the upload.
-  Hardware offloading was not measured.
+  Where no dedicated WAN counter is available on a port shared with a
+  LAN VLAN, `luci.vantage routes` reports read-only flow offloading
+  state (`none`, `sw`, `hw`, or `null` when unknown, from the kernel
+  module's live reference count and the firewall defaults' two offloading
+  booleans, without granting the login access to `/etc/config/firewall`)
+  and each direction is checked separately: with software flow offloading
+  (`sw`) the kernel skips the VLAN's receive counter on offloaded uploads,
+  so download shows **Unavailable** with a short explanation while upload
+  (measured zeroes included) stays visible; with hardware flow offloading
+  (`hw`) or missing offload status (`null`) both directions show
+  **Unavailable**; the throughput chart leaves a gap, clears stale live
+  markers and starts a fresh measurement whenever the counter source or
+  reliability changes. Offloading settings are never modified.
 - **This device's addresses** (#213): the device's node in the network
   path shows the one address that reaches it (the LAN's on a router, its
   line's on an access point). A device with more networks has an IPv4
@@ -1101,7 +1110,7 @@ percent smaller than the text around it so it looks the same size.
   interface restarted is gone for a poll), saying so when none is
   reported. Its layout is the others': the same stored layouts as
   before, and one that does not mention the tile gets it where the
-  default has it (two columns wide under Clients on a wide screen); a
+  default has it (three columns wide under Clients on a wide screen); a
   layout arranged while no tunnel is reported keeps the tile's stored
   entry, hidden or not, where it was. A handshake dated ahead of the
   browser's clock counts as now.
@@ -1786,7 +1795,8 @@ percent smaller than the text around it so it looks the same size.
   answer to tell whether a full-tunnel VPN or its line carries ordinary
   traffic. `proxies` reads procd's `service list` over ubus inside rpcd,
   filters strictly to an allowlist of known proxy suites (`openclash`,
-  `passwall`, `passwall2`, `mihomo`, `nikki`, `homeproxy`, `sing-box`)
+  `passwall`, `passwall2`, `mihomo`, `nikki`, `homeproxy`, `shellcrash`,
+  `sing-box`)
   and returns only `{ id, running }` booleans (never command arguments,
   environment variables or other services); the network path shows each
   present suite and its running state on the main uplink (linking to its

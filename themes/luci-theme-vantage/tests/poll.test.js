@@ -189,7 +189,7 @@ test('the WireGuard tile: off without a tunnel and nothing moves for it; laid ou
 	self.paint();
 	assert.equal(b.frames.length, 1, 'the tile set changed');
 	b.frame();
-	assert.deepEqual([ off.slice(-1), self.lay.wg, wg.style['--c'], wg.style['--w'] ], [ [ false ], true, '0', '2' ]);
+	assert.deepEqual([ off.slice(-1), self.lay.wg, wg.style['--c'], wg.style['--w'] ], [ [ false ], true, '0', '3' ]);
 	assert.equal(parseFloat(wg.style['--y']), parseFloat(self.tiles.clients.style['--y']) + 200 + 14);
 	assert.deepEqual(places(), before, 'no other tile moved');
 	assert.equal(self.el.grid.style.height, height, 'beside the right-hand column: the page is no longer');
@@ -263,7 +263,7 @@ test('the UPnP tile: off without LuCI\'s UPnP status and nothing moves for it; l
 	self.paint();
 	assert.equal(b.frames.length, 1, 'the tile set changed');
 	b.frame();
-	assert.deepEqual([ off.slice(-1), self.lay.upnp, upnp.style['--c'], upnp.style['--w'] ], [ [ false ], true, '0', '2' ]);
+	assert.deepEqual([ off.slice(-1), self.lay.upnp, upnp.style['--c'], upnp.style['--w'] ], [ [ false ], true, '0', '3' ]);
 	assert.equal(parseFloat(upnp.style['--y']), parseFloat(self.tiles.wg.style['--y']) + 200 + 14);
 	assert.deepEqual(self.lay.list.map(e => e.id), [ 'hero', 'chart', 'radios', 'clients', 'sys', 'talk', 'ssids', 'wg', 'upnp', 'ports' ]);
 	/* the tiles before it in their places; the Ports tile one tile lower, under it */

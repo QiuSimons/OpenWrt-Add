@@ -76,6 +76,7 @@ function spawnUcode(cases, source, entries, board) {
 	const plugin = path.join(dir, 'luci.vantage');
 	const boardFile = path.join(dir, 'board.json');
 	const namesFile = path.join(dir, 'vantage'), override = path.join(dir, 'override');
+	const offloadFile = path.join(dir, 'offload_refcnt');
 	try {
 		const src = source == null ? fs.readFileSync(PLUGIN, 'utf8') : source;
 		fs.writeFileSync(file, JSON.stringify(cases));
@@ -83,15 +84,16 @@ function spawnUcode(cases, source, entries, board) {
 		const net = fakeNet(dir, entries == null ? 3 : entries);
 		fs.writeFileSync(plugin, src.replace(/^const NET = .*$/m, () => 'const NET = ' + JSON.stringify(net) + ';')
 			.replace(/^const BOARD = .*$/m, () => 'const BOARD = ' + JSON.stringify(boardFile) + ';')
+			.replace(/^const OFFLOAD_REFCNT = .*$/m, () => 'const OFFLOAD_REFCNT = ' + JSON.stringify(offloadFile) + ';')
 			.replace(/^const CONFIG_FILE = .*$/m, () => 'const CONFIG_FILE = ' + JSON.stringify(namesFile) + ';')
 			.replace(/^const CONFIG_OVERRIDE = .*$/m, () => 'const CONFIG_OVERRIDE = ' + JSON.stringify(override) + ';'));
 		const args = [ '-L', path.join(__dirname, 'ucode/stubs') ];
 		const lib = path.join(path.dirname(UCODE), '../lib/ucode');
 		if (fs.existsSync(lib)) args.push('-L', lib);
-		args.push('-D', 'PLUGIN=' + plugin, '-D', 'CASES=' + file, '-D', 'NET=' + net, '-D', 'VANTAGE_FILE=' + namesFile, '-D', 'OVERRIDE=' + override, path.join(__dirname, 'ucode/harness.uc'));
+		args.push('-D', 'PLUGIN=' + plugin, '-D', 'CASES=' + file, '-D', 'NET=' + net, '-D', 'VANTAGE_FILE=' + namesFile, '-D', 'OVERRIDE=' + override, '-D', 'OFFLOAD_FILE=' + offloadFile, path.join(__dirname, 'ucode/harness.uc'));
 		return spawnSync(UCODE, args, { encoding: 'utf8' });
 	} finally {
-		for (const f of [ file, plugin, boardFile, namesFile, override ].concat(BRIDGES.map(b => path.join(dir, 'net', b, 'brforward')))) if (fs.existsSync(f)) fs.unlinkSync(f);
+		for (const f of [ file, plugin, boardFile, namesFile, override, offloadFile ].concat(BRIDGES.map(b => path.join(dir, 'net', b, 'brforward')))) if (fs.existsSync(f)) fs.unlinkSync(f);
 		for (const d of BRIDGES.map(b => 'net/' + b).concat(WIFI_NET.map(w => 'net/' + w + '/phy80211'), WIFI_NET.map(w => 'net/' + w), QCA_NET.map(q => 'net/' + q + '/phy80211'), QCA_NET.map(q => 'net/' + q), [ 'net/ra0', 'net/eth0', 'net', '' ])) if (fs.existsSync(path.join(dir, d))) fs.rmdirSync(path.join(dir, d));
 	}
 }
@@ -166,7 +168,7 @@ function runShim(cases) {
 		const reply = c.method === 'wireless'
 			? shim.wirelessReply((c.ubus || {})['network.wireless status'] ?? null, c.wireless_uci ?? null, d => NETDEVS.includes(d), c.ifaces ?? null)
 			: c.method === 'wired' ? wiredShim(c)
-			: c.method === 'routes' ? { routes: shim.routes(c.lookup ?? null) }
+			: c.method === 'routes' ? { routes: shim.routes(c.lookup ?? null), offload: shim.offload(Object.prototype.hasOwnProperty.call(c, 'firewall_uci') ? c.firewall_uci : [], c.offload_refcnt == null ? null : String(c.offload_refcnt)) }
 			: c.method === 'proxies' ? { suites: shim.proxies((c.ubus || {})['service list'] ?? null) }
 			: c.method === 'survey' ? { results: shim.survey((c.args || {}).device, (c.survey && typeof c.survey === 'object') ? c.survey[(c.args || {}).device] : null, d => WIFI_NET.includes(d)) }
 			: c.method === 'stations' ? { stations: shim.stations((c.args || {}).device, (c.args || {}).macs, c.wireless_uci ?? null, d => NETDEVS.includes(d),
@@ -464,6 +466,17 @@ const BEHAVIOUR = [
 	{ method: 'routes', lookup: LOOKUPS.notSent },
 	{ method: 'routes', lookup: LOOKUPS.junk },
 	{ method: 'routes', lookup: LOOKUPS.both, args: { table: 100 } },
+	/* routes.offload (#166): firewall defaults + kernel module refcnt */
+	{ method: 'routes', lookup: LOOKUPS.both, firewall_uci: null },
+	{ method: 'routes', lookup: LOOKUPS.both, firewall_uci: [ { '.type': 'defaults', flow_offloading: '1' } ] },
+	{ method: 'routes', lookup: LOOKUPS.both, firewall_uci: [ { '.type': 'defaults', flow_offloading: '1', flow_offloading_hw: '1' } ] },
+	{ method: 'routes', lookup: LOOKUPS.both, firewall_uci: [ { '.type': 'defaults', flow_offloading: '0', flow_offloading_hw: '1' } ] },
+	{ method: 'routes', lookup: LOOKUPS.both, firewall_uci: [ { '.type': 'defaults', flow_offloading: 'maybe' } ] },
+	{ method: 'routes', lookup: LOOKUPS.both, firewall_uci: [ { '.type': 'defaults', flow_offloading: '1' } ], offload_refcnt: '0\n' },
+	{ method: 'routes', lookup: LOOKUPS.both, firewall_uci: [ { '.type': 'defaults', flow_offloading: '0' } ], offload_refcnt: '1\n' },
+	{ method: 'routes', lookup: LOOKUPS.both, firewall_uci: [ { '.type': 'defaults', flow_offloading: '1', flow_offloading_hw: '1' } ], offload_refcnt: '2\n' },
+	{ method: 'routes', lookup: LOOKUPS.both, firewall_uci: null, offload_refcnt: '0\n' },
+	{ method: 'routes', lookup: LOOKUPS.both, firewall_uci: null, offload_refcnt: '1\n' },
 	/* set_quiet (#110): one quiet section per muted MAC, beside the names */
 	{ method: 'set_quiet', args: { mac: '00-00-5E-00-53-21', quiet: true } },
 	{ method: 'set_quiet', sections: [ client('a', MAC, 'TV'), quietSec('q', MAC) ], args: { mac: MAC, quiet: true } },
@@ -1037,6 +1050,22 @@ test('stand-in: routes keeps the lookups\' default routes in the main table, dev
 	assert.deepEqual(shim.routes(shim.kernelLookup([ wan, wanb, wan6 ])), [ { family: 4, dev: 'eth0', metric: 0 }, { family: 6, dev: 'eth0', metric: 1024 } ]);
 	assert.deepEqual(shim.routes(shim.kernelLookup([ Object.assign({}, vpn, { metric: 5 }), wan ])), [ { family: 4, dev: 'eth0', metric: 0 } ]);
 	assert.deepEqual(shim.routes(shim.kernelLookup([])), []);
+});
+
+test('routes.offload: read-only flow offloading state from kernel refcnt and firewall defaults (#166)', () => {
+	const def = (sw, hw) => [ { '.type': 'defaults', ...(sw !== undefined ? { flow_offloading: sw } : {}), ...(hw !== undefined ? { flow_offloading_hw: hw } : {}) } ];
+	assert.equal(shim.offload([]), 'none');
+	assert.equal(shim.offload(def('0', '1')), 'none', 'flow_offloading_hw ignored without flow_offloading');
+	assert.equal(shim.offload(def('1')), 'sw');
+	assert.equal(shim.offload(def('yes', 'true')), 'hw');
+	assert.equal(shim.offload(null), null, 'missing firewall config and no sysfs -> unknown');
+	assert.equal(shim.offload(def('maybe')), null, 'unparseable boolean -> unknown');
+	assert.equal(shim.offload(def('1', 'maybe')), null, 'unparseable hw boolean -> unknown');
+	assert.equal(shim.offload(def('1', '1'), '0\n'), 'none', 'zero kernel refcnt overrides stopped/unapplied config');
+	assert.equal(shim.offload(null, '0\n'), 'none', 'zero kernel refcnt proves off even without firewall config');
+	assert.equal(shim.offload(def('0'), '1\n'), 'sw', 'custom nftables flowtable detected via kernel refcnt');
+	assert.equal(shim.offload(def('1', '1'), '2\n'), 'hw');
+	assert.equal(shim.offload(null, '1\n'), null, 'active refcnt without firewall config cannot distinguish sw vs hw');
 });
 
 test('ucode plugin: crowded bridges are counted, not dumped', { skip: NO_UCODE }, () => {
@@ -2052,6 +2081,7 @@ test('proxies: allowlisted proxy suites return { id, running } only, never argv,
 		openclash: { instances: { clash: { running: true, command: [ '/etc/openclash/clash', '-t', 'secret-token' ], env: { API_SECRET: 'xyz' } } } },
 		passwall: { instances: { main: { running: false, command: [ '/usr/bin/xray' ] } } },
 		mihomo: { instances: { a: { running: false }, b: { running: true } } },
+		shellcrash: { instances: { instance1: { running: true, command: [ '/etc/ShellCrash/CrashCore', '-d', '/tmp/ShellCrash' ], env: { OIX_TOKEN: 'secret' } } } },
 		'sing-box': { instances: {} },
 		unknown_proxy: { instances: { main: { running: true } } }
 	};
@@ -2067,6 +2097,7 @@ test('proxies: allowlisted proxy suites return { id, running } only, never argv,
 			{ id: 'openclash', running: true },
 			{ id: 'passwall', running: false },
 			{ id: 'mihomo', running: true },
+			{ id: 'shellcrash', running: true },
 			{ id: 'sing-box', running: false }
 		] } },
 		{ status: 0, reply: { suites: [] } },

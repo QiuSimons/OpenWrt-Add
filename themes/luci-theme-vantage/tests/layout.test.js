@@ -113,7 +113,8 @@ test('the WireGuard tile: only with a tunnel; without one every layout is as it 
 	/* the other tiles' conditions stand: Wi-Fi tiles need Wi-Fi, with a tunnel too */
 	assert.equal(layout.available('radios', true, true), false);
 	assert.deepEqual(ids(layout.defaults('wide', true, true)), [ 'hero', 'chart', 'sys', 'clients', 'talk', 'wg' ]);
-	assert.deepEqual(layout.defaults('wide', false, true).slice(-1), [ { id: 'wg', c: 0, w: 2, hide: false } ], 'two columns under Clients');
+	assert.deepEqual(layout.defaults('wide', false, true).slice(-1), [ { id: 'wg', c: 0, w: 3, hide: false } ], 'three columns under Clients');
+	assert.deepEqual(layout.defaults('wide', true, true).slice(-1), [ { id: 'wg', c: 0, w: 3, hide: false } ], 'three columns under Clients on wired devices too');
 	assert.deepEqual(layout.defaults('narrow', false, true).slice(-1), [ { id: 'wg', c: 0, w: 1, hide: false } ]);
 	/* a stored layout that names it, read without a tunnel (a login that may not ask, an interface that is down) */
 	const stored = [ { id: 'wg', c: 0, w: 4 }, { id: 'hero', c: 0, w: 4 }, { id: 'chart', c: 0, w: 2, hide: true } ];
@@ -134,7 +135,7 @@ test('the WireGuard tile: a stored layout from before it gets the tile where the
 	const n = layout.normalize(old, 'wide', false, true);
 	/* after the tile that precedes it by default (the wireless networks), with its default place and width */
 	assert.deepEqual(ids(n), [ 'clients', 'hero', 'chart', 'radios', 'ssids', 'wg', 'sys', 'talk' ]);
-	assert.deepEqual(n[5], { id: 'wg', c: 0, w: 2, hide: false });
+	assert.deepEqual(n[5], { id: 'wg', c: 0, w: 3, hide: false });
 	assert.deepEqual(n.filter(e => e.id !== 'wg'), layout.normalize(old, 'wide', false), 'the others stay as stored');
 	/* the router's form of it (decode), and a wired device's, from before Top talkers was a tile there:
 	   that one after Clients, the tunnels' after it, each as its default has it */
@@ -144,7 +145,7 @@ test('the WireGuard tile: a stored layout from before it gets the tile where the
 	/* editing goes on as for any tile, and the result reads back */
 	let l = layout.resize(n, 'wg', 1, 'wide');
 	l = layout.setHidden(layout.move(l, 'wg', -1), 'wg', true);
-	assert.deepEqual(l[layout.indexOf(l, 'wg')], { id: 'wg', c: 0, w: 3, hide: true });
+	assert.deepEqual(l[layout.indexOf(l, 'wg')], { id: 'wg', c: 0, w: 4, hide: true });
 	assert.deepEqual(layout.normalize(layout.decode('wide=' + layout.encode(layout.compact(l))).wide, 'wide', false, true), l);
 });
 

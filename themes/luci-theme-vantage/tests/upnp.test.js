@@ -690,8 +690,8 @@ test('layout: the UPnP tile only with LuCI\'s UPnP status; without it every layo
 	/* where: after the WireGuard tile, before the Ports tile; under it on a wide screen, beside it on a mid one */
 	assert.deepEqual(ids(layout.defaults('wide', false, true, true, [], true)).slice(-3), [ 'wg', 'upnp', 'ports' ]);
 	const at = (tier, wired) => layout.defaults(tier, wired, false, false, [], true).filter(e => e.id === 'upnp')[0];
-	assert.deepEqual([ at('wide', false), at('mid', false), at('narrow', false) ], [ { id: 'upnp', c: 0, w: 2, hide: false }, { id: 'upnp', c: 1, w: 1, hide: false }, { id: 'upnp', c: 0, w: 1, hide: false } ]);
-	assert.deepEqual([ at('wide', true), at('mid', true), at('narrow', true) ], [ { id: 'upnp', c: 0, w: 2, hide: false }, { id: 'upnp', c: 0, w: 2, hide: false }, { id: 'upnp', c: 0, w: 1, hide: false } ]);
+	assert.deepEqual([ at('wide', false), at('mid', false), at('narrow', false) ], [ { id: 'upnp', c: 0, w: 3, hide: false }, { id: 'upnp', c: 1, w: 1, hide: false }, { id: 'upnp', c: 0, w: 1, hide: false } ]);
+	assert.deepEqual([ at('wide', true), at('mid', true), at('narrow', true) ], [ { id: 'upnp', c: 0, w: 3, hide: false }, { id: 'upnp', c: 0, w: 2, hide: false }, { id: 'upnp', c: 0, w: 1, hide: false } ]);
 });
 
 test('layout: a stored layout from before the tile loads as it was, and gets the tile where the default has it', () => {
@@ -702,7 +702,7 @@ test('layout: a stored layout from before the tile loads as it was, and gets the
 	assert.deepEqual(layout.normalize(old, 'wide', false, true, true), old.map(e => Object.assign({ hide: false }, e)), 'without UPnP: exactly the stored one');
 	const n = layout.normalize(old, 'wide', false, true, true, [], true);
 	assert.deepEqual(ids(n), [ 'clients', 'hero', 'chart', 'radios', 'ssids', 'sys', 'talk', 'wg', 'upnp', 'ports' ], 'after the tile that precedes it by default');
-	assert.deepEqual(n[8], { id: 'upnp', c: 0, w: 2, hide: false });
+	assert.deepEqual(n[8], { id: 'upnp', c: 0, w: 3, hide: false });
 	assert.deepEqual(n.filter(e => e.id !== 'upnp'), layout.normalize(old, 'wide', false, true, true), 'the others stay as stored');
 	/* the router's form of one, from before (decode), and one that names the tile, read where it does not exist */
 	const dec = layout.decode('wide=hero:0:4 clients:0:3 sys:3:1:h')['wide'];

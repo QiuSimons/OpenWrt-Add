@@ -169,11 +169,15 @@ labels and note with Hide details on. All three are still visible.
 
 **Slow data sources.** Bound the time and amount of output you read,
 including on failure. Check the final exit status before publishing a
-command's output. Avoid waiting on another rpcd call from a synchronous
-rpcd handler. For a slow source, follow the Tailscale example below
-and return a cached, filtered result while a viewer is present. Count
-all peers for the total, while keeping only the rows that fit the two
-lists of eight. A failed read is different from zero peers.
+command's output. Never call another rpcd-served ubus object from an
+in-process `/usr/share/rpcd/ucode/` handler: rpcd runs all in-process
+handlers on one event loop, so the nested ubus call deadlocks waiting on
+itself until it times out. Read the underlying data directly, use an
+executable `/usr/libexec/rpcd/` plugin, or for a slow source follow the
+Tailscale example below and return a cached, filtered result from a
+small service while a viewer is present. Count all peers for the total,
+while keeping only the rows that fit the two lists of eight. A failed
+read is different from zero peers.
 
 ## A complete example
 
@@ -346,3 +350,67 @@ Two traps on the way there (from a provider's field report, #129):
   the dashboard is open shows after a reload.
 - No actions, tables, free-form charts, colours or markup: numbers,
   short texts and two lists of 8 rows, drawn by the dashboard.
+
+## Uplink providers (experimental)
+
+A package can also annotate the WAN lines the dashboard already shows on
+the network path with its load balancer's state, without using one of the
+three provider tile slots.
+
+### What an uplink provider ships
+
+- **A ubus object `vantage.uplink.<id>`** with one method, `status`. It
+  takes no arguments and changes nothing. `<id>` is 1 to 7 lowercase
+  letters `a` to `z`.
+- **An rpcd ACL group `vantage-uplink-<id>`** that grants
+  `vantage.uplink.<id>` `status` to read, by exact name, and nothing
+  else. A grant by pattern counts for nothing.
+
+`vantage.uplink.<id>` is separate from `vantage.tile.<id>`; a package may
+ship both.
+
+### The answer
+
+```
+{ v: 1, title, every?, uplinks: [ uplink ] }
+uplink: { interface, role?, share4?, share6?, health?, note? }
+```
+
+| Field | What it may be | What the dashboard does with it |
+|---|---|---|
+| `v` | `1` | Required. |
+| `title` | text, 1 to 32 characters | Required. Shown with the id in the drawer, tooltips and Customize: `"Linkpool (lpool)"`. |
+| `every` | whole seconds, 5 to 60 | Minimum interval between reads on the slow poll. Missing or out of bounds defaults to `10`. |
+| `uplinks` | list, at most 16 | Required. May be empty. |
+| `interface` | netifd interface name, 1 to 15 characters (`A-Z a-z 0-9 _ . -`) | Required in every entry. Entries that do not match an uplink the dashboard currently shows are ignored. |
+| `role` | `'primary'`, `'overflow'` or `'standby'` | Shown on the WAN card's extra line and in the uplink drawer. |
+| `share4`, `share6` | number, `0` to `100` | Share of **new connections** in %, for IPv4 and IPv6, shown as sent. |
+| `health` | `'ok'`, `'warn'` or `'err'` | Status dot on the extra line and in the drawer. Never triggers a dashboard health check. |
+| `note` | fixed English phrase, up to 64 characters | Looked up in loaded LuCI catalogues and shown in the drawer only (never free text, addresses or ISP names). |
+
+`title` and `note` follow the same text sanitization rules as provider
+tiles. Invalid optional fields are omitted individually. The **whole
+answer is rejected** without `v: 1`, `title` or `uplinks`, with more than
+16 entries, with any entry missing a valid 1–15 character `interface`, or
+with duplicate `interface` entries.
+
+### Where it shows and how it is chosen
+
+- **WAN card:** keeps the kernel's IPv4 route weight tag where it is and
+  adds one line below the address: health dot, role and share (`"70% IPv4"`
+  when `share4` and `share6` differ, `"70% IPv6"` when only `share6` is
+  present). Hovering shows provenance (`"70% of new connections, reported
+  by Linkpool (lpool)"`).
+- **Uplink drawer:** lists role, connection share (both address families
+  when they differ), catalogue-translated `note` and `"Reported by
+  Linkpool (lpool)"`, visible on phones without hovering.
+- **Active provider (`option uplink` in `/etc/config/vantage_theme`):**
+  one provider is active and polled at a time. With nothing saved, the
+  first permitted provider by ID is used; `-` selects **None**; a saved
+  ID that is unavailable falls back to the dashboard's own data without
+  switching to another provider or overwriting the saved choice.
+- **Expiry:** an invalid answer clears the annotation immediately, as
+  does changing the selection in **Customize**. When a provider stops
+  answering (timeout, error, object gone), the last valid answer expires
+  after three refresh intervals (using `every` or the dashboard's slow
+  poll, whichever is longer) and at least 30 seconds.

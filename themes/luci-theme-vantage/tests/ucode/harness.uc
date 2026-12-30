@@ -41,7 +41,10 @@ for (let c in cases) {
 	if (c.override && writefile(OVERRIDE, '') == null)
 		die('harness: cannot write ' + OVERRIDE);
 
-	global.STUB = { sections: c.sections ?? [], others: c.others, committed: false, fail_commit: !!c.fail_commit, fail_set: c.fail_set, no_config: !!c.no_config, ubus: c.ubus ?? {}, wireless: c.wireless_uci, network: c.network_uci ?? 'no load', fdb: c.fdb, neigh: c.neigh, lookup: exists(c, 'lookup') ? c.lookup : 'no lookup', survey: exists(c, 'survey') ? c.survey : 'no survey', ifaces: c.ifaces, stations: exists(c, 'stations') ? c.stations : 'no stations' };
+	if (c.offload_refcnt != null && writefile(OFFLOAD_FILE, '' + c.offload_refcnt) == null)
+		die('harness: cannot write ' + OFFLOAD_FILE);
+
+	global.STUB = { sections: c.sections ?? [], others: c.others, committed: false, fail_commit: !!c.fail_commit, fail_set: c.fail_set, no_config: !!c.no_config, ubus: c.ubus ?? {}, wireless: c.wireless_uci, network: c.network_uci ?? 'no load', firewall: c.method == 'routes' ? (exists(c, 'firewall_uci') ? c.firewall_uci : []) : 'no load', fdb: c.fdb, neigh: c.neigh, lookup: exists(c, 'lookup') ? c.lookup : 'no lookup', survey: exists(c, 'survey') ? c.survey : 'no survey', ifaces: c.ifaces, stations: exists(c, 'stations') ? c.stations : 'no stations' };
 
 	if (writefile(VANTAGE_FILE, sprintf('%J', global.STUB.sections)) == null)
 		die('harness: cannot write ' + VANTAGE_FILE);
@@ -68,6 +71,9 @@ for (let c in cases) {
 
 	if (c.override)
 		unlink(OVERRIDE);
+
+	if (c.offload_refcnt != null)
+		unlink(OFFLOAD_FILE);
 
 	push(out, { status, reply, sections: global.STUB.sections, committed: global.STUB.committed });
 }

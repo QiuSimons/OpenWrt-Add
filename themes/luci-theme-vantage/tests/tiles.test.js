@@ -69,6 +69,11 @@ async function tilePolls(fn) {
 		c.t += c.took; c.took = 0;
 		return c.answer[id] ? c.answer[id]() : Promise.reject(new Error(GONE));
 	};
+	for (const id of [ 'lpool', 'mwan', 'oldlb' ]) REPLIES['vantage.uplink.' + id + ' status'] = (o, ...args) => {
+		c.calls.push([ 'up:' + id, args, o.nobatch === true, o.reject === true, o.params || null ]);
+		c.t += c.took; c.took = 0;
+		return c.answer['up:' + id] ? c.answer['up:' + id]() : Promise.reject(new Error(GONE));
+	};
 	c.fresh = () => { c.self = Object.create(view); };
 	c.fresh();
 	/* as plain objects: the view's have no prototype */
@@ -1243,4 +1248,99 @@ test('docs/TILES.md shows the example provider\'s two files as they are', () => 
 	const doc = fs.readFileSync(path.join(ROOT, 'docs/TILES.md'), 'utf8');
 	assert.ok(doc.includes('```json\n' + fs.readFileSync(ACL, 'utf8') + '```\n'), 'its ACL file');
 	assert.ok(doc.includes('```js\n' + fs.readFileSync(PLUGIN, 'utf8') + '```\n'), 'its plugin');
+});
+
+test('uplink providers (#312): active pick, unavailable fallback, immediate invalid clear, 3-interval/30s expiry and pendingView guard', async () => {
+	const uplinks = require('../dev/replay/uplinks');
+	assert.ok(model.uplinkProvider(uplinks.lpoolStatus()));
+	assert.ok(model.uplinkProvider(uplinks.mwanStatus()));
+
+	await tilePolls(async c => {
+		c.acl = dump({ 'vantage.uplink.lpool': [ 'status' ], 'vantage.uplink.mwan': [ 'status' ] });
+		c.answer['up:lpool'] = () => Promise.resolve(uplinks.lpoolStatus());
+		c.answer['up:mwan'] = () => Promise.resolve(uplinks.mwanStatus());
+
+		/* Default (no saved choice): polls only the first permitted provider by ID (lpool) */
+		await c.poll(0);
+		assert.equal(c.asked('up:lpool'), 1);
+		assert.equal(c.asked('up:mwan'), 0);
+		assert.equal(c.self.uplinkAnswer(c.t).id, 'lpool');
+		assert.equal(c.self.uplinkAnswer(c.t).byIface.wan.share4, 70);
+
+		/* Missing / failed answer keeps the last good one for 3 * max(10s, 5s) = 30s, then expires */
+		c.answer['up:lpool'] = () => Promise.reject(new Error('XHR request timed out'));
+		await c.poll(15000);
+		assert.equal(c.asked('up:lpool'), 2);
+		assert.equal(c.self.uplinkAnswer(c.t).id, 'lpool', 'still valid at 15 s');
+		assert.equal(c.self.uplinkAnswer(c.t + 15000).id, 'lpool', 'still valid at 30 s boundary');
+		assert.equal(c.self.uplinkAnswer(c.t + 15001), null, 'expired past 30 s');
+
+		/* Low-power mode extends minimum refresh interval to 30 s -> 90 s expiry */
+		const savedDoc = global.document;
+		global.document = { documentElement: { getAttribute: k => k === 'data-vt-power' ? 'low' : null } };
+		try {
+			assert.equal(c.self.uplinkAnswer(c.t + 74000).id, 'lpool', 'valid at 89 s under Low-power 30 s slow poll');
+			assert.equal(c.self.uplinkAnswer(c.t + 75001), null, 'expired past 90 s under Low-power');
+		} finally { global.document = savedDoc; }
+
+		/* Invalid answer clears annotation immediately */
+		c.answer['up:lpool'] = () => Promise.resolve(uplinks.lpoolStatus());
+		await c.poll(60000);
+		assert.equal(c.self.uplinkAnswer(c.t).id, 'lpool');
+		c.answer['up:lpool'] = () => Promise.resolve({ v: 1, title: 'Linkpool', uplinks: [ { interface: 'wan' }, { interface: 'wan' } ] });
+		await c.poll(60000);
+		assert.equal(c.self.uplinkAnswer(c.t), null, 'duplicate interface invalidates whole answer immediately');
+
+		/* Saved unavailable ID does not switch to another provider */
+		c.fresh();
+		c.self.uplinkPick = 'oldlb';
+		await c.poll(60000);
+		assert.equal(c.self.uplinkId, null);
+		assert.equal(c.self.uplinkAnswer(c.t), null);
+		assert.deepEqual(c.self.uplinkRows(), [
+			{ id: 'lpool', text: 'lpool' },
+			{ id: 'mwan', text: 'mwan' },
+			{ id: 'oldlb', text: 'oldlb (not available)' }
+		]);
+
+		/* None ('-') polls nobody */
+		c.fresh();
+		c.self.uplinkPick = '-';
+		const beforeCount = c.calls.length;
+		await c.poll(60000);
+		assert.equal(c.calls.filter(x => String(x[0]).startsWith('up:')).length,
+			c.calls.slice(0, beforeCount).filter(x => String(x[0]).startsWith('up:')).length);
+		assert.equal(c.self.uplinkAnswer(c.t), null);
+	});
+
+	/* pendingView cross-tab guard for option uplink (#315) */
+	const store = Object.create(null), savedWin = global.window, savedDoc = global.document;
+	global.window = { localStorage: {
+		getItem: k => Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null,
+		setItem: (k, v) => { store[k] = String(v); },
+		removeItem: k => { delete store[k]; }
+	} };
+	global.document = { documentElement: { getAttribute: k => k === 'data-vt-look-save' ? 'yes' : k === 'data-vt-look-uplink' ? 'oldlb' : '' } };
+	try {
+		const self = Object.create(view);
+		self.layouts = {};
+		self.chartStyle = 'overlay';
+		self.pathForm = 'full';
+		self.uplinkPick = 'oldlb';
+		/* Changing chart alone never overwrites option uplink */
+		self.viewChanged('chart');
+		store['vantage.chart.v1'] = 'mirror';
+		self.chartStyle = 'mirror';
+		assert.deepEqual(self.pendingView(), { chart: 'mirror' });
+		/* Changing uplink includes it only while localStorage still matches this tab */
+		store['vantage.uplink_provider.v1'] = 'mwan';
+		self.uplinkPick = 'mwan';
+		self.viewChanged('uplink');
+		assert.deepEqual(self.pendingView(), { chart: 'mirror', uplink: 'mwan' });
+		store['vantage.uplink_provider.v1'] = '-';
+		assert.deepEqual(self.pendingView(), { chart: 'mirror' }, 'another tab changed uplink: guarded');
+	} finally {
+		global.window = savedWin;
+		global.document = savedDoc;
+	}
 });

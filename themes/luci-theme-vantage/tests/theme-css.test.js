@@ -817,10 +817,14 @@ test('navigation: keep focus inside the row, leave room for loading, and reveal 
 	const load = themeRules.find(r => r.sel.includes('.vt-nav-loading'));
 	assert.match(load.body, /width:\s*var\(--nav-action\)/);
 	const hidden = themeRules.find(r => r.sel.includes('.vt-quick .vt-unpin') && r.body.includes('opacity: 0'));
+	assert.ok(hidden.sel.includes('.vt-quick .vt-pin-move'), 'the reorder grip hides with unpin on fine pointers');
 	assert.match(hidden.media, /hover: hover/);
 	assert.match(hidden.media, /pointer: fine/);
 	assert.ok(themeRules.some(r => r.media === hidden.media && r.sel.join(' ').includes(':focus-visible') &&
-		r.sel.join(' ').includes(':hover') && r.sel.join(' ').includes('.vt-unpin') && r.body.includes('opacity: 1')));
+		r.sel.join(' ').includes(':hover') && r.sel.join(' ').includes('.vt-unpin') &&
+		r.sel.join(' ').includes('.vt-pin-move') && r.body.includes('opacity: 1')));
+	const grip = themeRules.find(r => !r.media && r.sel.includes('.vt-quick .vt-pin-move'));
+	assert.match(grip.body, /touch-action:\s*none/);
 	const snapshots = themeRules.filter(r => r.body.includes('view-transition-name:'));
 	assert.deepEqual(snapshots.map(r => r.sel[0]), [
 		'html:not([data-vt-power="low"]) .vt-rail', 'html:not([data-vt-power="low"]) .vt-topbar'
@@ -873,4 +877,16 @@ test('loading: use the space left by the bars and footer, with still placeholder
 		assert.doesNotMatch(r.body, /infinite/);
 		assert.ok(r.sel.some(s => s.includes(':not([data-vt-power="low"])')));
 	}
+});
+
+test('Proton2025 Temperature (#387): chart SVG, controls and cards are scoped to the page and styled from tokens', () => {
+	const own = themeRules.filter(r => r.sel.some(s => /proton-temp|admin-status-realtime-temperature/.test(s)));
+	assert.ok(own.length >= 25, 'Proton2025 temperature rules present');
+	for (const r of own) {
+		for (const s of r.sel)
+			assert.match(s, /^body\[data-page="admin-status-realtime-temperature"\](?:\s|$)/, 'scoped to the page: ' + s);
+		assert.doesNotMatch(r.body, /#[0-9a-f]{3,8}\b/i, 'theme tokens, not literals: ' + r.sel.join(','));
+	}
+	assert.ok(own.some(r => r.sel.some(s => /proton-temp-chart-bg/.test(s) && /proton-temp-hover-layer/.test(s)) && /fill:\s*transparent/.test(r.body)));
+	assert.ok(own.some(r => r.sel.some(s => /proton-temp-grid-line/.test(s)) && /stroke:\s*var\(--v-chart-grid\)/.test(r.body)));
 });

@@ -777,6 +777,14 @@ test('a full-tunnel VPN rides over the line: the kernel\'s routes decide, withou
 	/* alone, the VPN is the line, with nothing riding on it */
 	const alone = model.resolveUplink([ LAN, vpn ], {});
 	assert.deepEqual([ alone.iface, alone.tunnel ], [ 'vpn', null ]);
+	/* AmneziaWG (#346): recognised as a riding tunnel by netifd proto or kernel devtype, never as a second WAN or Ethernet port */
+	const awg = { interface: 'awg0', up: true, proto: 'amneziawg', l3_device: 'awg0', device: 'awg0', metric: 5, route: [ { target: '0.0.0.0', mask: 0, nexthop: '0.0.0.0' } ] };
+	const awgRide = model.build({ ifaces: [ LAN, wanIf('wan', 'eth1', 20), awg ], devs: { eth1: { devtype: 'ethernet', 'link-supported': [ '1000baseT-Full' ], up: true, carrier: true }, awg0: { devtype: 'amneziawg', up: true, carrier: true } } });
+	assert.deepEqual(ride(awgRide), [ [ 'wan' ], 'awg0', [ 'lan' ] ]);
+	assert.deepEqual(awgRide.uplink.tunnel, { iface: 'awg0', proto: 'amneziawg', dev: 'awg0', metric: 5 });
+	assert.deepEqual(awgRide.ports.map(p => p.id), [ 'eth1' ]);
+	const awgDev = model.resolveUplink([ wanIf('wan', 'eth1', 20), { ...awg, proto: 'none' } ], { awg0: { devtype: 'amneziawg' } });
+	assert.deepEqual([ awgDev.iface, awgDev.tunnel && awgDev.tunnel.dev ], [ 'wan', 'awg0' ]);
 });
 
 test('build: lines past the four shown beside the main one stay networks', () => {
@@ -1367,32 +1375,55 @@ test('a VLAN with an IPv6-only interface listed first still uses its active IPv4
 	}
 });
 
-test('build: when a wired MAC ties on age across VLANs on a trunk port, the VLAN holding its address wins (#347)', () => {
+test('build: across addressed VLANs on the same trunk port, the VLAN holding the host\'s IPv4 address wins even when offloaded or stray PVID frames skew FDB age (#347)', () => {
 	const base = bridgeVlans();
 	const mac = '00:00:5e:00:53:03'; /* 203.0.113.30, on guest (br-lan.20) */
-	const tied = model.build(Object.assign({}, base, {
+	for (const fdb of [
+		[ { mac, port: 'sfp-lan', bridge: 'br-lan', vlan: 1, seen: 0 }, { mac, port: 'sfp-lan', bridge: 'br-lan', vlan: 20, seen: 0 } ],
+		[ { mac, port: 'sfp-lan', bridge: 'br-lan', vlan: 20, seen: 0 }, { mac, port: 'sfp-lan', bridge: 'br-lan', vlan: 1, seen: 0 } ],
+		/* stray PVID / offloaded traffic lag on the same trunk port: vlan 1 seen 0s, vlan 20 seen 30s (either order) */
+		[ { mac, port: 'sfp-lan', bridge: 'br-lan', vlan: 1, seen: 0 }, { mac, port: 'sfp-lan', bridge: 'br-lan', vlan: 20, seen: 30 } ],
+		[ { mac, port: 'sfp-lan', bridge: 'br-lan', vlan: 20, seen: 30 }, { mac, port: 'sfp-lan', bridge: 'br-lan', vlan: 1, seen: 0 } ]
+	]) {
+		const res = model.build(Object.assign({}, base, { fdb }));
+		assert.deepEqual([ res.wiredHosts[0].network, res.wiredHosts[0].vlan, res.wiredHosts[0].ips ], [ 'guest', 20, [ '203.0.113.30' ] ], JSON.stringify(fdb));
+	}
+
+	/* custom-named 802.1q bridge VLAN device (l3_device: 'vlan200', parent: 'br-lan', vid: 200) */
+	const custom = model.build({
+		ifaces: [
+			base.ifaces[0],
+			{ interface: 'vlan200', up: true, proto: 'static', l3_device: 'vlan200', device: 'vlan200', 'ipv4-address': [ { address: '203.0.113.1', mask: 24 } ], route: [] },
+			base.ifaces[3]
+		],
+		devs: Object.assign({}, base.devs, { vlan200: { devtype: 'vlan', parent: 'br-lan', vid: 200 } }),
+		hints: base.hints,
 		fdb: [
 			{ mac, port: 'sfp-lan', bridge: 'br-lan', vlan: 1, seen: 0 },
-			{ mac, port: 'sfp-lan', bridge: 'br-lan', vlan: 20, seen: 0 }
+			{ mac, port: 'sfp-lan', bridge: 'br-lan', vlan: 200, seen: 18 }
 		]
-	}));
-	assert.deepEqual([ tied.wiredHosts[0].network, tied.wiredHosts[0].vlan, tied.wiredHosts[0].ips ], [ 'guest', 20, [ '203.0.113.30' ] ]);
-	/* reverse order still picks guest */
-	const rev = model.build(Object.assign({}, base, {
-		fdb: [
-			{ mac, port: 'sfp-lan', bridge: 'br-lan', vlan: 20, seen: 0 },
-			{ mac, port: 'sfp-lan', bridge: 'br-lan', vlan: 1, seen: 0 }
-		]
-	}));
-	assert.deepEqual([ rev.wiredHosts[0].network, rev.wiredHosts[0].vlan, rev.wiredHosts[0].ips ], [ 'guest', 20, [ '203.0.113.30' ] ]);
-	/* a strictly fresher FDB entry still wins over an older one even if hints lag */
-	const fresher = model.build(Object.assign({}, base, {
+	});
+	assert.deepEqual([ custom.wiredHosts[0].network, custom.wiredHosts[0].vlan, custom.wiredHosts[0].ips ], [ 'vlan200', 200, [ '203.0.113.30' ] ]);
+
+	/* roaming to VLAN 1 on the same trunk port (hints now lists VLAN 1 IP alongside or instead of old VLAN 20 IP): fresher VLAN 1 wins */
+	const roamed = model.build(Object.assign({}, base, {
+		hints: Object.assign({}, base.hints, { '00:00:5E:00:53:03': { name: 'phone', ipaddrs: [ '192.0.2.30', '203.0.113.30' ] } }),
 		fdb: [
 			{ mac, port: 'sfp-lan', bridge: 'br-lan', vlan: 20, seen: 30 },
 			{ mac, port: 'sfp-lan', bridge: 'br-lan', vlan: 1, seen: 0 }
 		]
 	}));
-	assert.deepEqual([ fresher.wiredHosts[0].network, fresher.wiredHosts[0].vlan ], [ 'lan', 1 ]);
+	assert.deepEqual([ roamed.wiredHosts[0].network, roamed.wiredHosts[0].vlan, roamed.wiredHosts[0].ips ], [ 'lan', 1, [ '192.0.2.30' ] ]);
+
+	/* physical cable move to a different port: strictly fresher FDB entry wins immediately even if hints still lag */
+	const movedPort = model.build(Object.assign({}, base, {
+		devs: Object.assign({}, base.devs, { lan2: { speed: '1000F', carrier: true } }),
+		fdb: [
+			{ mac, port: 'sfp-lan', bridge: 'br-lan', vlan: 20, seen: 30 },
+			{ mac, port: 'lan2', bridge: 'br-lan', vlan: 1, seen: 0 }
+		]
+	}));
+	assert.deepEqual([ movedPort.wiredHosts[0].port, movedPort.wiredHosts[0].network, movedPort.wiredHosts[0].vlan ], [ 'lan2', 'lan', 1 ]);
 });
 
 /* #178: a router whose networks sit on the adapters themselves (lan on
@@ -3643,12 +3674,165 @@ test('proxies: keeps allowlisted suites in canonical order, drops unknown ids an
 		{ id: 'passwall', running: false },
 		{ id: 'passwall2', running: 'yes' },
 		{ id: 'nikki', running: true },
+		{ id: 'shellcrash', running: true },
 		{ id: '__proto__', running: true }
 	] }), [
 		{ id: 'openclash', name: 'OpenClash', running: true, page: [ 'admin', 'services', 'openclash' ] },
 		{ id: 'passwall', name: 'PassWall', running: false, page: [ 'admin', 'services', 'passwall' ] },
 		{ id: 'passwall2', name: 'PassWall 2', running: false, page: [ 'admin', 'services', 'passwall2' ] },
 		{ id: 'nikki', name: 'Nikki', running: true, page: [ 'admin', 'services', 'nikki' ] },
+		{ id: 'shellcrash', name: 'ShellCrash', running: true, page: null },
 		{ id: 'sing-box', name: 'sing-box', running: true, page: null }
 	]);
+	/* #388: HomeProxy / PassWall pull in sing-box as a core binary package whose own /etc/init.d/sing-box stays stopped */
+	assert.deepEqual(model.proxies({ suites: [
+		{ id: 'homeproxy', running: true },
+		{ id: 'sing-box', running: false }
+	] }), [
+		{ id: 'homeproxy', name: 'HomeProxy', running: true, page: [ 'admin', 'services', 'homeproxy' ] }
+	]);
+	assert.deepEqual(model.proxies({ suites: [ { id: 'sing-box', running: false } ] }), [], 'stopped standalone sing-box init script omitted');
+	assert.deepEqual(model.proxies({ suites: [
+		{ id: 'mihomo', running: false },
+		{ id: 'nikki', running: true }
+	] }), [
+		{ id: 'nikki', name: 'Nikki', running: true, page: [ 'admin', 'services', 'nikki' ] }
+	], 'idle mihomo omitted when nikki is present');
+	assert.deepEqual(model.proxies({ suites: [
+		{ id: 'mihomo', running: true },
+		{ id: 'nikki', running: false }
+	] }).map(x => x.id), [ 'mihomo', 'nikki' ], 'running mihomo still shown');
+	assert.deepEqual(model.proxies({ suites: [ { id: 'shellcrash', running: false } ] }), [
+		{ id: 'shellcrash', name: 'ShellCrash', running: false, page: null }
+	], 'stopped ShellCrash suite still shown (#398)');
+});
+
+test('shared WAN and LAN port rates (#166): prefer dedicated WAN counters and check each direction separately by offload state', () => {
+	const s = { rx_bytes: 1000, tx_bytes: 500 };
+	const vlan = { type: '8021q', devtype: 'vlan', parent: 'eth0', statistics: s };
+	const lan = { interface: 'lan', up: true, proto: 'static', device: 'br-lan', l3_device: 'br-lan', route: [] };
+	const wanDhcp = { interface: 'wan', up: true, proto: 'dhcp', device: 'eth0', l3_device: 'eth0',
+		'ipv4-address': [ { address: '203.0.113.10', mask: 24 } ], route: [ { target: '0.0.0.0', mask: 0, nexthop: '203.0.113.1' } ] };
+
+	/* PPPoE over shared eth0 + eth0.1: uses pppoe-wan alone when offload is known off, and eth0 - eth0.1 under sw offload */
+	const wanPpp = { ...wanDhcp, proto: 'pppoe', l3_device: 'pppoe-wan' };
+	const pppDevs = {
+		eth0: { devtype: 'ethernet', statistics: s },
+		'eth0.1': vlan,
+		'br-lan': { type: 'bridge', 'bridge-members': [ 'eth0.1' ], statistics: s },
+		'pppoe-wan': { statistics: { rx_bytes: 400, tx_bytes: 200 } }
+	};
+	const pppOff = model.build({ ifaces: [ lan, wanPpp ], devs: pppDevs, offload: 'none' }).uplink;
+	assert.deepEqual([ pppOff.statsDev, pppOff.minus, pppOff.unreliable ], [ 'pppoe-wan', [], null ], 'offload none: PPPoE session measures WAN alone');
+	const pppSw = model.build({ ifaces: [ lan, wanPpp ], devs: pppDevs, offload: 'sw' }).uplink;
+	assert.deepEqual([ pppSw.statsDev, pppSw.minus, pppSw.unreliable ], [ 'eth0', [ 'eth0.1' ], { rx: 'sw', tx: null } ], 'offload sw: falls back to underDev with rx unreliable');
+
+	/* DSA WAN port whose conduit eth0 also carries eth0.1: prefers switch MIB counters (dsa:wan), or wan netdev when offload is off */
+	const dsaWan = { ...wanDhcp, device: 'wan', l3_device: 'wan' };
+	const dsaDevs = {
+		eth0: { devtype: 'ethernet', statistics: s },
+		'eth0.1': vlan,
+		'br-lan': { type: 'bridge', 'bridge-members': [ 'eth0.1' ], statistics: s },
+		wan: { devtype: 'dsa', conduit: 'eth0', 'hw-tc-offload': true, statistics: { rx_bytes: 800, tx_bytes: 300 } }
+	};
+	const dsaChip = model.build({ ifaces: [ lan, dsaWan ], devs: dsaDevs, offload: 'hw', hw: { counters: { wan: { rx: 900, tx: 400, at: 100 } } } }).uplink;
+	assert.deepEqual([ dsaChip.statsDev, dsaChip.minus, dsaChip.chip, dsaChip.unreliable ],
+		[ 'wan', [], { dsa: 'wan', key: 'dsa:wan' }, null ], 'DSA switch MIB counter measures WAN alone even under hw offload');
+	const dsaOff = model.build({ ifaces: [ lan, dsaWan ], devs: dsaDevs, offload: 'none' }).uplink;
+	assert.deepEqual([ dsaOff.statsDev, dsaOff.minus, dsaOff.unreliable ], [ 'wan', [], null ], 'offload none: DSA port netdev measures WAN alone');
+
+	/* Untagged DHCP WAN on shared eth0 + eth0.1 without dedicated WAN counter: check each direction separately */
+	const sharedDevs = { eth0: { devtype: 'ethernet', statistics: s }, 'eth0.1': vlan, 'br-lan': { type: 'bridge', 'bridge-members': [ 'eth0.1' ], statistics: s } };
+	const rates = { eth0: { rx: 1000, tx: 500 }, 'eth0.1': { rx: 200, tx: 350 } };
+	const idleRates = { eth0: { rx: 400, tx: 400 }, 'eth0.1': { rx: 0, tx: 400 } };
+
+	const mNone = model.build({ ifaces: [ lan, wanDhcp ], devs: sharedDevs, offload: 'none' }).uplink;
+	assert.equal(mNone.unreliable, null);
+	assert.deepEqual(model.lineRate(mNone, rates), { rx: 800, tx: 150 });
+	assert.deepEqual(model.lineRate(mNone, idleRates), { rx: 400, tx: 0 });
+
+	const mSw = model.build({ ifaces: [ lan, wanDhcp ], devs: sharedDevs, offload: 'sw' }).uplink;
+	assert.deepEqual(mSw.unreliable, { rx: 'sw', tx: null });
+	assert.deepEqual(model.lineRate(mSw, rates), { rx: null, tx: 150 }, 'sw offload: download unavailable, upload reliable');
+	assert.deepEqual(model.lineRate(mSw, idleRates), { rx: null, tx: 0 }, 'sw offload: measured zero upload kept visible');
+
+	const mHw = model.build({ ifaces: [ lan, wanDhcp ], devs: sharedDevs, offload: 'hw' }).uplink;
+	assert.deepEqual(mHw.unreliable, { rx: 'hw', tx: 'hw' });
+	assert.deepEqual(model.lineRate(mHw, rates), { rx: null, tx: null });
+
+	const mUnknown = model.build({ ifaces: [ lan, wanDhcp ], devs: sharedDevs, offload: null }).uplink;
+	assert.deepEqual(mUnknown.unreliable, { rx: 'unknown', tx: 'unknown' }, 'missing offload status marks shared port directions unverified');
+	assert.deepEqual(model.lineRate(mUnknown, rates), { rx: null, tx: null });
+
+	/* Dedicated WAN port (minus empty): reliable in both directions regardless of offload or missing status */
+	for (const off of [ 'none', 'sw', 'hw', null ]) {
+		const ded = model.build({ ifaces: [ { ...wanDhcp, device: 'eth1', l3_device: 'eth1' } ], devs: { eth1: { devtype: 'ethernet', statistics: s } }, offload: off }).uplink;
+		assert.equal(ded.unreliable, null, String(off));
+	}
+});
+
+test('collectorMoves: hides on older collectors without moves, validates paired AP ids, bounds ages and counts 5-minute bounces (#310)', () => {
+	const a1 = { id: '0123456789abcdef', name: 'ap-hall' }, a2 = { id: 'fedcba9876543210', name: 'ap-den' };
+	assert.equal(model.collectorMoves(null, [ a1, a2 ]), null);
+	assert.equal(model.collectorMoves({ aps: [] }, [ a1, a2 ]), null, 'older collector without moves array');
+	assert.equal(model.collectorMoves({ aps: [], moves: 'bad' }, [ a1, a2 ]), null);
+	const m = '02:00:5e:20:00:12';
+	const res = model.collectorMoves({
+		moves: [
+			{ mac: m, from: a2.id, to: a1.id, band: '5g', age: 120 },
+			{ mac: m, from: a1.id, to: a2.id, band: '5g', age: 15 },
+			{ mac: m, from: a1.id, to: a2.id, band: '2g', age: 290 },
+			{ mac: m, from: a2.id, to: a1.id, band: '6g', age: 600 },
+			/* invalid: same AP, unknown AP, multicast MAC, negative or > 1800 age */
+			{ mac: m, from: a1.id, to: a1.id, band: '5g', age: 10 },
+			{ mac: m, from: a1.id, to: '1111111111111111', band: '5g', age: 10 },
+			{ mac: '01:00:5e:00:53:01', from: a1.id, to: a2.id, band: '5g', age: 10 },
+			{ mac: m, from: a1.id, to: a2.id, band: '5g', age: -1 },
+			{ mac: m, from: a1.id, to: a2.id, band: '5g', age: 1801 }
+		],
+		moveGaps: [ { age: 400, duration: 90 }, { age: -5, duration: 10 }, { age: 10, duration: 0 } ]
+	}, [ a1, a2 ]);
+	assert.equal(res.list.length, 4);
+	assert.deepEqual(res.byMac[m].map(x => [ x.fromName, x.toName, x.band, x.age ]), [
+		[ 'ap-hall', 'ap-den', '5g', 15 ],
+		[ 'ap-den', 'ap-hall', '5g', 120 ],
+		[ 'ap-hall', 'ap-den', '2g', 290 ],
+		[ 'ap-den', 'ap-hall', '6g', 600 ]
+	]);
+	assert.equal(res.recent5m[m], 3);
+	assert.deepEqual(res.gaps, [ { age: 400, duration: 90 } ]);
+});
+
+test('uplinkProvider: validates v1 schema, bounds every to 5-60s, enforces strict unique 1-15 char interfaces, and sanitizes optional fields (#312)', () => {
+	for (const bad of [
+		null, undefined, [], 'x', { v: 2, title: 'LB', uplinks: [] }, { v: 1, title: '   ', uplinks: [] },
+		{ v: 1, title: '\u2800', uplinks: [] }, { v: 1, title: 'LB' }, { v: 1, title: 'LB', uplinks: 'x' },
+		{ v: 1, title: 'LB', uplinks: Array.from({ length: 17 }, (_, i) => ({ interface: 'wan' + i })) },
+		{ v: 1, title: 'LB', uplinks: [ {} ] },
+		{ v: 1, title: 'LB', uplinks: [ { interface: 'wan_name_too_long16' } ] },
+		{ v: 1, title: 'LB', uplinks: [ { interface: 'wan;id' } ] },
+		{ v: 1, title: 'LB', uplinks: [ { interface: 'wan' }, { interface: 'wan' } ] }
+	]) {
+		assert.equal(model.uplinkProvider(bad), null, JSON.stringify(bad));
+	}
+
+	const ok = model.uplinkProvider({
+		v: 1, title: 'Linkpool', every: 25,
+		uplinks: [
+			{ interface: 'wan', role: 'primary', share4: 70, share6: 100, health: 'ok', note: 'Tracking online' },
+			{ interface: 'wanb.2', role: 'unknown', share4: -1, share6: 30, health: 'bad', note: '\u200d' },
+			{ interface: 'lte-0', role: 'standby', share4: 100.5, share6: 0, health: 'warn', note: 'x'.repeat(80) }
+		]
+	});
+	assert.equal(ok.title, 'Linkpool');
+	assert.equal(ok.every, 25);
+	assert.deepEqual(ok.byIface.wan, { interface: 'wan', role: 'primary', share4: 70, share6: 100, health: 'ok', note: 'Tracking online' });
+	assert.deepEqual(ok.byIface['wanb.2'], { interface: 'wanb.2', role: null, share4: null, share6: 30, health: null, note: null });
+	assert.equal(ok.byIface['lte-0'].share4, null);
+	assert.equal(ok.byIface['lte-0'].share6, 0);
+	assert.equal(Array.from(ok.byIface['lte-0'].note).length, 64);
+
+	/* every defaults to 10 when missing or outside 5..60 */
+	for (const [ raw, expected ] of [ [ undefined, 10 ], [ 4, 10 ], [ 61, 10 ], [ 300, 10 ], [ 7.5, 10 ], [ 5, 5 ], [ 60, 60 ] ])
+		assert.equal(model.uplinkProvider({ v: 1, title: 'LB', every: raw, uplinks: [] }).every, expected, String(raw));
 });

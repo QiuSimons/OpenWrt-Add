@@ -2225,3 +2225,153 @@ test('report: AP transmit power is optional, bounded and independent of radio mo
 	for (const result of [ rows, views ])
 		assert.deepEqual(result.map(r => r.ssids[0].txpower), powers.map((v, i) => i < 3 ? v : undefined));
 });
+
+test('collector: recent moves infer AP-to-AP roams, ignore delayed stale overlap, pause/resume, incomplete/capped lists, ambiguous overlaps, reboots and unpairing (#310)', { skip: NO_UCODE }, () => {
+	const AP3 = { id: '00000000000000a3', name: 'ap-loft', key: key(40), addr: '192.0.2.12', port: 22, mac: '00:00:5e:00:53:a3' };
+	const sta = (mac, connected) => ({ mac, ifname: 'phy0-ap0', signal: -54, rx_rate: 866000, tx_rate: 650000, rx_bytes: 1000, tx_bytes: 2000, ...(connected === undefined ? {} : { connected }) });
+	const rep = (n, stations, extra) => JSON.stringify(Object.assign({
+		v: 1, name: 'ap-' + n, model: 'Example AP', uptime: 500, mac: MAC(90 + n),
+		ssids: [ { ifname: 'phy0-ap0', bssid: MAC(16 + n), ssid: 'Home', freq: 5180, channel: 36 } ],
+		stations, ports: {}, wired: []
+	}, extra || {})) + '\n';
+
+	/* 1. A -> B while A still lists the client, followed by a delayed report from A: one move, no bounce back */
+	const m1 = MAC(32);
+	const overlap = runCollector({
+		aps: [ AP1, AP2 ],
+		hosts: {
+			'192.0.2.10': { out: rep(1, [ sta(m1, 50) ], { uptime: 100 }) },
+			'192.0.2.11': { out: rep(2, [], { uptime: 100 }) }
+		}
+	}, [
+		ASK, wait(2), ASK,
+		/* t=12: M roamed to AP2 4 s ago (began=8), while AP1 still lists stale M (connected=60 -> began=-48) */
+		{ write: [ 'hosts/192.0.2.10/out', rep(1, [ sta(m1, 60) ], { uptime: 110 }) ] },
+		{ write: [ 'hosts/192.0.2.11/out', rep(2, [ sta(m1, 4) ], { uptime: 110 }) ] },
+		wait(10), ASK,
+		/* t=22: delayed / next report from AP1 still lists stale M (connected=70) -> must not bounce back */
+		{ write: [ 'hosts/192.0.2.10/out', rep(1, [ sta(m1, 70) ], { uptime: 120 }) ] },
+		{ write: [ 'hosts/192.0.2.11/out', rep(2, [ sta(m1, 14) ], { uptime: 120 }) ] },
+		wait(10), ASK,
+		/* Pause > 60 s and resume after M moved back to AP1 during the pause: zero moves across the pause, gap recorded */
+		wait(120),
+		{ write: [ 'hosts/192.0.2.10/out', rep(1, [ sta(m1, 30) ], { uptime: 240 }) ] },
+		{ write: [ 'hosts/192.0.2.11/out', rep(2, [], { uptime: 240 }) ] },
+		ASK, wait(2), ASK
+	]);
+	assert.deepEqual(overlap.results[2].moves, []);
+	assert.deepEqual(overlap.results[6].moves.map(x => [ x.mac, x.from, x.to, x.band ]), [ [ m1, AP1.id, AP2.id, '5g' ] ]);
+	assert.deepEqual(overlap.results[10].moves.map(x => [ x.mac, x.from, x.to ]), [ [ m1, AP1.id, AP2.id ] ], 'delayed stale report from AP1 produces no bounce back');
+	const afterPause = overlap.results.at(-1);
+	assert.deepEqual(afterPause.moves.map(x => [ x.mac, x.from, x.to ]), [ [ m1, AP1.id, AP2.id ] ], 'move across idle pause is not recorded');
+	assert.equal(afterPause.moveGaps.length, 1, 'idle pause records a gap');
+	assert.ok(afterPause.moveGaps[0].duration >= 50);
+
+	/* 2. Failed radio read (incomplete: true) or legacy 256-station cap cannot prove departure for undated stations */
+	const m2 = MAC(33), m3 = MAC(34);
+	const undated = runCollector({
+		aps: [ AP1, AP2 ],
+		hosts: {
+			'192.0.2.10': { out: rep(1, [ sta(m2, null), sta(m3, null) ]) },
+			'192.0.2.11': { out: rep(2, []) }
+		}
+	}, [
+		ASK, wait(2),
+		/* AP1 has a failed radio read (incomplete: true) omitting m2 -> AP2 listing undated m2 cannot infer a move */
+		{ write: [ 'hosts/192.0.2.10/out', rep(1, [ sta(m3, null) ], { incomplete: true }) ] },
+		{ write: [ 'hosts/192.0.2.11/out', rep(2, [ sta(m2, null) ]) ] },
+		wait(10), ASK,
+		/* Legacy 256-station capped report without incomplete flag omitting m3 -> AP2 listing undated m3 cannot infer a move */
+		{ write: [ 'hosts/192.0.2.10/out', rep(1, Array.from({ length: 256 }, (_, i) => sta('02:00:5e:44:00:' + i.toString(16).padStart(2, '0'), 10))) ] },
+		{ write: [ 'hosts/192.0.2.11/out', rep(2, [ sta(m2, null), sta(m3, null) ]) ] },
+		wait(10), ASK,
+		/* Complete report without m3 (< 256 stations, no incomplete flag) proves departure */
+		{ write: [ 'hosts/192.0.2.10/out', rep(1, []) ] },
+		{ write: [ 'hosts/192.0.2.11/out', rep(2, [ sta(m3, null) ]) ] },
+		wait(10), ASK
+	]);
+	assert.deepEqual(undated.results[5].moves, [], 'failed radio read (incomplete: true) gives no move');
+	assert.deepEqual(undated.results[9].moves, [], '256-station capped legacy report gives no move');
+
+	/* Complete departure followed by sighting on AP2 for a fresh undated station m4 DOES record one move */
+	const m4 = MAC(35);
+	const cleanUndated = runCollector({
+		aps: [ AP1, AP2 ],
+		hosts: {
+			'192.0.2.10': { out: rep(1, [ sta(m4, null) ]) },
+			'192.0.2.11': { out: rep(2, []) }
+		}
+	}, [
+		ASK, wait(2),
+		{ write: [ 'hosts/192.0.2.10/out', rep(1, []) ] },
+		wait(10),
+		{ write: [ 'hosts/192.0.2.11/out', rep(2, [ sta(m4, null) ]) ] },
+		wait(10), ASK
+	]);
+	assert.deepEqual(cleanUndated.results.at(-1).moves.map(x => [ x.mac, x.from, x.to ]), [ [ m4, AP1.id, AP2.id ] ]);
+
+	/* 3. Ambiguous overlap, same-AP return, AP reboot baseline reset, unpairing history drop, 64-move / 30-min / 1024-station caps */
+	const amb = runCollector({
+		aps: [ AP1, AP2, AP3 ],
+		hosts: {
+			'192.0.2.10': { out: rep(1, [ sta(m1, 2) ], { uptime: 500 }) },
+			'192.0.2.11': { out: rep(2, [ sta(m1, 1) ], { uptime: 500 }) },
+			'192.0.2.12': { out: rep(3, [], { uptime: 500 }) }
+		}
+	}, [
+		ASK, wait(2), ASK,
+		/* AP1 ages m1 out after ambiguous overlap: still 0 moves */
+		{ write: [ 'hosts/192.0.2.10/out', rep(1, [], { uptime: 510 }) ] },
+		{ write: [ 'hosts/192.0.2.11/out', rep(2, [ sta(m1, 11) ], { uptime: 510 }) ] },
+		wait(10), ASK,
+		/* Leaving and returning to AP2: still 0 moves */
+		{ write: [ 'hosts/192.0.2.11/out', rep(2, [], { uptime: 520 }) ] },
+		wait(10),
+		{ write: [ 'hosts/192.0.2.11/out', rep(2, [ sta(m1, 2) ], { uptime: 530 }) ] },
+		wait(10), ASK,
+		/* Clear roam AP2 -> AP3 (while AP2 still lists stale m1 with connected=12) */
+		{ write: [ 'hosts/192.0.2.11/out', rep(2, [ sta(m1, 12) ], { uptime: 540 }) ] },
+		{ write: [ 'hosts/192.0.2.12/out', rep(3, [ sta(m1, 1) ], { uptime: 540 }) ] },
+		wait(10), ASK,
+		/* AP3 reboots (uptime drops to 5): resets baseline without recording a move */
+		{ write: [ 'hosts/192.0.2.11/out', rep(2, [], { uptime: 550 }) ] },
+		{ write: [ 'hosts/192.0.2.12/out', rep(3, [], { uptime: 5 }) ] },
+		{ write: [ 'hosts/192.0.2.10/out', rep(1, [ sta(m1, null) ], { uptime: 550 }) ] },
+		wait(10), ASK,
+		/* Unpairing AP3 drops its move history */
+		{ write: [ 'etc/vantage/aps.json', JSON.stringify([ AP1, AP2 ]) ] },
+		ASK
+	]);
+	assert.deepEqual(amb.results[2].moves, [], 'ambiguous overlap within tolerance skipped');
+	assert.deepEqual(amb.results[6].moves, [], 'aging out ambiguous overlap records no move');
+	assert.deepEqual(amb.results[11].moves, [], 'leaving and coming back to the same AP is no move');
+	assert.deepEqual(amb.results[15].moves.map(x => [ x.from, x.to ]), [ [ AP2.id, AP3.id ] ]);
+	assert.deepEqual(amb.results[20].moves.map(x => [ x.from, x.to ]), [ [ AP2.id, AP3.id ] ], 'AP3 reboot cleared its baseline without a false move');
+	assert.deepEqual(amb.results.at(-1).moves, [], 'unpairing AP3 dropped moves involving it');
+
+	/* Bounds: 64-move ring, 30-minute expiry and 1024-station cap */
+	const bounds = JSON.parse(spawnSync(UCODE, ucodeArgs().concat([ '-e', `
+		import * as vaps from 'vantage.aps';
+		let trk = vaps.move_state();
+		let a = '${AP1.id}', b = '${AP2.id}';
+		vaps.move_resume(trk, { [a]: true, [b]: true }, 100);
+		let big = [];
+		for (let i = 0; i < 1100; i++)
+			push(big, { mac: sprintf('02:00:5e:11:%02x:%02x', i / 256, i % 256), ifname: 'phy0-ap0', connected: 10 });
+		for (let chunk = 0; chunk < 5; chunk++) {
+			let r = vaps.normalize({ v: 1, ssids: [ { ifname: 'phy0-ap0', freq: 5180, channel: 36 } ], stations: slice(big, chunk * 220, (chunk + 1) * 220) });
+			vaps.move_report(trk, a, r, null, 100 + chunk);
+		}
+		let tracked = length(keys(trk.places));
+		for (let step = 0; step < 80; step++) {
+			let t = 200 + step * 10;
+			let ap = (step % 2 == 0) ? b : a;
+			let r = vaps.normalize({ v: 1, ssids: [ { ifname: 'phy0-ap0', freq: 5180, channel: 36 } ], stations: [ { mac: '02:00:5e:99:00:01', ifname: 'phy0-ap0', connected: 1 } ] });
+			vaps.move_report(trk, ap, r, null, t);
+		}
+		let capped = length(vaps.move_reply(trk, 1000).moves);
+		let expired = length(vaps.move_reply(trk, 1000 + 1801).moves);
+		printf('%J\\n', { tracked, capped, expired });
+	` ]), { encoding: 'utf8' }).stdout);
+	assert.deepEqual(bounds, { tracked: 1024, capped: 64, expired: 0 });
+});

@@ -156,6 +156,17 @@ async function launchCdpChromium(bin) {
 				async moveMouse(x, y) {
 					await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
 				},
+				async dragMouse(x1, y1, x2, y2, steps) {
+					const n = Math.max(2, steps || 8);
+					await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1, y: y1 });
+					await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: x1, y: y1, button: 'left', buttons: 1, clickCount: 1 });
+					for (let i = 1; i <= n; i++) {
+						const x = x1 + (x2 - x1) * (i / n);
+						const y = y1 + (y2 - y1) * (i / n);
+						await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'left', buttons: 1 });
+					}
+					await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x2, y: y2, button: 'left', buttons: 0, clickCount: 1 });
+				},
 				async forcedColors(on) {
 					await cdp.send('Emulation.setEmulatedMedia', { features: [ { name: 'forced-colors', value: on ? 'active' : 'none' } ] });
 				},
@@ -207,6 +218,12 @@ async function launchPlaywrightBrowser(pw, name) {
 				async goto(url) { await page.goto(url, { waitUntil: 'load' }); },
 				async setViewport(w, h) { await page.setViewportSize({ width: Math.round(w), height: Math.round(h) }); },
 				async moveMouse(x, y) { await page.mouse.move(x, y); },
+				async dragMouse(x1, y1, x2, y2, steps) {
+					await page.mouse.move(x1, y1);
+					await page.mouse.down();
+					await page.mouse.move(x2, y2, { steps: Math.max(2, steps || 8) });
+					await page.mouse.up();
+				},
 				async forcedColors(on) { await page.emulateMedia({ forcedColors: on ? 'active' : 'none' }); },
 				async evaluate(fn, arg) { return arg === undefined ? page.evaluate(fn) : page.evaluate(fn, arg); },
 				async close() { await ctx.close(); }
@@ -419,6 +436,176 @@ async function runSuite(driver, baseUrl) {
 					assert.ok(row.fits);
 				}
 			}
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+
+	await run('Proton2025 Temperature: chart plot stays transparent with visible lines, labels and controls in dark and light modes (#387)', async () => {
+		const page = await driver.newPage({ viewport: { width: 1440, height: 900 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=router');
+			await waitReady(page);
+			await page.evaluate(() => {
+				document.body.setAttribute('data-page', 'admin-status-realtime-temperature');
+				const ns = 'http://www.w3.org/2000/svg';
+				const svgEl = (tag, attrs, text) => {
+					const n = document.createElementNS(ns, tag);
+					for (const [ k, v ] of Object.entries(attrs || {})) n.setAttribute(k, v);
+					if (text != null) n.textContent = text;
+					return n;
+				};
+				const svg = svgEl('svg', { 'class': 'proton-temp-chart-svg', viewBox: '0 0 960 340' });
+				svg.appendChild(svgEl('rect', { x: '56', y: '18', width: '880', height: '282', 'class': 'proton-temp-chart-bg' }));
+				svg.appendChild(svgEl('line', { x1: '56', y1: '150', x2: '936', y2: '150', 'class': 'proton-temp-grid-line' }));
+				svg.appendChild(svgEl('line', { x1: '56', y1: '120', x2: '936', y2: '120', 'class': 'proton-temp-threshold proton-temp-threshold-warm' }));
+				svg.appendChild(svgEl('line', { x1: '56', y1: '80', x2: '936', y2: '80', 'class': 'proton-temp-threshold proton-temp-threshold-critical' }));
+				svg.appendChild(svgEl('line', { x1: '56', y1: '165', x2: '936', y2: '165', 'class': 'proton-temp-average-line' }));
+				svg.appendChild(svgEl('polygon', { points: '56,170 500,162 936,158 936,300 56,300', 'class': 'proton-temp-area', style: 'fill:#6bcf7f' }));
+				svg.appendChild(svgEl('polyline', { points: '56,170 500,162 936,158', 'class': 'proton-temp-line', style: 'stroke:#6bcf7f;stroke-dasharray:none' }));
+				svg.appendChild(svgEl('circle', { cx: '936', cy: '158', r: '4', 'class': 'proton-temp-point', style: 'fill:#6bcf7f' }));
+				svg.appendChild(svgEl('text', { x: '46', y: '154', 'class': 'proton-temp-axis-label', 'text-anchor': 'end' }, '57°C'));
+				svg.appendChild(svgEl('text', { x: '930', y: '114', 'class': 'proton-temp-threshold-label', 'text-anchor': 'end' }, '70°C'));
+				svg.appendChild(svgEl('text', { x: '926', y: '150', 'class': 'proton-temp-series-label', 'text-anchor': 'end' }, 'CPU Thermal 51.7°C'));
+				svg.appendChild(svgEl('line', { x1: '500', y1: '18', x2: '500', y2: '300', 'class': 'proton-temp-hover-guide' }));
+				svg.appendChild(svgEl('rect', { x: '56', y: '18', width: '880', height: '282', 'class': 'proton-temp-hover-layer' }));
+
+				const host = E('div', { id: 'view' }, [
+					E('div', { 'class': 'cbi-map proton-temp-realtime-page' }, [
+						E('div', { 'class': 'cbi-section proton-temp-chart-section' }, [
+							E('div', { 'class': 'proton-temp-chart-head' }, [
+								E('div', { 'class': 'proton-temp-chart-title-wrap' }, [ E('h3', { 'class': 'proton-temp-chart-title' }, [ 'Temperature history' ]) ]),
+								E('div', { 'class': 'proton-temp-chart-toolbar' }, [
+									E('span', { 'class': 'proton-temp-chart-toolbar-label' }, [ 'Window' ]),
+									E('div', { 'class': 'proton-temp-window-selector' }, [
+										E('button', { 'class': 'proton-temp-window-btn', type: 'button', 'data-active': 'true' }, [ '1 min' ]),
+										E('button', { 'class': 'proton-temp-window-btn', type: 'button', 'data-active': 'false' }, [ '5 min' ])
+									])
+								])
+							]),
+							E('div', { 'class': 'proton-temp-selector' }, [
+								E('button', { 'class': 'proton-temp-selector-chip proton-temp-selector-chip-all', type: 'button', 'data-active': 'true', style: '--sensor-color:var(--proton-muted)' }, [
+									E('span', { 'class': 'proton-temp-selector-label' }, [ 'All sensors' ])
+								]),
+								E('button', { 'class': 'proton-temp-selector-chip', type: 'button', 'data-active': 'false', style: '--sensor-color:#6bcf7f' }, [
+									E('span', { 'class': 'proton-temp-selector-label' }, [ 'CPU Thermal' ]),
+									E('span', { 'class': 'proton-temp-selector-meta' }, [ '51.7°C' ])
+								])
+							]),
+							E('div', { 'class': 'proton-temp-chart-summary' }, [
+								E('div', { 'class': 'proton-temp-summary-card' }, [
+									E('span', { 'class': 'proton-temp-summary-label' }, [ 'Sensors online' ]),
+									E('strong', { 'class': 'proton-temp-summary-value' }, [ '3' ])
+								]),
+								E('div', { 'class': 'proton-temp-summary-card' }, [
+									E('span', { 'class': 'proton-temp-summary-label' }, [ 'Current maximum' ]),
+									E('strong', { 'class': 'proton-temp-summary-value' }, [ '63.0°C' ])
+								])
+							]),
+							E('div', { 'class': 'proton-temp-chart-wrap' }, [
+								svg,
+								E('div', { 'class': 'proton-temp-chart-tooltip', hidden: 'hidden' })
+							])
+						]),
+						E('div', { 'class': 'cbi-section proton-temp-table-section' }, [
+							E('div', { 'class': 'table proton-temp-table' }, [
+								E('table', {}, [
+									E('thead', {}, [
+										E('tr', { 'class': 'tr table-titles' }, [
+											E('th', { 'class': 'th' }, [ 'Sensor' ]),
+											E('th', { 'class': 'th' }, [ 'Current' ]),
+											E('th', { 'class': 'th' }, [ 'Status' ])
+										])
+									]),
+									E('tbody', {}, [
+										E('tr', { 'class': 'tr' }, [
+											E('td', { 'class': 'td proton-temp-sensor-cell' }, [
+												E('span', { 'class': 'proton-temp-sensor-chip', style: '--sensor-color:#6bcf7f' }, [ 'CPU Thermal' ]),
+												E('div', { 'class': 'proton-temp-sensor-path' }, [ '/sys/class/hwmon/hwmon0/temp1_input' ])
+											]),
+											E('td', { 'class': 'td proton-temp-metric-value', 'data-label': 'Current' }, [ '51.7°C' ]),
+											E('td', { 'class': 'td proton-temp-status-cell', 'data-label': 'Status' }, [
+												E('span', { 'class': 'proton-temp-state-badge', 'data-level': 'warm' }, [ 'Warm' ])
+											])
+										])
+									])
+								])
+							])
+						])
+					])
+				]);
+				const main = document.querySelector('.vt-main') || document.body;
+				main.replaceChildren(host);
+			});
+
+			const inspect = () => page.evaluate(() => {
+				const cs = sel => getComputedStyle(document.querySelector(sel));
+				const transparent = v => v === 'none' || /^rgba\(\s*0,\s*0,\s*0,\s*0\s*\)$/.test(v);
+				const card = document.querySelector('.proton-temp-summary-card');
+				const lbl = card.querySelector('.proton-temp-summary-label').getBoundingClientRect();
+				const val = card.querySelector('.proton-temp-summary-value').getBoundingClientRect();
+				const chip = document.querySelectorAll('.proton-temp-selector-chip')[1];
+				const chipLbl = chip.querySelector('.proton-temp-selector-label').getBoundingClientRect();
+				const chipMeta = chip.querySelector('.proton-temp-selector-meta').getBoundingClientRect();
+				const allDot = getComputedStyle(document.querySelector('.proton-temp-selector-chip-all'), '::before').backgroundColor;
+				return {
+					bgTransparent: transparent(cs('.proton-temp-chart-bg').fill),
+					hoverTransparent: transparent(cs('.proton-temp-hover-layer').fill),
+					hoverEvents: cs('.proton-temp-hover-layer').pointerEvents,
+					gridStroke: cs('.proton-temp-grid-line').stroke,
+					warmStroke: cs('.proton-temp-threshold-warm').stroke,
+					critStroke: cs('.proton-temp-threshold-critical').stroke,
+					avgStroke: cs('.proton-temp-average-line').stroke,
+					lineFill: transparent(cs('.proton-temp-line').fill),
+					lineStroke: cs('.proton-temp-line').stroke,
+					areaOpacity: parseFloat(cs('.proton-temp-area').opacity),
+					axisFill: cs('.proton-temp-axis-label').fill,
+					svgHeight: Math.round(document.querySelector('.proton-temp-chart-svg').getBoundingClientRect().height),
+					tooltipPos: cs('.proton-temp-chart-tooltip').position,
+					tooltipHidden: getComputedStyle(document.querySelector('.proton-temp-chart-tooltip')).display === 'none',
+					cardStacked: val.top >= lbl.bottom - 1,
+					chipSeparated: chipMeta.left >= chipLbl.right + 4,
+					allDotPainted: !transparent(allDot),
+					seriesDisplay: cs('.proton-temp-series-label').display,
+					cellLabel: getComputedStyle(document.querySelector('.proton-temp-metric-value'), '::before').content,
+					cellAttr: document.querySelector('.proton-temp-metric-value').getAttribute('data-label'),
+					overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth
+				};
+			});
+
+			for (const dark of [ 'true', 'false' ]) {
+				await page.evaluate(d => document.documentElement.setAttribute('data-darkmode', d), dark);
+				await page.setViewport(1440, 900);
+				await waitReady(page);
+				const wide = await inspect();
+				assert.equal(wide.bgTransparent, true, 'plot background rect is transparent');
+				assert.equal(wide.hoverTransparent, true, 'topmost hover rect is transparent (not opaque black)');
+				assert.equal(wide.hoverEvents, 'all');
+				assert.notEqual(wide.gridStroke, 'none');
+				assert.notEqual(wide.warmStroke, 'none');
+				assert.notEqual(wide.critStroke, 'none');
+				assert.notEqual(wide.avgStroke, 'none');
+				assert.equal(wide.lineFill, true);
+				assert.notEqual(wide.lineStroke, 'none');
+				assert.ok(wide.areaOpacity > 0.1 && wide.areaOpacity < 0.4);
+				assert.notEqual(wide.axisFill, 'rgb(0, 0, 0)', 'axis labels use theme ink rather than unstyled SVG black');
+				assert.equal(wide.svgHeight, 340);
+				assert.equal(wide.tooltipPos, 'absolute');
+				assert.equal(wide.tooltipHidden, true);
+				assert.equal(wide.cardStacked, true);
+				assert.equal(wide.chipSeparated, true);
+				assert.equal(wide.allDotPainted, true);
+				assert.notEqual(wide.seriesDisplay, 'none');
+				assert.ok(wide.overflow <= 0, 'no horizontal overflow at 1440px');
+			}
+
+			await page.setViewport(320, 800);
+			await waitReady(page);
+			const phone = await inspect();
+			assert.equal(phone.svgHeight, 260);
+			assert.equal(phone.seriesDisplay, 'none');
+			assert.equal(phone.cellAttr, 'Current');
+			assert.match(phone.cellLabel, /Current|attr\(data-label\)/);
+			assert.ok(phone.overflow <= 0, 'no horizontal overflow at 320px');
 			assert.deepEqual(page.pageErrors, []);
 		} finally { await page.close(); }
 	});
@@ -1004,6 +1191,87 @@ async function runSuite(driver, baseUrl) {
 		}
 	});
 
+	for (const theme of [ 'vantage', 'bootstrap' ]) await run(`uplink providers (?scenario=uplinks&theme=${theme}): coexist with kernel weights, show drawer details and switch under Customize (#312)`, async () => {
+		const page = await driver.newPage({ viewport: { width: 390, height: 844 } });
+		const open = async () => { await page.goto(baseUrl + '/?scenario=uplinks&theme=' + theme); await waitReady(page); };
+		try {
+			await open();
+			const initial = await page.evaluate(async () => {
+				const v = window.__vantageView;
+				const cards = Array.from(document.querySelectorAll('.vt-node-gw')).map(n => ({
+					tag: n.querySelector('.vt-node-tag')?.textContent || '',
+					prov: n.querySelector('.vt-up-prov:not([hidden])')?.textContent || '',
+					tip: n.querySelector('.vt-up-prov:not([hidden])')?.getAttribute('title') || '',
+					dotOk: !!n.querySelector('.vt-up-prov-ok'),
+					dotWarn: !!n.querySelector('.vt-up-prov-warn')
+				}));
+				v.openDrawer('uplink', '');
+				await new Promise(f => requestAnimationFrame(f));
+				const drawerText = document.querySelector('.vt-drawer')?.textContent || '';
+				v.closeDrawer();
+				return { cards, drawerText, overflow: document.documentElement.scrollWidth - innerWidth };
+			});
+			assert.equal(initial.cards.length, 2);
+			assert.equal(initial.cards[0].tag, 'IPv4 weight 2', 'kernel IPv4 weight tag preserved on main WAN');
+			assert.equal(initial.cards[0].prov, 'Primary · 70% IPv4');
+			assert.equal(initial.cards[0].dotOk, true);
+			assert.match(initial.cards[0].tip, /70% of new IPv4 connections · 100% of new IPv6 connections, reported by Linkpool \(lpool\)/);
+			assert.equal(initial.cards[1].tag, 'IPv4 weight 1', 'kernel IPv4 weight tag preserved on secondary WAN');
+			assert.equal(initial.cards[1].prov, 'Overflow · 30%');
+			assert.equal(initial.cards[1].dotWarn, true);
+			assert.match(initial.drawerText, /Load balancing/);
+			assert.match(initial.drawerText, /70% of new IPv4 connections/);
+			assert.match(initial.drawerText, /100% of new IPv6 connections/);
+			assert.match(initial.drawerText, /Tracking online/);
+			assert.match(initial.drawerText, /Reported by Linkpool \(lpool\)/);
+			assert.ok(initial.overflow <= 0);
+
+			/* Switch to mwan in Customize, verify immediate switch and reload persistence, then switch to None */
+			const switched = await page.evaluate(async () => {
+				const v = window.__vantageView;
+				v.setEditing(true);
+				const sel = document.getElementById('vt-uplink-provider');
+				const opts = Array.from(sel.options, o => [ o.value, o.textContent ]);
+				sel.value = 'mwan';
+				sel.dispatchEvent(new Event('change', { bubbles: true }));
+				for (let i = 0; i < 50 && (!v.m.uplinkProvider || v.m.uplinkProvider.id !== 'mwan'); i++)
+					await new Promise(f => setTimeout(f, 20));
+				await new Promise(f => requestAnimationFrame(f));
+				return {
+					opts,
+					provs: Array.from(document.querySelectorAll('.vt-node-gw .vt-up-prov:not([hidden])'), e => e.textContent),
+					optsAfter: Array.from(sel.options, o => o.textContent)
+				};
+			});
+			assert.deepEqual(switched.opts, [ [ 'lpool', 'Linkpool (lpool)' ], [ 'mwan', 'mwan' ], [ '-', 'None' ] ]);
+			assert.deepEqual(switched.provs, [ 'Primary · 100%', 'Standby' ]);
+			assert.deepEqual(switched.optsAfter, [ 'Linkpool (lpool)', 'mwan3 (mwan)', 'None' ]);
+
+			await open();
+			const afterReload = await page.evaluate(() => Array.from(document.querySelectorAll('.vt-node-gw .vt-up-prov:not([hidden])'), e => e.textContent));
+			assert.deepEqual(afterReload, [ 'Primary · 100%', 'Standby' ]);
+
+			const cleared = await page.evaluate(() => {
+				const v = window.__vantageView;
+				v.setEditing(true);
+				const sel = document.getElementById('vt-uplink-provider');
+				sel.value = '-';
+				sel.dispatchEvent(new Event('change', { bubbles: true }));
+				return {
+					provs: document.querySelectorAll('.vt-node-gw .vt-up-prov:not([hidden])').length,
+					weights: Array.from(document.querySelectorAll('.vt-node-gw .vt-node-tag'), e => e.textContent)
+				};
+			});
+			assert.equal(cleared.provs, 0, 'None clears provider annotations immediately');
+			assert.deepEqual(cleared.weights, [ 'IPv4 weight 2', 'IPv4 weight 1' ], 'kernel weights remain intact');
+			assert.deepEqual(page.consoleErrors.filter(e => theme !== 'bootstrap' || !/404/.test(e)), []);
+			assert.deepEqual(page.pageErrors, []);
+		} finally {
+			await page.evaluate(() => { try { localStorage.removeItem('vantage.uplink_provider.v1'); } catch (e) {} }).catch(() => {});
+			await page.close();
+		}
+	});
+
 	await run('device icons: the picker wraps on a phone and keeps the selected appliance across a poll', async () => {
 		const page = await driver.newPage({ viewport: { width: 320, height: 800 } });
 		try {
@@ -1055,6 +1323,44 @@ async function runSuite(driver, baseUrl) {
 			assert.deepEqual(page.consoleErrors, []);
 			assert.deepEqual(page.pageErrors, []);
 		} finally { await page.close(); }
+	});
+
+	await run('paired AP: recent moves, pause gap and Roaming mark render under Vantage and Bootstrap (#310)', async () => {
+		for (const suffix of [ '', '&theme=bootstrap' ]) {
+			const page = await driver.newPage({ viewport: { width: 360, height: 800 } });
+			try {
+				await page.goto(baseUrl + '/?scenario=apmoves' + suffix);
+				await waitReady(page);
+				const info = await page.evaluate(async () => {
+					const v = window.__vantageView;
+					const pill = Array.from(document.querySelectorAll('#vt-clients .vt-pill')).find(el => el.textContent === 'Roaming');
+					v.openDrawer('client', '00:00:5e:00:53:42');
+					await new Promise(resolve => requestAnimationFrame(resolve));
+					const sec = document.querySelector('.vt-drawer .vt-dmoves');
+					const rows = sec ? Array.from(sec.querySelectorAll('.vt-dmove-row'), r => r.textContent) : [];
+					const sensCount = sec ? sec.querySelectorAll('.vt-sens').length : 0;
+					const overflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+					return {
+						pill: !!pill,
+						pillTitle: pill ? pill.getAttribute('title') : '',
+						hasWarn: !!(sec && sec.querySelector('.vt-banner-warn')),
+						rowCount: rows.length,
+						hasGap: rows.some(t => /Paused for 2m 0s/.test(t)),
+						sensCount,
+						overflow
+					};
+				});
+				assert.equal(info.pill, true);
+				assert.match(info.pillTitle, /At least 3 moves between paired access points in the last 5 minutes/);
+				assert.equal(info.hasWarn, true);
+				assert.equal(info.rowCount, 4);
+				assert.equal(info.hasGap, true);
+				assert.equal(info.sensCount, 6, 'all six AP names across the three moves are covered by vt-sens');
+				assert.ok(info.overflow <= 0);
+				assert.deepEqual(page.consoleErrors.filter(e => !suffix || !/404/.test(e)), []);
+				assert.deepEqual(page.pageErrors, []);
+			} finally { await page.close(); }
+		}
 	});
 
 	await run('Network path keeps both address families and one global connection count, including on phones (#344)', async () => {
@@ -1608,6 +1914,87 @@ async function runSuite(driver, baseUrl) {
 	});
 	await proxyTest('scenario=proxies', 'Vantage');
 	await proxyTest('scenario=proxies&theme=bootstrap', 'Bootstrap');
+
+	for (const theme of [ 'vantage', 'bootstrap' ]) await run(`Shared WAN + LAN VLAN port under flow offloading (?scenario=shared-offload&theme=${theme}): Unavailable download, reliable upload, drawer explanation and source-change reset (#166)`, async () => {
+		const page = await driver.newPage({ viewport: { width: 390, height: 844 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=shared-offload&theme=' + theme);
+			await waitReady(page);
+			/* Collect a second poll so upload has two samples */
+			await page.evaluate(() => window.__vantageTriggerPoll());
+			await waitLayout(page);
+			const sw = await page.evaluate(async () => {
+				const v = window.__vantageView;
+				document.querySelector('.vt-folded.vt-chart .vt-fold-btn')?.click();
+				await new Promise(f => requestAnimationFrame(() => requestAnimationFrame(f)));
+				const dn = document.querySelector('.vt-path > .vt-link-label .vt-link-down');
+				const up = document.querySelector('.vt-path > .vt-link-label .vt-link-up');
+				const note = document.querySelector('.vt-path > .vt-link-label .vt-link-note');
+				const mult = document.querySelector('.vt-mult');
+				const nows = Array.from(mult.querySelectorAll('.vt-mult-now b'), e => e.textContent.trim());
+				const dots = Array.from(mult.querySelectorAll('.vt-sk-dot'), e => e.className);
+				v.openDrawer('uplink', '');
+				await new Promise(f => requestAnimationFrame(f));
+				const drawerText = document.querySelector('.vt-drawer')?.textContent || '';
+				v.closeDrawer();
+				return {
+					dnText: dn.querySelector('b').textContent,
+					dnNa: dn.classList.contains('vt-link-na'),
+					dnTip: dn.getAttribute('title') || '',
+					upText: up.querySelector('b').textContent + ' ' + up.querySelector('small').textContent,
+					noteHidden: note.hidden,
+					noteText: note.textContent,
+					nows,
+					dots,
+					drawerText,
+					overflow: document.documentElement.scrollWidth - innerWidth
+				};
+			});
+			assert.equal(sw.dnText, 'Unavailable');
+			assert.equal(sw.dnNa, true);
+			assert.match(sw.dnTip, /software flow offloading is on: upload is counted as download too/);
+			assert.match(sw.upText, /^\d.*bit\/s$/, 'reliable upload rate remains visible: ' + sw.upText);
+			assert.equal(sw.noteHidden, false);
+			assert.equal(sw.noteText, 'shared port · flow offload');
+			assert.equal(sw.nows[0], '↓ Unavailable');
+			assert.match(sw.nows[1], /^↑ \d/);
+			assert.deepEqual(sw.dots, [ 'vt-sk-dot vt-dir-up' ], 'only reliable Upload has a live end-dot');
+			assert.match(sw.drawerText, /From networkUnavailable/);
+			assert.match(sw.drawerText, /software flow offloading is on: upload is counted as download too/);
+			assert.ok(sw.overflow <= 1, 'no horizontal overflow at 390px: ' + sw.overflow);
+
+			/* Switch to offload off -> starts fresh baseline, then measures both directions; then missing status -> both Unavailable */
+			const transitioned = await page.evaluate(async () => {
+				window.__vantageOffload = 'none';
+				await window.__vantageTriggerPoll();
+				const resetRate = window.__vantageView.st.uplinkRate;
+				await window.__vantageTriggerPoll();
+				await new Promise(f => requestAnimationFrame(f));
+				const both = [
+					document.querySelector('.vt-path > .vt-link-label .vt-link-down b').textContent,
+					document.querySelector('.vt-path > .vt-link-label .vt-link-up b').textContent,
+					document.querySelector('.vt-path > .vt-link-label .vt-link-note').hidden
+				];
+				window.__vantageOffload = null;
+				await window.__vantageTriggerPoll();
+				await new Promise(f => requestAnimationFrame(f));
+				const unknown = [
+					document.querySelector('.vt-path > .vt-link-label .vt-link-down b').textContent,
+					document.querySelector('.vt-path > .vt-link-label .vt-link-up b').textContent,
+					document.querySelector('.vt-path > .vt-link-label .vt-link-note').textContent
+				];
+				return { resetRate, both, unknown };
+			});
+			assert.equal(transitioned.resetRate, null, 'source change resets measurement immediately');
+			assert.match(transitioned.both[0], /^\d/);
+			assert.match(transitioned.both[1], /^\d/);
+			assert.equal(transitioned.both[2], true);
+			assert.deepEqual(transitioned.unknown, [ 'Unavailable', 'Unavailable', 'shared port · offload unknown' ]);
+
+			assert.deepEqual(page.consoleErrors.filter(e => theme !== 'bootstrap' || !/404/.test(e)), []);
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
 
 	await run('Theme palettes & custom colours: predefined dark/light palettes, auto-adapted overrides and theme-color meta', async () => {
 		const page = await driver.newPage({ viewport: { width: 1440, height: 900 } });

@@ -8258,7 +8258,7 @@ async function privateDashboard(scenario, stored, then) {
 	}
 }
 
-for (const scenario of [ 'router', 'compact', 'wired', 'sibling', 'mlo' ]) {
+for (const scenario of [ 'router', 'compact', 'wired', 'sibling', 'mlo', 'shared-offload', 'apmoves', 'uplinks' ]) {
 	test(`hide details (${scenario}): every name, address, MAC and SSID is inside a vt-sens element, and no tooltip names one`, async () => {
 		const { root, found } = await privateDashboard(scenario === 'router' ? undefined : scenario, { [PRIVATE_KEY]: '1' });
 		assert.ok(root.classList.contains('vt-private'), 'the stored setting is on at load');
@@ -8368,6 +8368,33 @@ test('paired AP: observed link warning and frame counts reach the row and drawer
 	delete station.txPackets;
 	delete station.txFailed;
 	assert.doesNotMatch(draw().body.textContent, /Frames to device/);
+
+	/* #310: older collector (no moves array) hides Recent moves; newer collector renders moves, pause gap and Roaming mark */
+	const secondAp = {
+		...hall(), id: '00000000000000b2', name: 'ap-den', addr: '192.0.2.11',
+		report: { ...accessPoint.report, mac: '02:00:5e:10:00:02', stations: [] }
+	};
+	self.m = apModel({ aps: [ accessPoint, secondAp ] });
+	assert.doesNotMatch(tree(self.drawerClient(station.mac).body).textContent, /Recent moves/, 'hidden when collector has no moves field');
+
+	self.m = apModel({
+		aps: [ accessPoint, secondAp ],
+		moves: [
+			{ mac: station.mac, from: secondAp.id, to: accessPoint.id, band: '5g', age: 20 },
+			{ mac: station.mac, from: accessPoint.id, to: secondAp.id, band: '5g', age: 90 },
+			{ mac: station.mac, from: secondAp.id, to: accessPoint.id, band: '5g', age: 200 }
+		],
+		moveGaps: [ { age: 500, duration: 120 } ]
+	});
+	const bouncing = self.m.clients.find(x => x.mac === station.mac);
+	const bRow = tree(self.clientCells(bouncing, 0));
+	const bBody = tree(self.drawerClient(station.mac).body);
+	assert.ok(bRow.find('vt-pill').some(n => n.textContent === 'Roaming' && /At least 3 moves/.test(n.getAttribute('title'))));
+	assert.match(bBody.textContent, /Recent moves/);
+	assert.match(bBody.textContent, /Inferred between paired access points/);
+	assert.match(bBody.textContent, /At least 3 moves between paired access points in the last 5 minutes\./);
+	assert.match(bBody.textContent, /ap-den → ap-hall/);
+	assert.match(bBody.textContent, /Paused for 2m 0s while no dashboard was open/);
 }));
 
 test('Support summary: includes versions, sampling, capabilities and counts, excludes sensitive/provider/error text, and marks hidden data unavailable', t => {
@@ -8578,4 +8605,94 @@ test('Proxies in the network path and uplink drawer: running/stopped badges, men
 	assert.equal(rows[1].children[0].tag, 'span');
 	assert.match(rows[1].textContent, /PassWall.*stopped/);
 	assert.match(rows[2].textContent, /sing-box.*running/);
+}));
+
+test('shared WAN and LAN port UI (#166): Unavailable with explanation, measured zero upload, cleared stale chart/sparkline live markers and sessionStorage reload', t => withFakeDom(() => {
+	const savedL = global.L, savedNow = Date.now;
+	let now = 1.8e12;
+	Date.now = () => now;
+	global.document.createElement = tag => new FNode(tag);
+	global.L = { env: { sessionid: '0123456789abcdef' }, url: (...p) => '/cgi-bin/luci/' + p.join('/') };
+	t.after(() => { global.L = savedL; Date.now = savedNow; });
+
+	const sess = Object.create(null);
+	global.window.sessionStorage = {
+		getItem: k => Object.prototype.hasOwnProperty.call(sess, k) ? sess[k] : null,
+		setItem: (k, v) => { sess[k] = String(v); }
+	};
+
+	const insight = load('vantage.insight');
+	const self = Object.create(dview);
+	self.initState({ board: {}, canWrite: false, canRdns: false, mdns: null });
+	self.el = {};
+	self.foldEls = {};
+	self.foldBtns = {};
+	self.folds = {};
+	const chartTile = self.buildChart();
+	const heroTile = self.buildHero();
+
+	/* Prior history with both directions measured, then software offload enabled with measured 0 bit/s upload */
+	const up = {
+		iface: 'wan', dev: 'eth0', l3dev: 'eth0', statsDev: 'eth0', minus: [ 'eth0.1' ],
+		unreliable: { rx: 'sw', tx: null }, isWan: true, up: true, carrier: true,
+		speed: { mbps: 1000, duplex: 'full' }, proto: 'dhcp', uptime: 120,
+		ipv4: [ '203.0.113.10/24' ], ipv6: [], dns: [ '203.0.113.1' ], gateway: '203.0.113.1',
+		defaultRoute: true, stats: { rx_bytes: 50000, tx_bytes: 20000 }
+	};
+	self.m = {
+		wired: false, device: { model: 'Router', uptime: 120, load: [ 0.1, 0.1, 0.1 ], storage: [] },
+		uplink: up, uplinks: [ up ], networks: [], addrNets: [], radios: [], ssids: [], clients: [], wiredHosts: [], accessPoints: [], ports: []
+	};
+	self.st.hist.net['up:wan'] = [
+		[ now - 20000, 40e6, 5e6 ],
+		[ now - 15000, 42e6, 6e6 ],
+		[ now - 10000, null, null ],
+		[ now - 5000, null, 0 ],
+		[ now, null, 0 ]
+	];
+	self.st.uplinkRate = { rx: null, tx: 0 };
+
+	/* 1. Network path: Download says Unavailable with explanation; measured 0 bit/s Upload stays visible */
+	self.paintHero();
+	assert.equal(self.hero.dnVal.textContent, 'Unavailable');
+	assert.equal(self.hero.dnUnit.textContent, '');
+	assert.ok(self.hero.dnEl.classList.contains('vt-link-na'));
+	assert.match(self.hero.dnEl.getAttribute('title'), /software flow offloading is on: upload is counted as download too/);
+	assert.equal(self.hero.upVal.textContent, '0', 'measured zero upload kept visible');
+	assert.equal(self.hero.upUnit.textContent, 'bit/s');
+	assert.equal(self.hero.linkNote.hidden, false);
+	assert.equal(self.hero.linkNote.textContent, 'shared port · flow offload');
+
+	/* 2. Health summary: keeps 0 bit/s upload headline and notes Download Unavailable */
+	const h = insight.health(self.m, { uplinkRate: self.st.uplinkRate, byChip: false })[0];
+	assert.equal(h.value, '↑ 0 bit/s');
+	assert.match(h.reason, /↓\u00a0Unavailable/);
+	assert.match(h.detail, /now 0 bit\/s up; download unavailable/);
+
+	/* 3. Throughput chart: Download readout is Unavailable with NO stale live dot; Upload readout is 0 bit/s WITH its live dot */
+	self.paintChart();
+	const nowEls = chartTile.find('vt-mult-now');
+	assert.match(nowEls[0].textContent, /↓ Unavailable/);
+	assert.match(nowEls[0].getAttribute('title'), /software flow offloading/);
+	assert.match(nowEls[1].textContent, /↑ 0 bit\/s/);
+	const liveDots = chartTile.find('vt-sk-dot');
+	assert.equal(liveDots.length, 1, 'stale Download live dot cleared; only Upload live dot remains');
+	assert.ok(liveDots[0].classList.contains('vt-dir-up'), 'remaining live dot belongs to Upload');
+
+	/* 4. Uplink drawer: From network says Unavailable, To network says 0 bit/s, explanation note shown, sparkline has 1 live dot */
+	const drw = new FNode('div');
+	append(drw, self.drawerUplink('').body);
+	const cards = drw.find('vt-dcard');
+	assert.match(cards[0].textContent, /From networkUnavailable/);
+	assert.match(cards[1].textContent, /To network0 bit\/s/);
+	assert.match(drw.find('vt-notes')[0].textContent, /software flow offloading is on: upload is counted as download too/);
+	assert.equal(drw.find('vt-sk-dot').length, 1);
+
+	/* 5. sessionStorage reload preserves partial [t, null, tx] and break [t, null, null] history */
+	self.storeDirty = true;
+	self.saveStore(true);
+	const reloaded = Object.create(dview);
+	reloaded.initState({ board: {}, canWrite: false, canRdns: false, mdns: null });
+	assert.deepEqual(reloaded.st.hist.net['up:wan'], self.st.hist.net['up:wan']);
+	assert.ok(heroTile);
 }));

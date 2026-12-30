@@ -87,7 +87,7 @@ const POLICY = {
 	set_quiet: { mac: 'string', quiet: 'boolean' }
 };
 
-const PROXY_SERVICES = [ 'openclash', 'passwall', 'passwall2', 'mihomo', 'nikki', 'homeproxy', 'sing-box' ];
+const PROXY_SERVICES = [ 'openclash', 'passwall', 'passwall2', 'mihomo', 'nikki', 'homeproxy', 'shellcrash', 'sing-box' ];
 
 function proxies(reply) {
 	const out = [];
@@ -213,6 +213,11 @@ function reduceWireless(status) {
    (config_get_bool; netifd takes '1' and 'true'), as the plugin's uci_true() */
 function uciTrue(v) {
 	return [ '1', 'on', 'true', 'yes', 'enabled' ].includes(v);
+}
+
+function uciBool(v) {
+	if (v == null) return false;
+	return uciTrue(v) ? true : [ '0', 'off', 'false', 'no', 'disabled' ].includes(v) ? false : null;
 }
 
 /* qcawificfg80211 (QSDK firmware such as QWRT), as the plugin's
@@ -634,6 +639,29 @@ function routes(answers) {
 	return out;
 }
 
+/* Read-only flow offloading state ('none', 'sw', 'hw' or null), matching
+   the plugin's offload() */
+function offload(sections, refcnt) {
+	const ref = typeof refcnt === 'string' ? refcnt.slice(0, 16).trim() : '';
+	const k = /^[0-9]{1,6}$/.test(ref) ? parseInt(ref, 10) : null;
+	if (k === 0) return 'none';
+	let sw = null, hw = false;
+	if (Array.isArray(sections)) {
+		sw = false;
+		for (const s of sections) {
+			if (!s || typeof s !== 'object' || s['.type'] !== 'defaults' || sw == null) continue;
+			const f = uciBool(s.flow_offloading), h = uciBool(s.flow_offloading_hw);
+			if (f == null || (f && h == null)) { sw = null; continue; }
+			if (f) {
+				sw = true;
+				if (h) hw = true;
+			}
+		}
+	}
+	if (sw == null) return null;
+	return (k != null || sw) ? (hw ? 'hw' : 'sw') : 'none';
+}
+
 /* The replay's kernel: the lookups' answers (for routes()) from netifd's
    routes as the kernel keeps them. netifd adds a route replacing one of
    the same family and metric, so of a tunnel's and its line's the
@@ -701,11 +729,11 @@ function call(store, method, args) {
 	}
 	if (method === 'routes') {
 		const dump = typeof store.ifaceDump === 'function' ? store.ifaceDump() : ((store.data('network.interface', 'dump', {}) || {}).interface || null);
-		return { result: [ 0, { routes: routes(kernelLookup(dump)) } ] };
+		return { result: [ 0, { routes: routes(kernelLookup(dump)), offload: offload(storeSections(store, 'firewall')) } ] };
 	}
 	if (method === 'proxies') return { result: [ 0, { suites: proxies(store.data('service', 'list', {})) } ] };
 	if (store.uciSeed) store.uciSeed(CONFIG, { main: { '.anonymous': false, '.type': 'vantage', '.name': 'main' } });
 	return { result: [ 0, (method === 'set_quiet' ? setQuiet : method === 'set_port' ? setPort : setAlias)(storeCursor(store), args) ] };
 }
 
-module.exports = { OBJECT, POLICY, PROXY_SERVICES, MAX_ALIASES, MAX_QUIET, MAX_PORT_NAMES, MAX_SURVEY, MAX_STATIONS, NAME_MAX, ICONS, normMac, validateName, reduceWireless, wirelessFromConfig, configRadios, wirelessReply, apVlans, thermal, crash, wired, neighbours, routes, proxies, kernelLookup, survey, stations, setAlias, setQuiet, setPort, argsOk, call };
+module.exports = { OBJECT, POLICY, PROXY_SERVICES, MAX_ALIASES, MAX_QUIET, MAX_PORT_NAMES, MAX_SURVEY, MAX_STATIONS, NAME_MAX, ICONS, normMac, validateName, reduceWireless, wirelessFromConfig, configRadios, wirelessReply, apVlans, thermal, crash, wired, neighbours, routes, offload, proxies, kernelLookup, survey, stations, setAlias, setQuiet, setPort, argsOk, call };

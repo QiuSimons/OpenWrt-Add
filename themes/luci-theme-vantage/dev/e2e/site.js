@@ -96,6 +96,131 @@ async function checkHoverMenu(driver, home) {
 	} finally { await page.close(); }
 }
 
+/* Pinned sidebar entries gain a reorder grip once more than one page is
+   pinned, support pointer dragging with Escape cancellation plus ArrowUp /
+   ArrowDown keyboard moves, and persist across reloads (#386). */
+async function checkPinnedReorder(driver, home) {
+	const page = await driver.newPage({ viewport: { width: 1280, height: 800 } });
+	try {
+		await page.goto(home + 'demo/');
+		const state = await page.evaluate(async () => {
+			await window.__vantageDemoReady;
+			if (document.documentElement.getAttribute('data-rail') !== 'pinned')
+				document.getElementById('vt-rail-pin').click();
+			const pinBtn = route => Array.from(document.querySelectorAll('#vt-rail-list .vt-nav-pin')).find(b => b.getAttribute('data-pin') === route);
+			const routes = Array.from(document.querySelectorAll('#vt-rail-list .vt-nav-pin'), b => b.getAttribute('data-pin')).slice(0, 5);
+			pinBtn(routes[0]).click();
+			const oneGrips = document.querySelectorAll('.vt-quick .vt-pin-move').length;
+			for (let i = 1; i < routes.length; i++) pinBtn(routes[i]).click();
+			const listOrder = () => Array.from(document.querySelectorAll('.vt-quick .vt-nav-row'), r => r.getAttribute('data-pin-row'));
+			const fiveGrips = document.querySelectorAll('.vt-quick .vt-pin-move').length;
+
+			/* Keep a MutationObserver watching for any removal of the dragged
+			   row; real pointer capture is lost if the row leaves the document. */
+			const row0 = Array.from(document.querySelectorAll('.vt-quick .vt-nav-row')).find(r => r.getAttribute('data-pin-row') === routes[0]);
+			const row3 = Array.from(document.querySelectorAll('.vt-quick .vt-nav-row')).find(r => r.getAttribute('data-pin-row') === routes[3]);
+			const grip0 = row0.querySelector('.vt-pin-move');
+			const g0 = grip0.getBoundingClientRect(), r3 = row3.getBoundingClientRect();
+			window.__vtDragRemoved = false;
+			window.__vtDraggedRow = row0;
+			window.__vtPinWatch = new MutationObserver(ms => {
+				if (ms.some(m => Array.from(m.removedNodes).includes(window.__vtDraggedRow)))
+					window.__vtDragRemoved = true;
+			});
+			window.__vtPinWatch.observe(row0.parentNode, { childList: true });
+			return {
+				routes, oneGrips, fiveGrips,
+				start: { x: g0.left + g0.width / 2, y: g0.top + g0.height / 2 },
+				end: { x: g0.left + g0.width / 2, y: r3.bottom - 2 }
+			};
+		});
+		assert.equal(state.routes.length, 5);
+		assert.equal(state.oneGrips, 0);
+		assert.equal(state.fiveGrips, 5);
+
+		/* Real browser pointer drag: move first of five pins down to fourth place */
+		await page.dragMouse(state.start.x, state.start.y, state.end.x, state.end.y, 12);
+
+		const mid = await page.evaluate(() => {
+			if (window.__vtPinWatch.takeRecords().some(m => Array.from(m.removedNodes).includes(window.__vtDraggedRow)))
+				window.__vtDragRemoved = true;
+			window.__vtPinWatch.disconnect();
+			const listOrder = () => Array.from(document.querySelectorAll('.vt-quick .vt-nav-row'), r => r.getAttribute('data-pin-row'));
+			const downStayed = !window.__vtDragRemoved;
+			const stuckAfterDown = !!document.querySelector('.vt-quick .is-dragging, .vt-quick.is-reordering');
+			const afterDownDrag = listOrder();
+
+			/* Set up real browser pointer drag up: move last pin to the top */
+			const rowTop = document.querySelector('.vt-quick .vt-nav-row');
+			const rowLast = document.querySelector('.vt-quick .vt-nav-row:last-child');
+			const gripLast = rowLast.querySelector('.vt-pin-move');
+			const rt = rowTop.getBoundingClientRect(), gl = gripLast.getBoundingClientRect();
+			window.__vtDragRemoved = false;
+			window.__vtDraggedRow = rowLast;
+			window.__vtPinWatch = new MutationObserver(ms => {
+				if (ms.some(m => Array.from(m.removedNodes).includes(window.__vtDraggedRow)))
+					window.__vtDragRemoved = true;
+			});
+			window.__vtPinWatch.observe(rowLast.parentNode, { childList: true });
+			return {
+				downStayed, stuckAfterDown, afterDownDrag,
+				upStart: { x: gl.left + gl.width / 2, y: gl.top + gl.height / 2 },
+				upEnd: { x: gl.left + gl.width / 2, y: rt.top + 2 }
+			};
+		});
+
+		await page.dragMouse(mid.upStart.x, mid.upStart.y, mid.upEnd.x, mid.upEnd.y, 12);
+
+		const after = await page.evaluate(() => {
+			if (window.__vtPinWatch.takeRecords().some(m => Array.from(m.removedNodes).includes(window.__vtDraggedRow)))
+				window.__vtDragRemoved = true;
+			window.__vtPinWatch.disconnect();
+			const listOrder = () => Array.from(document.querySelectorAll('.vt-quick .vt-nav-row'), r => r.getAttribute('data-pin-row'));
+			const upStayed = !window.__vtDragRemoved;
+			const stuckAfterUp = !!document.querySelector('.vt-quick .is-dragging, .vt-quick.is-reordering');
+			const afterUpDrag = listOrder();
+
+			/* Start dragging first row to bottom, then cancel with Escape */
+			const topGrip = document.querySelector('.vt-quick .vt-pin-move');
+			const bottomRect = document.querySelector('.vt-quick .vt-nav-row:last-child').getBoundingClientRect();
+			const topRect = topGrip.getBoundingClientRect();
+			topGrip.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 2, clientX: topRect.left + 4, clientY: topRect.top + 4 }));
+			topGrip.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, pointerId: 2, clientX: topRect.left + 4, clientY: bottomRect.bottom + 8 }));
+			const midDrag = listOrder();
+			window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+			const afterEscape = listOrder();
+
+			/* Keyboard ArrowDown moves top row into second slot */
+			topGrip.focus();
+			topGrip.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+			const afterKey = listOrder();
+			const railRight = document.getElementById('vt-rail').getBoundingClientRect().right;
+			const fits = Array.from(document.querySelectorAll('.vt-quick .vt-nav-row button')).every(b => b.getBoundingClientRect().right <= railRight + 1);
+			return { upStayed, stuckAfterUp, afterUpDrag, midDrag, afterEscape, afterKey, fits };
+		});
+		const r = state.routes;
+		assert.equal(mid.downStayed, true, 'dragged row stayed in the document while dragging down');
+		assert.equal(mid.stuckAfterDown, false, 'dragging classes cleared on drop after dragging down');
+		assert.deepEqual(mid.afterDownDrag, [ r[1], r[2], r[3], r[0], r[4] ]);
+		assert.equal(after.upStayed, true, 'dragged row stayed in the document while dragging up');
+		assert.equal(after.stuckAfterUp, false, 'dragging classes cleared on drop after dragging up');
+		assert.deepEqual(after.afterUpDrag, [ r[4], r[1], r[2], r[3], r[0] ]);
+		assert.deepEqual(after.midDrag, [ r[1], r[2], r[3], r[0], r[4] ]);
+		assert.deepEqual(after.afterEscape, after.afterUpDrag);
+		assert.deepEqual(after.afterKey, [ r[1], r[4], r[2], r[3], r[0] ]);
+		assert.equal(after.fits, true);
+
+		await page.goto(home + 'demo/');
+		const persisted = await page.evaluate(async () => {
+			await window.__vantageDemoReady;
+			return Array.from(document.querySelectorAll('.vt-quick .vt-nav-row'), r => r.getAttribute('data-pin-row'));
+		});
+		assert.deepEqual(persisted, after.afterKey);
+		assert.deepEqual(page.consoleErrors, []);
+		assert.deepEqual(page.pageErrors, []);
+	} finally { await page.close(); }
+}
+
 /* Pages serves the demo under the repository name. An absolute URL would
    leave this directory and fail in the browser as it would on Pages. */
 module.exports = async function checkSite(driver) {
@@ -107,6 +232,7 @@ module.exports = async function checkSite(driver) {
 	let page;
 	try {
 		await checkHoverMenu(driver, home);
+		await checkPinnedReorder(driver, home);
 		await checkPhoneColors(driver, home, 320, [ 4, 4 ]);
 		await checkPhoneColors(driver, home, 322, [ 4, 4 ]);
 		await checkPhoneColors(driver, home, 352, [ 8 ]);

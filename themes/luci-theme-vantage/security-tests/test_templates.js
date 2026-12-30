@@ -514,6 +514,12 @@ test('Appearance saved for every browser: only values the theme knows reach the 
 	assert.equal(prov('dns', { path: [ 'admin', 'x' ], authed: false }), '', 'anonymous');
 	assert.ok(!/data-vt-look-providers/.test(renderLogin({ path: ADMIN, look: { providers: 'dns' } }).html), 'the login page has no use for it');
 	for (const odd of [ HOSTILE, 'DNS', ' dns', 'dns ', 'a b c d', 'abcdefgh', 'dns"', [ 'dns' ], {}, 1, '' ]) assert.equal(prov(odd), '', `providers ${JSON.stringify(odd)}`);
+	/* the uplink provider picked (#312), one id or '-' */
+	const upProv = (v, o) => view(renderPage(Object.assign({ path: ADMIN, authed: true, look: { uplink: v } }, o)).html, 'uplink');
+	for (const ok of [ 'lpool', 'mwan', '-' ]) assert.equal(upProv(ok), ok);
+	assert.equal(upProv('lpool', { path: [ 'admin', 'x' ], authed: false }), '', 'anonymous');
+	assert.ok(!/data-vt-look-uplink/.test(renderLogin({ path: ADMIN, look: { uplink: 'lpool' } }).html), 'the login page has no use for it');
+	for (const odd of [ HOSTILE, 'LPOOL', ' lpool', 'lpool ', 'lpool mwan', 'linkpool', 'lpool"', [ 'lpool' ], {}, 1, '' ]) assert.equal(upProv(odd), '', `uplink ${JSON.stringify(odd)}`);
 	for (const odd of [ HOSTILE, 'Compact', ' compact', 'compact ', 'cards', 'compact"', [ 'compact' ], {}, 1, '' ])
 		assert.equal(view(renderPage({ path: ADMIN, authed: true, look: { path: odd } }).html, 'path'), '', `path ${JSON.stringify(odd)}`);
 	for (const odd of [ HOSTILE, 'hero:0:4;mid=x', 'hero:0:4"', 'Hero:0:4', 'hero:9:9', 'hero:0:4 ', ' hero:0:4', 'hero', 'default x',

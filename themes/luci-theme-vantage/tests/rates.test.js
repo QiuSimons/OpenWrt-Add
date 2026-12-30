@@ -836,3 +836,142 @@ test('client rates: the lane is registered with the fast lane, before the full p
 	const spec = fs.readFileSync(path.join(__dirname, '..', 'docs', 'SPEC.md'), 'utf8');
 	assert.match(spec, /\*\*Client rates\*\* \(#178\)/);
 });
+
+test('shared WAN and LAN port (#166): restricted login, missing status, fast/slow/Low-power polling, source-change chart gaps and failover', async () => {
+	const series = load('vantage.series');
+	for (const mode of [ 'fast', 'poll', 'low' ]) await router(async c => {
+		const v = c.self, st = v.st;
+		c.low = mode === 'low';
+		c.pick = mode === 'fast' ? '2' : '5';
+		let offload = 'none', wanUp = true, uciConfigs = [], holdFast = null;
+		let eth0Rx = 0, eth0Tx = 0, vlanRx = 0, vlanTx = 0, wanbRx = 0, wanbTx = 0;
+
+		REPLIES['uci get'] = conf => { uciConfigs.push(conf); return Promise.resolve({}); };
+		REPLIES['file read'] = async () => 'cpu  ' + Math.floor(c.t / 100) + ' 0 0 ' + Math.floor(c.t / 10) + ' 0 0 0 0\n';
+		REPLIES['luci.vantage routes'] = () => offload === 'fail'
+			? Promise.reject(new Error('routes unavailable'))
+			: Promise.resolve(offload === 'legacy' ? { routes: [ { family: 4, dev: wanUp ? 'eth0' : 'eth2', metric: 0 } ] }
+				: { routes: [ { family: 4, dev: wanUp ? 'eth0' : 'eth2', metric: 0 } ], offload });
+		REPLIES['network.interface dump'] = () => Promise.resolve([
+			{ interface: 'lan', up: true, proto: 'static', device: 'br-lan', l3_device: 'br-lan', 'ipv4-address': [ { address: '192.0.2.1', mask: 24 } ], route: [] },
+			{ interface: 'wan', up: wanUp, proto: 'dhcp', device: 'eth0', l3_device: 'eth0', metric: 10,
+				'ipv4-address': wanUp ? [ { address: '203.0.113.10', mask: 24 } ] : [],
+				route: wanUp ? [ { target: '0.0.0.0', mask: 0, nexthop: '203.0.113.1', metric: 10 } ] : [] },
+			{ interface: 'wanb', up: true, proto: 'dhcp', device: 'eth2', l3_device: 'eth2', metric: 20,
+				'ipv4-address': [ { address: '198.51.100.10', mask: 24 } ],
+				route: [ { target: '0.0.0.0', mask: 0, nexthop: '198.51.100.1', metric: 20 } ] }
+		]);
+		const snap = () => ({
+			eth0: { devtype: 'ethernet', up: true, carrier: wanUp, statistics: { rx_bytes: eth0Rx, tx_bytes: eth0Tx } },
+			'eth0.1': { devtype: 'vlan', type: '8021q', parent: 'eth0', up: true, statistics: { rx_bytes: vlanRx, tx_bytes: vlanTx } },
+			eth2: { devtype: 'ethernet', up: true, carrier: true, statistics: { rx_bytes: wanbRx, tx_bytes: wanbTx } },
+			lan1: { statistics: { rx_bytes: 0, tx_bytes: 0 } }, lan2: { statistics: { rx_bytes: 0, tx_bytes: 0 } },
+			wl0: { statistics: { rx_bytes: 0, tx_bytes: 0 } }, wl1: { statistics: { rx_bytes: 0, tx_bytes: 0 } },
+			'br-lan': { type: 'bridge', 'bridge-members': [ 'eth0.1', 'lan1', 'lan2' ] }
+		});
+		REPLIES['network.device status'] = name => {
+			const all = snap();
+			if (!name) return Promise.resolve(all);
+			if (holdFast) return new Promise(res => holdFast.push(() => res(all[name])));
+			return Promise.resolve(all[name]);
+		};
+		global.window.setTimeout = () => 1;
+		v.paintFast = () => {};
+		v.paint = () => {};
+		v.paintLive = () => {};
+
+		const step = async (dt, dEthRx, dEthTx, dVlRx, dVlTx, dB = 0) => {
+			c.t += dt;
+			eth0Rx += dEthRx; eth0Tx += dEthTx; vlanRx += dVlRx; vlanTx += dVlTx;
+			wanbRx += dB * 2; wanbTx += dB;
+		};
+
+		/* 1. Offload off: both download and upload reliable */
+		await c.poll();
+		if (mode === 'fast') {
+			await step(2000, 3000, 3000, 1000, 2000);
+			await v.refreshFast();
+			await step(2000, 3000, 3000, 1000, 2000);
+			await v.refreshFast();
+			assert.deepEqual(st.uplinkRate, { rx: 8000, tx: 4000 }, mode + ': both directions measured on fast lane');
+		} else {
+			await step(mode === 'low' ? 10000 : 5000, 6000, 6000, 2000, 4000);
+			await c.poll();
+			assert.deepEqual(st.uplinkRate, mode === 'low' ? { rx: 3200, tx: 1600 } : { rx: 6400, tx: 3200 }, mode + ': both directions measured on full poll');
+		}
+		assert.ok(!uciConfigs.includes('firewall'), 'restricted login never reads uci firewall');
+
+		/* 2. Switch to software flow offloading: late fast-lane reply ignored, fresh baseline, chart gap, download null, upload reliable (including 0) */
+		let pending = null;
+		if (mode === 'fast') {
+			await step(2000, 3000, 3000, 1000, 2000);
+			holdFast = [];
+			pending = v.refreshFast();
+		}
+		offload = 'sw';
+		if (mode === 'low') {
+			/* Low-power 5s midpoint checkNetwork detects offload change immediately */
+			v.inputAt = c.t;
+			v.fullAt = c.t;
+			await step(5000, 5000, 5000, 0, 4000);
+			await v.refresh();
+		} else {
+			await step(5000, 5000, 5000, 0, 4000);
+			await c.poll();
+		}
+		assert.equal(st.uplinkRate, null, mode + ': source change starts a fresh measurement');
+		if (pending) {
+			const gates = holdFast; holdFast = null;
+			gates.forEach(f => f());
+			await pending;
+			assert.equal(st.uplinkRate, null, 'late pre-offload fast sample ignored');
+		}
+
+		/* Measured zero upload stays visible while download is null (Unavailable) */
+		if (mode === 'fast') {
+			await step(2000, 2000, 2000, 0, 2000);
+			await v.refreshFast();
+			assert.equal(st.uplinkRate, null, 'first fast sample after source change establishes baseline');
+			await step(2000, 2000, 2000, 0, 2000);
+			await v.refreshFast();
+			assert.deepEqual(st.uplinkRate, { rx: null, tx: 0 }, 'measured zero upload kept visible on fast lane');
+			await step(2000, 2500, 2500, 0, 2000);
+			await v.refreshFast();
+			assert.deepEqual(st.uplinkRate, { rx: null, tx: 2000 }, 'active upload measured while download stays null');
+		} else {
+			await step(5000, 4000, 4000, 0, 4000);
+			await c.poll();
+			assert.deepEqual(st.uplinkRate, { rx: null, tx: 0 }, mode + ': measured zero upload kept visible');
+			await step(5000, 5000, 5000, 0, 4000);
+			await c.poll();
+			assert.deepEqual(st.uplinkRate, { rx: null, tx: 1600 }, mode + ': active upload measured while download stays null');
+		}
+
+		/* Verify chart trace has a gap on download and broken upload segments across the source change */
+		const hist = st.hist.net['up:wan'];
+		const upSegs = series.trace(hist, 2, c.t - 300000, c.t, 600, 100, 60000, x => 1 - x / 10000);
+		assert.equal(upSegs.length, 2, mode + ': upload trace breaks cleanly across source change');
+		const dnSegs = series.trace(hist, 1, c.t - 300000, c.t, 600, 100, 60000, x => 1 - x / 10000);
+		assert.equal(dnSegs.length, 1, mode + ': download trace stops when unreliable without bogus points');
+
+		/* 3. Missing offload status (failed routes call or legacy plugin without offload): shared port refuses unverified subtraction */
+		for (const missing of [ 'fail', 'legacy' ]) {
+			offload = missing;
+			await step(5000, 5000, 5000, 0, 4000);
+			await c.poll();
+			assert.deepEqual(v.m.uplink.unreliable, { rx: 'unknown', tx: 'unknown' }, mode + ' ' + missing);
+			assert.equal(st.uplinkRate, null, mode + ' ' + missing + ': clears rate when status is missing');
+		}
+
+		/* 4. Failover to dedicated port wanb (eth2): both directions reliable even under sw/missing offload */
+		offload = 'sw';
+		wanUp = false;
+		await step(5000, 0, 0, 0, 0, 5000);
+		await c.poll();
+		assert.equal(v.m.uplink.iface, 'wanb');
+		assert.equal(v.m.uplink.unreliable, null, 'dedicated backup WAN port is reliable in both directions');
+		await step(5000, 0, 0, 0, 0, 5000);
+		await c.poll();
+		assert.deepEqual(st.uplinkRate, { rx: 16000, tx: 8000 }, mode + ': failover line measures both directions cleanly');
+	});
+});

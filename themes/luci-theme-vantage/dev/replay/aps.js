@@ -120,7 +120,12 @@ function report(t) {
 		};
 		/* a report every 10 s */
 		return { id: id(a.name), name: a.name, addr: a.addr, state: 'ok', error: null, age: Math.floor(t) % 10, report: rep };
-	}) };
+	}), moves: [
+		{ mac: '02:00:5e:20:00:12', from: id('ap-hall'), to: id('ap-den'), band: '5g', age: 25 },
+		{ mac: '02:00:5e:20:00:12', from: id('ap-den'), to: id('ap-hall'), band: '5g', age: 95 },
+		{ mac: '02:00:5e:20:00:12', from: id('ap-hall'), to: id('ap-den'), band: '5g', age: 210 },
+		{ mac: '02:00:5e:20:00:03', from: id('ap-den'), to: id('ap-hall'), band: '5g', age: 720 }
+	] };
 }
 
 function hints() {

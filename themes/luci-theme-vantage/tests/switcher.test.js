@@ -68,6 +68,7 @@ class El {
 	insertBefore(c, ref) { this.appendChild(c); if (ref) { this.children.pop(); this.children.splice(this.children.indexOf(ref), 0, c); } return c; }
 	remove() { if (this.parentNode) { this.parentNode.children.splice(this.parentNode.children.indexOf(this), 1); this.parentNode = null; } }
 	addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
+	removeEventListener(t, fn) { const l = this.listeners[t]; if (l) { const i = l.indexOf(fn); if (i >= 0) l.splice(i, 1); } }
 	dispatch(t, ev) {
 		ev = Object.assign({ type: t, target: this, preventDefault() { this.defaultPrevented = true; } }, ev);
 		(this.listeners[t] || []).forEach(fn => fn(ev));
@@ -101,7 +102,8 @@ function setup(dispatchpath, nodespec, options = {}) {
 		requestAnimationFrame: () => 0,
 		matchMedia: () => ({ matches: false, addEventListener() {} }),
 		addEventListener: (t, fn) => { (heard[t] = heard[t] || []).push(fn); },
-		dispatchEvent: ev => { (heard[ev.type] || []).forEach(fn => fn(ev)); return true; }
+		removeEventListener: (t, fn) => { const l = heard[t]; if (l) { const i = l.indexOf(fn); if (i >= 0) l.splice(i, 1); } },
+		dispatchEvent: ev => { (heard[ev.type] || []).slice().forEach(fn => fn(ev)); return true; }
 	};
 	const advance = ms => {
 		now += ms;
@@ -533,6 +535,124 @@ test('navigation: pins follow the granted menu and survive a reload until explic
 	assert.deepEqual(JSON.parse(storage.get(key)), []);
 	storage.set(key, '{');
 	assert.equal(open().shell.quick.hidden, true);
+});
+
+test('navigation: pinned pages show a reorder grip when more than one is pinned, reorder by drag or arrow keys, and cancel on Escape (#386)', () => {
+	const key = 'vantage.nav.pins';
+	const r1 = 'status/realtime/load', r2 = 'system/flash', r3 = 'system/system';
+	const storage = new Map([ [ 'vantage.rail', 'pinned' ] ]);
+	const s = setup([ 'admin', 'status', 'overview' ], null, { storage });
+	const pin = route => s.document.querySelector('[data-pin="' + route + '"]').click();
+	const order = (sh = s.shell) => sh.quick.querySelectorAll('.vt-nav-row').map(r => r.getAttribute('data-pin-row'));
+	const assignRects = () => {
+		s.shell.quick.querySelectorAll('.vt-nav-row').forEach((row, i) => {
+			row.getBoundingClientRect = () => ({ left: 8, top: 100 + i * 40, right: 220, bottom: 136 + i * 40, width: 212, height: 36 });
+		});
+	};
+
+	/* Single pinned page: no reorder grip */
+	pin(r1);
+	assert.deepEqual(order(), [ r1 ]);
+	assert.equal(s.shell.quick.querySelectorAll('.vt-pin-move').length, 0);
+
+	/* Multiple pinned pages: each row exposes a grip next to unpin */
+	pin(r2);
+	pin(r3);
+	assert.deepEqual(order(), [ r1, r2, r3 ]);
+	const grips = () => s.shell.quick.querySelectorAll('.vt-pin-move');
+	assert.equal(grips().length, 3);
+	assert.equal(grips()[0].getAttribute('aria-label'), 'Move Load');
+	assert.equal(grips()[0].getAttribute('title'), 'Move Load');
+
+	/* Keyboard ArrowDown / ArrowUp / Home / End on focused grip */
+	let ev = grips()[0].dispatch('keydown', { key: 'ArrowUp' });
+	assert.equal(ev.defaultPrevented, true, 'boundary ArrowUp still prevents scroll');
+	assert.deepEqual(order(), [ r1, r2, r3 ]);
+
+	ev = grips()[0].dispatch('keydown', { key: 'ArrowDown' });
+	assert.equal(ev.defaultPrevented, true);
+	assert.deepEqual(order(), [ r2, r1, r3 ]);
+	assert.deepEqual(JSON.parse(storage.get(key)), [ r2, r1, r3 ]);
+	assert.equal(s.document.activeElement, s.shell.quick.querySelector('[data-pin-row="' + r1 + '"]').querySelector('.vt-pin-move'));
+
+	grips()[2].dispatch('keydown', { key: 'Home' });
+	assert.deepEqual(order(), [ r3, r2, r1 ]);
+	grips()[0].dispatch('keydown', { key: 'End' });
+	assert.deepEqual(order(), [ r2, r1, r3 ]);
+
+	/* Pointer drag reorders without moving the dragged row itself (keeps pointer capture) and commits on pointerup */
+	assignRects();
+	const thirdRow = s.shell.quick.querySelector('[data-pin-row="' + r3 + '"]');
+	const thirdGrip = thirdRow.querySelector('.vt-pin-move');
+	const origInsert = s.shell.quick.insertBefore.bind(s.shell.quick);
+	const movedNodes = [];
+	s.shell.quick.insertBefore = (node, ref) => { movedNodes.push(node); return origInsert(node, ref); };
+	thirdGrip.dispatch('pointerdown', { button: 0, pointerId: 1, clientY: 198 });
+	assert.equal(s.shell.quick.classList.contains('is-reordering'), true);
+	assignRects();
+	thirdGrip.dispatch('pointermove', { pointerId: 99, clientY: 105 });
+	assert.deepEqual(order(), [ r2, r1, r3 ], 'unrelated pointerId is ignored during drag');
+	thirdGrip.dispatch('pointermove', { pointerId: 1, clientY: 105 });
+	assert.deepEqual(order(), [ r3, r2, r1 ]);
+	assert.equal(movedNodes.includes(thirdRow), false, 'dragged row never leaves the DOM while dragging up');
+	thirdGrip.dispatch('pointerup', { pointerId: 1 });
+	assert.equal(s.shell.quick.classList.contains('is-reordering'), false);
+	assert.deepEqual(JSON.parse(storage.get(key)), [ r3, r2, r1 ]);
+
+	/* Dragging down also moves neighbours rather than the dragged row */
+	assignRects();
+	movedNodes.length = 0;
+	thirdGrip.dispatch('pointerdown', { button: 0, pointerId: 4, clientY: 118 });
+	assignRects();
+	thirdGrip.dispatch('pointermove', { pointerId: 4, clientY: 215 });
+	assert.deepEqual(order(), [ r2, r1, r3 ]);
+	assert.equal(movedNodes.includes(thirdRow), false, 'dragged row never leaves the DOM while dragging down');
+	s.window.dispatchEvent({ type: 'blur' });
+	assert.equal(s.shell.quick.classList.contains('is-reordering'), false, 'window blur cancels an active drag');
+	assert.deepEqual(order(), [ r3, r2, r1 ], 'window blur restores pre-drag order');
+	s.shell.quick.insertBefore = origInsert;
+
+	/* Pointer drag cancelled by Escape restores initial order and leaves storage untouched */
+	assignRects();
+	const firstRow = s.shell.quick.querySelector('[data-pin-row="' + r3 + '"]');
+	const firstGrip = firstRow.querySelector('.vt-pin-move');
+	firstGrip.dispatch('pointerdown', { button: 0, pointerId: 2, clientY: 118 });
+	assert.equal(firstRow.classList.contains('is-dragging'), true);
+	assignRects();
+	firstGrip.dispatch('pointermove', { pointerId: 2, clientY: 215 });
+	assert.deepEqual(order(), [ r2, r1, r3 ], 'live preview moved row to end');
+	let escPrevented = false;
+	s.window.dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault() { escPrevented = true; }, stopPropagation() {} });
+	assert.equal(escPrevented, true);
+	assert.equal(firstRow.classList.contains('is-dragging'), false);
+	assert.equal(s.shell.quick.classList.contains('is-reordering'), false);
+	assert.deepEqual(order(), [ r3, r2, r1 ], 'Escape restored pre-drag order');
+	assert.deepEqual(JSON.parse(storage.get(key)), [ r3, r2, r1 ]);
+	assert.equal(s.document.activeElement, firstGrip);
+
+	/* Pointercancel also restores initial order */
+	assignRects();
+	firstGrip.dispatch('pointerdown', { button: 0, pointerId: 3, clientY: 118 });
+	firstGrip.dispatch('pointermove', { pointerId: 3, clientY: 215 });
+	assert.deepEqual(order(), [ r2, r1, r3 ]);
+	firstGrip.dispatch('pointercancel', { pointerId: 3 });
+	assert.deepEqual(order(), [ r3, r2, r1 ]);
+
+	/* Reload keeps the saved order; unpinning down to one hides the grip again */
+	const reloaded = setup([ 'admin', 'status', 'overview' ], null, { storage });
+	assert.deepEqual(order(reloaded.shell), [ r3, r2, r1 ]);
+	reloaded.shell.quick.querySelector('[data-pin-row="' + r3 + '"]').querySelector('.vt-unpin').click();
+	assert.equal(reloaded.shell.quick.querySelectorAll('.vt-pin-move').length, 2);
+	reloaded.shell.quick.querySelector('[data-pin-row="' + r2 + '"]').querySelector('.vt-unpin').click();
+	assert.deepEqual(order(reloaded.shell), [ r1 ]);
+	assert.equal(reloaded.shell.quick.querySelectorAll('.vt-pin-move').length, 0, 'one pin left: no grip');
+	assert.equal(reloaded.document.activeElement, reloaded.shell.quick.querySelector('[data-pin-row="' + r1 + '"]').querySelector('a'));
+
+	/* Cross-tab storage sync updates the pinned order */
+	storage.set(key, JSON.stringify([ r2, r1 ]));
+	reloaded.window.dispatchEvent({ type: 'storage', key });
+	assert.deepEqual(order(reloaded.shell), [ r2, r1 ]);
+	assert.equal(reloaded.shell.quick.querySelectorAll('.vt-pin-move').length, 2);
 });
 
 test('navigation: combined DHCP and DNS, separate pages and restricted menus use different paths', () => {
