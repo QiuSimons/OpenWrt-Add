@@ -49,7 +49,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=appdpi-rulepack
 PKG_VERSION:=$(RULEPACK_VERSION)
-PKG_RELEASE:=3
+PKG_RELEASE:=1
 PKG_LICENSE:=Free
 PKG_MAINTAINER:=appdpi
 

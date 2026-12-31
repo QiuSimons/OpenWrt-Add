@@ -1798,7 +1798,15 @@ percent smaller than the text around it so it looks the same size.
   `passwall`, `passwall2`, `mihomo`, `nikki`, `homeproxy`, `shellcrash`,
   `sing-box`)
   and returns only `{ id, running }` booleans (never command arguments,
-  environment variables or other services); the network path shows each
+  environment variables or other services). For `passwall` and
+  `passwall2` only, whose OpenWrt init scripts do not use procd
+  (`USE_PROCD=1`) and are therefore omitted from `service list`, the
+  plugin falls back when absent from `service list` to checking
+  `/etc/init.d/<id>` for installation and, when `/tmp/etc/<id>/bin` or
+  `/var/etc/<id>/bin` exists, scanning at most 2048 numeric `/proc`
+  entries with a 64-byte read of `/proc/<pid>/cmdline` for a matching
+  `/tmp/etc/<id>/bin/` or `/var/etc/<id>/bin/` prefix (#402); the
+  network path shows each
   present suite and its running state on the main uplink (linking to its
   LuCI page only when the login's menu grants it) and lists them in the
   uplink drawer (#7). Where `network.wireless status` answers with

@@ -77,6 +77,10 @@ function spawnUcode(cases, source, entries, board) {
 	const boardFile = path.join(dir, 'board.json');
 	const namesFile = path.join(dir, 'vantage'), override = path.join(dir, 'override');
 	const offloadFile = path.join(dir, 'offload_refcnt');
+	const initDir = path.join(dir, 'init.d');
+	const procDir = path.join(dir, 'proc');
+	const proxyTmp = path.join(dir, 'tmp_etc');
+	const proxyVar = path.join(dir, 'var_etc');
 	try {
 		const src = source == null ? fs.readFileSync(PLUGIN, 'utf8') : source;
 		fs.writeFileSync(file, JSON.stringify(cases));
@@ -85,6 +89,10 @@ function spawnUcode(cases, source, entries, board) {
 		fs.writeFileSync(plugin, src.replace(/^const NET = .*$/m, () => 'const NET = ' + JSON.stringify(net) + ';')
 			.replace(/^const BOARD = .*$/m, () => 'const BOARD = ' + JSON.stringify(boardFile) + ';')
 			.replace(/^const OFFLOAD_REFCNT = .*$/m, () => 'const OFFLOAD_REFCNT = ' + JSON.stringify(offloadFile) + ';')
+			.replace(/^const INIT_DIR = .*$/m, () => 'const INIT_DIR = ' + JSON.stringify(initDir) + ';')
+			.replace(/^const PROC_DIR = .*$/m, () => 'const PROC_DIR = ' + JSON.stringify(procDir) + ';')
+			.replace(/^const PROXY_TMP = .*$/m, () => 'const PROXY_TMP = ' + JSON.stringify(proxyTmp) + ';')
+			.replace(/^const PROXY_VAR = .*$/m, () => 'const PROXY_VAR = ' + JSON.stringify(proxyVar) + ';')
 			.replace(/^const CONFIG_FILE = .*$/m, () => 'const CONFIG_FILE = ' + JSON.stringify(namesFile) + ';')
 			.replace(/^const CONFIG_OVERRIDE = .*$/m, () => 'const CONFIG_OVERRIDE = ' + JSON.stringify(override) + ';'));
 		const args = [ '-L', path.join(__dirname, 'ucode/stubs') ];
@@ -2120,4 +2128,138 @@ test('proxies: allowlisted proxy suites return { id, running } only, never argv,
 		}
 		assert.doesNotMatch(JSON.stringify(actual[0].reply), /secret|dropbear|unknown_proxy|command|env|API_SECRET/i);
 	}
+});
+
+test('proxies: non-procd PassWall and PassWall 2 fallback via init script and bounded /proc cmdline (#402)', () => {
+	/* Replay shim parity */
+	const shimRes = shim.proxies(
+		{ openclash: { instances: { clash: { running: true } } }, mihomo: { instances: { main: { running: false } } } },
+		{
+			hasInit: id => id === 'passwall' || id === 'passwall2',
+			hasBin: id => id === 'passwall' || id === 'passwall2',
+			entries: () => [
+				{ name: 'self', cmdline: '/tmp/etc/passwall2/bin/xray\0' },
+				{ name: '101', cmdline: '/usr/sbin/dropbear\0-F\0' },
+				{ name: '202', cmdline: '/tmp/etc/passwall/bin/xray\0run\0-c\0/tmp/etc/passwall/secret.json\0' },
+				{ name: '303', cmdline: '/usr/bin/xray\0/tmp/etc/passwall2/bin/fake\0' }
+			]
+		}
+	);
+	assert.deepEqual(shimRes, [
+		{ id: 'openclash', running: true },
+		{ id: 'passwall', running: true },
+		{ id: 'passwall2', running: false },
+		{ id: 'mihomo', running: false }
+	], 'preserves PROXY_SERVICES order, ignores non-numeric /proc entries and non-prefix matches');
+
+	/* Replay shim: /var/etc/<id>/bin/ prefix and procd precedence */
+	assert.deepEqual(shim.proxies(
+		{ passwall: { instances: { main: { running: false } } } },
+		{
+			hasInit: id => id === 'passwall' || id === 'passwall2',
+			hasBin: id => id === 'passwall' || id === 'passwall2',
+			entries: () => [
+				{ name: '10', cmdline: '/tmp/etc/passwall/bin/xray\0' },
+				{ name: '11', cmdline: '/var/etc/passwall2/bin/sing-box\0run\0' }
+			]
+		}
+	), [
+		{ id: 'passwall', running: false },
+		{ id: 'passwall2', running: true }
+	], 'procd entry takes precedence over /proc fallback; /var/etc prefix matches');
+
+	if (!UCODE) return;
+
+	/* Real ucode plugin against a fixture filesystem */
+	const src = fs.readFileSync(PLUGIN, 'utf8');
+	assert.match(src, /^const INIT_DIR = '\/etc\/init\.d';$/m);
+	assert.match(src, /^const PROC_DIR = '\/proc';$/m);
+	assert.match(src, /^const PROXY_TMP = '\/tmp\/etc';$/m);
+	assert.match(src, /^const PROXY_VAR = '\/var\/etc';$/m);
+
+	const runFixture = (setupFs, serviceList) => {
+		const dir = mkTmp('vantage-passwall-');
+		const initDir = path.join(dir, 'init.d');
+		const procDir = path.join(dir, 'proc');
+		const tmpEtc = path.join(dir, 'tmp_etc');
+		const varEtc = path.join(dir, 'var_etc');
+		const copy = path.join(dir, 'luci.vantage');
+		const casesFile = path.join(dir, 'cases.json');
+		fs.mkdirSync(initDir, { recursive: true });
+		fs.mkdirSync(procDir, { recursive: true });
+		fs.mkdirSync(tmpEtc, { recursive: true });
+		fs.mkdirSync(varEtc, { recursive: true });
+		setupFs({ initDir, procDir, tmpEtc, varEtc });
+		const patched = src
+			.replace(/^const INIT_DIR = .*$/m, () => 'const INIT_DIR = ' + JSON.stringify(initDir) + ';')
+			.replace(/^const PROC_DIR = .*$/m, () => 'const PROC_DIR = ' + JSON.stringify(procDir) + ';')
+			.replace(/^const PROXY_TMP = .*$/m, () => 'const PROXY_TMP = ' + JSON.stringify(tmpEtc) + ';')
+			.replace(/^const PROXY_VAR = .*$/m, () => 'const PROXY_VAR = ' + JSON.stringify(varEtc) + ';');
+		fs.writeFileSync(copy, patched);
+		fs.writeFileSync(casesFile, JSON.stringify([ { method: 'proxies', ubus: { 'service list': serviceList } } ]));
+		const args = [ '-L', path.join(__dirname, 'ucode/stubs') ];
+		const lib = path.join(path.dirname(UCODE), '../lib/ucode');
+		if (fs.existsSync(lib)) args.push('-L', lib);
+		args.push('-D', 'PLUGIN=' + copy, '-D', 'CASES=' + casesFile, '-D', 'NET=' + dir, '-D', 'VANTAGE_FILE=' + path.join(dir, 'v'), '-D', 'OVERRIDE=' + path.join(dir, 'o'), '-D', 'OFFLOAD_FILE=' + path.join(dir, 'f'), path.join(__dirname, 'ucode/harness.uc'));
+		try {
+			const r = spawnSync(UCODE, args, { encoding: 'utf8' });
+			assert.equal(r.status, 0, r.stderr);
+			return JSON.parse(r.stdout)[0].reply;
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	};
+
+	/* 1. Neither installed: empty */
+	assert.deepEqual(norm(runFixture(() => {}, {})), { suites: [] });
+
+	/* 2. PassWall installed + stopped (no bin dir, no proc match): running: false */
+	assert.deepEqual(norm(runFixture(({ initDir }) => {
+		fs.writeFileSync(path.join(initDir, 'passwall'), '#!/bin/sh\n');
+	}, {})), { suites: [ { id: 'passwall', running: false } ] });
+
+	/* 3. PassWall running via tmpEtc/passwall/bin/xray (with NUL-separated argv) + PassWall 2 installed & stopped + non-prefix decoy */
+	const replyRunning = norm(runFixture(({ initDir, procDir, tmpEtc }) => {
+		fs.writeFileSync(path.join(initDir, 'passwall'), '#!/bin/sh\n');
+		fs.writeFileSync(path.join(initDir, 'passwall2'), '#!/bin/sh\n');
+		fs.mkdirSync(path.join(tmpEtc, 'passwall', 'bin'), { recursive: true });
+		fs.mkdirSync(path.join(tmpEtc, 'passwall2', 'bin'), { recursive: true });
+		fs.mkdirSync(path.join(procDir, 'self'), { recursive: true });
+		fs.writeFileSync(path.join(procDir, 'self', 'cmdline'), tmpEtc + '/passwall2/bin/xray\0');
+		fs.mkdirSync(path.join(procDir, '1234'), { recursive: true });
+		fs.writeFileSync(path.join(procDir, '1234', 'cmdline'), tmpEtc + '/passwall/bin/xray\0run\0-c\0' + tmpEtc + '/passwall/secret-node.json\0');
+		fs.mkdirSync(path.join(procDir, '5678'), { recursive: true });
+		fs.writeFileSync(path.join(procDir, '5678', 'cmdline'), '/usr/bin/sh\0' + tmpEtc + '/passwall2/bin/xray\0');
+	}, { openclash: { instances: { clash: { running: true } } }, mihomo: { instances: { main: { running: false } } } }));
+	assert.deepEqual(replyRunning, { suites: [
+		{ id: 'openclash', running: true },
+		{ id: 'passwall', running: true },
+		{ id: 'passwall2', running: false },
+		{ id: 'mihomo', running: false }
+	] });
+	assert.doesNotMatch(JSON.stringify(replyRunning), /1234|xray|secret-node|cmdline/i);
+
+	/* 4. PassWall 2 running via varEtc/passwall2/bin/sing-box + procd takes precedence for passwall */
+	assert.deepEqual(norm(runFixture(({ initDir, procDir, tmpEtc, varEtc }) => {
+		fs.writeFileSync(path.join(initDir, 'passwall'), '#!/bin/sh\n');
+		fs.writeFileSync(path.join(initDir, 'passwall2'), '#!/bin/sh\n');
+		fs.mkdirSync(path.join(tmpEtc, 'passwall', 'bin'), { recursive: true });
+		fs.mkdirSync(path.join(varEtc, 'passwall2', 'bin'), { recursive: true });
+		fs.mkdirSync(path.join(procDir, '42'), { recursive: true });
+		fs.writeFileSync(path.join(procDir, '42', 'cmdline'), tmpEtc + '/passwall/bin/xray\0');
+		fs.mkdirSync(path.join(procDir, '43'), { recursive: true });
+		fs.writeFileSync(path.join(procDir, '43', 'cmdline'), varEtc + '/passwall2/bin/sing-box\0run\0');
+	}, { passwall: { instances: { main: { running: false } } } })), { suites: [
+		{ id: 'passwall', running: false },
+		{ id: 'passwall2', running: true }
+	] });
+
+	/* 5. Non-PassWall init scripts (e.g. openclash, dropbear) never trigger fallback */
+	assert.deepEqual(norm(runFixture(({ initDir, procDir, tmpEtc }) => {
+		fs.writeFileSync(path.join(initDir, 'openclash'), '#!/bin/sh\n');
+		fs.writeFileSync(path.join(initDir, 'dropbear'), '#!/bin/sh\n');
+		fs.mkdirSync(path.join(tmpEtc, 'openclash', 'bin'), { recursive: true });
+		fs.mkdirSync(path.join(procDir, '99'), { recursive: true });
+		fs.writeFileSync(path.join(procDir, '99', 'cmdline'), tmpEtc + '/openclash/bin/clash\0');
+	}, {})), { suites: [] });
 });

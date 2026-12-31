@@ -161,6 +161,12 @@ function setup(dispatchpath, nodespec, options = {}) {
 		dhcp: page(options.dhcp), ...(options.dns ? { dns: page('DNS') } : {})
 	});
 	if (options.leaf) tree.children.admin.children.dashboard = page('Dashboard');
+	if (options.extra) {
+		for (const [ cat, pages ] of Object.entries(options.extra)) {
+			if (!tree.children.admin.children[cat]) tree.children.admin.children[cat] = page(cat, {});
+			Object.assign(tree.children.admin.children[cat].children, Object.fromEntries(Object.entries(pages).map(([ k, t ]) => [ k, page(t) ])));
+		}
+	}
 	const storage = options.storage || new Map();
 	const local = {
 		getItem: key => storage.get(key) || null,
@@ -962,4 +968,50 @@ test('navigation: hover-to-open collapsed desktop sidebar is opt-in, expands sub
 	mobile.rail.dispatch('pointerenter', { pointerType: 'mouse' });
 	mobile.advance(300);
 	assert.equal(mobile.fly.hidden, true, 'mobile layout ignores hover flyout');
+});
+
+test('sidebar icons: core OpenWrt/ImmortalWrt pages and popular plugins use specific icons, not the blank page fallback (#401)', () => {
+	const iconsMatch = /\nconst ICONS = (\{[\s\S]*?\n\});\n/.exec(SRC);
+	assert.ok(iconsMatch, 'ICONS table present');
+	const ICONS = new Function('return ' + iconsMatch[1])();
+	const pathSig = el => el.querySelectorAll('path,rect,circle,ellipse').map(n => n.tagName + ':' + (n.getAttribute('d') || n.getAttribute('x') || n.getAttribute('cx'))).join('|');
+	const storage = new Map([ [ 'vantage.nav.pins', JSON.stringify([ 'services/nikki', 'system/package-manager', 'status/routesj', 'system/custom_unknown' ]) ] ]);
+	const { shell, document } = setup([ 'admin', 'status', 'overview' ], null, {
+		storage,
+		extra: {
+			status: { routesj: 'Routing', logs: 'System Log', dmesg: 'Kernel Log' },
+			system: { 'package-manager': 'Software', mounts: 'Mount Points', attendedsysupgrade: 'Attended Sysupgrade', vantage_updater: 'Vantage Updates', custom_unknown: 'Custom' },
+			services: { nikki: 'Nikki', passwall: 'PassWall' }
+		}
+	});
+	/* every mapped glyph exists in ICONS and is not the blank fallback */
+	for (const [ slug, glyph ] of Object.entries(shell.pageGlyph)) {
+		assert.ok(Object.prototype.hasOwnProperty.call(ICONS, glyph), `pageGlyph[${slug}] -> ${glyph} exists in ICONS`);
+		assert.notEqual(glyph, 'page', `pageGlyph[${slug}] does not map to the generic blank page icon`);
+	}
+	const pageSig = pathSig(shell.pageList(shell.cats.find(c => c.name === 'system'), true).querySelector('[data-route="system/custom_unknown"]').querySelector('svg'));
+	const byRoute = route => {
+		const cat = shell.cats.find(c => c.name === route.split('/')[0]);
+		const li = shell.pageList(cat, true).querySelector(`[data-route="${route}"]`);
+		return li && li.querySelector('svg');
+	};
+	for (const route of [
+		'status/routesj', 'status/logs', 'status/syslog', 'status/dmesg',
+		'system/package-manager', 'system/mounts', 'system/attendedsysupgrade', 'system/vantage_updater',
+		'services/nikki', 'services/passwall'
+	]) {
+		const svgEl = byRoute(route);
+		assert.ok(svgEl, `${route} renders an icon`);
+		assert.notEqual(pathSig(svgEl), pageSig, `${route} uses a dedicated icon instead of generic page`);
+	}
+	/* Pinned items mirror the same icons (and unmapped pages keep the page fallback) */
+	const quick = document.getElementById('vt-rail-list').querySelector('.vt-quick');
+	assert.ok(quick, 'pinned section rendered');
+	for (const key of [ 'services/nikki', 'system/package-manager', 'status/routesj' ]) {
+		const row = quick.querySelector(`[data-pin-row="${key}"]`);
+		const pinSvg = row && row.querySelector('a') && row.querySelector('a').querySelector('svg');
+		assert.ok(pinSvg, `pinned ${key} has an icon`);
+		assert.notEqual(pathSig(pinSvg), pageSig, `pinned ${key} uses its dedicated icon`);
+	}
+	assert.equal(pathSig(quick.querySelector('[data-pin-row="system/custom_unknown"]').querySelector('a').querySelector('svg')), pageSig, 'unmapped page falls back to page icon');
 });

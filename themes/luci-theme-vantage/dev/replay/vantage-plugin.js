@@ -88,22 +88,53 @@ const POLICY = {
 };
 
 const PROXY_SERVICES = [ 'openclash', 'passwall', 'passwall2', 'mihomo', 'nikki', 'homeproxy', 'shellcrash', 'sing-box' ];
+const PROXY_PROC_SERVICES = [ 'passwall', 'passwall2' ];
+const PROC_SCAN_MAX = 2048;
+const CMDLINE_MAX = 64;
 
-function proxies(reply) {
-	const out = [];
+function proxies(reply, proc) {
+	const out = [], state = {}, needProc = [];
 	if (!reply || typeof reply !== 'object' || Array.isArray(reply)) return out;
+	const hasInit = proc && typeof proc.hasInit === 'function' ? proc.hasInit : () => false;
+	const hasBin = proc && typeof proc.hasBin === 'function' ? proc.hasBin : () => false;
+	const readProc = proc && typeof proc.entries === 'function' ? proc.entries : () => [];
 	for (const id of PROXY_SERVICES) {
 		const svc = Object.prototype.hasOwnProperty.call(reply, id) ? reply[id] : null;
-		if (!svc || typeof svc !== 'object' || Array.isArray(svc)) continue;
-		const inst = svc.instances;
-		let running = false;
-		if (inst && typeof inst === 'object' && !Array.isArray(inst)) {
-			for (const i of Object.values(inst)) {
-				if (i && typeof i === 'object' && i.running === true) { running = true; break; }
+		if (svc && typeof svc === 'object' && !Array.isArray(svc)) {
+			const inst = svc.instances;
+			let running = false;
+			if (inst && typeof inst === 'object' && !Array.isArray(inst)) {
+				for (const i of Object.values(inst)) {
+					if (i && typeof i === 'object' && i.running === true) { running = true; break; }
+				}
 			}
+			state[id] = running;
+		} else if (PROXY_PROC_SERVICES.includes(id) && hasInit(id)) {
+			state[id] = false;
+			if (hasBin(id)) needProc.push(id);
 		}
-		out.push({ id, running });
 	}
+	if (needProc.length) {
+		const found = {};
+		let left = needProc.length, scanned = 0;
+		for (const e of readProc()) {
+			if (++scanned > PROC_SCAN_MAX) break;
+			if (!e || typeof e.name !== 'string' || !/^[0-9]+$/.test(e.name)) continue;
+			const cmd = typeof e.cmdline === 'string' ? e.cmdline.slice(0, CMDLINE_MAX) : '';
+			if (!cmd.length) continue;
+			for (const id of needProc) {
+				if (found[id]) continue;
+				if (cmd.startsWith('/tmp/etc/' + id + '/bin/') || cmd.startsWith('/var/etc/' + id + '/bin/')) {
+					found[id] = true;
+					state[id] = true;
+					if (--left <= 0) break;
+				}
+			}
+			if (left <= 0) break;
+		}
+	}
+	for (const id of PROXY_SERVICES)
+		if (typeof state[id] === 'boolean') out.push({ id, running: state[id] });
 	return out;
 }
 

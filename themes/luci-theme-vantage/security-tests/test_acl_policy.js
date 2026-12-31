@@ -655,9 +655,17 @@ function checkPluginSource(src) {
 	assert.match(src, /^const BOARD = '\/etc\/board\.json';$/m);
 	assert.match(src, /^const PSTORE = '\/sys\/fs\/pstore';$/m);
 	assert.match(src, /^const OFFLOAD_REFCNT = '\/sys\/module\/nft_flow_offload\/refcnt';$/m);
+	assert.match(src, /^const INIT_DIR = '\/etc\/init\.d';$/m);
+	assert.match(src, /^const PROC_DIR = '\/proc';$/m);
+	assert.match(src, /^const PROXY_TMP = '\/tmp\/etc';$/m);
+	assert.match(src, /^const PROXY_VAR = '\/var\/etc';$/m);
+	assert.ok(src.split('\n').includes("const PROXY_PROC_SERVICES = [ 'passwall', 'passwall2' ];"), 'PROXY_PROC_SERVICES allowlist pinned');
+	assert.match(src, /^const PROC_SCAN_MAX = 2048; /m);
+	assert.match(src, /^const CMDLINE_MAX = 64; /m);
+	assert.match(src, /^const RE_PID = \/\^\[0-9\]\+\$\/;$/m);
 	const fsCalls = [ ...src.matchAll(/\b(lsdir|readfile|access|stat)\(([^,)]*)/g) ].map(m => m[1] + '(' + m[2]);
-	assert.ok(fsCalls.length >= 10, 'found the fs calls');
-	for (const c of fsCalls) assert.match(c, /^(lsdir\(THERMAL$|readfile\(THERMAL \+ '\/' \+ n \+ '\/(temp|type)'|lsdir\(NET$|readfile\(NET \+ '\/' \+ n \+ '\/brforward'|readfile\(BOARD|readfile\(OFFLOAD_REFCNT|readfile\(CONFIG_FILE|access\(CONFIG_OVERRIDE|access\(NET \+ '\/' \+ dev \+ '\/phy80211'|access\(NET \+ '\/' \+ d \+ '\/(brforward|phy80211)'|lsdir\(PSTORE$|readfile\(PSTORE \+ '\/' \+ n$|stat\(PSTORE \+ '\/' \+ n)$/, c);
+	assert.ok(fsCalls.length >= 15, 'found the fs calls');
+	for (const c of fsCalls) assert.match(c, /^(lsdir\(THERMAL$|readfile\(THERMAL \+ '\/' \+ n \+ '\/(temp|type)'|lsdir\(NET$|readfile\(NET \+ '\/' \+ n \+ '\/brforward'|readfile\(BOARD|readfile\(OFFLOAD_REFCNT|readfile\(CONFIG_FILE|access\(CONFIG_OVERRIDE|access\(NET \+ '\/' \+ dev \+ '\/phy80211'|access\(NET \+ '\/' \+ d \+ '\/(brforward|phy80211)'|lsdir\(PSTORE$|readfile\(PSTORE \+ '\/' \+ n$|stat\(PSTORE \+ '\/' \+ n|access\(INIT_DIR \+ '\/' \+ id|access\(PROXY_TMP \+ '\/' \+ id \+ '\/bin'|access\(PROXY_VAR \+ '\/' \+ id \+ '\/bin'|lsdir\(PROC_DIR$|readfile\(PROC_DIR \+ '\/' \+ entry \+ '\/cmdline')$/, c);
 	/* pstore: only the dmesg records' names, at most MAX_RECORDS of them
 	   and PSTORE_MAX bytes each; stat only for the record's mtime */
 	assert.deepEqual([ ...src.matchAll(/^.*\b(PSTORE|stat)\b.*$/gm) ].map(m => m[0].trim()).filter(l => !l.startsWith('//')), [
@@ -699,8 +707,10 @@ function checkPluginSource(src) {
 		'import { access, lsdir, readfile, stat } from \'fs\';',
 		'if (access(CONFIG_OVERRIDE))',
 		"return !access(NET + '/' + d + '/brforward') && !access(NET + '/' + d + '/phy80211');",
-		"return netdev(dev) && dev != '.' && dev != '..' && access(NET + '/' + dev + '/phy80211');"
-	], `"access" may appear only on its import, in write_names(), in plain_dev() and in cfg80211_dev()${REWORD}`);
+		"return netdev(dev) && dev != '.' && dev != '..' && access(NET + '/' + dev + '/phy80211');",
+		"else if (index(PROXY_PROC_SERVICES, id) >= 0 && access(INIT_DIR + '/' + id)) {",
+		"if (access(PROXY_TMP + '/' + id + '/bin') || access(PROXY_VAR + '/' + id + '/bin'))"
+	], `"access" may appear only on its import, in write_names(), in plain_dev(), in cfg80211_dev() and in proxies()${REWORD}`);
 	assert.deepEqual([ ...src.matchAll(/^.*\bcfg80211_dev\b.*$/gm) ].map(m => m[0].trim()).filter(l => !l.startsWith('//')), [
 		'function cfg80211_dev(dev) {',
 		'if (!cfg80211_dev(dev))',
@@ -714,10 +724,11 @@ function checkPluginSource(src) {
 	assert.ok(src.includes("\nfunction plain_dev(d) {\n\treturn !access(NET + '/' + d + '/brforward') && !access(NET + '/' + d + '/phy80211');\n}\n"), 'plain_dev() is its one line, whole');
 	/* each path constant only in its definition and those calls, so no
 	   `let BOARD = ...` can shadow one; board.json read up to BOARD_MAX */
-	for (const [ name, uses ] of [ [ 'THERMAL', 4 ], [ 'NET', 6 ], [ 'BOARD', 2 ], [ 'OFFLOAD_REFCNT', 2 ] ])
+	for (const [ name, uses ] of [ [ 'THERMAL', 4 ], [ 'NET', 6 ], [ 'BOARD', 2 ], [ 'OFFLOAD_REFCNT', 2 ], [ 'INIT_DIR', 2 ], [ 'PROC_DIR', 3 ], [ 'PROXY_TMP', 3 ], [ 'PROXY_VAR', 3 ], [ 'PROXY_PROC_SERVICES', 2 ] ])
 		assert.equal([ ...src.matchAll(new RegExp('\\b' + name + '\\b', 'g')) ].length, uses, `${name}: its definition and its ${uses - 1} fs calls${REWORD}`);
 	assert.match(src, /^const BOARD_MAX = 65536; /m);
 	assert.match(src, /\breadfile\(BOARD, BOARD_MAX\)/, 'board.json read with its bound');
+	assert.match(src, /\breadfile\(PROC_DIR \+ '\/' \+ entry \+ '\/cmdline', CMDLINE_MAX\)/, 'proc cmdline read with its bound');
 	assert.match(src, /\breadfile\(OFFLOAD_REFCNT, 16\)/, 'offload refcnt read with its bound');
 
 	/* uci: five cursors made without arguments, `uci` on CONFIG
@@ -792,14 +803,25 @@ function checkPluginSource(src) {
 	assert.equal([ ...src.matchAll(/\.\s*call\b/g) ].length, 2, 'two .call');
 	/* proxies(): allowlisted service names only; only { id, running } leaves the plugin */
 	assert.ok(src.split('\n').includes("const PROXY_SERVICES = [ 'openclash', 'passwall', 'passwall2', 'mihomo', 'nikki', 'homeproxy', 'shellcrash', 'sing-box' ];"), 'PROXY_SERVICES allowlist pinned');
+	const ppr = /^function proxy_proc_running\(want\) \{\n[\s\S]*?\n\}$/m.exec(src);
+	assert.ok(ppr, 'proxy_proc_running()');
+	assert.ok(ppr[0].includes('\t\tif (++scanned > PROC_SCAN_MAX)\n\t\t\tbreak;\n'), 'proxy_proc_running() bounds /proc scan');
+	assert.ok(ppr[0].includes("\t\tlet cmd = readfile(PROC_DIR + '/' + entry + '/cmdline', CMDLINE_MAX);\n"), 'proxy_proc_running() reads bounded cmdline');
+	assert.ok(ppr[0].includes('\t\t\t\tfound[id] = true;\n'), 'proxy_proc_running() records boolean true only');
+	assert.deepEqual([ ...src.matchAll(/^.*\bcmd\b.*$/gm) ].map(m => m[0].trim()).filter(l => !l.startsWith('//')), [
+		"let cmd = readfile(PROC_DIR + '/' + entry + '/cmdline', CMDLINE_MAX);",
+		"if (type(cmd) != 'string' || !length(cmd))",
+		"if (index(cmd, PROXY_TMP + '/' + id + '/bin/') == 0 ||",
+		"index(cmd, PROXY_VAR + '/' + id + '/bin/') == 0) {"
+	], `"cmd" may appear only for bounded prefix comparison inside proxy_proc_running()${REWORD}`);
 	const prx = /^function proxies\(reply\) \{\n[\s\S]*?\n\}$/m.exec(src);
 	assert.ok(prx, 'proxies()');
 	assert.ok(prx[0].includes('\tfor (let id in PROXY_SERVICES) {\n\t\tlet svc = reply[id];\n'), 'proxies() walks PROXY_SERVICES only');
-	assert.ok(prx[0].includes('\t\tlet inst = svc.instances, running = false;\n'), 'proxies() reads svc.instances only');
-	assert.ok(prx[0].includes('\t\t\t\tif (type(i) == \'object\' && i.running === true) {\n'), 'proxies() reads i.running === true only');
-	assert.ok(prx[0].includes('\t\tpush(out, { id, running });\n'), 'proxies() outputs { id, running } only');
+	assert.ok(prx[0].includes('\t\t\tlet inst = svc.instances, running = false;\n'), 'proxies() reads svc.instances only');
+	assert.ok(prx[0].includes('\t\t\t\t\tif (type(i) == \'object\' && i.running === true) {\n'), 'proxies() reads i.running === true only');
+	assert.ok(prx[0].includes('\t\t\tpush(out, { id, running: state[id] });\n'), 'proxies() outputs { id, running } only');
 	assert.doesNotMatch(prx[0], /\b(command|env|data|respawn|pid)\b/, 'proxies() never touches process details');
-	assert.equal([ ...prx[0].matchAll(/\bpush\s*\(/g) ].length, 1, 'proxies() has one push');
+	assert.equal([ ...prx[0].matchAll(/\bpush\s*\(\s*out\b/g) ].length, 1, 'proxies() has one push to out');
 
 	/* rtnl: three requests, the read-only dump of the bridge forwarding
 	   database, the read-only dump of a family's neighbours, IPv4 and
@@ -898,8 +920,13 @@ test('the plugin source rules catch writes, other configs and calls, and names p
 		'ubus connection passed on': plugin.replace('conn?.disconnect();', 'let other = conn;\n\t\t\tconn?.disconnect();'),
 		'ubus call on a computed object': add('let o = \'file\'; connect()?.call(o, \'write\', {});'),
 		'proxies calls service delete': plugin.replace("conn?.call('service', 'list')", "conn?.call('service', 'delete')"),
-		'proxies leaks instance command': plugin.replace('push(out, { id, running });', 'push(out, { id, running, command: svc.instances });'),
+		'proxies leaks instance command': plugin.replace('push(out, { id, running: state[id] });', 'push(out, { id, running: state[id], command: reply[id] });'),
 		'proxies widens allowlist': plugin.replace("const PROXY_SERVICES = [ 'openclash', 'passwall', 'passwall2', 'mihomo', 'nikki', 'homeproxy', 'shellcrash', 'sing-box' ];", "const PROXY_SERVICES = [ 'openclash', 'dropbear' ];"),
+		'proxies widens proc fallback': plugin.replace("const PROXY_PROC_SERVICES = [ 'passwall', 'passwall2' ];", "const PROXY_PROC_SERVICES = [ 'passwall', 'dropbear' ];"),
+		'proxies reads proc environ': plugin.replace("'/cmdline'", "'/environ'"),
+		'proxies unbounded cmdline read': plugin.replace("readfile(PROC_DIR + '/' + entry + '/cmdline', CMDLINE_MAX)", "readfile(PROC_DIR + '/' + entry + '/cmdline')"),
+		'proxies leaks proc cmdline': plugin.replace('found[id] = true;', 'found[id] = cmd;'),
+		'proxies shadows proc dir': plugin.replace('let entries = lsdir(PROC_DIR);', "let PROC_DIR = '/etc';\n\tlet entries = lsdir(PROC_DIR);"),
 		'process by reference': add('let s = system; s(\'reboot\');'),
 		'builtin call()': add('call(print, null, null, \'x\');'),
 		'builtin by name': add('global[\'sys\' + \'tem\'](\'reboot\');'),
