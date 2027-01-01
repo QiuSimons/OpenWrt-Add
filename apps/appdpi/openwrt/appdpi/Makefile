@@ -313,6 +313,12 @@ define Package/appdpi-lite/install
 	$(INSTALL_CONF) ./files/appdpi.config $(1)/etc/config/appdpi
 	$(INSTALL_DIR) $(1)/etc/appdpi/geoip
 	$(INSTALL_DIR) $(1)/etc/appdpi/state
+	# 精简版不含 tc/eBPF，不装 appdpi_tc.o，但 LuCI「设置 - IP 地理库」
+	# 依赖这几个辅助脚本读取清单与安装数据包。
+	$(INSTALL_DIR) $(1)/usr/lib/appdpi
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/scripts/update-geoip.sh $(1)/usr/lib/appdpi/update-geoip.sh
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/scripts/pkg-install.sh $(1)/usr/lib/appdpi/pkg-install.sh
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/scripts/data-update.sh $(1)/usr/lib/appdpi/data-update.sh
 endef
 
 $(eval $(call BuildPackage,appdpi))

@@ -2551,3 +2551,23 @@ msgstr "本地管理地址（随机 MAC），非真实硬件厂商"
 
 msgid "Filter by IP, hostname, MAC or manufacturer"
 msgstr "按 IP、主机名、MAC 或制造商筛选"
+
+# ---- lite 版专用文案（不涉及阻断/限速/策略/对象库/时段/流量日志） ----
+
+msgid "Engine parameters, geolocation libraries, storage and disk usage. Saving the engine parameters restarts the capture process and clears the statistics collected so far."
+msgstr "引擎参数、地理库、存储与磁盘占用。保存引擎参数会重启采集进程，当前统计数据清零。"
+
+msgid "Uncheck to stop the capture process: nothing is identified or counted, and the overview page shows the service as disabled. Enabling it again restarts the process and all counters start from zero."
+msgstr "取消勾选会停止采集进程：不识别、不统计，概览页显示「已停用」。重新勾选后进程重启，所有计数从零开始。"
+
+msgid "Enable medium-confidence signatures from the rule pack. Off by default: only high-confidence signatures are loaded. When on, more applications can be recognized, but these signatures were extracted with lower confidence and may attribute traffic to the wrong application. Some traffic currently counted under PCDN behaviour detection may also be named and drop out of that statistic. Takes effect after saving/reloading."
+msgstr "加载规则包中的中置信特征。默认关闭：只加载高置信特征。开启后能识别更多应用，但这些特征提取时置信度较低，可能把流量归到错误的应用。部分原本计入 PCDN 行为检测的流量也会被命名，从而移出该统计。保存/重载后生效。"
+
+msgid "Default: /etc/appdpi/state. History samples and other persistent data are written here. It must be on persistent storage."
+msgstr "默认值：/etc/appdpi/state。历史采样点与其他持久化数据都写在这个目录。必须放在持久存储上。"
+
+msgid "History samples are best kept on persistent storage. In a memory-backed temporary directory such as /tmp they are lost on reboot."
+msgstr "历史采样点建议存放在持久存储目录；放到 /tmp 这类基于内存的临时目录，重启后会丢失。"
+
+msgid "The capture process is not running because the service is disabled, so nothing is identified or counted. Statistics start over once it is enabled again."
+msgstr "服务已停用，采集进程没有在跑：不识别、不统计。重新启用后统计从零开始。"

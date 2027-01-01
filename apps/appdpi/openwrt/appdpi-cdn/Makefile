@@ -37,7 +37,7 @@ define Package/$(PKG_NAME)
   SUBMENU:=Traffic Control
   TITLE:=appdpi CDN 服务商库
   URL:=https://github.com/4ft35t/cdn
-  DEPENDS:=+appdpi
+  DEPENDS:=@(PACKAGE_appdpi||PACKAGE_appdpi-lite)
   PKGARCH:=all
 endef
 

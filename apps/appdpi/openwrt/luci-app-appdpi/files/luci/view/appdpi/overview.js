@@ -180,6 +180,38 @@ function isLiteDoc(doc) {
 	return Boolean(doc && doc.meta && doc.meta.lite);
 }
 
+/* 状态文档可能是已解析对象，也可能是旧引擎路径给的字符串。 */
+function isLiteRaw(raw) {
+	if (!raw)
+		return false;
+	let doc = raw;
+	if (typeof raw === 'string') {
+		try {
+			doc = JSON.parse(raw);
+		}
+		catch (e) {
+			return false;
+		}
+	}
+	return isLiteDoc(doc);
+}
+
+/* 服务停用、没有状态文档 meta 时，用 version 输出的 (lite) 兜底判断版本。
+ * 命令失败或超时都按完整版处理，避免把完整版文案误换成 lite 版。 */
+function probeLite() {
+	return Promise.race([
+		Promise.resolve().then(function () {
+			return fs.exec('/usr/bin/appdpi', [ 'version' ]);
+		}),
+		new Promise(function (r) { setTimeout(function () { r(null); }, 2500); })
+	]).then(function (res) {
+		return Boolean(res && typeof res.stdout === 'string' &&
+			res.stdout.indexOf('(lite)') >= 0);
+	}).catch(function () {
+		return false;
+	});
+}
+
 /* lite 版没有策略，也就不会出现「策略用了地理条件却没加载库」的提示。 */
 function healthBanners(doc) {
 	const list = aui.health(doc);
@@ -236,11 +268,18 @@ return view.extend({
 			 * 不先看这个值，页面会把旧快照当成实时数据——看着像在跑，
 			 * 其实一个包都没在识别。UCI 里没有这项的老安装按启用算。 */
 			const en = uci.get('appdpi', 'main', 'enabled');
-			return {
-				raw: r[0],
-				trend: r[3],
-				enabled: !(en === '0' || en === 0 || en === false)
-			};
+			const enabled = !(en === '0' || en === 0 || en === false);
+			/* 服务停用时状态文档可能还是停用前留下的旧快照，用二进制
+			 * 版本输出兜底判断 lite，避免停用卡片继续沿用完整版口径。 */
+			const liteP = enabled ? Promise.resolve(isLiteRaw(r[0])) : probeLite();
+			return liteP.then(function (lite) {
+				return {
+					raw: r[0],
+					trend: r[3],
+					enabled: enabled,
+					lite: lite
+				};
+			});
 		});
 	},
 
@@ -647,7 +686,9 @@ return view.extend({
 				E('div', { 'class': 'cbi-section' }, [
 					E('h3', {}, [ _('Service Disabled') ]),
 					E('p', { 'class': 'cbi-section-descr' }, [
-						_('The capture process is not running because the service is disabled, so nothing is identified, blocked or counted. Statistics start over once it is enabled again.')
+						data.lite
+							? _('The capture process is not running because the service is disabled, so nothing is identified or counted. Statistics start over once it is enabled again.')
+							: _('The capture process is not running because the service is disabled, so nothing is identified, blocked or counted. Statistics start over once it is enabled again.')
 					]),
 					E('p', {}, [
 						E('a', {

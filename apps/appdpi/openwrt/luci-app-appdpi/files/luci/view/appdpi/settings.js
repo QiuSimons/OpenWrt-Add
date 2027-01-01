@@ -147,6 +147,39 @@ function isLiteStatus(raw) {
 	return Boolean(doc && doc.meta && doc.meta.lite);
 }
 
+/* 状态文档能否解析出 meta。服务停用或从未启动时没有快照，此时靠
+ * `appdpi version` 的输出区分 lite 与完整版。 */
+function hasStatusMeta(raw) {
+	if (!raw)
+		return false;
+	let doc = raw;
+	if (typeof raw === 'string') {
+		try {
+			doc = JSON.parse(raw);
+		}
+		catch (e) {
+			return false;
+		}
+	}
+	return Boolean(doc && doc.meta);
+}
+
+/* 状态文档读不到或没有 meta 时，用 version 输出兜底：lite 引擎输出
+ * "appdpi <版本> (lite)"。命令失败/超时都按完整版处理，避免把功能藏起来。 */
+function probeLite() {
+	return Promise.race([
+		Promise.resolve().then(function () {
+			return fs.exec('/usr/bin/appdpi', [ 'version' ]);
+		}),
+		new Promise(function (r) { setTimeout(function () { r(null); }, 2500); })
+	]).then(function (res) {
+		return Boolean(res && typeof res.stdout === 'string' &&
+			res.stdout.indexOf('(lite)') >= 0);
+	}).catch(function () {
+		return false;
+	});
+}
+
 function field(label, el, hint) {
 	return E('div', { 'class': 'cbi-value' }, [
 		E('label', { 'class': 'cbi-value-title' }, [ label ]),
@@ -340,18 +373,25 @@ return view.extend({
 			largs.push('--json');
 			/* 占用统计是"锦上添花"：命令在个别固件上会挂着，2.5 秒拿不到
 			 * 就当作没有，页面其余部分照常渲染 */
-			return Promise.race([
+			const storageP = Promise.race([
 				aui.execJson([ '/usr/bin/appdpi' ].concat(largs), { fs: fs }),
 				new Promise(function (r) { setTimeout(function () { r(null); }, 2500); })
 			]).then(function (storage) {
-					return { geo: r[1], raw: r[2], lite: isLiteStatus(r[2]),
-					         storage: storage, dir: dir,
-					         storageArgs: largs, urlLib: !!r[3] };
-				}, function () {
-					return { geo: r[1], raw: r[2], lite: isLiteStatus(r[2]),
-					         storage: null, dir: dir,
-					         storageArgs: largs, urlLib: !!r[3] };
-				});
+				return storage;
+			}, function () {
+				return null;
+			});
+			/* 状态文档有 meta 时直接采用其中的 lite 标记；停用或无快照
+			 * （r[2] 读不到 / 没有 meta）时靠 version 输出兜底，不能默认
+			 * 按完整版渲染，否则 lite 用户会看到一套用不了的设置。 */
+			const liteP = hasStatusMeta(r[2])
+				? Promise.resolve(isLiteStatus(r[2]))
+				: probeLite();
+			return Promise.all([ storageP, liteP ]).then(function (res) {
+				return { geo: r[1], raw: r[2], lite: res[1],
+				         storage: res[0], dir: dir,
+				         storageArgs: largs, urlLib: !!r[3] };
+			});
 		});
 	},
 
@@ -372,7 +412,9 @@ return view.extend({
 		out.push(E('div', { 'class': 'cbi-section' }, [
 			aui.head(_('Settings'), null),
 			E('p', { 'class': 'cbi-section-descr' }, [
-				_('Engine parameters, geolocation libraries, blocking, storage and disk usage. Saving the engine parameters restarts the capture process and clears the statistics collected so far.')
+				lite
+					? _('Engine parameters, geolocation libraries, storage and disk usage. Saving the engine parameters restarts the capture process and clears the statistics collected so far.')
+					: _('Engine parameters, geolocation libraries, blocking, storage and disk usage. Saving the engine parameters restarts the capture process and clears the statistics collected so far.')
 			])
 		]));
 
@@ -515,7 +557,16 @@ return view.extend({
 					: it[1] === 'iface' ? _('Capture Interface')
 					: it[1] === 'timeout' ? _('Block Timeout (seconds)')
 					: it[1];
-				const row = field(label, el, it[3]);
+				/* lite 版没有阻断、限速、策略、对象库与时段，相关说明换成
+				 * 只描述识别与统计的口径；完整版文字保持原样。 */
+				const hint = (lite && it[0] === 'main' && it[1] === 'enabled')
+					? _('Uncheck to stop the capture process: nothing is identified or counted, and the overview page shows the service as disabled. Enabling it again restarts the process and all counters start from zero.')
+					: (lite && it[0] === 'main' && it[1] === 'medium_hookers')
+					? _('Enable medium-confidence signatures from the rule pack. Off by default: only high-confidence signatures are loaded. When on, more applications can be recognized, but these signatures were extracted with lower confidence and may attribute traffic to the wrong application. Some traffic currently counted under PCDN behaviour detection may also be named and drop out of that statistic. Takes effect after saving/reloading.')
+					: (lite && it[0] === 'persist' && it[1] === 'dir')
+					? _('Default: /etc/appdpi/state. History samples and other persistent data are written here. It must be on persistent storage.')
+					: it[3];
+				const row = field(label, el, hint);
 				byName[it[1]] = row;
 				rows.push(row);
 			});
@@ -554,7 +605,8 @@ return view.extend({
 		}
 
 		build(_('Storage and Data'),
-		      _('State and logs are best kept on persistent storage. In a memory-backed temporary directory such as /tmp they are lost on reboot.'),
+		      lite ? _('History samples are best kept on persistent storage. In a memory-backed temporary directory such as /tmp they are lost on reboot.')
+		           : _('State and logs are best kept on persistent storage. In a memory-backed temporary directory such as /tmp they are lost on reboot.'),
 		      STORE.filter(function (it) {
 			      /* lite 版没有流量日志，对应保留期、条数、目录与页面行数
 			       * 都不再渲染，避免留下面向已移除页面的空设置。 */

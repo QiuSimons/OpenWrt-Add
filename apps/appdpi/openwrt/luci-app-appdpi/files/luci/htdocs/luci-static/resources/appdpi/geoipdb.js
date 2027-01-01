@@ -102,23 +102,12 @@ function load_() {
 				.then(function (st) {
 					d.installed = !!st;
 					d.bytes = st ? st.size : 0;
-					/* 库的新鲜度看文件的 mtime：它等于下载或替换的时刻。
-					 * 地理库是按月乃至按季更新的，只看大小看不出新旧。 */
-					d.mtime = (st && st.mtime) ? st.mtime : 0;
 					return d;
 				});
 		})).then(function () {
 			return { uci: r[0], dbs: dbs };
 		});
 	});
-}
-
-/* fs.stat 给的 mtime 是 epoch 秒；这里只显示日期，时区用浏览器本地的，
- * 与页面上其它时间列的取法一致 */
-function fmtDay(sec) {
-	const d = new Date(sec * 1000);
-	const p = function (n) { return (n < 10 ? '0' : '') + n; };
-	return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
 }
 
 function get(name, dflt) {
@@ -282,8 +271,7 @@ function render(data) {
 			E('td', { 'class': 'td', 'style': 'white-space:nowrap' }, [
 				d.installed
 					? _('Installed') + (d.bytes
-						? '（' + aui.fmtBytes(d.bytes) + '）' : '') +
-					  (d.mtime ? ' · ' + fmtDay(d.mtime) : '')
+						? '（' + aui.fmtBytes(d.bytes) + '）' : '')
 					: _('Not installed')
 			]),
 			E('td', { 'class': 'td', 'style': 'white-space:nowrap' }, [ d.size ]),

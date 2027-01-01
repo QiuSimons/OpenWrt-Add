@@ -73,23 +73,62 @@ mkdir -p "$WRAPPER_DIR" "$ARCHIVE_DIR"
 
 cat > "$WRAPPER_DIR/wget.tpl" <<'WRAPPER_EOF'
 #!/bin/sh
-# 由 sdk-setup.sh 生成：SDK 压缩包优先用 curl 下载，失败时回退到
-# downloads.openwrt.org；下载成功后把压缩包副本暂存到 ARCHIVE_DIR。
+# 由 sdk-setup.sh 生成：SDK 压缩包优先用 curl 下载，单个镜像失败 5 次后
+# 自动切换下一个 OpenWrt 镜像；校验文件等非 SDK 下载同样支持镜像回退。
 set -eu
 
 REAL_WGET='@REAL_WGET@'
 ARCHIVE_DIR=/tmp/appdpi-sdk-archive
+MIRROR_TRIES=5
 
-is_cdn_url() {
-    case "$1" in
-        *://downloads.cdn.openwrt.org/*) return 0 ;;
+# 以下 9 个镜像源均已验证对 OpenWrt 24.10.6 与 25.12.2 返回 200 OK。
+# GitHub Actions runner 实测欧洲高校镜像最快，放最前面；官方源作为备用，
+# 避免官方 CDN 长时间卡住冷启动。
+MIRRORS="
+https://ftp.snt.utwente.nl/pub/software/openwrt
+https://ftp.halifax.rwth-aachen.de/openwrt
+https://mirror.hashy0917.net/openwrt
+https://downloads.cdn.openwrt.org
+https://downloads.openwrt.org
+https://mirrors.cloud.tencent.com/openwrt
+https://mirrors.tuna.tsinghua.edu.cn/openwrt
+https://mirrors.ustc.edu.cn/openwrt
+https://mirror.sjtu.edu.cn/openwrt
+"
+
+url_host() {
+    _uh_rest=${1#*://}
+    printf '%s\n' "${_uh_rest%%/*}"
+}
+
+# 提取主机名之后的路径后缀（如 /releases/... 或 /snapshots/...）。
+url_suffix() {
+    _us_rest=${1#*://}
+    case "$_us_rest" in
+        */*) printf '/%s\n' "${_us_rest#*/}" ;;
+        *) printf '/\n' ;;
     esac
+}
+
+is_mirror_url() {
+    _im_host=$(url_host "$1")
+    for _im_mirror in $MIRRORS; do
+        _im_mhost=${_im_mirror#*://}
+        _im_mhost=${_im_mhost%%/*}
+        if [ "$_im_host" = "$_im_mhost" ]; then
+            return 0
+        fi
+    done
     return 1
 }
 
-alt_url_of() {
-    printf '%s\n' "$1" | \
-        sed 's#^\([A-Za-z][A-Za-z0-9+.-]*://\)downloads\.cdn\.openwrt\.org#\1downloads.openwrt.org#'
+# 生成 SDK/校验文件的镜像尝试顺序：直接按 MIRRORS 顺序尝试全部镜像，
+# 不强制把原始 URL 放在第一位。
+mirror_targets() {
+    _mt_suffix=$1
+    for _mt_mirror in $MIRRORS; do
+        printf '%s%s\n' "$_mt_mirror" "$_mt_suffix"
+    done
 }
 
 run_real_wget_replacing() {
@@ -108,7 +147,7 @@ run_real_wget_replacing() {
         fi
         i=$((i + 1))
     done
-    "$REAL_WGET" --tries=4 --timeout=20 --read-timeout=25 "$@"
+    "$REAL_WGET" --tries=5 --timeout=20 --read-timeout=25 "$@"
 }
 
 # 找出最后一个 http(s) URL 以及 -O 指定的输出文件。
@@ -158,25 +197,84 @@ case "$url" in
             curl_bin=$(command -v curl)
         fi
 
-        download_sdk() {
-            target=$1
-            if [ -n "$curl_bin" ]; then
-                "$curl_bin" --fail --location --retry 4 --retry-delay 3 \
-                    --connect-timeout 15 --speed-time 30 --speed-limit 51200 \
-                    -o "$out_file" "$target"
-            else
-                "$REAL_WGET" --tries=4 --timeout=25 --read-timeout=30 \
-                    --dns-timeout=15 -O "$out_file" "$target"
-            fi
+        # 在单个镜像内最多尝试 MIRROR_TRIES 次；已有非空 out_file 时
+        # 优先用 curl -C - 续传，无 curl 时回退到真实 wget -c。
+        download_sdk_from_mirror() {
+            _ds_target=$1
+            _ds_tries=0
+            while [ "$_ds_tries" -lt "$MIRROR_TRIES" ]; do
+                _ds_tries=$((_ds_tries + 1))
+                _ds_resume=0
+                if [ -n "$curl_bin" ]; then
+                    if [ -s "$out_file" ]; then
+                        _ds_resume=1
+                        if "$curl_bin" --fail --location -C - \
+                            --connect-timeout 15 --speed-time 30 --speed-limit 51200 \
+                            -o "$out_file" "$_ds_target"; then
+                            _ds_rc=0
+                        else
+                            _ds_rc=$?
+                        fi
+                    else
+                        if "$curl_bin" --fail --location \
+                            --connect-timeout 15 --speed-time 30 --speed-limit 51200 \
+                            -o "$out_file" "$_ds_target"; then
+                            _ds_rc=0
+                        else
+                            _ds_rc=$?
+                        fi
+                    fi
+                else
+                    if "$REAL_WGET" --tries=1 -c --timeout=25 --read-timeout=30 \
+                        --dns-timeout=15 -O "$out_file" "$_ds_target"; then
+                        _ds_rc=0
+                    else
+                        _ds_rc=$?
+                    fi
+                fi
+
+                if [ "$_ds_rc" -eq 0 ]; then
+                    return 0
+                fi
+
+                # curl -C - 遇到不支持 Range 或 HTTP 错误时，删除残留文件
+                # 以便下一次尝试重新完整下载。
+                case "$_ds_resume:$_ds_rc" in
+                    1:33|1:22)
+                        rm -f "$out_file"
+                        echo "wget: $_ds_target 不支持断点续传或 Range 错误（curl 退出码 $_ds_rc），已删除残留文件" >&2
+                        ;;
+                esac
+                echo "wget: 从 $_ds_target 下载 SDK 失败（第 $_ds_tries/$MIRROR_TRIES 次，退出码 $_ds_rc）" >&2
+            done
+            return 1
         }
 
-        if download_sdk "$url"; then
-            :
-        elif is_cdn_url "$url"; then
-            alt=$(alt_url_of "$url")
-            echo "wget: $url 下载失败，改用 $alt 重试" >&2
-            download_sdk "$alt" || exit 1
+        _suffix=""
+        if is_mirror_url "$url"; then
+            _suffix=$(url_suffix "$clean_url")
+        fi
+
+        _downloaded=0
+        if [ -n "$_suffix" ]; then
+            for _target in $(mirror_targets "$_suffix"); do
+                echo "wget: 尝试 SDK 镜像 $_target" >&2
+                if download_sdk_from_mirror "$_target"; then
+                    _downloaded=1
+                    break
+                fi
+                echo "wget: 镜像 $_target 已失败 $MIRROR_TRIES 次，切换下一个镜像源" >&2
+                rm -f "$out_file"
+            done
         else
+            if download_sdk_from_mirror "$url"; then
+                _downloaded=1
+            fi
+        fi
+
+        if [ "$_downloaded" != 1 ]; then
+            rm -f "$out_file"
+            echo "wget: 所有镜像均无法下载 SDK：$url" >&2
             exit 1
         fi
 
@@ -188,18 +286,20 @@ case "$url" in
         ;;
 esac
 
-# sha256sums、sha256sums.asc 等校验文件始终用真实 wget。
-if "$REAL_WGET" --tries=4 --timeout=20 --read-timeout=25 "$@"; then
-    exit 0
+# sha256sums、sha256sums.asc 等校验文件始终用真实 wget，但同样在
+# 9 个镜像之间依次回退。
+if is_mirror_url "$url"; then
+    clean_url=${url%%\?*}
+    _suffix=$(url_suffix "$clean_url")
+    for _target in $(mirror_targets "$_suffix"); do
+        echo "wget: 尝试下载 $_target" >&2
+        if run_real_wget_replacing "$url" "$_target" "$@"; then
+            exit 0
+        fi
+    done
+    exit 1
 fi
-if is_cdn_url "$url"; then
-    alt=$(alt_url_of "$url")
-    echo "wget: $url 下载失败，改用 $alt 重试" >&2
-    if run_real_wget_replacing "$url" "$alt" "$@"; then
-        exit 0
-    fi
-fi
-exit 1
+"$REAL_WGET" --tries=5 --timeout=20 --read-timeout=25 "$@" || exit $?
 WRAPPER_EOF
 
 sed "s|@REAL_WGET@|$REAL_WGET|g" "$WRAPPER_DIR/wget.tpl" > "$WRAPPER_DIR/wget"

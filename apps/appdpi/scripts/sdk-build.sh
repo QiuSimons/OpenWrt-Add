@@ -56,6 +56,36 @@ if [ -n "$DL_CACHE" ]; then
     done
 fi
 
+# 从 feeds.conf.default 生成使用 GitHub 镜像的 feeds.conf。
+# 仅替换官方 feed 仓库的地址前缀，保留行尾的 ^<commit> 或 ;branch 锁定后缀。
+generate_github_feeds_conf() {
+    sed \
+        -e 's|http://git\.openwrt\.org/|https://git.openwrt.org/|g' \
+        -e 's|https://git\.openwrt\.org/openwrt/openwrt\.git|https://github.com/openwrt/openwrt.git|g' \
+        -e 's|https://git\.openwrt\.org/feed/packages\.git|https://github.com/openwrt/packages.git|g' \
+        -e 's|https://git\.openwrt\.org/project/luci\.git|https://github.com/openwrt/luci.git|g' \
+        -e 's|https://git\.openwrt\.org/feed/routing\.git|https://github.com/openwrt/routing.git|g' \
+        -e 's|https://git\.openwrt\.org/feed/telephony\.git|https://github.com/openwrt/telephony.git|g' \
+        "$1" > "$2"
+}
+
+# feeds_github_mirror=1 表示当前 feeds.conf 是上面自动生成的 GitHub 镜像配置。
+feeds_github_mirror=0
+update_feeds() {
+    if ./scripts/feeds update "$@"; then
+        return 0
+    fi
+    if [ "$feeds_github_mirror" = 1 ]; then
+        echo "    使用 GitHub 镜像更新 feeds 失败，删除自动生成的 feeds.conf 并回退 git.openwrt.org 重试" >&2
+        rm -f feeds.conf
+        feeds_github_mirror=0
+        if ./scripts/feeds update "$@"; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
 if [ "$feeds_cache_hit" = 1 ]; then
     echo "    命中 feeds 缓存：$DL_CACHE/feeds"
     mkdir -p feeds
@@ -65,12 +95,18 @@ if [ "$feeds_cache_hit" = 1 ]; then
     done
     ./scripts/feeds update -i
 else
+    # 在线更新 feeds：优先使用 GitHub 镜像仓库，避免 git.openwrt.org 延迟。
+    if [ -f ./feeds.conf.default ] && [ ! -f ./feeds.conf ]; then
+        generate_github_feeds_conf ./feeds.conf.default ./feeds.conf
+        feeds_github_mirror=1
+        echo "    已生成 feeds.conf：feeds 仓库切换至 GitHub 镜像"
+    fi
     if [ "$MODE" != core ]; then
-        ./scripts/feeds update base packages luci
+        update_feeds base packages luci
     fi
     if [ "$MODE" != common ]; then
         # 核心包只需要 C 编译依赖；不拉 luci-base，core 每个平台少一次 feed/克隆。
-        [ "$MODE" = all ] || ./scripts/feeds update base packages
+        [ "$MODE" = all ] || update_feeds base packages
     fi
     if [ -n "$DL_CACHE" ]; then
         echo "    保存 feeds 缓存：$DL_CACHE/feeds"
@@ -194,7 +230,18 @@ if [ -n "$DL_CACHE" ]; then
         case "$f" in
             *.dl) continue ;;
         esac
-        cp -a "$f" "$DL_CACHE/dl/"
+        base=$(basename "$f")
+        if [ -s "$DL_CACHE/dl/$base" ]; then
+            continue
+        fi
+        tmp="$DL_CACHE/dl/.$base.tmp.$$"
+        if cp -f "$f" "$tmp" && mv -f "$tmp" "$DL_CACHE/dl/$base"; then
+            :
+        else
+            rm -f "$tmp"
+            echo "保存 dl 缓存失败：$base" >&2
+            exit 1
+        fi
     done
 fi
 

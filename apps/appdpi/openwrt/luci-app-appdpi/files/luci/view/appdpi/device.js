@@ -68,12 +68,20 @@ function isLiteDoc(doc) {
 	return Boolean(doc && doc.meta && doc.meta.lite);
 }
 
-/* lite 版没有策略，地理条件告警也就不会出现。 */
-function healthBanners(doc) {
-	const list = aui.health(doc);
-	if (!isLiteDoc(doc))
-		return aui.banners(list);
-	return aui.banners(list.filter(function (b) { return b.kind !== 'geo'; }));
+/* 状态文档读不到或没有 meta 时，用 version 输出兜底：lite 引擎输出
+ * "appdpi <版本> (lite)"。命令失败/超时都按完整版处理，避免把功能藏起来。 */
+function probeLite() {
+	return Promise.race([
+		Promise.resolve().then(function () {
+			return fs.exec('/usr/bin/appdpi', [ 'version' ]);
+		}),
+		new Promise(function (r) { setTimeout(function () { r(null); }, 2000); })
+	]).then(function (res) {
+		return Boolean(res && typeof res.stdout === 'string' &&
+			res.stdout.indexOf('(lite)') >= 0);
+	}).catch(function () {
+		return false;
+	});
 }
 
 
@@ -184,18 +192,26 @@ return view.extend({
 				? loadDeviceFacts(doc, self.ip, self.mac, self.fam)
 				: Promise.resolve([]);
 			/* lite 版没有策略与通道，也不装对应页面；不读这两份文件，
-			 * 免得 ACL 精简后出现无意义的权限拒绝。 */
-			const lite = isLiteDoc(doc);
-			return Promise.all([
-				lite ? Promise.resolve(null)
-				     : aui.readText(dir + '/policy.jsonl', { fs: fs }),
-				lite ? Promise.resolve(null)
-				     : aui.readText(dir + '/channels.jsonl', { fs: fs }),
-				factsP
-			]).then(function (x) {
-			uci.unload('appdpi');
-			return { raw: r[0], uci: r[1], dir: dir, pol: x[0], chn: x[1],
-			         facts: x[2] || [] };
+			 * 免得 ACL 精简后出现无意义的权限拒绝。
+			 *
+			 * 状态文档有 meta 时直接采用其中的 lite 标记；停服或快照缺失
+			 * （没有 meta）时靠 version 输出兜底，不能默认按完整版渲染，
+			 * 否则 lite 用户会看到用不了的策略入口。 */
+			const liteP = (doc && doc.meta)
+				? Promise.resolve(isLiteDoc(doc))
+				: probeLite();
+			return liteP.then(function (lite) {
+				return Promise.all([
+					lite ? Promise.resolve(null)
+					     : aui.readText(dir + '/policy.jsonl', { fs: fs }),
+					lite ? Promise.resolve(null)
+					     : aui.readText(dir + '/channels.jsonl', { fs: fs }),
+					factsP
+				]).then(function (x) {
+				uci.unload('appdpi');
+				return { raw: r[0], uci: r[1], dir: dir, pol: x[0], chn: x[1],
+				         facts: x[2] || [], lite: lite };
+				});
 			});
 		});
 	},
@@ -518,7 +534,7 @@ return view.extend({
 		]);
 	},
 
-	flowsSection(doc, names) {
+	flowsSection(doc, names, lite) {
 		const protoName = function(n) {
 			switch (Number(n)) {
 			case 6: return 'TCP';
@@ -529,7 +545,7 @@ return view.extend({
 			}
 		};
 
-		const lite = isLiteDoc(doc);
+		lite = Boolean(lite || isLiteDoc(doc));
 		const heads = [
 			E('th', { 'class': 'th' }, [ _('Peer') ]),
 			E('th', { 'class': 'th' }, [ _('Protocol') ]),
@@ -593,7 +609,7 @@ return view.extend({
 		const rows = (doc.traffic_live_flows || []).filter(function(f) {
 			return rowMatches(this, f);
 		}, this).map(function(f) {
-			return [
+			const cols = [
 				cell(aui.trafficPeerCell(doc, f.peer)),
 				aui.num(PROTO[f.proto] ? E('a', {
 					'href': 'javascript:void(0)',
@@ -611,20 +627,26 @@ return view.extend({
 				cell(f.loc || '-'),
 				aui.num(aui.fmtBytes(f.in_bytes), f.in_bytes),
 				aui.num(aui.fmtBytes(f.out_bytes), f.out_bytes),
-				aui.num(aui.fmtDuration(f.dur_ms), f.dur_ms),
+				aui.num(aui.fmtDuration(f.dur_ms), f.dur_ms)
+			];
+			/* 动作列只在完整版存在：表头在 544-545 行同样按 !lite 决定
+			 * 是否追加。Lite 版少一列，数据行也必须少一列，否则整张表
+			 * 从行动作开始错位到别的列。 */
+			if (!lite) {
 				/* 表里这一列窄，用「断开」两个字。不能直接复用 Disconnect 的
 				 * 译法：base 词库里它译成「断开连接」，四个字在 60px 宽的按钮里
 				 * 会被裁掉一半，页面上看到的是「断开」加一截溢出的痕迹 */
 				/* 只有 TCP/UDP 有 conntrack 会话可删；ICMP 这类流原来也挂
 				 * 着「断开」，点了什么都不会发生，看着像按钮坏了。这类行给
 				 * 一个 "-"，表格列数不变。 */
-				cell((f.proto === 6 || f.proto === 17)
+				cols.push(cell((f.proto === 6 || f.proto === 17)
 					? E('button', {
 						'class': 'cbi-button cbi-button-negative',
 						'click': function () { dropFlow(self.ip, f); }
 					}, [ _('Drop connection') ])
-					: '-')
-			];
+					: '-'));
+			}
+			return cols;
 		});
 
 		aui.fillTable(tbl, rows, E('em', {}, [ _('No connections') ]));
@@ -993,6 +1015,8 @@ return view.extend({
 		if (!this.ip && !this.mac)
 			return this.renderPicker(raw);
 
+		const first = this.parse(raw);
+		const lite = Boolean((data && data.lite) || isLiteDoc(first));
 		const self = this;
 		const facts = (data && data.facts) || [];
 		const root = E('div', {});
@@ -1048,7 +1072,7 @@ return view.extend({
 			root.appendChild(this.profileSection(dev, iprow, doc));
 			root.appendChild(this.appsSection(doc, names, facts));
 			root.appendChild(this.peersSection(doc, names));
-			root.appendChild(this.flowsSection(doc, names));
+			root.appendChild(this.flowsSection(doc, names, lite));
 		}.bind(this);
 
 		const ctl = aui.control(null, function() { timer.restart(); });
@@ -1079,7 +1103,6 @@ return view.extend({
 
 		draw(raw);
 
-		const first = this.parse(raw);
 		if (first && first.meta && first.meta.ts)
 			ctl.setStamp(first.meta.ts);
 
@@ -1090,15 +1113,19 @@ return view.extend({
 		 * 进到单个 IP 的详情后整张样式表都没加载——磁贴按内容宽窄不齐、
 		 * 返回链接是一行纯文字、表格的 nowrap 与内边距全丢。真机上截图
 		 * 才发现，DOM 桩看不出"少了样式表"这件事。 */
-		return aui.page([
+		const page = [
 			aui.styleLink(),
 			E('div', { 'class': 'cbi-section' }, [
 				aui.head(_('IP Details') + ' ' + (this.ip || this.mac || ''), ctl.el),
 				backLink()
 			]),
-			root,
-			this.policySection(data)
-		]);
+			root
+		];
+		/* Lite 版没有策略与通道页，不能渲染这一段入口：下面的「新建规则」
+		 * 与策略链接在 lite 包里都是 404。 */
+		if (!lite)
+			page.push(this.policySection(data));
+		return aui.page(page);
 	},
 
 	handleSaveApply: null,

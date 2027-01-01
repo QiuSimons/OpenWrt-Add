@@ -1139,6 +1139,12 @@ int geoip_lookup(const struct geoip_db *db, const uint8_t *ip,
         key = ((uint32_t)ip[0] << 24) | ((uint32_t)ip[1] << 16) |
               ((uint32_t)ip[2] << 8) | (uint32_t)ip[3];
 
+        /* 纯真库按格式约定把数据库发布日期等版本信息存放在 255.255.255.255
+         * 的末条记录里，并非真实地理归属，直接视为未命中，避免广播流量将其
+         * 带入地区/归属汇总。 */
+        if (key == 0xffffffffu)
+            return -1;
+
         off = wry_search(db, key);
         if (off == 0 || (size_t)off + 4 > db->len)
             return -1;

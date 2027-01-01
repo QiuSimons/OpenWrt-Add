@@ -33,7 +33,7 @@ define Package/$(PKG_NAME)
   SUBMENU:=Traffic Control
   TITLE:=appdpi 地理库 - 纯真 qqwry
   URL:=https://github.com/metowolf/qqwry.dat
-  DEPENDS:=+appdpi
+  DEPENDS:=@(PACKAGE_appdpi||PACKAGE_appdpi-lite)
   PKGARCH:=all
 endef
 

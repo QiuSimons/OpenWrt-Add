@@ -219,12 +219,14 @@ static void usage(const char *prog)
             "      [--region <名称>] [--isp <名称>]\n"
             "  %s version\n"
             "\n其它子命令（不带参数即打印用法）:\n"
+#ifndef APPDFI_LITE
             "  policy    规则（add/list/rm/check/migrate）\n"
             "  sched     时段（add/set/rm/list/cur）\n"
             "  channel   限速通道\n"
             "  object    IP 表与域名组\n"
             "  rate      按 IP 限速（tc）\n"
             "  trafficlog  流量日志查询\n"
+#endif
             "  storage   持久化数据的统计与清理\n"
             "  rules     按应用号列出规则库里的判据原文\n"
             "  custom    用户自定义应用（list/add/rm/show）\n"
@@ -263,8 +265,12 @@ static void usage(const char *prog)
             "  --live-grace <秒>  连续多久没有流量才转离线（默认 180）\n"
             "  --linklocal        允许 fe80:: 作为内网地址显示（默认关闭）\n"
             "  --medium-hookers   加载规则包 [hookers_medium] 段（默认关闭）。\n"
+#ifndef APPDFI_LITE
             "                     低置信判据可能把流量归错应用，进而影响按应用\n"
             "                     的阻断/限速，请确认后再开启\n"
+#else
+            "                     低置信判据可能把流量归错应用，请确认后再开启\n"
+#endif
             "  --leases <文件>    DHCP 租约（默认 /tmp/dhcp.leases 与 /etc/dhcp.leases）\n"
             "  --geoip <xdb>      地理库，给对端 IP 附上位置（可选）\n"
             "  --urlpack <库>     域名库（appdpi.urlpack），规则库判不出应用时\n"
@@ -273,12 +279,16 @@ static void usage(const char *prog)
             "  --oui <文件>       OUI 厂商库，给 MAC 标上厂商（可选）\n"
             "  --persist <目录>   把历史流量按天落盘，供 series 子命令查询（可选）\n"
             "  --series-dir <目录>     采样点目录（默认 <persist>/series）\n"
+#ifndef APPDFI_LITE
             "  --traffic-dir <目录>    流量日志目录（默认 <persist>/traffic）\n"
+#endif
             "  --series-interval <秒>  历史采样间隔（默认 60，最小 60）\n"
             "  --series-keep <天>  历史数据保留天数（默认 28）\n"
+#ifndef APPDFI_LITE
             "  --block-mode <模式>  nft 真的丢包（默认）/ none 只判定不丢\n"
             "  --traffic-keep <天>   流量日志保留天数（默认 7）\n"
             "  --traffic-max <条>    流量日志条数上限，超出滚动删最旧（默认 20000，0=不限）\n"
+#endif
             "  --log-ip <秒>       外发 IP 快照；0=默认 15 秒，-1=关闭\n"
             "  --log-app <秒>      外发按设备的应用使用；0=默认 15 秒，-1=关闭\n"
             "  --log-domain <秒>   外发域名排行；0=默认 15 秒，-1=关闭\n"
@@ -294,8 +304,11 @@ static void usage(const char *prog)
             "  --log-gzip <0|1>    HTTP 是否 gzip 压缩（默认 1）\n"
             "  --log-spool-max-mb <N>  spool 磁盘上限 MB（默认 256，0=不限）\n"
             "  --log-spool-merge-mb <N>  积压时自动合并的单文件上限 MB（默认 1，0=关闭，最大 16）\n"
+#ifndef APPDFI_LITE
             "  --block-timeout <秒> 阻断元素存活时间（默认 60）\n"
-            "  --nft-table <名>     nft 表名（默认 appdpi）\n",
+            "  --nft-table <名>     nft 表名（默认 appdpi）\n"
+#endif
+            ,
             prog, prog, prog, prog, prog, prog, prog, prog, prog);
 }
 
@@ -11843,7 +11856,8 @@ int main(int argc, char **argv)
      * 手敲这些子命令时直接拒绝，而不是让它读一份永远不会生效的配置。 */
     if (!strcmp(argv[1], "policy") || !strcmp(argv[1], "sched") ||
         !strcmp(argv[1], "channel") || !strcmp(argv[1], "rate") ||
-        !strcmp(argv[1], "object") || !strcmp(argv[1], "trafficlog")) {
+        !strcmp(argv[1], "object") || !strcmp(argv[1], "trafficlog") ||
+        !strcmp(argv[1], "flow")) {
         fprintf(stdout, "appdpi-lite 不包含限速与阻断功能\n");
         return 1;
     }

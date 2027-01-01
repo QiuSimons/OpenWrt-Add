@@ -3514,7 +3514,7 @@ function health(doc, nowSec) {
 		out.push({ 'kind': 'partial',
 			'text': _('Status files come from different snapshots (one of them is being rewritten). Refresh to resync.') });
 	}
-	if (Number(meta.geo_rules) > 0 && !Number(meta.geoip)) {
+	if (!meta.lite && Number(meta.geo_rules) > 0 && !Number(meta.geoip)) {
 		out.push({ 'kind': 'geo',
 			'text': _('Some policy rules match on location, but no geo database is loaded, so they never match. Install and enable one under Settings.') });
 	}

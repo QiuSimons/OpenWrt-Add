@@ -38,7 +38,7 @@ define Package/$(PKG_NAME)
   SUBMENU:=Traffic Control
   TITLE:=appdpi 地理库 - ZX IPv6（zxipv6wry）
   URL:=https://ip.zxinc.org/
-  DEPENDS:=+appdpi
+  DEPENDS:=@(PACKAGE_appdpi||PACKAGE_appdpi-lite)
   PKGARCH:=all
 endef
 

@@ -168,7 +168,7 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/.ci-dist"
           chmod 777 "$GITHUB_WORKSPACE/.ci-dist"
           mkdir -p "$GITHUB_WORKSPACE/.ci-sdk-cache" "$GITHUB_WORKSPACE/.ci-dl-cache"
-          chmod 777 "$GITHUB_WORKSPACE/.ci-sdk-cache" "$GITHUB_WORKSPACE/.ci-dl-cache"
+          chmod -R a+rwX "$GITHUB_WORKSPACE/.ci-sdk-cache" "$GITHUB_WORKSPACE/.ci-dl-cache"
 
           # SDK 版本固定在已发布版本，避开 openwrt-*/SNAPSHOT 重建时
           # sha256sums 与 .asc 不同步、归档地址短暂不可用的问题。
@@ -250,7 +250,7 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/.ci-dist"
           chmod 777 "$GITHUB_WORKSPACE/.ci-dist"
           mkdir -p "$GITHUB_WORKSPACE/.ci-sdk-cache" "$GITHUB_WORKSPACE/.ci-dl-cache"
-          chmod 777 "$GITHUB_WORKSPACE/.ci-sdk-cache" "$GITHUB_WORKSPACE/.ci-dl-cache"
+          chmod -R a+rwX "$GITHUB_WORKSPACE/.ci-sdk-cache" "$GITHUB_WORKSPACE/.ci-dl-cache"
 
           # 每个平台各拉一次自己的 SDK；VERSION_PATH 同样固定到发布版本。
           docker run --rm \

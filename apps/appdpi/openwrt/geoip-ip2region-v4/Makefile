@@ -31,7 +31,7 @@ define Package/$(PKG_NAME)
   SUBMENU:=Traffic Control
   TITLE:=appdpi 地理库 - ip2region IPv4
   URL:=https://github.com/lionsoul2014/ip2region
-  DEPENDS:=+appdpi
+  DEPENDS:=@(PACKAGE_appdpi||PACKAGE_appdpi-lite)
   PKGARCH:=all
 endef
 

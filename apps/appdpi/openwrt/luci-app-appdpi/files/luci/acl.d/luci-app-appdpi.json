@@ -101,6 +101,9 @@
     ],
     "/usr/bin/appdpi facts *": [
      "exec"
+    ],
+    "/usr/bin/appdpi version": [
+     "exec"
     ]
    },
    "ubus": {
@@ -186,6 +189,9 @@
      "exec"
     ],
     "/usr/bin/appdpi facts *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi version": [
      "exec"
     ]
    },
