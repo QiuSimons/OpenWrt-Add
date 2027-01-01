@@ -38,6 +38,9 @@ jobs:
       - name: Update dae (kdae) version
         run: bash scripts/update_dae_version.sh
 
+      - name: Test Doona release selection
+        run: sh scripts/test_doona_release.sh
+
       - name: Update doona dashboard
         run: bash scripts/update_doona.sh
 

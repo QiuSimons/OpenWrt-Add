@@ -147,7 +147,9 @@ Doona 静态资源随 `luci-app-daeuniverse` 安装到 `/etc/daeuniverse/doona`�
 
 在 LuCI 的「控制面板」页选择面板类型。全局设置提供同一页面的入口。
 
-面板下载依赖 `curl` 和 InfoZIP `unzip`，通过公开 release 页面读取实际资源链接。
+面板下载依赖 `curl` 和 InfoZIP `unzip`。Doona 自动更新优先使用 GitHub Releases API（OpenWrt 使用自带的 `jsonfilter`，开发主机可用 `jq`），不可用时回退到发布网页。两条路径最多各读取 3 页，按版本号选择有对应安装包的最高版本，包含预发布版。标准版和 Lite 分开选择。
+
+自动更新会拒绝低于已识别本地版本的安装包。旧面板从入口 JS 识别版本；无法识别时首次更新以发布标签为准。需要主动回退时，请在 LuCI 手动指定压缩包地址。
 
 DAE 托管编辑要求入口仅包含 `config.d/*.dae` 和 `api.dae` 两个相对 include；其他布局请使用核心原生管理方式。Honk 没有离线完整配置校验命令，插件只校验 API 字段。重载后请检查服务日志，确认核心接受了新配置。
 

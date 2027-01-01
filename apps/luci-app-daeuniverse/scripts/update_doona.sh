@@ -87,6 +87,7 @@ mkdir "$STAGE_DIR/new"
 cp -R "$DEPLOY_SRC/." "$STAGE_DIR/new/"
 [ -f "$STAGE_DIR/new/index.html" ] || { echo 'Error: staged index.html missing' >&2; exit 1; }
 rm -rf "$STAGE_DIR/new"/*.md "$STAGE_DIR/new"/LICENSE* "$STAGE_DIR/new"/NOTICE "$STAGE_DIR/new"/LICENSES
+doona_check_update "$DOWNLOAD_URL" "$TARGET_DIR" "$STAGE_DIR/new"
 find "$STAGE_DIR/new" -type d -exec chmod 755 {} +
 find "$STAGE_DIR/new" -type f -exec chmod 644 {} +
 if [ -e "$TARGET_DIR" ]; then
