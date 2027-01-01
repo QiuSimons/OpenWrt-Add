@@ -1,0 +1,197 @@
+--- a/tcp_bbr3.c
++++ b/tcp_bbr3.c
+@@ -121,6 +121,18 @@
+ 	BBR_ACKS_PROBE_STOPPING,  /* stopped probing; still getting feedback */
+ };
+ 
++struct pulse {
++    u64 start;
++    u32 sent, first, end, packets, lost, pps;
++    bool open, closed, bad;
++};
++struct pair_state {
++    struct pulse cruise, up;
++    bool have_base, pending;
++    u32 base_n, base_l, base_pps;
++    u64 info, congestion; /* Q8 effective packets */
++};
++
+ /* BBR congestion control block */
+ struct bbr {
+ 	struct sock	*sk;			/* back-pointer to owning sock, for listener clone check */
+@@ -195,6 +207,7 @@
+ 	u8	unused_4;		/* to preserve alignment */
+ 	struct tcp_plb_state plb;
+ 
++    struct pair_state pair;
+ 	u64 exposure, predicted_loss;
+ 	u64 stamp, qsum;
+ 	u32 weight, quality, credit;
+@@ -1293,6 +1306,39 @@
+     return min(q, min(d, f));
+ }
+ 
++static unsigned int prior = 100;
++static bool evidence = true;
++module_param(prior, uint, 0444);
++module_param(evidence, bool, 0444);
++
++/* Pair information in Q8 packets. x and y are Q16 fractions. */
++static void add_pair(struct pair_state *s, u32 speed, u32 n, u32 lost)
++{
++    u32 x, y = 0, a = s->base_n, l = s->base_l;
++    u64 ne, raw, inc;
++
++    if (!a || !n || l >= a || lost > n || !s->base_pps || speed <= s->base_pps)
++        return;
++    x = div_u64((u64)(speed - s->base_pps)*ONE_U, speed);
++    if (!x) return;
++    ne = div64_u64((u64)a*n,(u64)a+n);
++    /* Divide before shifting to keep the full u32 count range safe. */
++    raw = div_u64((u64)lost*ONE_U, n) * a;
++    if (raw > (u64)l*ONE_U)
++        y = min_t(u64, x, div_u64(raw - (u64)l*ONE_U,a-l));
++    inc = (ne*x) / (ONE_U / UNIT_N);
++    s->info += inc*x / ONE_U;
++    s->congestion += inc*y / ONE_U;
++}
++
++static u32 weighted_u2(const struct pair_state *s, u32 passive, u32 ceiling, u32 threshold)
++{
++    u64 k;
++
++    if (!evidence || !threshold || !s->info) return passive;
++    k = div_u64((u64)prior*UNIT_N*BBR_UNIT,100*threshold);
++    return div64_u64(k*passive + (s->info-s->congestion)*ceiling, k+s->info);
++}
+ static u32 credit_u(const struct bbr *b, u32 threshold)
+ {
+     u32 prior;
+@@ -1349,6 +1395,7 @@
+ 
+ static void bbr_lfn_forget(struct bbr *b)
+ {
++    memset(&b->pair,0,sizeof(b->pair));
+     b->stamp = b->exposure = b->predicted_loss = 0;
+     b->credit = b->quality = 0;
+     b->invalid = true;
+@@ -1394,7 +1441,13 @@
+     if (!expected || expected > ~0U)
+         return;
+     b->quality = quality_u(b->qsum, b->weight, b->round_acked, expected, bdp, b->round_max_tx);
+-    b->credit = credit_u(b, bbr_param(sk, loss_thresh));
++    {
++        u32 passive=b->quality;
++        u32 ceiling=quality_u(0,b->weight,b->round_acked,expected,bdp,b->round_max_tx);
++        b->quality=weighted_u2(&b->pair,passive,ceiling,bbr_param(sk,loss_thresh));
++        b->credit=credit_u(b,bbr_param(sk,loss_thresh));
++        b->quality=passive;
++    }
+ }
+ 
+ static void finish_u(struct bbr *b)
+@@ -1793,10 +1846,79 @@
+ 			     get_random_u32_below(bbr_param(sk, bw_probe_rand_us));
+ }
+ 
++static void start_pulse(struct pulse *p, const struct tcp_sock *tp)
++{
++    *p = (struct pulse){.first=tp->delivered, .start=tp->tcp_mstamp,
++                        .sent=tp->data_segs_out, .open=true};
++}
++
++static void end_pulse(struct pulse *p, const struct tcp_sock *tp)
++{
++    u64 span = tp->tcp_mstamp - p->start;
++    u32 sent = tp->data_segs_out - p->sent;
++    if (!p->open) return;
++    p->end = tp->delivered;
++    p->closed = true; p->open = false;
++    if (!span || !sent || !after(p->end,p->first)) {p->bad=true;return;}
++    p->pps = min_t(u64, div64_u64((u64)sent*USEC_PER_SEC, span), ~0U);
++}
++
++static void phase_u2(struct bbr *b, const struct tcp_sock *tp, int next)
++{
++    struct pair_state *s=&b->pair;
++    if (next==BBR_BW_PROBE_CRUISE) {
++        start_pulse(&s->cruise,tp);
++    } else if(next==BBR_BW_PROBE_REFILL) {
++        end_pulse(&s->cruise,tp);
++    } else if(next==BBR_BW_PROBE_UP) {
++        struct pulse *c=&s->cruise;
++        s->info = div_u64(s->info*retention,100);
++        s->congestion = div_u64(s->congestion*retention,100);
++        s->have_base=c->closed && !c->bad && c->packets && c->pps;
++        s->base_n=c->packets; s->base_l=c->lost; s->base_pps=c->pps;
++        memset(c,0,sizeof(*c));
++        start_pulse(&s->up,tp);s->pending=true;
++    } else if(next==BBR_BW_PROBE_DOWN) {
++        end_pulse(&s->up,tp);
++    }
++}
++
++/* prior_delivered identifies a send epoch; losses are still ACK-local. */
++static bool sample_pulse(struct pulse *p, const struct rate_sample *rs)
++{
++    if ((!p->open && !p->closed) || before(rs->prior_delivered,p->first)) return false;
++    if (p->closed && !before(rs->prior_delivered,p->end)) return true;
++    if (rs->is_app_limited || bbr_rs_delivered_ce(rs)>0) p->bad=true;
++    if (rs->losses < 0 || (u64)p->packets + rs->acked_sacked + rs->losses > ~0U) {p->bad=true;return false;}
++    p->packets += rs->acked_sacked + rs->losses; p->lost += rs->losses;
++    return false;
++}
++
++static void pair_ack(struct bbr *b, const struct rate_sample *rs)
++{
++    struct pair_state *s=&b->pair;
++    struct pulse *u=&s->up;
++    if (b->mode!=BBR_PROBE_BW) {
++        if (s->pending || s->cruise.open || s->cruise.closed) {
++            s->pending=s->have_base=false;
++            memset(&s->cruise,0,sizeof(s->cruise));
++        }
++        return;
++    }
++    if (!rs->acked_sacked || rs->interval_us<=0) return;
++    sample_pulse(&s->cruise,rs);
++    if (!s->pending || !sample_pulse(u,rs)) return;
++    s->pending=false;
++    if (!s->have_base || u->bad || !u->packets || !u->pps) return;
++    add_pair(s,u->pps,u->packets,u->lost);
++    pr_info("PULSE %u %u %u %u %u %u %llu %llu\n",s->base_pps,u->pps,s->base_n,s->base_l,u->packets,u->lost,s->info,s->congestion);
++}
++
+ static void bbr_set_cycle_idx(struct sock *sk, int cycle_idx)
+ {
+ 	struct bbr *bbr = bbr_ca(sk);
+ 
++    phase_u2(bbr,tcp_sk(sk),cycle_idx);
+ 	bbr->cycle_idx = cycle_idx;
+ 	/* New phase, so need to update cwnd and pacing rate. */
+ 	bbr->try_fast_path = 0;
+@@ -2313,6 +2435,7 @@
+ 	bbr_calculate_bw_sample(sk, rs, &ctx);
+ 	bbr_update_latest_delivery_signals(sk, rs, &ctx);
+ 	observe_u(sk, rs);
++    pair_ack(bbr,rs);
+ 
+ 	if (bbr_run_fast_path(sk, &update_model, rs, &ctx))
+ 		goto out;
+@@ -2555,6 +2678,7 @@
+ 	bbr_reset_full_bw(sk); /* spurious slow-down; reset full bw detector */
+ 	bbr->loss_in_round = 0;
+ 	/* Spurious loss: discard this sample, not the previous path history. */
++    memset(&bbr->pair,0,sizeof(bbr->pair));
+ 	bbr->invalid = true;
+ 
+ 	/* Revert to cwnd and other state saved before loss episode. */
+@@ -2833,7 +2957,7 @@
+ 	int ret;
+ 
+ 	BUILD_BUG_ON(sizeof(struct bbr_ca_priv) > ICSK_CA_PRIV_SIZE);
+-	if (!qbudget || qbudget > 10000 || retention > 90)
++	if (!prior || prior>1000 || !qbudget || qbudget > 10000 || retention > 90)
+ 		return -EINVAL;
+ 	if (bbr_lfn_loss_thresh_pct < 0 ||
+ 	    bbr_lfn_loss_thresh_pct > bbr_lfn_pct_max)

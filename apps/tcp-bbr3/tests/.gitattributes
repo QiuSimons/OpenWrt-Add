@@ -1,0 +1,4 @@
+# Keep Linux guest scripts and fixture data unchanged on Windows checkouts.
+* text eol=lf
+# The leading space on unified diff context lines is part of the format.
+fixtures/*.diff -text whitespace=-space-before-tab,-blank-at-eol

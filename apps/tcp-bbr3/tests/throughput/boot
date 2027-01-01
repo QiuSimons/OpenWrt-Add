@@ -1,0 +1,74 @@
+#!/bin/sh
+[ "$$" = 1 ] || { echo "Guest init only" >&2; exit 1; }
+export PATH=/bin
+trap 'echo FINISH:$?; bench off' EXIT
+set -e
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+for opt in $(cat /proc/cmdline); do case $opt in lab_*=*) export "$opt";; esac; done
+case "$lab_mode" in
+ stock) bench mod /stock.ko;;
+ rc) bench mod /current.ko;;
+ r5) bench mod /r5.ko;;
+ on) bench mod /r6.ko lfn_jitter=1;;
+ u) bench mod /u1.ko;;
+ old) bench mod /u2.ko;;
+ *) exit 8;;
+esac
+case $lab_mode in
+ old) cat /sys/module/tcp_bbr3/parameters/prior /sys/module/tcp_bbr3/parameters/evidence;;
+ stock|rc) cat /sys/module/tcp_bbr3/parameters/ecn_low;;
+ on) cat /sys/module/tcp_bbr3/parameters/lfn_jitter;;
+ r5) ;;
+ *) cat /sys/module/tcp_bbr3/parameters/qbudget /sys/module/tcp_bbr3/parameters/retention;;
+esac
+cat /proc/sys/net/ipv4/tcp_available_congestion_control
+unshare -n sleep 10000 & A=$!
+unshare -n sleep 10000 & B=$!
+unshare -n sleep 10000 & D=$!
+sleep .1
+a(){ nsenter -t $A -n "$@"; }
+b(){ nsenter -t $B -n "$@"; }
+d(){ nsenter -t $D -n "$@"; }
+for p in s x y; do ip link add ${p}0 type veth peer name ${p}1; bench noagg ${p}0; bench noagg ${p}1; done
+ip link set s1 netns $A; ip link set x0 netns $A; ip link set x1 netns $B; ip link set y0 netns $B; ip link set y1 netns $D
+ip addr add 10.10.1.1/24 dev s0; ip link set s0 up
+a ip addr add 10.10.1.2/24 dev s1; a ip link set s1 up
+a ip addr add 10.10.2.1/24 dev x0; a ip link set x0 up
+b ip addr add 10.10.2.2/24 dev x1; b ip link set x1 up
+b ip addr add 10.10.3.1/24 dev y0; b ip link set y0 up
+d ip addr add 10.10.3.2/24 dev y1; d ip link set y1 up
+ip route add default via 10.10.1.2; a ip route add default via 10.10.2.2; b ip route add default via 10.10.2.1; d ip route add default via 10.10.3.1
+a sh -c "echo 1 > /proc/sys/net/ipv4/ip_forward"; b sh -c "echo 1 > /proc/sys/net/ipv4/ip_forward"
+tc qdisc replace dev s0 root fq
+echo 1 > /proc/sys/net/ipv4/tcp_no_metrics_save
+echo "196608 229376 262144" > /proc/sys/net/ipv4/tcp_mem
+echo 268435456 > /proc/sys/net/core/rmem_max
+echo 268435456 > /proc/sys/net/core/wmem_max
+echo "4096 262144 536870912" > /proc/sys/net/ipv4/tcp_wmem
+d sh -c 'echo "4096 262144 402653184" > /proc/sys/net/ipv4/tcp_rmem'
+d bench server &
+sleep .2
+echo READY
+echo CASE $lab_id $lab_rtt $lab_loss $lab_seed $lab_mode $lab_queue $lab_jitter
+case "$lab_queue" in
+ police) a tc qdisc add dev s1 ingress; a tc filter add dev s1 parent ffff: protocol ip matchall action police rate ${lab_rate}mbit burst 512k drop;;
+ raw) ;;
+ *) a tc qdisc add dev x0 root handle 1: tbf rate ${lab_rate}mbit burst 131072 limit $lab_limit;
+ if [ "$lab_queue" = fq ]; then a tc qdisc add dev x0 parent 1:1 handle 2: fq_codel target 5ms interval 100ms limit 4096; fi;;
+esac
+b bench netem y0 $lab_rtt $lab_loss $lab_seed
+b bench netem x1 $lab_rtt 0 $lab_seed $lab_jitter
+b tc qdisc show dev x1
+if [ "$lab_queue" = step ]; then
+ (sleep 8; a tc qdisc change dev x0 root handle 1: tbf rate 20mbit burst 16000 limit 90000 && echo RATE20; a tc qdisc show dev x0; sleep 8; a tc qdisc change dev x0 root handle 1: tbf rate 100mbit burst 131072 limit 450000 && echo RATE100; a tc qdisc show dev x0) &
+fi
+if [ "$lab_queue" = dual ]; then
+ bench cubic $lab_warm $lab_dur & other=$!
+ bench bbr3 $lab_warm $lab_dur
+ wait $other
+else
+bench bbr3 $lab_warm $lab_dur
+fi
+b tc -s qdisc show dev y0
+if [ "$lab_queue" = police ]; then a tc -s filter show dev s1 parent ffff:; else a tc -s qdisc show dev x0; fi

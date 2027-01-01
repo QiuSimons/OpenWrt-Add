@@ -1,0 +1,75 @@
+#!/bin/sh
+[ -x /root/churn ] && [ -f /root/kmod-tcp-bbr3-new.apk ] || exit 2
+exec >/dev/console 2>&1
+set -e
+trap 'echo "TEST: failed with $?"; sync; poweroff -f' EXIT
+stage=0
+if [ -f /root/stage ]; then stage=$(cat /root/stage); fi
+cc=/proc/sys/net/ipv4/tcp_congestion_control
+lfn=/proc/sys/net/ipv4/tcp_bbr_lfn_loss_thresh_pct
+show() {
+    echo "TEST: stage=$stage kernel=$(uname -r) cpus=$(cat /sys/devices/system/cpu/online) cc=$(cat "$cc")"
+    apk info -v kmod-tcp-bbr3 || :
+    cat /proc/sys/net/ipv4/tcp_available_congestion_control
+}
+install_pkg() {
+    apk --no-network --allow-untrusted add "$1"
+    test "$(cat "$cc")" = bbr3
+    test -d /sys/module/tcp_bbr3
+    /root/churn 48
+}
+show
+case "$stage" in
+0)
+    install_pkg /root/*-r5.apk
+    test -f "$lfn"
+    echo "TEST: R5 installed"
+    install_pkg /root/*-new.apk
+    if [ -f "$lfn" ]; then echo "TEST: old module resident until reboot"; fi
+    echo "TEST: upgraded on disk"
+    ;;
+1)
+    test ! -f "$lfn"
+    test "$(cat "$cc")" = bbr3
+    /root/churn 384
+    echo "TEST: new version booted"
+    echo cubic > "$cc"
+    cat /sys/module/tcp_bbr3/refcnt || :
+    apk --no-network del kmod-tcp-bbr3
+    test ! -e /etc/modules.d/60-tcp-bbr3
+    echo "TEST: new package removed"
+    ;;
+2)
+    test ! -d /sys/module/tcp_bbr3
+    test "$(cat "$cc")" = cubic
+    install_pkg /root/*-r5.apk
+    test -f "$lfn"
+    echo "TEST: rollback installed"
+    ;;
+3)
+    test -f "$lfn"
+    test "$(cat "$cc")" = bbr3
+    /root/churn 48
+    echo "TEST: rollback booted"
+    echo cubic > "$cc"
+    apk --no-network del kmod-tcp-bbr3
+    ;;
+4)
+    test ! -d /sys/module/tcp_bbr3
+    install_pkg /root/*-new.apk
+    test ! -f "$lfn"
+    echo "TEST: clean install passed"
+    ;;
+5)
+    test ! -f "$lfn"
+    test "$(cat "$cc")" = bbr3
+    /root/churn 384
+    echo "TEST: complete"
+    trap - EXIT; sync; poweroff -f; exit 0
+    ;;
+*) exit 1;;
+esac
+echo $((stage+1)) > /root/stage
+trap - EXIT
+sync; reboot -f
+exit 0

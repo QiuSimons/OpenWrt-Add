@@ -1,0 +1,14 @@
+--- a/bbr_compat.h
++++ b/bbr_compat.h
+@@ -61,6 +61,11 @@
+ }
+ 
+ 
++static inline struct bbr *bbr_ca(const struct sock *sk)
++{
++	return *(struct bbr **)inet_csk_ca(sk);
++}
++
+ /* --------------------------------------------------------------------------
+  * snd_cwnd accessors (added in ~5.15; older kernels access tp->snd_cwnd)
+  * ------------------------------------------------------------------------ */

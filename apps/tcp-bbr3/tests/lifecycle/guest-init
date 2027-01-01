@@ -1,0 +1,47 @@
+#!/bin/sh
+[ "$$" = 1 ] || { echo "Guest init only" >&2; exit 1; }
+set -eu
+export PATH=/bin
+trap 'echo FINISH:$?; loader off' EXIT
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+ip link set lo up
+cc=/proc/sys/net/ipv4/tcp_congestion_control
+legacy=/proc/sys/net/ipv4/tcp_bbr_lfn_loss_thresh_pct
+echo CPUs:$(cat /sys/devices/system/cpu/online)
+activate() {
+    echo bbr3 > "$cc"
+    test "$(cat "$cc")" = bbr3
+}
+detach() {
+    echo cubic > "$cc"
+    test "$(cat "$cc")" = cubic
+    sleep 1
+    churn unload
+    test ! -e /sys/module/tcp_bbr3
+    echo UNLOADED
+}
+loader /old.ko lfn_loss_thresh_pct=2
+test "$(cat "$legacy")" = 2
+activate
+churn 32
+detach
+echo R5_OK
+for iter in 1 2 3; do
+    loader /current.ko
+    test ! -e "$legacy"
+    test "$(cat /sys/module/tcp_bbr3/parameters/ecn_low)" = N
+    activate
+    churn 384
+    for x in 1 2 3 4; do
+        unshare -n sh -ec 'ip link set lo up; churn 32'
+    done
+    detach
+    echo NEW_OK:$iter
+done
+loader /old.ko
+test "$(cat "$legacy")" = 1
+activate
+churn 32
+detach
+echo ROLLBACK_OK
