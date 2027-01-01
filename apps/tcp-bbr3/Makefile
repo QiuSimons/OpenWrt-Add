@@ -5,7 +5,7 @@ include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=tcp-bbr3
 PKG_VERSION:=1.0.0
-PKG_RELEASE:=5
+PKG_RELEASE:=7
 PKG_LICENSE:=Dual BSD/GPL
 
 PKG_SOURCE_PROTO:=git
@@ -23,7 +23,7 @@ define KernelPackage/tcp-bbr3
 endef
 
 define KernelPackage/tcp-bbr3/description
-  TCP BBRv3 congestion control algorithm with adaptive LFN loss tolerance.
+  TCP BBRv3 congestion control with delivery-based bandwidth probing.
 endef
 
 MAKE_OPTS:= \
@@ -43,6 +43,9 @@ define Package/kmod-tcp-bbr3/postinst
 #!/bin/sh
 [ -z "$$IPKG_INSTROOT" ] || exit 0
 modprobe tcp_bbr3 || exit 1
+if [ -e /sys/module/tcp_bbr3/parameters/lfn_loss_thresh_pct ]; then
+  echo "tcp-bbr3: old module still loaded; remove legacy LFN options and reboot to activate the upgrade." >&2
+fi
 sysctl -w net.ipv4.tcp_congestion_control=bbr3
 endef
 

@@ -1,0 +1,451 @@
+--- a/bbr_compat.h
++++ b/bbr_compat.h
+@@ -55,9 +55,25 @@
+  * BBR state exceeds ICSK_CA_PRIV_SIZE. Store a pointer in icsk_ca_priv;
+  * bbr_init() allocates the state and bbr_release() frees it.
+  * ------------------------------------------------------------------------ */
++/* inet_diag reads without the socket lock. Keep its snapshot inline so
++ * concurrent CC changes cannot free the memory being read.
++ */
++struct bbr_ca_priv {
++	struct bbr *state;
++	struct tcp_bbr_info diag;
++	u32 diag_bw;
++	u32 diag_mss;
++	bool diag_bw_valid;
++};
++
++static inline struct bbr_ca_priv *bbr_priv(const struct sock *sk)
++{
++	return (struct bbr_ca_priv *)inet_csk_ca(sk);
++}
++
+ static inline struct bbr **bbr_ca_slot(struct sock *sk)
+ {
+-	return (struct bbr **)inet_csk_ca(sk);
++	return &bbr_priv(sk)->state;
+ }
+ 
+ 
+--- a/tcp_bbr3.c
++++ b/tcp_bbr3.c
+@@ -59,6 +59,7 @@
+  */
+ #include <linux/version.h>
+ #include <linux/module.h>
++#include <linux/slab.h>
+ #include <net/tcp.h>
+ #include <linux/inet_diag.h>
+ #include <linux/inet.h>
+@@ -107,6 +108,7 @@
+ 
+ /* BBR congestion control block */
+ struct bbr {
++	struct sock	*sk;			/* back-pointer to owning sock, for listener clone check */
+ 	u32	min_rtt_us;	        /* min RTT in min_rtt_win_sec window */
+ 	u32	min_rtt_stamp;	        /* timestamp of min_rtt_us */
+ 	u32	probe_rtt_done_stamp;   /* end time for BBR_PROBE_RTT mode */
+@@ -177,9 +179,32 @@
+ 
+ 	u8	unused_4;		/* to preserve alignment */
+ 	struct tcp_plb_state plb;
+-
+ };
+ 
++static void bbr_init(struct sock *sk);
++static void bbr_update_diag(struct sock *sk, const struct bbr *bbr);
++static noinline struct bbr *bbr_ca_slow(struct sock *sk);
++
++static inline struct bbr *bbr_ca(const struct sock *sk)
++{
++	struct bbr *bbr = bbr_priv(sk)->state;
++
++	if (likely(bbr && bbr->sk == sk))
++		return bbr;
++	return bbr_ca_slow((struct sock *)sk);
++}
++
++/* Keep clone detachment and allocation retries out of inlined accessors. */
++static noinline struct bbr *bbr_ca_slow(struct sock *sk)
++{
++	struct bbr **slot = bbr_ca_slot(sk);
++
++	*slot = NULL;
++	if (sk->sk_state != TCP_CLOSE && sk->sk_state != TCP_LISTEN)
++		bbr_init(sk);
++	return *slot;
++}
++
+ struct bbr_context {
+ 	u32 sample_bw;
+ };
+@@ -707,8 +732,18 @@
+ /* Returns the cwnd for PROBE_RTT mode. */
+ static u32 bbr_probe_rtt_cwnd(struct sock *sk)
+ {
++	const struct bbr *bbr = bbr_ca(sk);
++	u32 gain = bbr_param(sk, probe_rtt_cwnd_gain);
++
++	/* Drain as usual. After one packet-timed round at the reduced
++	 * inflight, keep the timer and app-limited sampling discipline,
++	 * but allow up to one estimated pipe for the rest of the dwell.
++	 * The timestamp guards against the last episode's round flag. */
++	if (bbr->probe_rtt_done_stamp && bbr->probe_rtt_round_done)
++		gain = BBR_UNIT;
++
+ 	return max_t(u32, bbr_param(sk, cwnd_min_target),
+-		     bbr_bdp(sk, bbr_bw(sk), bbr_param(sk, probe_rtt_cwnd_gain)));
++		     bbr_bdp(sk, bbr_bw(sk), gain));
+ }
+ 
+ /* Slow-start up toward target cwnd (if bw estimate is growing, or packet loss
+@@ -916,8 +951,11 @@
+ 	expire = bbr->probe_rtt_min_stamp +
+ 		 msecs_to_jiffies(bbr_param(sk, probe_rtt_win_ms));
+ 	probe_rtt_expired = after(tcp_jiffies32, expire);
++	/* An undelayed tie is as recent a measurement of the same
++	 * propagation minimum as a strictly smaller sample. */
+ 	if (rs->rtt_us >= 0 &&
+ 	    (rs->rtt_us < bbr->probe_rtt_min_us ||
++	     (rs->rtt_us == bbr->probe_rtt_min_us && !rs->is_ack_delayed) ||
+ 	     (probe_rtt_expired && !rs->is_ack_delayed))) {
+ 		bbr->probe_rtt_min_us = rs->rtt_us;
+ 		bbr->probe_rtt_min_stamp = tcp_jiffies32;
+@@ -944,7 +982,7 @@
+ 		/* Ignore low rate samples during this mode. */
+ 		tp->app_limited =
+ 			(tp->delivered + tcp_packets_in_flight(tp)) ? : 1;
+-		/* Maintain min packets in flight for max(200 ms, 1 round). */
++		/* Drain, then hold for max(200 ms, one packet-timed round). */
+ 		if (!bbr->probe_rtt_done_stamp &&
+ 		    tcp_packets_in_flight(tp) <= bbr_probe_rtt_cwnd(sk)) {
+ 			bbr->probe_rtt_done_stamp = tcp_jiffies32 +
+@@ -978,6 +1016,12 @@
+ 		break;
+ 	case BBR_PROBE_BW:
+ 		bbr->pacing_gain = bbr_pacing_gain[bbr->cycle_idx];
++		/* Halve the exploration surplus, not the delivery estimate,
++		 * each round without substantial growth. A new high with
++		 * enough growth resets full_bw_cnt and restores the pulse. */
++		if (bbr->cycle_idx == BBR_BW_PROBE_UP && bbr->full_bw_cnt)
++			bbr->pacing_gain = BBR_UNIT +
++				((bbr->pacing_gain - BBR_UNIT) >> bbr->full_bw_cnt);
+ 		bbr->cwnd_gain	 = bbr_param(sk, cwnd_gain);
+ 		if (bbr_param(sk, bw_probe_cwnd_gain) &&
+ 		    bbr->cycle_idx == BBR_BW_PROBE_UP)
+@@ -1195,21 +1239,19 @@
+  * This is used by both the bbr_check_loss_too_high_in_startup() function,
+  * and in PROBE_UP.
+  */
+-static bool bbr_is_inflight_too_high(const struct sock *sk,
++static bool bbr_is_inflight_too_high(struct sock *sk,
+ 				      const struct rate_sample *rs)
+ {
+ 	const struct bbr *bbr = bbr_ca(sk);
+-	u32 loss_thresh, ecn_thresh;
+-	u32 rs_lost = bbr_rs_lost(rs);
+-	u32 rs_tx_in_flight = bbr_rs_tx_in_flight(rs);
+-
+-	if (rs_lost > 0 && rs_tx_in_flight) {
+-		loss_thresh = (u64)rs_tx_in_flight * bbr_param(sk, loss_thresh) >>
+-				BBR_SCALE;
+-		if (rs_lost > loss_thresh) {
+-			return true;
+-		}
+-	}
++	u32 ecn_thresh;
++	u32 lost = bbr_rs_lost(rs);
++	u32 flight = bbr_rs_tx_in_flight(rs);
++	u32 thresh = bbr_param(sk, loss_thresh);
++
++	/* Keep the upstream OOT signal for a single large burst. On mainline
++	 * this compares an ACK-local count with flight, not a round loss rate. */
++	if (lost && flight && (u64)lost * BBR_UNIT > (u64)flight * thresh)
++		return true;
+ 
+ 	if (bbr_rs_delivered_ce(rs) > 0 && rs->delivered > 0 &&
+ 	    bbr->ecn_eligible && !!bbr_param(sk, ecn_thresh)) {
+@@ -1420,7 +1462,6 @@
+ 		bbr_ecn_lower_bounds(sk, &ecn_inflight_lo);
+ 	}
+ 
+-	/* Loss response. */
+ 	if (bbr->loss_in_round) {
+ 		bbr_init_lower_bounds(sk, true);
+ 		bbr_loss_lower_bounds(sk, &bbr->bw_lo, &bbr->inflight_lo);
+@@ -1545,6 +1586,13 @@
+ 	 * in each round. To survive this, flows need robust periodic probes.
+ 	 */
+ 	rounds = min_t(u32, bbr_param(sk, bw_probe_max_rounds), bbr_target_inflight(sk));
++	/* Loss makes the last probe stale: cruise may keep lowering the
++	 * estimated rate each round. Once drained, give recovery the same
++	 * horizon used to decide bandwidth has stopped growing. Leave the
++	 * cwnd, ECN and inflight safeguards in charge of probe size. */
++	if (bbr->loss_in_cycle && !bbr->ecn_in_cycle &&
++	    bbr->cycle_idx == BBR_BW_PROBE_CRUISE)
++		rounds = min_t(u32, rounds, bbr_full_bw_cnt);
+ 	return bbr->rounds_since_probe >= rounds;
+ }
+ 
+@@ -1675,6 +1723,13 @@
+ 		bbr->inflight_hi = max_t(u32, bbr_rs_tx_in_flight(rs),
+ 					 (u64)bbr_target_inflight(sk) *
+ 					 (BBR_UNIT - beta) >> BBR_SCALE);
++		/* ACK-local loss and instantaneous inflight need not describe
++		 * the same flight on mainline. Do not pin the next probe
++		 * below one delivered pipe on that evidence alone. */
++		if (bbr_rs_lost(rs) && !bbr_rs_delivered_ce(rs) &&
++		    !bbr->ecn_in_cycle && bbr->min_rtt_us != ~0U)
++			bbr->inflight_hi = max(bbr->inflight_hi,
++					       bbr_bdp(sk, bbr_bw(sk), BBR_UNIT));
+ 	}
+ 	if (bbr->mode == BBR_PROBE_BW && bbr->cycle_idx == BBR_BW_PROBE_UP)
+ 		bbr_start_bw_probe_down(sk);
+@@ -1862,8 +1917,11 @@
+ 				/* inflight_hi is limiting bw growth */
+ 				bbr_reset_full_bw(sk);
+ 				bbr->full_bw = ctx->sample_bw;
+-			} else if (bbr->full_bw_now) {
+-				/* Plateau in estimated bw. Pipe looks full. */
++			} else if (bbr->full_bw_now ||
++				   (bbr->loss_in_cycle && bbr->full_bw_cnt &&
++				    inflight >= bbr_inflight(sk, bw,
++						 bbr_pacing_gain[BBR_BW_PROBE_UP]))) {
++				/* Plateau or a full probe flight without growth. */
+ 				is_bw_probe_done = true;
+ 			}
+ 		}
+@@ -2047,7 +2105,8 @@
+ 
+ 	if (bbr_param(sk, fast_path) && bbr->try_fast_path &&
+ 	    rs->is_app_limited && ctx->sample_bw < bbr_max_bw(sk) &&
+-	    !bbr->loss_in_round && !bbr->ecn_in_round ) {
++	    !bbr->loss_in_round && !bbr->ecn_in_round &&
++	    !bbr_rs_lost(rs) && !bbr_rs_delivered_ce(rs)) {
+ 		prev_mode = bbr->mode;
+ 		prev_min_rtt_us = bbr->min_rtt_us;
+ 		bbr_check_drain(sk, rs, ctx);
+@@ -2066,9 +2125,7 @@
+ 	return false;
+ }
+ 
+-/* cong_control is 2-arg (4.13..6.x) but 4-arg again on 7.0+; the probe
+- * detects which one the target kernel has.
+- */
++/* Linux 6.10 added ack and flag arguments to cong_control. */
+ #ifdef TCP_CONGESTION_OPS_CONG_CONTROL_HAS_4_ARGS
+ static void bbr_main(struct sock *sk, u32 ack, int flag,
+ 		     const struct rate_sample *rs)
+@@ -2116,24 +2173,43 @@
+ 	bbr->prev_ca_state = inet_csk(sk)->icsk_ca_state;
+ 	bbr->loss_in_cycle |= bbr_rs_lost(rs) > 0;
+ 	bbr->ecn_in_cycle  |= bbr_rs_delivered_ce(rs) > 0;
++	bbr_update_diag(sk, bbr);
+ }
+ 
+ __bpf_kfunc static void bbr_init(struct sock *sk)
+ {
+ 	struct tcp_sock *tp = tcp_sk(sk);
+-	struct bbr *bbr = bbr_ca(sk);
++	struct bbr **slot = bbr_ca_slot(sk);
++	struct bbr *bbr = *slot;
+ 
+-	/* struct bbr (~200B) does not fit icsk_ca_priv (104B on mainline);
++	if (sk->sk_state == TCP_CLOSE || sk->sk_state == TCP_LISTEN) {
++		if (bbr) {
++			if (bbr->sk == sk)
++				kfree(bbr);
++			*slot = NULL;
++		}
++		return;
++	}
++
++	/* The controller does not fit in icsk_ca_priv on mainline;
+ 	 * keep a pointer there and allocate the real block. Called in
+ 	 * softirq context (syn-ack), hence GFP_ATOMIC.
+ 	 */
++	/* If bbr belongs to another socket (cloned from listener), detach it */
++	if (bbr && bbr->sk != sk) {
++		*slot = NULL;
++		bbr = NULL;
++	}
++
+ 	if (unlikely(!bbr)) {
+ 		bbr = kzalloc(sizeof(*bbr), GFP_ATOMIC);
+ 		if (!bbr)
+-			return;  /* all entry points NULL-check bbr_ca() */
+-		*bbr_ca_slot(sk) = bbr;
++			return;  /* *slot remains NULL; callers retry on next packet */
++		bbr->sk = sk;
++		*slot = bbr;
+ 	}
+ 
++	bbr_priv(sk)->diag_bw_valid = false;
+ 	bbr->initialized = 1;
+ 
+ 	bbr->init_cwnd = min(0x7FU, tcp_snd_cwnd(tp));
+@@ -2213,6 +2289,7 @@
+ 	if (bbr_can_use_ecn(sk))
+ 		tp->ecn_flags |= TCP_ECN_ECT_PERMANENT;
+ #endif
++	bbr_update_diag(sk, bbr);
+ 	/* On mainline, ECT marking + ECN negotiation is driven by the
+ 	 * TCP_CONG_NEEDS_ECN ops flag, enabled at register time when the
+ 	 * ecn_low module parameter is set.
+@@ -2223,8 +2300,13 @@
+ {
+ 	struct bbr **slot = bbr_ca_slot(sk);
+ 
+-	kfree(*slot);
+-	*slot = NULL;
++	struct bbr *bbr = *slot;
++
++	if (bbr) {
++		if (bbr->sk == sk)
++			kfree(bbr);
++		*slot = NULL;
++	}
+ }
+ 
+ /* BBR marks the current round trip as a loss round. */
+@@ -2335,7 +2417,7 @@
+ }
+ 
+ #ifdef HAVE_TCP_BBR_INFO_V2
+-static enum tcp_bbr_phase bbr_get_phase(struct bbr *bbr)
++static enum tcp_bbr_phase bbr_get_phase(const struct bbr *bbr)
+ {
+ 	switch (bbr->mode) {
+ 	case BBR_STARTUP:
+@@ -2364,48 +2446,84 @@
+ }
+ #endif /* HAVE_TCP_BBR_INFO_V2 */
+ 
++/* Publish the inline diagnostic snapshot under socket serialization. */
++static void bbr_update_diag(struct sock *sk, const struct bbr *bbr)
++{
++	struct bbr_ca_priv *priv = bbr_priv(sk);
++	struct tcp_bbr_info *diag = &priv->diag;
++	u32 bw, mss;
++
++	if (!bbr)
++		return;
++	bw = min(max(bbr->bw_hi[0], bbr->bw_hi[1]), bbr->bw_lo);
++	mss = tcp_sk(sk)->mss_cache;
++	/* These inputs change less often than ACKs. Keep other fields current. */
++	if (!priv->diag_bw_valid || bw != priv->diag_bw || mss != priv->diag_mss) {
++		u64 rate = bbr_bw_bytes_per_sec(sk, bw);
++
++		WRITE_ONCE(diag->bbr_bw_lo, (u32)rate);
++		WRITE_ONCE(diag->bbr_bw_hi, (u32)(rate >> 32));
++		priv->diag_bw = bw;
++		priv->diag_mss = mss;
++		priv->diag_bw_valid = true;
++	}
++	WRITE_ONCE(diag->bbr_min_rtt, bbr->min_rtt_us);
++	WRITE_ONCE(diag->bbr_pacing_gain, bbr->pacing_gain);
++	WRITE_ONCE(diag->bbr_cwnd_gain, bbr->cwnd_gain);
++#ifdef HAVE_TCP_BBR_INFO_V2
++	{
++		u64 bw_hi = bbr_bw_bytes_per_sec(sk, bbr_max_bw(sk));
++		u64 bw_lo = bbr->bw_lo == ~0U ?
++			~0ULL : bbr_bw_bytes_per_sec(sk, bbr->bw_lo);
++
++		WRITE_ONCE(diag->bbr_bw_hi_lsb, (u32)bw_hi);
++		WRITE_ONCE(diag->bbr_bw_hi_msb, (u32)(bw_hi >> 32));
++		WRITE_ONCE(diag->bbr_bw_lo_lsb, (u32)bw_lo);
++		WRITE_ONCE(diag->bbr_bw_lo_msb, (u32)(bw_lo >> 32));
++		WRITE_ONCE(diag->bbr_mode, bbr->mode);
++		WRITE_ONCE(diag->bbr_phase, (__u8)bbr_get_phase(bbr));
++		WRITE_ONCE(diag->bbr_version, (__u8)BBR_VERSION);
++		WRITE_ONCE(diag->bbr_inflight_lo, bbr->inflight_lo);
++		WRITE_ONCE(diag->bbr_inflight_hi, bbr->inflight_hi);
++		WRITE_ONCE(diag->bbr_extra_acked, bbr_extra_acked(sk));
++	}
++#endif
++}
++
+ static size_t bbr_get_info(struct sock *sk, u32 ext, int *attr,
+ 			    union tcp_cc_info *info)
+ {
+-	if (ext & (1 << (INET_DIAG_BBRINFO - 1)) ||
+-	    ext & (1 << (INET_DIAG_VEGASINFO - 1))) {
+-		struct bbr *bbr = bbr_ca(sk);
+-		u64 bw;
+-		struct tcp_bbr_info *bbr_info = &info->bbr;
+-
+-		if (unlikely(!bbr))
+-			return 0;
+-		bw = bbr_bw_bytes_per_sec(sk, bbr_bw(sk));
+-
+-		memset(bbr_info, 0, sizeof(*bbr_info));
+-		/* These five fields exist in every tcp_bbr_info UAPI. */
+-		bbr_info->bbr_bw_lo		= (u32)bw;
+-		bbr_info->bbr_bw_hi		= (u32)(bw >> 32);
+-		bbr_info->bbr_min_rtt		= bbr->min_rtt_us;
+-		bbr_info->bbr_pacing_gain	= bbr->pacing_gain;
+-		bbr_info->bbr_cwnd_gain		= bbr->cwnd_gain;
++	const struct tcp_bbr_info *diag = &bbr_priv(sk)->diag;
++
++	if (!(ext & ((1 << (INET_DIAG_BBRINFO - 1)) |
++		     (1 << (INET_DIAG_VEGASINFO - 1)))))
++		return 0;
++
++	/* A concurrent CC switch may overwrite ca_priv. Read only inline
++	 * scalars; the old heap pointer may already have been freed.
++	 */
++	memset(&info->bbr, 0, sizeof(info->bbr));
++#define BBR_DIAG_READ(field) info->bbr.field = READ_ONCE(diag->field)
++	BBR_DIAG_READ(bbr_bw_lo);
++	BBR_DIAG_READ(bbr_bw_hi);
++	BBR_DIAG_READ(bbr_min_rtt);
++	BBR_DIAG_READ(bbr_pacing_gain);
++	BBR_DIAG_READ(bbr_cwnd_gain);
+ #ifdef HAVE_TCP_BBR_INFO_V2
+-		{
+-			u64 bw_hi = bbr_bw_bytes_per_sec(sk, bbr_max_bw(sk));
+-			u64 bw_lo = bbr->bw_lo == ~0U ?
+-				~0ULL : bbr_bw_bytes_per_sec(sk, bbr->bw_lo);
+-
+-			bbr_info->bbr_bw_hi_lsb		= (u32)bw_hi;
+-			bbr_info->bbr_bw_hi_msb		= (u32)(bw_hi >> 32);
+-			bbr_info->bbr_bw_lo_lsb		= (u32)bw_lo;
+-			bbr_info->bbr_bw_lo_msb		= (u32)(bw_lo >> 32);
+-			bbr_info->bbr_mode		= bbr->mode;
+-			bbr_info->bbr_phase		= (__u8)bbr_get_phase(bbr);
+-			bbr_info->bbr_version		= (__u8)BBR_VERSION;
+-			bbr_info->bbr_inflight_lo	= bbr->inflight_lo;
+-			bbr_info->bbr_inflight_hi	= bbr->inflight_hi;
+-			bbr_info->bbr_extra_acked	= bbr_extra_acked(sk);
+-		}
++	BBR_DIAG_READ(bbr_bw_hi_lsb);
++	BBR_DIAG_READ(bbr_bw_hi_msb);
++	BBR_DIAG_READ(bbr_bw_lo_lsb);
++	BBR_DIAG_READ(bbr_bw_lo_msb);
++	BBR_DIAG_READ(bbr_mode);
++	BBR_DIAG_READ(bbr_phase);
++	BBR_DIAG_READ(bbr_version);
++	BBR_DIAG_READ(bbr_inflight_lo);
++	BBR_DIAG_READ(bbr_inflight_hi);
++	BBR_DIAG_READ(bbr_extra_acked);
+ #endif
+-		*attr = INET_DIAG_BBRINFO;
+-		return sizeof(*bbr_info);
+-	}
+-	return 0;
++#undef BBR_DIAG_READ
++	*attr = INET_DIAG_BBRINFO;
++	return sizeof(info->bbr);
+ }
+ 
+ __bpf_kfunc static void bbr_set_state(struct sock *sk, u8 new_state)
+@@ -2469,8 +2587,7 @@
+ 
+ static int __init bbr_register(void)
+ {
+-	BUILD_BUG_ON(sizeof(struct bbr *) > ICSK_CA_PRIV_SIZE);
+-
++	BUILD_BUG_ON(sizeof(struct bbr_ca_priv) > ICSK_CA_PRIV_SIZE);
+ 	tcp_bbr_cong_ops.flags = TCP_CONG_NON_RESTRICTED;
+ #ifdef HAVE_TCP_CONG_WANTS_CE_EVENTS
+ 	/* Google tree: ask the stack for per-ACK CE events. */
