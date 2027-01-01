@@ -9,12 +9,12 @@ generator	appdpi build
 source_version	20261229.175430
 inputs_sha256	base=500ae4a937d169a83b79ac688beaf20ee8c88f177dba79916b3bd5d73c75cf9e;hookers=f3ae04ad74757f4d0586094703281ffb649f7b63e28297cf1e287f66902cf5ca;magics=2d0ae981928bd64bf22afa12aca85f0dd779d6269d1b2300af12d0d21f8a6a17;identity=539d0f5652a536c54a366d6cd431ec2c3025f6a523e7e107c1b0e74986e96bf8;exts=2e7ef3886535241dc4d50ce3b3638229632bc9089666fb23a9db7932d1adab8a;runtime_keys=a277a9603f2a9cc86ecf02d8360752cde2a131b809acdafae2d152e2c88e2238;code_literals=bcf7bb650c27fe51c752c9b1244116ec895b53cd7ca66ac351d4f17af0d4383e;extra_ips=7a8f30c87f977cfd3b20d9822b90d1e860c8201f102f07c03fe58103dc8410fa;extra_rules=ec1262cb6f9e4d0249082752eeece3bb811632c62978ee31aec0564f72caaff0;dict=790dd69e300bf7b55acc6898d87c609483d6063ceae4ff94f409fb8c02803a59
 rule_types	-=122;cn=26;domain=4646;host=485;ip=773;payload=24;refer=13;ua=253;url=121
-counts	apps=1657;rules=6463;detectors=586;modules=4;segments=25;hookers=231;hookers_medium=688;exts=49;magics=8;identities=5;runtime_keys=485;subkeys=645;code_literals=22;records=6987
+counts	apps=1656;rules=6463;detectors=586;modules=4;segments=25;hookers=211;hookers_medium=700;exts=49;magics=8;identities=5;runtime_keys=485;subkeys=645;code_literals=22;records=6987
 note	规则库记录统计
 
 [apps]
 app_id	cat_id	name	name_zh	group_id	group_name	group_name_zh	rule_count	coverage	ipcache
-1	11	http	WWW	1035	httpgroup	HTTP协议	10	rules	-
+1	11	http	WWW	1035	httpgroup	HTTP协议	0	none	-
 2	1	ssh	SSH	1025	general	常用协议	0	engine	node
 3	1	telnet	Telnet	1025	general	常用协议	0	engine	node
 4	1	ftp	FTP	1025	general	常用协议	0	hooker_medium,engine	node
@@ -149,7 +149,6 @@ app_id	cat_id	name	name_zh	group_id	group_name	group_name_zh	rule_count	coverage
 133	3	xlkankan	迅雷看看	1027	nettv	网络电视	4	rules,hooker,hooker_medium,subkeys	-
 134	3	ppfilm	PPFilm	1027	nettv	网络电视	8	rules,hooker,hooker_medium,magic	node
 135	4	classin	Classin	1028	social	社交	1	rules,magic	-
-136	0	app_136	未收录于规则库字典（游戏加速器区段）	0			0	hooker,hooker_medium,magic	node
 137	10	ipfrag	IP分片	1034	other	其它	0	none	-
 138	5	youtube	Youtube	1029	stream	流媒体	13	rules,hooker,subkeys	node
 139	1	ospf	OSPF	1025	general	常用协议	0	none	-
@@ -570,10 +569,10 @@ app_id	cat_id	name	name_zh	group_id	group_name	group_name_zh	rule_count	coverage
 556	5	spotify	Spotify	1029	stream	流媒体	4	rules,subkeys	-
 557	7	changanhuanxiang	长安幻想	1031	game	网络游戏	0	none	-
 558	1	ssr	SSR	1025	general	常用协议	0	none	-
-559	4	wechat	微信聊天	1028	social	社交	10	rules,hooker,hooker_medium,magic,subkeys	node
+559	4	wechat	微信聊天	1028	social	社交	11	rules,hooker,hooker_medium,magic,subkeys	node
 560	5	changya	唱鸭	1029	stream	流媒体	2	rules,magic	-
 561	5	imagineworld	ImagineWorld	1029	stream	流媒体	0	none	node
-562	11	xiaomicloud	小米云	1035	httpgroup	HTTP协议	2	rules	-
+562	11	xiaomicloud	小米云	1035	httpgroup	HTTP协议	4	rules	-
 563	1	fanggezi	方格子	1025	general	常用协议	0	hooker,magic	node
 564	7	wuhun	武魂	1031	game	网络游戏	1	rules	node
 565	7	jipinfeiche	极品飞车	1031	game	网络游戏	0	hooker	-
@@ -624,7 +623,7 @@ app_id	cat_id	name	name_zh	group_id	group_name	group_name_zh	rule_count	coverage
 610	7	qiangshenji	枪神纪	1031	game	网络游戏	0	none	node
 611	7	quanjunchuji	三角洲行动/和平精英	1031	game	网络游戏	8	rules,hooker	node
 612	10	ipv6inv4	IPv6-Encap	1034	other	其它	0	none	-
-613	11	douyin	抖音	1035	httpgroup	HTTP协议	42	rules,subkeys	-
+613	11	douyin	抖音	1035	httpgroup	HTTP协议	43	rules,subkeys	-
 614	4	qtyuyin	QT语音	1028	social	社交	0	magic	node
 615	7	zuihouyipao	最后一炮	1031	game	网络游戏	0	none	node
 616	4	whatsappav	WhatsApp音视频	1028	social	社交	0	magic	-
@@ -740,7 +739,7 @@ app_id	cat_id	name	name_zh	group_id	group_name	group_name_zh	rule_count	coverage
 726	11	aliyunpan	阿里云盘	1035	httpgroup	HTTP协议	7	rules,subkeys	-
 727	1	leishenjiasu	雷神加速器	1025	general	常用协议	11	rules,magic,subkeys	node
 728	11	fengyunzhibo	风云直播	1035	httpgroup	HTTP协议	1	rules	-
-729	11	sinaweipan	新浪微盘	1035	httpgroup	HTTP协议	12	rules,subkeys	-
+729	11	sinaweipan	新浪微盘	1035	httpgroup	HTTP协议	13	rules,subkeys	-
 730	4	whatsapp	WhatsApp	1028	social	社交	5	rules,hooker,hooker_medium,magic	node
 731	4	line	Line	1028	social	社交	6	rules,hooker,hooker_medium	node
 732	7	daotachuanqi	刀塔传奇	1031	game	网络游戏	0	hooker_medium	node
@@ -1052,7 +1051,7 @@ app_id	cat_id	name	name_zh	group_id	group_name	group_name_zh	rule_count	coverage
 2016	9	wpsupload	WPS上传	1033	business	商业系统	1	rules	-
 2017	9	wpsdownload	WPS下载	1033	business	商业系统	1	rules	-
 2018	11	weixinzhibo	微信直播	1035	httpgroup	HTTP协议	5	rules,subkeys	-
-2019	11	weixinshipinhao	微信视频号	1035	httpgroup	HTTP协议	4	rules,subkeys	-
+2019	11	weixinshipinhao	微信视频号	1035	httpgroup	HTTP协议	5	rules,subkeys	-
 2020	11	hanjutv	韩剧TV	1035	httpgroup	HTTP协议	5	rules	-
 2021	9	ylyun	亿联会议	1033	business	商业系统	3	rules,hooker	-
 2022	4	zalo	Zalo	1028	social	社交	4	rules,hooker	-
@@ -1591,7 +1590,7 @@ app_id	cat_id	name	name_zh	group_id	group_name	group_name_zh	rule_count	coverage
 2557	12	joom	Joom	1036	mobile	移动应用	2	rules	-
 2558	12	myfitnesspal	MyFitnesspal	1036	mobile	移动应用	2	rules	-
 2559	12	strava	Strava	1036	mobile	移动应用	1	rules	-
-2560	7	peacock	Peacock	1031	game	网络游戏	3	rules,subkeys	-
+2560	7	peacock	Peacock	1031	game	网络游戏	1	rules	-
 2561	7	monopoly	MONOPOLY	1031	game	网络游戏	1	rules	-
 2562	7	thetower	TheTower	1031	game	网络游戏	1	rules	-
 2563	11	plutotv	Plutotv	1035	httpgroup	HTTP协议	1	rules	-
@@ -6409,16 +6408,16 @@ R04619	ua	contains	vp.swf	0		httpswfkey_data	45	24		unmapped	app_id=0 不在有�
 R04620	ua	contains	refimg	0		httpswfkey_data	46	24		unmapped	app_id=0 不在有效区间		
 R04621	ua	contains	imgo	0		httpswfkey_data	47	24		unmapped	app_id=0 不在有效区间		
 R04622	ua	contains	hunant	0		httpswfkey_data	48	24		unmapped	app_id=0 不在有效区间		
-R04623	url	contains	302_type=	1	http	httpargkey_data	0	24		active			WWW
-R04624	url	contains	block=	1	http	httpargkey_data	1	24		active			WWW
-R04625	url	contains	chunk_pos=	1	http	httpargkey_data	2	24		active			WWW
-R04626	url	contains	htcmd=0x	1	http	httpargkey_data	3	24		active			WWW
-R04627	url	contains	bkt=	1	http	httpargkey_data	4	24		active			WWW
-R04628	url	contains	startid=	1	http	httpargkey_data	5	24		active			WWW
-R04629	url	contains	vuin=	1	http	httpargkey_data	6	24		active			WWW
-R04630	url	contains	mkey=	1	http	httpargkey_data	7	24		active			WWW
-R04631	url	contains	host=	1	http	httpargkey_data	8	24		active			WWW
-R04632	url	contains	x-vdisk-cuid	1	http	httpargkey_data	9	24		active			WWW
+R04623	url	contains	302_type=	613	douyin	httpargkey_data	0	24		active			抖音
+R04624	url	contains	block=	562	xiaomicloud	httpargkey_data	1	24		active			小米云
+R04625	url	contains	chunk_pos=	562	xiaomicloud	httpargkey_data	2	24		active			小米云
+R04626	url	contains	htcmd=0x	0		httpargkey_data	3	24		unmapped	app_id=0 不在有效区间		
+R04627	url	contains	bkt=	0		httpargkey_data	4	24		unmapped	app_id=0 不在有效区间		
+R04628	url	contains	startid=	0		httpargkey_data	5	24		unmapped	app_id=0 不在有效区间		
+R04629	url	contains	vuin=	0		httpargkey_data	6	24		unmapped	app_id=0 不在有效区间		
+R04630	url	contains	mkey=	0		httpargkey_data	7	24		unmapped	app_id=0 不在有效区间		
+R04631	url	contains	host=	0		httpargkey_data	8	24		unmapped	app_id=0 不在有效区间		
+R04632	url	contains	x-vdisk-cuid	729	sinaweipan	httpargkey_data	9	24		active			新浪微盘
 R04633	url	contains	<_METHOD_NAME_>	0		httpargkey_data	10	24		unmapped	app_id=0 不在有效区间		
 R04634	url	contains	uin=	0		httpargkey_data	11	24		unmapped	app_id=0 不在有效区间		
 R04635	url	contains	pttype=	0		httpargkey_data	12	24		unmapped	app_id=0 不在有效区间		
@@ -9352,7 +9351,7 @@ subkey_id	main_domain	main_app	pattern	app_id	match	segment
 452	.qq.com	786	inews	2066	suffix	snikey_data
 453	.qq.com	786	video	186	suffix	hostkey_data
 454	.qq.com	786	netbar	883	suffix	snikey_data
-455	.qq.com	786	weixin	2560	suffix	hostkey_data
+455	.qq.com	786	weixin	559	suffix	hostkey_data
 456	.qq.com	786	weread	982	dot-suffix	snikey_data
 457	.qq.com	786	mlive.y	360	suffix	hostkey_data
 458	.qq.com	786	qqmusic	360	suffix	hostkey_data
@@ -9498,7 +9497,7 @@ subkey_id	main_domain	main_app	pattern	app_id	match	segment
 598	.qq.com	786	lts	186	prefix	hostkey_data
 599	.qq.com	786	dldir	2234	prefix	snikey_data
 600	.qq.com	786	video	186	prefix	snikey_data
-601	.qq.com	786	finder	2560	prefix	hostkey_data
+601	.qq.com	786	finder	2019	prefix	hostkey_data
 602	.qq.com	786	api.val	786	prefix	snikey_data
 603	.qq.com	786	repo.df	529	prefix	hostkey_data
 604	.qq.com	786	down.val	761	prefix	hostkey_data
@@ -9734,14 +9733,6 @@ app_name PPLive
 trigger first_byte 90
 trigger proto udp
 cond offset=30 width=2 value=1281
-source 内置规则
-
-[rule H0029]
-app 49
-app_name PPLive
-trigger first_byte 90
-trigger proto udp
-cond offset=9 width=1 value=1
 source 内置规则
 
 [rule H0030]
@@ -9988,48 +9979,6 @@ trigger first_byte 90
 trigger proto udp
 cond offset=16 width=4 value=33554432
 cond offset=12 width=4 value=128
-source 内置规则
-
-[rule H0065]
-app 136
-app_name 未收录于特征库字典（游戏加速器区段）
-trigger first_byte 90
-trigger proto udp
-cond offset=12 width=1 value=1
-source 内置规则
-
-[rule H0066]
-app 136
-app_name 未收录于特征库字典（游戏加速器区段）
-trigger first_byte 90
-trigger proto udp
-cond offset=17 width=1 value=68
-cond offset=16 width=1 value=79
-source 内置规则
-
-[rule H0067]
-app 136
-app_name 未收录于特征库字典（游戏加速器区段）
-trigger first_byte 90
-trigger proto udp
-cond offset=78 width=2 value=20480
-source 内置规则
-
-[rule H0068]
-app 136
-app_name 未收录于特征库字典（游戏加速器区段）
-trigger first_byte 90
-trigger proto udp
-cond offset=68 width=4 value=4294967295
-source 内置规则
-
-[rule H0069]
-app 136
-app_name 未收录于特征库字典（游戏加速器区段）
-trigger first_byte 90
-trigger proto udp
-cond offset=2 width=1 value=4
-cond offset=6 width=2 value=0
 source 内置规则
 
 [rule H0070]
@@ -10335,22 +10284,6 @@ trigger proto udp
 cond offset=78 width=2 value=8270
 source 内置规则
 
-[rule H0125]
-app 288
-app_name 反恐行动OL
-trigger first_byte 90
-trigger proto udp
-cond offset=4 width=1 value=128
-source 内置规则
-
-[rule H0126]
-app 291
-app_name 新天下
-trigger first_byte 90
-trigger proto udp
-cond offset=6 width=1 value=1
-source 内置规则
-
 [rule H0128]
 app 313
 app_name VS对战平台
@@ -10435,14 +10368,6 @@ trigger proto udp
 cond offset=20 width=4 value=4294967295
 source 内置规则
 
-[rule H0140]
-app 345
-app_name TeamSpeak
-trigger first_byte 90
-trigger proto udp
-cond offset=10 width=1 value=6
-source 内置规则
-
 [rule H0144]
 app 352
 app_name 迅闪
@@ -10465,14 +10390,6 @@ app_name 网维大师
 trigger first_byte 90
 trigger proto udp
 cond offset=14 width=2 value=8192
-source 内置规则
-
-[rule H0148]
-app 362
-app_name 英雄联盟游戏
-trigger first_byte 90
-trigger proto udp
-cond offset=13 width=1 value=255
 source 内置规则
 
 [rule H0149]
@@ -10543,14 +10460,6 @@ cond offset=6 width=2 value=19539
 cond offset=1 width=1 value=1
 source 内置规则
 
-[rule H0160]
-app 423
-app_name DOTA2/CSGO
-trigger first_byte 90
-trigger proto udp
-cond offset=0 width=1 value=32
-source 内置规则
-
 [rule H0163]
 app 439
 app_name 远征
@@ -10594,14 +10503,6 @@ app_name 迅游
 trigger first_byte 90
 trigger proto udp
 cond offset=0 width=4 value=1515882245
-source 内置规则
-
-[rule H0173]
-app 481
-app_name 星际争霸/风暴英雄
-trigger first_byte 90
-trigger proto udp
-cond offset=2 width=1 value=18
 source 内置规则
 
 [rule H0174]
@@ -10654,14 +10555,6 @@ app_name 网络人
 trigger first_byte 90
 trigger proto udp
 cond offset=78 width=2 value=10277
-source 内置规则
-
-[rule H0183]
-app 528
-app_name 网络人
-trigger first_byte 90
-trigger proto udp
-cond offset=2 width=1 value=97
 source 内置规则
 
 [rule H0185]
@@ -10878,14 +10771,6 @@ app_name NBA2K
 trigger first_byte 90
 trigger proto udp
 cond offset=6 width=2 value=10
-source 内置规则
-
-[rule H0221]
-app 611
-app_name 三角洲行动/和平精英
-trigger first_byte 90
-trigger proto udp
-cond offset=32 width=1 value=8
 source 内置规则
 
 [rule H0222]
@@ -11113,14 +10998,6 @@ trigger proto udp
 cond offset=4 width=2 value=270
 source 内置规则
 
-[rule H0263]
-app 752
-app_name SpeedTest
-trigger first_byte 90
-trigger proto udp
-cond offset=4 width=1 value=32
-source 内置规则
-
 [rule H0264]
 app 755
 app_name 使命召唤/命运2
@@ -11346,14 +11223,6 @@ trigger proto udp
 cond offset=4 width=2 value=65535
 source 内置规则
 
-[rule H0301]
-app 875
-app_name 生死狙击
-trigger first_byte 90
-trigger proto udp
-cond offset=2 width=1 value=10
-source 内置规则
-
 [rule H0302]
 app 882
 app_name 映客
@@ -11414,28 +11283,12 @@ trigger proto udp
 cond offset=78 width=2 value=13568
 source 内置规则
 
-[rule H0311]
-app 906
-app_name Apex英雄
-trigger first_byte 90
-trigger proto udp
-cond offset=2 width=1 value=2
-source 内置规则
-
 [rule H0312]
 app 906
 app_name Apex英雄
 trigger first_byte 90
 trigger proto udp
 cond offset=12 width=4 value=91247
-source 内置规则
-
-[rule H0313]
-app 906
-app_name Apex英雄
-trigger first_byte 90
-trigger proto udp
-cond offset=2 width=1 value=2
 source 内置规则
 
 [rule H0314]
@@ -11479,14 +11332,6 @@ trigger proto udp
 cond offset=192 width=4 value=1263419974
 source 内置规则
 
-[rule H0320]
-app 950
-app_name Rustdesk
-trigger first_byte 90
-trigger proto udp
-cond offset=2 width=1 value=10
-source 内置规则
-
 [rule H0322]
 app 991
 app_name 崩坏
@@ -11518,14 +11363,6 @@ trigger first_byte 90
 trigger proto udp
 cond offset=8 width=4 value=2949120000
 cond offset=0 width=4 value=257
-source 内置规则
-
-[rule H0326]
-app 2090
-app_name 来疯
-trigger first_byte 90
-trigger proto udp
-cond offset=1 width=1 value=204
 source 内置规则
 
 [rule H0328]
@@ -12438,15 +12275,6 @@ source 内置规则
 [rule HM0095]
 app 134
 app_name PPFilm
-trigger any
-trigger dir c2s
-trigger proto tcp
-len eq 216
-source 内置规则
-
-[rule HM0096]
-app 136
-app_name 未收录于特征库字典（游戏加速器区段）
 trigger any
 trigger dir c2s
 trigger proto tcp
@@ -15531,22 +15359,6 @@ trigger proto tcp
 cond offset=4 width=1 value=34
 source 内置规则
 
-[rule M0064]
-app 136
-app_name 未收录于特征库字典（游戏加速器区段）
-trigger dir s2c
-trigger proto tcp
-cond offset=1 width=1 value=128
-source 内置规则
-
-[rule M0065]
-app 136
-app_name 未收录于特征库字典（游戏加速器区段）
-trigger dir s2c
-trigger proto tcp
-cond offset=1 width=1 value=14
-source 内置规则
-
 [rule M0066]
 app 145
 app_name 面对面
@@ -17305,6 +17117,126 @@ app_name 广发易淘金
 trigger dir s2c
 trigger proto tcp
 cond offset=3 width=1 value=65
+source 内置规则
+
+[rule H0029]
+app 49
+app_name PPLive
+trigger first_byte 90
+trigger proto udp
+cond offset=9 width=1 value=1
+source 内置规则
+
+[rule H0125]
+app 288
+app_name 反恐行动OL
+trigger first_byte 90
+trigger proto udp
+cond offset=4 width=1 value=128
+source 内置规则
+
+[rule H0126]
+app 291
+app_name 新天下
+trigger first_byte 90
+trigger proto udp
+cond offset=6 width=1 value=1
+source 内置规则
+
+[rule H0140]
+app 345
+app_name TeamSpeak
+trigger first_byte 90
+trigger proto udp
+cond offset=10 width=1 value=6
+source 内置规则
+
+[rule H0148]
+app 362
+app_name 英雄联盟游戏
+trigger first_byte 90
+trigger proto udp
+cond offset=13 width=1 value=255
+source 内置规则
+
+[rule H0160]
+app 423
+app_name DOTA2/CSGO
+trigger first_byte 90
+trigger proto udp
+cond offset=0 width=1 value=32
+source 内置规则
+
+[rule H0173]
+app 481
+app_name 星际争霸/风暴英雄
+trigger first_byte 90
+trigger proto udp
+cond offset=2 width=1 value=18
+source 内置规则
+
+[rule H0183]
+app 528
+app_name 网络人
+trigger first_byte 90
+trigger proto udp
+cond offset=2 width=1 value=97
+source 内置规则
+
+[rule H0221]
+app 611
+app_name 三角洲行动/和平精英
+trigger first_byte 90
+trigger proto udp
+cond offset=32 width=1 value=8
+source 内置规则
+
+[rule H0263]
+app 752
+app_name SpeedTest
+trigger first_byte 90
+trigger proto udp
+cond offset=4 width=1 value=32
+source 内置规则
+
+[rule H0301]
+app 875
+app_name 生死狙击
+trigger first_byte 90
+trigger proto udp
+cond offset=2 width=1 value=10
+source 内置规则
+
+[rule H0311]
+app 906
+app_name Apex英雄
+trigger first_byte 90
+trigger proto udp
+cond offset=2 width=1 value=2
+source 内置规则
+
+[rule H0313]
+app 906
+app_name Apex英雄
+trigger first_byte 90
+trigger proto udp
+cond offset=2 width=1 value=2
+source 内置规则
+
+[rule H0320]
+app 950
+app_name Rustdesk
+trigger first_byte 90
+trigger proto udp
+cond offset=2 width=1 value=10
+source 内置规则
+
+[rule H0326]
+app 2090
+app_name 来疯
+trigger first_byte 90
+trigger proto udp
+cond offset=1 width=1 value=204
 source 内置规则
 
 

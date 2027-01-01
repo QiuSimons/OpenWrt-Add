@@ -114,6 +114,8 @@ make package/feeds/base/zlib/compile -j"$(nproc)" V=w \
 }
 
 echo "==> 编译（$(nproc) 线程）"
+# appdpi 与 appdpi-lite 定义在同一目录的 Makefile 里，编译目录目标会
+# 一次产出两个包；不要按子包名构造 make 目标，那不是 OpenWrt 的目录目标。
 make package/appdpi/appdpi/compile -j"$(nproc)" V=w NO_DEPS=1 \
      APPDFI_SRC_DIR="$ROOT" SOURCE=package/appdpi/appdpi > "$SDKDIR/build-$VER.log" 2>&1 || {
     echo "编译失败，日志尾部：" >&2
@@ -132,6 +134,8 @@ make package/feeds/luci/luci-base/compile -j"$(nproc)" V=w \
         "$SDKDIR/build-$VER.log" | tail -20 >&2
     exit 1
 }
+# luci-app-appdpi 目录的 Makefile 同时定义 luci-app-appdpi 与
+# luci-app-appdpi-lite，编译目录目标会一起产出两个面板包。
 for p in luci-app-appdpi luci-i18n-appdpi-zh-cn; do
     make "package/appdpi/$p/clean" >/dev/null 2>&1 || true
     make "package/appdpi/$p/compile" -j"$(nproc)" V=w NO_DEPS=1 \
@@ -248,7 +252,11 @@ found=0
 # 界面在另一个包里（luci-app-appdpi + 它的 i18n 包），名字不以 appdpi 开头，
 # 只匹配 appdpi* 会把它从产物列表里漏掉。曾经因此以为「只有引擎包」，
 # 结果连续几轮只装引擎、界面改动一个都没到设备上，验证全是假的。
-for pat in 'appdpi*.ipk' 'appdpi*.apk' 'luci-*appdpi*.ipk' 'luci-*appdpi*.apk'; do
+for pat in 'appdpi_*.ipk' 'appdpi-lite_*.ipk' \
+           'appdpi-[0-9]*.apk' 'appdpi-lite-[0-9]*.apk' \
+           'luci-app-appdpi_*.ipk' 'luci-app-appdpi-lite_*.ipk' \
+           'luci-app-appdpi-[0-9]*.apk' 'luci-app-appdpi-lite-[0-9]*.apk' \
+           'luci-i18n-appdpi*.ipk' 'luci-i18n-appdpi*.apk'; do
     for f in $(find "$SDK/bin" -name "$pat" 2>/dev/null); do
         printf '%s  %s\n' "$(du -h "$f" | cut -f1)" "$f"
         found=1

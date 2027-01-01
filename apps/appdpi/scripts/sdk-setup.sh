@@ -1,0 +1,256 @@
+#!/bin/sh
+# 在 OpenWrt SDK 容器里准备 /builder：优先从缓存解压 SDK，未命中时通过
+# wget 包装脚本优先走 curl 下载，并暂存官方 SDK 压缩包供下次复用。
+#
+# 用法：sdk-setup.sh <sdk_cache_dir>
+#   在 OpenWrt SDK 容器 /builder 目录中运行；<sdk_cache_dir> 是宿主挂载的
+#   缓存目录，会写入 sdk.tar.zst 或 sdk.tar.xz。
+set -eu
+
+CACHE_DIR="${1:?用法: $0 <sdk_cache_dir>}"
+
+# 相对路径在切换目录前按调用方当前目录解析。
+case "$CACHE_DIR" in
+    /*) ;;
+    *) CACHE_DIR="$(pwd)/$CACHE_DIR" ;;
+esac
+
+cd /builder
+mkdir -p "$CACHE_DIR"
+
+WRAPPER_DIR=/tmp/appdpi-fastbin
+ARCHIVE_DIR=/tmp/appdpi-sdk-archive
+
+echo "==> 检查 SDK 缓存"
+CACHE_TARBALL=""
+if [ -s "$CACHE_DIR/sdk.tar.zst" ]; then
+    CACHE_TARBALL="$CACHE_DIR/sdk.tar.zst"
+elif [ -s "$CACHE_DIR/sdk.tar.xz" ]; then
+    CACHE_TARBALL="$CACHE_DIR/sdk.tar.xz"
+fi
+
+if [ -n "$CACHE_TARBALL" ]; then
+    echo "    尝试解压缓存：$CACHE_TARBALL"
+    extract_ok=0
+    case "$CACHE_TARBALL" in
+        *.tar.zst)
+            if tar --zstd -xf "$CACHE_TARBALL" --strip-components=1 -C /builder; then
+                extract_ok=1
+            fi
+            ;;
+        *.tar.xz)
+            if tar -xJf "$CACHE_TARBALL" --strip-components=1 -C /builder; then
+                extract_ok=1
+            fi
+            ;;
+    esac
+    if [ "$extract_ok" = 1 ] && [ -e /builder/scripts/feeds ]; then
+        echo "==> 命中 SDK 缓存：$CACHE_TARBALL"
+        exit 0
+    fi
+    if [ "$extract_ok" = 1 ]; then
+        echo "SDK 缓存解压后缺少 /builder/scripts/feeds，视为无效：$CACHE_TARBALL" >&2
+    else
+        echo "SDK 缓存解压失败，删除损坏缓存：$CACHE_TARBALL" >&2
+    fi
+    rm -f "$CACHE_TARBALL"
+fi
+
+echo "==> 未命中 SDK 缓存，开始冷启动下载"
+
+# 先定位真实 wget，避免把下面生成的包装脚本本身当成 wget。
+REAL_WGET=/usr/bin/wget
+if [ ! -x "$REAL_WGET" ]; then
+    REAL_WGET=$(command -v wget || true)
+fi
+if [ -z "$REAL_WGET" ]; then
+    echo "找不到真实 wget，无法准备 SDK" >&2
+    exit 1
+fi
+
+rm -rf "$WRAPPER_DIR" "$ARCHIVE_DIR"
+mkdir -p "$WRAPPER_DIR" "$ARCHIVE_DIR"
+
+cat > "$WRAPPER_DIR/wget.tpl" <<'WRAPPER_EOF'
+#!/bin/sh
+# 由 sdk-setup.sh 生成：SDK 压缩包优先用 curl 下载，失败时回退到
+# downloads.openwrt.org；下载成功后把压缩包副本暂存到 ARCHIVE_DIR。
+set -eu
+
+REAL_WGET='@REAL_WGET@'
+ARCHIVE_DIR=/tmp/appdpi-sdk-archive
+
+is_cdn_url() {
+    case "$1" in
+        *://downloads.cdn.openwrt.org/*) return 0 ;;
+    esac
+    return 1
+}
+
+alt_url_of() {
+    printf '%s\n' "$1" | \
+        sed 's#^\([A-Za-z][A-Za-z0-9+.-]*://\)downloads\.cdn\.openwrt\.org#\1downloads.openwrt.org#'
+}
+
+run_real_wget_replacing() {
+    old=$1
+    new=$2
+    shift 2
+    count=$#
+    i=0
+    while [ "$i" -lt "$count" ]; do
+        arg=$1
+        shift
+        if [ "$arg" = "$old" ]; then
+            set -- "$@" "$new"
+        else
+            set -- "$@" "$arg"
+        fi
+        i=$((i + 1))
+    done
+    "$REAL_WGET" --tries=4 --timeout=20 --read-timeout=25 "$@"
+}
+
+# 找出最后一个 http(s) URL 以及 -O 指定的输出文件。
+url=""
+out=""
+want_out=0
+for arg in "$@"; do
+    if [ "$want_out" = 1 ]; then
+        out=$arg
+        want_out=0
+        continue
+    fi
+    case "$arg" in
+        -O)
+            want_out=1
+            ;;
+        -O*)
+            out=${arg#-O}
+            ;;
+        --output-document=*)
+            out=${arg#--output-document=}
+            ;;
+        --output-document)
+            want_out=1
+            ;;
+        http://*|https://*)
+            url=$arg
+            ;;
+    esac
+done
+
+if [ -z "$url" ]; then
+    exec "$REAL_WGET" "$@"
+fi
+
+case "$url" in
+    *openwrt-sdk-*)
+        clean_url=${url%%\?*}
+        if [ -n "$out" ]; then
+            out_file=$out
+        else
+            out_file=$(basename "$clean_url")
+        fi
+
+        curl_bin=""
+        if command -v curl >/dev/null 2>&1; then
+            curl_bin=$(command -v curl)
+        fi
+
+        download_sdk() {
+            target=$1
+            if [ -n "$curl_bin" ]; then
+                "$curl_bin" --fail --location --retry 4 --retry-delay 3 \
+                    --connect-timeout 15 --speed-time 30 --speed-limit 51200 \
+                    -o "$out_file" "$target"
+            else
+                "$REAL_WGET" --tries=4 --timeout=25 --read-timeout=30 \
+                    --dns-timeout=15 -O "$out_file" "$target"
+            fi
+        }
+
+        if download_sdk "$url"; then
+            :
+        elif is_cdn_url "$url"; then
+            alt=$(alt_url_of "$url")
+            echo "wget: $url 下载失败，改用 $alt 重试" >&2
+            download_sdk "$alt" || exit 1
+        else
+            exit 1
+        fi
+
+        mkdir -p "$ARCHIVE_DIR"
+        archive_name=$(basename "$clean_url")
+        cp -f "$out_file" "$ARCHIVE_DIR/$archive_name" || \
+            echo "wget: 暂存 SDK 压缩包失败：$out_file" >&2
+        exit 0
+        ;;
+esac
+
+# sha256sums、sha256sums.asc 等校验文件始终用真实 wget。
+if "$REAL_WGET" --tries=4 --timeout=20 --read-timeout=25 "$@"; then
+    exit 0
+fi
+if is_cdn_url "$url"; then
+    alt=$(alt_url_of "$url")
+    echo "wget: $url 下载失败，改用 $alt 重试" >&2
+    if run_real_wget_replacing "$url" "$alt" "$@"; then
+        exit 0
+    fi
+fi
+exit 1
+WRAPPER_EOF
+
+sed "s|@REAL_WGET@|$REAL_WGET|g" "$WRAPPER_DIR/wget.tpl" > "$WRAPPER_DIR/wget"
+rm -f "$WRAPPER_DIR/wget.tpl"
+chmod +x "$WRAPPER_DIR/wget"
+
+PATH="$WRAPPER_DIR:$PATH"
+export PATH
+
+cleanup() {
+    rm -rf "$WRAPPER_DIR" "$ARCHIVE_DIR"
+}
+trap cleanup 0
+
+echo "==> 运行官方 setup.sh 下载并校验 SDK"
+bash /builder/setup.sh
+
+echo "==> 写入 SDK 缓存"
+
+save_cache() {
+    src=$1
+    dst=$2
+    tmp="$dst.tmp.$$"
+    rm -f "$tmp"
+    if cp -f "$src" "$tmp" && mv -f "$tmp" "$dst"; then
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+saved=0
+for suffix in zst xz; do
+    src=""
+    for f in "$ARCHIVE_DIR"/openwrt-sdk-*.tar."$suffix"; do
+        if [ -s "$f" ]; then
+            src=$f
+            break
+        fi
+    done
+    if [ -n "$src" ]; then
+        if save_cache "$src" "$CACHE_DIR/sdk.tar.$suffix"; then
+            echo "==> 已保存 SDK 缓存：$CACHE_DIR/sdk.tar.$suffix"
+            saved=1
+        else
+            echo "保存 SDK 缓存失败：$CACHE_DIR/sdk.tar.$suffix" >&2
+        fi
+        break
+    fi
+done
+
+if [ "$saved" = 0 ]; then
+    echo "未找到可缓存的 SDK 压缩包（setup.sh 可能未通过 wget 下载 SDK）" >&2
+fi

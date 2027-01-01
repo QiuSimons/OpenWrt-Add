@@ -51,7 +51,7 @@ define Package/luci-i18n-appdpi-zh-cn
   SUBMENU:=31. Translations
   TITLE:=Chinese (Simplified) translation for appdpi
   URL:=https://github.com/appdpi/appdpi
-  DEPENDS:=+luci-app-appdpi
+  DEPENDS:=@(PACKAGE_luci-app-appdpi||PACKAGE_luci-app-appdpi-lite) +luci-base
   PKGARCH:=all
 endef
 

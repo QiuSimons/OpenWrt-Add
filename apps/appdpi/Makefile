@@ -18,27 +18,58 @@ CPPFLAGS += -DAPPDFI_BUILD_ID='"$(APPDPI_BUILD)"'
 
 LDLIBS  += -lpcap -lz
 
-BIN     := appdpi
+# 构建变体：
+#   完整版（默认）  目标 appdpi     目标文件 src/*.o
+#   精简版 LITE=1   目标 appdpi-lite 目标文件 src/*.lite.o，追加 -DAPPDFI_LITE
+# 两个变体用各自的目标文件，切换变体时不会把另一份编译产物拿去链接。
+# TARGET_BIN / OBJ_SUFFIX 可由调用方覆盖（OpenWrt 包定义就用这两个变量）。
+ifeq ($(LITE),1)
+CPPFLAGS += -DAPPDFI_LITE
+TARGET_BIN ?= appdpi-lite
+OBJ_SUFFIX ?= .lite
+else
+TARGET_BIN ?= appdpi
+OBJ_SUFFIX ?=
+endif
+
+BIN     := $(TARGET_BIN)
 SRCS    := src/main.c src/collect.c src/stats.c src/facts.c src/netseg.c src/pkt.c \
            src/flow.c src/rules.c src/classify.c src/md5.c src/sha256.c src/aes.c src/quic.c \
            src/rate.c src/ipmap.c src/matcher.c src/geoip.c src/gbk_table.c \
            src/hostinfo.c src/series.c src/objects.c src/policy.c src/trafficlog.c src/exec.c \
            src/channel.c src/logx.c src/cdn.c src/jsonq.c src/bpf_load.c src/ac.c \
            src/devrow.c src/storage.c src/urlpack.c src/ctl.c src/oui.c
-OBJS    := $(SRCS:.c=.o)
+OBJS    := $(SRCS:.c=$(OBJ_SUFFIX).o)
 DEPS    := $(OBJS:.o=.d)
 
+# clean 要同时清掉两种变体的产物，不看当前选中了哪一个。
+FULL_OBJS := $(SRCS:.c=.o)
+FULL_DEPS := $(FULL_OBJS:.o=.d)
+LITE_OBJS := $(SRCS:.c=.lite.o)
+LITE_DEPS := $(LITE_OBJS:.o=.d)
+
 .PHONY: all clean
+ifneq ($(LITE),1)
+.PHONY: appdpi-lite
+endif
 
 all: $(BIN)
 
 $(BIN): $(OBJS)
 	$(CC) $(CFLAGS) -pthread -o $@ $(OBJS) $(LDLIBS)
 
-%.o: %.c
+$(OBJS): %$(OBJ_SUFFIX).o: %.c
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c $< -o $@
 
 -include $(DEPS)
 
+# 独立目标：不带 LITE=1 也能直接 `make appdpi-lite`。内部转成 LITE=1 的子构建，
+# 走 .lite.o 与 -DAPPDFI_LITE，不碰完整版的 .o。
+ifneq ($(LITE),1)
+appdpi-lite:
+	$(MAKE) LITE=1 TARGET_BIN=appdpi-lite OBJ_SUFFIX=.lite all
+endif
+
 clean:
-	rm -f $(OBJS) $(DEPS) $(BIN)
+	rm -f $(FULL_OBJS) $(FULL_DEPS) $(LITE_OBJS) $(LITE_DEPS) \
+		$(OBJS) $(DEPS) appdpi appdpi-lite $(BIN)

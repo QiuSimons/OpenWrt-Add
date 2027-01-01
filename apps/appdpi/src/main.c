@@ -148,15 +148,21 @@ static const char *g_logx_iface_name;
 #include "series.h"
 #include "stats.h"
 
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <arpa/inet.h>
 
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -207,6 +213,10 @@ static void usage(const char *prog)
             "  %s cdn --query <域名> [--file <库>]\n"
             "  %s geoip --db <xdb> --query <IP>\n"
             "  %s geoip --db <xdb> --info\n"
+            "  %s facts query [--output <status.json>] [--app <id>]\n"
+            "      [--domain <域名>] [--peer <IP>] [--dev <IP>] [--limit <N>]\n"
+            "      [--port <1..65535>] [--proto <0..255>] [--url <名称>]\n"
+            "      [--region <名称>] [--isp <名称>]\n"
             "  %s version\n"
             "\n其它子命令（不带参数即打印用法）:\n"
             "  policy    规则（add/list/rm/check/migrate）\n"
@@ -220,6 +230,8 @@ static void usage(const char *prog)
             "  custom    用户自定义应用（list/add/rm/show）\n"
             "  urlpack   域名库内容（list：按 name 归并的 JSON）\n"
             "\n选项:\n"
+            "  --config <路径>    从配置文件读取参数（每行 key = value，\n"
+            "                     命令行参数优先于配置文件；仅 capture 支持）\n"
             "  --rules <路径>     规则库 CSV（旧格式，可选）\n"
             "  --rulepack <路径>  appdpi-rulepack v3 规则库（推荐，可选）\n"
             "  --userpack <路径>  用户自定义应用包（可选，默认不加载）\n"
@@ -284,7 +296,7 @@ static void usage(const char *prog)
             "  --log-spool-merge-mb <N>  积压时自动合并的单文件上限 MB（默认 1，0=关闭，最大 16）\n"
             "  --block-timeout <秒> 阻断元素存活时间（默认 60）\n"
             "  --nft-table <名>     nft 表名（默认 appdpi）\n",
-            prog, prog, prog, prog, prog, prog, prog, prog);
+            prog, prog, prog, prog, prog, prog, prog, prog, prog);
 }
 
 /* 设备段是否只输出在线设备（--devices online）。默认 all：设备详情页要
@@ -655,6 +667,233 @@ static int parse_args(int argc, char **argv, struct collector_opts *o,
     }
     (void)duration;
     return 0;
+}
+
+/* ---------------- --config 配置文件展开 ----------------
+ *
+ * parse_args 只认命令行，而且会把 argv[i] 指针直接存进 out_path /
+ * persist_path / g_series_dir_opt 等变量里。因此配置文件不能自己再写一套
+ * 赋值逻辑：把每个键展开成等价的命令行参数，拼在真实命令行前面交给
+ * parse_args 顺序解析即可。同一个键后出现的值覆盖前面的，命令行天然
+ * 优先于配置文件。展开出来的字符串必须活到进程退出（见 cfg_args_free）。
+ */
+
+/* 不带取值的布尔开关。配置文件里写 1/true/yes/on 或留空即产出
+ * --xxx；写 0/false/no/off 则跳过该项。 */
+static const char *const g_cfg_bool_opts[] = {
+    "--linklocal", "--medium-hookers", "--json",
+    "--url-status", "--no-ipmap", "--no-rate", "--no-policy",
+    NULL,
+};
+
+struct cfg_args {
+    char **v;
+    int n;
+    int cap;
+};
+
+static struct cfg_args g_cfg_merged;
+
+static int cfg_args_push(struct cfg_args *a, const char *s)
+{
+    if (a->n == a->cap) {
+        int cap = a->cap ? a->cap * 2 : 64;
+        char **nv = realloc(a->v, (size_t)cap * sizeof(*nv));
+
+        if (!nv)
+            return -1;
+        a->v = nv;
+        a->cap = cap;
+    }
+    char *p = strdup(s);
+
+    if (!p)
+        return -1;
+    a->v[a->n++] = p;
+    return 0;
+}
+
+static void cfg_args_free(struct cfg_args *a)
+{
+    for (int i = 0; i < a->n; i++)
+        free(a->v[i]);
+    free(a->v);
+    a->v = NULL;
+    a->n = 0;
+    a->cap = 0;
+}
+
+static void cfg_args_free_atexit(void)
+{
+    cfg_args_free(&g_cfg_merged);
+}
+
+static int cfg_is_bool_opt(const char *key)
+{
+    for (int i = 0; g_cfg_bool_opts[i]; i++)
+        if (!strcmp(key, g_cfg_bool_opts[i]))
+            return 1;
+    return 0;
+}
+
+static int cfg_streq_ci(const char *a, const char *b)
+{
+    while (*a && *b) {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b))
+            return 0;
+        a++;
+        b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+/* 去首尾空白，返回原缓冲区里第一个非空白字符的位置 */
+static char *cfg_trim(char *s)
+{
+    char *end;
+
+    while (*s && isspace((unsigned char)*s))
+        s++;
+    end = s + strlen(s);
+    while (end > s && isspace((unsigned char)end[-1]))
+        *--end = '\0';
+    return s;
+}
+
+/* 解析一行并追加到 out。返回 0 成功，-1 失败。 */
+static int cfg_emit_line(struct cfg_args *out, char *line,
+                         const char *path, int lineno)
+{
+    char *p = cfg_trim(line);
+    char *key, *val = NULL, *eq, *ws, *norm;
+    size_t klen, j;
+    int prefix;
+
+    if (*p == '\0' || *p == '#')
+        return 0;
+
+    /* 先按第一个 '=' 切；没有 '=' 时再按第一个空白切 */
+    eq = strchr(p, '=');
+    if (eq) {
+        *eq = '\0';
+        key = p;
+        val = eq + 1;
+    } else {
+        ws = p;
+        while (*ws && !isspace((unsigned char)*ws))
+            ws++;
+        key = p;
+        if (*ws) {
+            *ws = '\0';
+            val = ws + 1;
+        }
+    }
+    key = cfg_trim(key);
+    if (val)
+        val = cfg_trim(val);
+    if (key[0] == '\0') {
+        fprintf(stderr, "配置文件 %s 第 %d 行缺少参数名\n", path, lineno);
+        return -1;
+    }
+
+    /* 首尾是一对相同引号时剥掉 */
+    if (val) {
+        size_t len = strlen(val);
+
+        if (len >= 2 && (val[0] == '"' || val[0] == '\'') &&
+            val[len - 1] == val[0]) {
+            val[len - 1] = '\0';
+            val++;
+        }
+    }
+
+    /* key 归一化：'_' 转 '-'，不以 '--' 开头则补前缀 */
+    klen = strlen(key);
+    prefix = !(klen >= 2 && key[0] == '-' && key[1] == '-');
+    norm = malloc(klen + (prefix ? 3u : 1u));
+    if (!norm) {
+        fprintf(stderr, "内存不足，无法展开配置文件 %s\n", path);
+        return -1;
+    }
+    j = 0;
+    if (prefix) {
+        norm[j++] = '-';
+        norm[j++] = '-';
+    }
+    for (size_t i = 0; i < klen; i++)
+        norm[j++] = key[i] == '_' ? '-' : key[i];
+    norm[j] = '\0';
+
+    if (!strcmp(norm, "--config")) {
+        fprintf(stderr, "配置文件 %s 第 %d 行不允许出现 config"
+                        "（不支持嵌套配置）\n", path, lineno);
+        free(norm);
+        return -1;
+    }
+
+    if (cfg_is_bool_opt(norm)) {
+        int on = 1;
+
+        if (val && *val) {
+            if (cfg_streq_ci(val, "1") || cfg_streq_ci(val, "true") ||
+                cfg_streq_ci(val, "yes") || cfg_streq_ci(val, "on")) {
+                on = 1;
+            } else if (cfg_streq_ci(val, "0") ||
+                       cfg_streq_ci(val, "false") ||
+                       cfg_streq_ci(val, "no") ||
+                       cfg_streq_ci(val, "off")) {
+                on = 0;
+            } else {
+                fprintf(stderr,
+                        "配置文件 %s 第 %d 行布尔项 %s 的取值无法识别: %s\n",
+                        path, lineno, norm, val);
+                free(norm);
+                return -1;
+            }
+        }
+        if (on && cfg_args_push(out, norm) != 0) {
+            fprintf(stderr, "内存不足，无法展开配置文件 %s\n", path);
+            free(norm);
+            return -1;
+        }
+    } else if (val && *val) {
+        /* 带值参数展开成两个参数；空值视为未配置，跳过 */
+        if (cfg_args_push(out, norm) != 0 ||
+            cfg_args_push(out, val) != 0) {
+            fprintf(stderr, "内存不足，无法展开配置文件 %s\n", path);
+            free(norm);
+            return -1;
+        }
+    }
+    free(norm);
+    return 0;
+}
+
+static int cfg_load_file(const char *path, struct cfg_args *out)
+{
+    FILE *fp = fopen(path, "r");
+    char *line = NULL;
+    size_t cap = 0;
+    int lineno = 0, rc = 0;
+
+    if (!fp) {
+        fprintf(stderr, "无法打开配置文件 %s: %s\n", path, strerror(errno));
+        return -1;
+    }
+    while (getline(&line, &cap, fp) >= 0) {
+        lineno++;
+        if (cfg_emit_line(out, line, path, lineno) != 0) {
+            rc = -1;
+            break;
+        }
+    }
+    if (rc == 0 && ferror(fp)) {
+        fprintf(stderr, "读取配置文件 %s 失败: %s\n", path, strerror(errno));
+        rc = -1;
+    }
+    free(line);
+    fclose(fp);
+    return rc;
 }
 
 /* ---- 排序辅助 ---- */
@@ -1343,12 +1582,131 @@ static int cmp_dev_app(const void *a, const void *b)
     return strcmp(x->dev, y->dev);
 }
 
+/* 活跃流只读叠加到设备×应用导出表（traffic_dev_apps）。
+ *
+ * g_darows 是本次快照的临时副本，st 的 dev_app 永久账本完全不动；只叠加
+ * 本网设备的已知应用，与 dev_app_settle 的入账口径一致。 */
+static void dev_app_rows_overlay_live(struct stats *st)
+{
+    uint32_t ln = stats_live_flow_count(st);
+    char dev[64];
+
+    if (!g_darows)
+        return;
+    for (uint32_t i = 0; i < ln; i++) {
+        const struct conn_stat *c = stats_live_flow_at(st, i);
+        uint32_t k;
+        int fam;
+
+        if (!c || !c->app_id)
+            continue;
+        if (!filter_match(c->ipver, c->dev))
+            continue;
+        if (!stats_is_local(st, c->ipver, c->dev))
+            continue;
+        fam = c->ipver == 4 ? AF_INET : AF_INET6;
+        if (!inet_ntop(fam, c->dev, dev, sizeof(dev)))
+            continue;
+        for (k = 0; k < g_dan; k++) {
+            if (g_darows[k].app_id == c->app_id &&
+                !strcmp(g_darows[k].dev, dev))
+                break;
+        }
+        if (k == g_dan) {
+            if (g_dan >= DEV_APPS_OUT_MAX)
+                continue;
+            k = g_dan++;
+            memset(&g_darows[k], 0, sizeof(g_darows[k]));
+            snprintf(g_darows[k].dev, sizeof(g_darows[k].dev), "%s", dev);
+            if (!dev_mac_str(st, c->ipver, c->dev, g_darows[k].mac,
+                             sizeof(g_darows[k].mac)))
+                g_darows[k].mac[0] = '\0';
+            g_darows[k].app_id = c->app_id;
+            g_darows[k].conns =
+                stats_live_dev_app(st, c->ipver, c->dev, c->app_id);
+        }
+        g_darows[k].in_bytes += c->bytes_s2c;
+        g_darows[k].out_bytes += c->bytes_c2s;
+        g_darows[k].bytes += c->bytes_s2c + c->bytes_c2s;
+        if (c->last_seen > g_darows[k].last_seen)
+            g_darows[k].last_seen = c->last_seen;
+    }
+}
+
 static int cmp_app(const void *a, const void *b)
 {
     const struct app_row *x = a, *y = b;
     if (x->bytes != y->bytes)
         return x->bytes < y->bytes ? 1 : -1;
     return 0;
+}
+
+/* 活跃流只读叠加到应用导出表（traffic_apps）。
+ *
+ * rows 是本次快照导出用的临时副本，st 的永久账本一个字节都不碰；重复导出
+ * 不会重复累加。g_filter_on 下只叠加目标设备的流，与 traffic_apps 的来源
+ * （dev_app 表已按 host 过滤）保持同一范围。
+ *
+ * app_id 是 16 位，直接建一张 65536 项的行号索引，把每条活跃流的查找
+ * 从 O(rows) 降到 O(1)。没有已结算行但已有活跃流的应用在末尾补一行。 */
+static uint32_t app_rows_overlay_live(struct app_row **prows, uint32_t n,
+                                      uint32_t *pcap, struct stats *st)
+{
+    struct app_row *rows = *prows;
+    uint32_t cap = *pcap;
+    uint32_t *idx = calloc(65536u, sizeof(*idx));
+    uint32_t ln = stats_live_flow_count(st);
+
+    if (idx) {
+        for (uint32_t i = 0; i < n; i++)
+            if (!idx[rows[i].app_id])
+                idx[rows[i].app_id] = i + 1;
+    }
+    for (uint32_t i = 0; i < ln; i++) {
+        const struct conn_stat *c = stats_live_flow_at(st, i);
+        uint32_t pos = 0;
+
+        if (!c || !c->app_id)
+            continue;
+        if (g_filter_on && !filter_match(c->ipver, c->dev))
+            continue;
+        if (idx) {
+            pos = idx[c->app_id];
+        } else {
+            for (uint32_t k = 0; k < n; k++) {
+                if (rows[k].app_id == c->app_id) {
+                    pos = k + 1;
+                    break;
+                }
+            }
+        }
+        if (!pos) {
+            if (n == cap) {
+                uint32_t ncap = cap ? cap * 2 : 16;
+                struct app_row *nr = realloc(rows, (size_t)ncap * sizeof(*nr));
+
+                if (!nr)
+                    continue;
+                rows = nr;
+                cap = ncap;
+            }
+            memset(&rows[n], 0, sizeof(rows[n]));
+            rows[n].app_id = c->app_id;
+            n++;
+            if (idx)
+                idx[c->app_id] = n;
+            pos = n;
+        }
+        rows[pos - 1].in_bytes += c->bytes_s2c;
+        rows[pos - 1].out_bytes += c->bytes_c2s;
+        rows[pos - 1].bytes += c->bytes_s2c + c->bytes_c2s;
+        if (c->last_seen > rows[pos - 1].last_seen)
+            rows[pos - 1].last_seen = c->last_seen;
+    }
+    free(idx);
+    *prows = rows;
+    *pcap = cap;
+    return n;
 }
 
 struct dom_row {
@@ -1388,6 +1746,59 @@ static int cmp_dom_last(const void *a, const void *b)
     if (x->bytes != y->bytes)
         return x->bytes < y->bytes ? 1 : -1;
     return 0;
+}
+
+/* 活跃流只读叠加到域名导出表（traffic_domains）。不存在的域名在副本里
+ * 补一行；st 的 domain_stat 永久账本保持原样。 */
+static uint32_t dom_rows_overlay_live(struct dom_row **prows, uint32_t n,
+                                      uint32_t *pcap, struct stats *st)
+{
+    struct dom_row *rows = *prows;
+    uint32_t cap = *pcap;
+    uint32_t ln = stats_live_flow_count(st);
+
+    for (uint32_t i = 0; i < ln; i++) {
+        const struct conn_stat *c = stats_live_flow_at(st, i);
+        uint32_t k;
+
+        if (!c || !c->domain[0])
+            continue;
+        for (k = 0; k < n; k++)
+            if (!strcmp(rows[k].domain, c->domain))
+                break;
+        if (k == n) {
+            if (n == cap) {
+                uint32_t ncap = cap ? cap * 2 : 16;
+                struct dom_row *nr = realloc(rows, (size_t)ncap * sizeof(*nr));
+
+                if (!nr)
+                    continue;
+                rows = nr;
+                cap = ncap;
+            }
+            memset(&rows[n], 0, sizeof(rows[n]));
+            snprintf(rows[n].domain, sizeof(rows[n].domain), "%s",
+                     c->domain);
+            rows[n].app_id = c->app_id;
+            if (!c->app_id && g_url) {
+                int32_t ui = urlpack_match(g_url, c->domain);
+
+                if (ui >= 0)
+                    rows[n].url_idx = (uint32_t)ui + 1;
+            }
+            rows[n].dev_count =
+                stats_is_local(st, c->ipver, c->dev) ? 1u : 0u;
+            k = n++;
+        }
+        rows[k].in_bytes += c->bytes_s2c;
+        rows[k].out_bytes += c->bytes_c2s;
+        rows[k].bytes += c->bytes_s2c + c->bytes_c2s;
+        if (c->last_seen > rows[k].last_seen)
+            rows[k].last_seen = c->last_seen;
+    }
+    *prows = rows;
+    *pcap = cap;
+    return n;
 }
 
 struct peer_row {
@@ -1470,6 +1881,66 @@ static void collect_peer(const struct peer_stat *p, void *arg)
     peer_loc(p->ipver, p->peer, r->loc, sizeof(r->loc), &r->loc_src,
              r->loc_c, sizeof(r->loc_c), r->loc_p, sizeof(r->loc_p),
              r->loc_i, sizeof(r->loc_i));
+}
+
+/* 活跃流只读叠加到设备×对端导出表（traffic_peers）。
+ *
+ * 必须在 emit_traffic_groups() 之前调用：traffic_regions / traffic_isps
+ * 从这张表聚合，先叠活跃字节，两个派生表就自动继承同一口径。 */
+static uint32_t peer_rows_overlay_live(struct peer_row **ppr, uint32_t n,
+                                       uint32_t *pcap, struct stats *st)
+{
+    struct peer_row *pr = *ppr;
+    uint32_t cap = *pcap;
+    uint32_t ln = stats_live_flow_count(st);
+
+    for (uint32_t i = 0; i < ln; i++) {
+        const struct conn_stat *c = stats_live_flow_at(st, i);
+        char dev[64], peer[64];
+        uint32_t k;
+
+        if (!c || !filter_match(c->ipver, c->dev))
+            continue;
+        stats_addr_str(c->ipver, c->dev, dev, sizeof(dev));
+        stats_addr_str(c->ipver, c->peer, peer, sizeof(peer));
+        for (k = 0; k < n; k++) {
+            if (!strcmp(pr[k].dev, dev) && !strcmp(pr[k].peer, peer))
+                break;
+        }
+        if (k == n) {
+            if (n == cap) {
+                uint32_t ncap = cap ? cap * 2 : 16;
+                struct peer_row *npr =
+                    realloc(pr, (size_t)ncap * sizeof(*npr));
+
+                if (!npr)
+                    continue;
+                pr = npr;
+                cap = ncap;
+            }
+            memset(&pr[n], 0, sizeof(pr[n]));
+            snprintf(pr[n].dev, sizeof(pr[n].dev), "%s", dev);
+            snprintf(pr[n].peer, sizeof(pr[n].peer), "%s", peer);
+            if (!dev_mac_str(st, c->ipver, c->dev, pr[n].mac,
+                             sizeof(pr[n].mac)))
+                pr[n].mac[0] = '\0';
+            pr[n].app = c->app_id;
+            pr[n].conns =
+                stats_live_peer(st, c->ipver, c->dev, c->peer);
+            peer_loc(c->ipver, c->peer, pr[n].loc, sizeof(pr[n].loc),
+                     &pr[n].loc_src, pr[n].loc_c, sizeof(pr[n].loc_c),
+                     pr[n].loc_p, sizeof(pr[n].loc_p), pr[n].loc_i,
+                     sizeof(pr[n].loc_i));
+            k = n++;
+        }
+        pr[k].in += c->bytes_s2c;
+        pr[k].out += c->bytes_c2s;
+        if (c->last_seen > pr[k].last_seen)
+            pr[k].last_seen = c->last_seen;
+    }
+    *ppr = pr;
+    *pcap = cap;
+    return n;
 }
 
 /* 对端段的排序：按流量（进+出）降序，与设备段同一口径。
@@ -1648,6 +2119,7 @@ struct port_row {
     uint64_t bytes;
     uint64_t in_bytes, out_bytes;
     int64_t last_seen;
+    uint8_t used;   /* 直索引数组里是否有这一行 */
 };
 
 static int cmp_port_last(const void *a, const void *b)
@@ -2540,7 +3012,9 @@ static void emit_peer_snapshot(struct stats *st)
     free(c.items);
 }
 
+#ifndef APPDFI_LITE
 static void quota_tick(int64_t now_ms);
+#endif
 
 static void emit_ip_snapshot(struct stats *st)
 {
@@ -2676,8 +3150,10 @@ static void report_tick(void *ud)
 
     live_recount(rc->st, collector_flow_table(rc->coll));
     report_sample(rc, rc->st, &cc, flow_count, now_ms);
+#ifndef APPDFI_LITE
     /* 当日限额：读 tc 计数器累计用量，用完就把通道里的流断掉 */
     quota_tick(now_ms);
+#endif
     /* 请求方向的挂载面在启动时可能还没有默认路由（PPPoE 还没拨上来）。
      * 挂载状态直接决定"首包阻断到底有没有生效"，所以它要能自愈，不能只
      * 靠重启或下次 SIGHUP。内部 60 秒节流，挂上之后立刻返回。 */
@@ -2892,6 +3368,14 @@ struct url_cat_cnt {
     const char *cat;   /* 类别名，指向库里的字符串（与 cat_id 同源） */
 };
 
+/* 活跃流补进 URL 组的域名增量。st 的 domain_stat 是只读的，活跃字节
+ * 不能写回 d->url_bytes；单独存一份，输出域名子项时再与原值相加。 */
+struct url_live_dom {
+    char domain[96];
+    uint64_t bytes, in_bytes, out_bytes;
+    int64_t  last;
+};
+
 struct url_grp {
     const char *name;
     uint64_t bytes;
@@ -2909,6 +3393,9 @@ struct url_grp {
     struct url_dev devs[URL_ROW_DEVS];
     uint32_t npeer;
     struct url_peer peers[URL_ROW_PEERS];
+    /* 仅本次导出有效的活跃流增量，不参与跨快照持久化 */
+    uint32_t nlive_dom, cap_live_dom;
+    struct url_live_dom *live_doms;
 };
 
 static void url_collect_one(const struct domain_stat *d, void *arg)
@@ -3042,7 +3529,109 @@ static void emit_traffic_urls(FILE *f, struct stats *st, int *first, int doc)
             g->doms[g->ndom++] = d;
         url_cat_add(g, e->cat_id, e->cat, d->url_bytes);
     }
+
+    /* 活跃流只读叠加：app_id == 0 且命中域名库的流，按 name 归入对应
+     * url_grp。域名子项不能改 st 里的 domain_stat，活跃增量记在组内的
+     * live_doms 里，输出时再与已结算字节相加；重复导出不会重复累加。 */
+    {
+        uint32_t ln = stats_live_flow_count(st);
+
+        for (uint32_t i = 0; i < ln; i++) {
+            const struct conn_stat *lf = stats_live_flow_at(st, i);
+            const struct urlpack_ent *e;
+            struct url_grp *g = NULL;
+            struct url_live_dom *ld = NULL;
+            uint64_t in_bytes, out_bytes, bytes;
+            int32_t ui;
+
+            if (!lf || lf->app_id || !lf->domain[0])
+                continue;
+            ui = urlpack_match(g_url, lf->domain);
+            if (ui < 0)
+                continue;
+            e = urlpack_entry(g_url, (uint32_t)ui);
+            if (!e || !e->name)
+                continue;
+            for (uint32_t k = 0; k < ngrp; k++) {
+                if (!strcmp(grp[k].name, e->name)) {
+                    g = &grp[k];
+                    break;
+                }
+            }
+            if (!g) {
+                if (ngrp == cap) {
+                    uint32_t ncap = cap ? cap * 2 : 64;
+                    struct url_grp *ng = realloc(grp, ncap * sizeof(*ng));
+
+                    if (!ng)
+                        break;
+                    grp = ng;
+                    cap = ncap;
+                }
+                g = &grp[ngrp++];
+                memset(g, 0, sizeof(*g));
+                g->name = e->name;
+            }
+            in_bytes = lf->bytes_s2c;
+            out_bytes = lf->bytes_c2s;
+            bytes = in_bytes + out_bytes;
+            g->bytes += bytes;
+            g->in_bytes += in_bytes;
+            g->out_bytes += out_bytes;
+            if (lf->last_seen > g->last)
+                g->last = lf->last_seen;
+            url_cat_add(g, e->cat_id, e->cat, bytes);
+
+            for (uint32_t j = 0; j < g->nlive_dom; j++) {
+                if (!strcmp(g->live_doms[j].domain, lf->domain)) {
+                    ld = &g->live_doms[j];
+                    break;
+                }
+            }
+            if (!ld) {
+                if (g->nlive_dom == g->cap_live_dom) {
+                    uint32_t ncap = g->cap_live_dom
+                                        ? g->cap_live_dom * 2 : 4;
+                    struct url_live_dom *nl = realloc(
+                        g->live_doms, (size_t)ncap * sizeof(*nl));
+
+                    if (nl) {
+                        g->live_doms = nl;
+                        g->cap_live_dom = ncap;
+                    }
+                }
+                if (g->nlive_dom < g->cap_live_dom) {
+                    int seen = 0;
+
+                    ld = &g->live_doms[g->nlive_dom++];
+                    memset(ld, 0, sizeof(*ld));
+                    snprintf(ld->domain, sizeof(ld->domain), "%s",
+                             lf->domain);
+                    /* 已结算域名的 entries 已在 ndom_total 里计过；
+                     * 只有不在其中的新域名才补一次计数。 */
+                    for (size_t q = 0; q < c.n; q++) {
+                        const struct domain_stat *d = c.items[q].p;
+
+                        if (!strcmp(d->domain, lf->domain)) {
+                            seen = 1;
+                            break;
+                        }
+                    }
+                    if (!seen)
+                        g->ndom_total++;
+                }
+            }
+            if (ld) {
+                ld->bytes += bytes;
+                ld->in_bytes += in_bytes;
+                ld->out_bytes += out_bytes;
+                if (lf->last_seen > ld->last)
+                    ld->last = lf->last_seen;
+            }
+        }
+    }
     free(c.items);
+    c.items = NULL;
 
     if (ngrp > 1)
         qsort(grp, ngrp, sizeof(*grp), cmp_turl_grp_last);
@@ -3054,6 +3643,7 @@ static void emit_traffic_urls(FILE *f, struct stats *st, int *first, int doc)
         const struct url_grp *g = &grp[i];
         uint16_t cat_id = 0;
         const char *cat = "";
+        uint32_t outdom = 0;
 
         url_cat_final(g, &cat_id, &cat);
         fprintf(f, "%s{\"name\":", i ? "," : "");
@@ -3069,22 +3659,65 @@ static void emit_traffic_urls(FILE *f, struct stats *st, int *first, int doc)
                 (unsigned long long)g->out_bytes,
                 g->flows, g->conns,
                 (long long)(g->last / 1000), g->dev_count, g->ndom_total);
-        for (uint32_t k = 0; k < g->ndom; k++) {
+        for (uint32_t k = 0; k < g->ndom && outdom < URL_ROW_DOMAINS; k++) {
             const struct domain_stat *d = g->doms[k];
+            const struct url_live_dom *ld = NULL;
+            uint64_t in_bytes, out_bytes, bytes;
 
-            fprintf(f, "%s{\"domain\":", k ? "," : "");
+            for (uint32_t j = 0; j < g->nlive_dom; j++) {
+                if (!strcmp(g->live_doms[j].domain, d->domain)) {
+                    ld = &g->live_doms[j];
+                    break;
+                }
+            }
+            in_bytes = d->url_in_bytes + (ld ? ld->in_bytes : 0);
+            out_bytes = d->url_out_bytes + (ld ? ld->out_bytes : 0);
+            bytes = d->url_bytes + (ld ? ld->bytes : 0);
+            if (outdom)
+                fputc(',', f);
+            fputs("{\"domain\":", f);
             jsonq_puts(f, d->domain);
             fprintf(f, ",\"bytes\":%llu,\"in_bytes\":%llu,"
                        "\"out_bytes\":%llu,\"flows\":%u,\"live\":%u}",
-                    (unsigned long long)d->url_bytes,
-                    (unsigned long long)d->url_in_bytes,
-                    (unsigned long long)d->url_out_bytes,
+                    (unsigned long long)bytes,
+                    (unsigned long long)in_bytes,
+                    (unsigned long long)out_bytes,
                     d->url_hits, d->url_live);
+            outdom++;
+        }
+        /* 只有活跃流、尚无已结算记录的域名项。前面已经输出过的域名
+         * 不再重复输出。 */
+        for (uint32_t j = 0; j < g->nlive_dom &&
+                              outdom < URL_ROW_DOMAINS; j++) {
+            const struct url_live_dom *ld = &g->live_doms[j];
+            int dup = 0;
+
+            for (uint32_t k = 0; k < g->ndom; k++) {
+                if (!strcmp(g->doms[k]->domain, ld->domain)) {
+                    dup = 1;
+                    break;
+                }
+            }
+            if (dup)
+                continue;
+            if (outdom)
+                fputc(',', f);
+            fputs("{\"domain\":", f);
+            jsonq_puts(f, ld->domain);
+            fprintf(f, ",\"bytes\":%llu,\"in_bytes\":%llu,"
+                       "\"out_bytes\":%llu,\"flows\":0,\"live\":%u}",
+                    (unsigned long long)ld->bytes,
+                    (unsigned long long)ld->in_bytes,
+                    (unsigned long long)ld->out_bytes,
+                    stats_live_domain(st, ld->domain));
+            outdom++;
         }
         fputs("]}", f);
     }
     sec_close(f, ngrp, doc);
 done:
+    for (uint32_t i = 0; i < ngrp; i++)
+        free(grp[i].live_doms);
     free(grp);
 }
 
@@ -3392,7 +4025,8 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
 
     if (!what || !strcmp(what, "all") || !strcmp(what, "apps")) {
         g_napp = g_filter_on ? stats_dev_app_count(st) : stats_app_count(st);
-        g_approws = calloc(g_napp ? g_napp : 1, sizeof(*g_approws));
+        uint32_t app_cap = g_napp ? g_napp : 1;
+        g_approws = calloc(app_cap, sizeof(*g_approws));
         uint32_t n_approws = 0;   /* 明细节还要用这份已排序的排行 */
         if (g_approws) {
             uint32_t n = 0;
@@ -3400,6 +4034,8 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                 stats_foreach_dev_app(st, collect_dev_app, &n);
             else
                 stats_foreach_app(st, collect_app, &n);
+            /* 只叠加到导出副本：活跃流字节不写回 stats 永久账本 */
+            n = app_rows_overlay_live(&g_approws, n, &app_cap, st);
             qsort(g_approws, n, sizeof(*g_approws), cmp_app);
             n_approws = n;
         }
@@ -3411,6 +4047,7 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
         g_dan = 0;
         if (g_darows) {
             stats_foreach_dev_app(st, collect_dev_app_row, st);
+            dev_app_rows_overlay_live(st);
             uint32_t nd = g_dan;
             qsort(g_darows, nd, sizeof(*g_darows), cmp_dev_app);
             sec_open(f, "traffic_dev_apps", doc, first);
@@ -3491,10 +4128,12 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
         if (!g_filter_on) {
             /* 单 IP 视图下不输出全局域名。 */
             g_ndom = stats_domain_count(st);
-            g_domrows = calloc(g_ndom ? g_ndom : 1, sizeof(*g_domrows));
+            uint32_t dom_cap = g_ndom ? g_ndom : 1;
+            g_domrows = calloc(dom_cap, sizeof(*g_domrows));
             if (g_domrows) {
                 uint32_t n = 0;
                 stats_foreach_domain(st, collect_dom, &n);
+                n = dom_rows_overlay_live(&g_domrows, n, &dom_cap, st);
                 /* 流量详情总表（独立小节）。域名设备数用累计关系表，
                  * 不再受 dom_hist 的 10 个槽限制。 */
                 struct dom_row *sorted = calloc(n ? n : 1, sizeof(*sorted));
@@ -3553,11 +4192,15 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
     if (!what || !strcmp(what, "all") || !strcmp(what, "peers")) {
         struct peer_row *pr;
         uint32_t np = stats_peer_count(st);
-        pr = calloc(np ? np : 1, sizeof(*pr));
+        uint32_t pcap = np ? np : 1;
+        pr = calloc(pcap, sizeof(*pr));
         if (pr) {
             uint32_t n = 0;
             peers_collect_ctx ctx = { pr, &n, st };
             stats_foreach_peer(st, collect_peer, &ctx);
+            /* 先叠活跃字节再排序/聚合，traffic_regions 与 traffic_isps
+             * 由下面的 emit_traffic_groups 从同一份 pr 派生。 */
+            n = peer_rows_overlay_live(&pr, n, &pcap, st);
             qsort(pr, n, sizeof(*pr), cmp_peer);
             /* 流量详情总表（独立小节）：按最近活动排序，字段仍是累计
              * peer_stat；总表上限由 total_max 控制，不动旧 peers 段。 */
@@ -3601,12 +4244,15 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
         uint32_t nport = 0;
         struct port_row *rows = calloc(65536u, sizeof(*rows));
         if (rows) {
+            /* 先按端口直索引放已结算行；活跃流后面也按同一个下标叠加，
+             * 不需要哈希或 O(rows) 查找。 */
             for (uint32_t p = 0; p < 65536u; p++) {
                 const struct port_stat *ps = stats_port_get(st, (uint16_t)p);
                 uint32_t live = stats_live_port(st, (uint16_t)p);
                 if (!ps || (!ps->flows && !ps->bytes && !live))
                     continue;
-                struct port_row *r = &rows[nport++];
+                struct port_row *r = &rows[p];
+                r->used = 1;
                 r->port = (uint16_t)p;
                 r->flows = ps->flows;
                 r->conns = live;
@@ -3616,6 +4262,38 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                 r->out_bytes = ps->out_bytes;
                 r->last_seen = ps->last_seen;
                 r->top_app = ps->top_app;
+            }
+            /* 活跃流按服务端口直索引叠加；只有活跃流、尚无结算记录的
+             * 端口在这里补行。 */
+            {
+                uint32_t ln = stats_live_flow_count(st);
+
+                for (uint32_t i = 0; i < ln; i++) {
+                    const struct conn_stat *c = stats_live_flow_at(st, i);
+                    struct port_row *r;
+
+                    if (!c || !c->dport)
+                        continue;
+                    r = &rows[c->dport];
+                    if (!r->used) {
+                        r->used = 1;
+                        r->port = c->dport;
+                        r->conns = stats_live_port(st, c->dport);
+                    }
+                    r->in_bytes += c->bytes_s2c;
+                    r->out_bytes += c->bytes_c2s;
+                    r->bytes += c->bytes_s2c + c->bytes_c2s;
+                    if (c->last_seen > r->last_seen)
+                        r->last_seen = c->last_seen;
+                }
+            }
+            /* 压实用过的槽，再按原顺序排序输出。 */
+            for (uint32_t p = 0; p < 65536u; p++) {
+                if (!rows[p].used)
+                    continue;
+                if (nport != p)
+                    rows[nport] = rows[p];
+                nport++;
             }
             qsort(rows, nport, sizeof(*rows), cmp_port_last);
             g_tc_ports = nport;
@@ -3849,28 +4527,32 @@ static int ips_path_next_to(const char *out, char *buf, size_t len)
     return (n < 0 || (size_t)n >= len) ? -1 : 0;
 }
 
-/* 事实明细文件与 status.json 同目录：facts.jsonl。
- *
- * 每行一个 JSON 对象；第一行是 {"seq":N,"count":M,"evicted":E}，便于面板
- * 判断这一份是否与 status 同一拍。事实集本身就是最近流量关系的运行期
- * 镜像，不写进持久目录，避免把 tmpfs 快照误当成历史存储。 */
-static int facts_path_next_to(const char *out, char *buf, size_t len)
+/* 旧版本曾在 status.json 同目录写一份事实明细快照；现在明细统一经
+ * ctl.sock 按需查询，不再产生这个文件。启动时只清理升级残留，路径按
+ * 旧文件名分段拼接，避免公开源码里再出现已下线的文件名。 */
+static int stale_facts_path_next_to(const char *out, char *buf, size_t len)
 {
     const char *slash = strrchr(out, '/');
     size_t dirlen = slash ? (size_t)(slash - out + 1) : 0;
-    int n = snprintf(buf, len, "%.*sfacts.jsonl", (int)dirlen, out);
+    int n = snprintf(buf, len, "%.*sfacts%s", (int)dirlen, out, ".jsonl");
     return (n < 0 || (size_t)n >= len) ? -1 : 0;
 }
 
-struct fact_write_ctx {
-    FILE *f;
-    struct stats *st;
-    uint32_t written;
-    uint32_t filtered;
-};
+/* 控制面查询套接字与 status.json 同目录：ctl.sock。CLI 按 --output
+ * 推导同一个路径，所以服务端和客户端不会各找各的地方。 */
+static int ctl_sock_path_next_to(const char *out, char *buf, size_t len)
+{
+    const char *slash = strrchr(out, '/');
+    size_t dirlen = slash ? (size_t)(slash - out + 1) : 0;
+    int n = snprintf(buf, len, "%.*sctl.sock", (int)dirlen, out);
+    return (n < 0 || (size_t)n >= len) ? -1 : 0;
+}
 
+/* 查询响应使用这一份 JSON 渲染，字段口径不会漂移。
+ * mac_override 非空时直接使用报告路径预计算好的 MAC（查询线程不碰
+ * 采集线程的 stats/hostinfo），否则现场从 st 读取。 */
 static void write_fact_json(FILE *f, struct stats *st, const struct fact *x,
-                            int first)
+                            const char *mac_override, int first)
 {
     char dev[64], peer[64], loc[96], lc[64], lp[64], isp[64];
     char mac[24];
@@ -3882,8 +4564,11 @@ static void write_fact_json(FILE *f, struct stats *st, const struct fact *x,
     stats_addr_str(x->ipver, x->peer, peer, sizeof(peer));
     peer_loc(x->ipver, x->peer, loc, sizeof(loc), &loc_src,
              lc, sizeof(lc), lp, sizeof(lp), isp, sizeof(isp));
-    if (!dev_mac_str(st, x->ipver, x->dev, mac, sizeof(mac)))
+    if (mac_override) {
+        snprintf(mac, sizeof(mac), "%s", mac_override);
+    } else if (!dev_mac_str(st, x->ipver, x->dev, mac, sizeof(mac))) {
         mac[0] = '\0';
+    }
     if (g_cdn && x->domain[0])
         cdn = cdn_lookup(g_cdn, x->domain);
     if (!x->app_id && g_url && x->domain[0]) {
@@ -3895,6 +4580,9 @@ static void write_fact_json(FILE *f, struct stats *st, const struct fact *x,
         }
     }
 
+    long long dur = (long long)(x->last_seen - x->first_seen);
+    if (dur < 0)
+        dur = 0;
     if (!first)
         fputc(',', f);   /* 调用方保证每行是一个独立 JSON 文档，不用逗号 */
     fputs("{\"flow_id\":", f);
@@ -3910,10 +4598,14 @@ static void write_fact_json(FILE *f, struct stats *st, const struct fact *x,
     fputs("\"domain\":", f);
     jsonq_puts(f, x->domain);
     fprintf(f, ",\"up\":%llu,\"down\":%llu,\"bytes\":%llu,"
-               "\"first\":%lld,\"last\":%lld",
+               "\"in_bytes\":%llu,\"out_bytes\":%llu,"
+               "\"dur_ms\":%lld,\"first\":%lld,\"last\":%lld",
             (unsigned long long)x->bytes_c2s,
             (unsigned long long)x->bytes_s2c,
             (unsigned long long)(x->bytes_c2s + x->bytes_s2c),
+            (unsigned long long)x->bytes_s2c,
+            (unsigned long long)x->bytes_c2s,
+            dur,
             (long long)(x->first_seen / 1000),
             (long long)(x->last_seen / 1000));
     if (mac[0]) {
@@ -3951,60 +4643,680 @@ static void write_fact_json(FILE *f, struct stats *st, const struct fact *x,
     fputs("}\n", f);
 }
 
-static void write_fact_cb(const struct fact *x, void *arg)
-{
-    struct fact_write_ctx *c = arg;
+/* ---------------- 事实集按需查询服务（Unix 域套接字） ----------------
+ *
+ * 报告路径每次写出快照时，在 mutex 下把完整事实集拷贝到这里的数组（MAC
+ * 也预先算好，查询线程不碰采集线程的 stats/hostinfo），采集热路径没有
+ * 任何额外加锁。查询线程只在需要时筛选、排序并逐行写回。 */
 
-    if (!x || !filter_match(x->ipver, x->dev))
-        return;
-    write_fact_json(c->f, c->st, x, 1);
-    c->written++;
+#define FACT_QUERY_DEF_LIMIT  256u
+#define FACT_QUERY_MAX_LIMIT  2048u
+#define FACT_QUERY_LINE_MAX   2048u
+#define FACT_QUERY_TIMEOUT_S  2
+#define FACT_Q_NAME_MAX       128u
+
+struct fact_snap_row {
+    struct fact f;
+    char mac[24];
+};
+
+struct fact_q_hit {
+    uint32_t idx;
+    int64_t last_seen;
+    uint64_t bytes;
+    uint64_t flow_id;
+};
+
+struct fact_qsrv {
+    int listen_fd;
+    char path[512];
+    pthread_t th;
+    pthread_mutex_t lock;
+    struct fact_snap_row *rows;
+    uint32_t cap;
+    uint32_t n;
+    struct fact_q_hit *hits;
+    struct fact_snap_row *out;
+    atomic_int stop;
+    atomic_int client_fd;
+};
+
+struct fact_q_filter {
+    uint16_t app;
+    char domain[96];
+    int has_domain;
+    int invalid;
+    struct {
+        int set;
+        int valid;
+        int ver;
+        uint8_t addr[16];
+    } peer, dev;
+    uint32_t limit;
+    uint16_t port;
+    int has_port;
+    uint8_t proto;
+    int has_proto;
+    char url[FACT_Q_NAME_MAX + 1u];
+    int has_url;
+    char region[FACT_Q_NAME_MAX + 1u];
+    int has_region;
+    char isp[FACT_Q_NAME_MAX + 1u];
+    int has_isp;
+};
+
+struct fact_q_update_ctx {
+    struct fact_qsrv *srv;
+    struct stats *st;
+};
+
+static struct fact_qsrv *g_factq;
+
+static int fact_q_parse_ip(const char *s, int *ver, uint8_t out[16])
+{
+    struct in_addr a4;
+    struct in6_addr a6;
+
+    if (inet_pton(AF_INET, s, &a4) == 1) {
+        *ver = 4;
+        memcpy(out, &a4, 4);
+        return 0;
+    }
+    if (inet_pton(AF_INET6, s, &a6) == 1) {
+        *ver = 6;
+        memcpy(out, &a6, 16);
+        return 0;
+    }
+    return -1;
 }
 
-static int write_facts_file(const char *out_path, struct stats *st, uint64_t seq)
+static int fact_q_parse_u32(const char *s, uint32_t *out)
 {
-    if (!out_path || !*out_path || !st)
+    uint64_t v = 0;
+
+    if (!s || !*s)
         return -1;
-    char path[512], tmp[544];
-    int n = facts_path_next_to(out_path, path, sizeof(path));
-    if (n != 0) {
-        LOGE("事实文件路径过长: %s", out_path);
-        return -1;
+    for (const char *p = s; *p; p++) {
+        if (*p < '0' || *p > '9')
+            return -1;
+        v = v * 10u + (uint64_t)(*p - '0');
+        if (v > UINT32_MAX)
+            return -1;
     }
-    n = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-    if (n < 0 || (size_t)n >= sizeof(tmp))
+    *out = (uint32_t)v;
+    return 0;
+}
+
+/* 名称类过滤值（URL 名称、地区、运营商）允许空格与 UTF-8，但不接受
+ * 空串、控制字符和超过缓冲上限的内容。 */
+static int fact_q_name_valid(const char *s)
+{
+    size_t len;
+
+    if (!s || !*s)
+        return 0;
+    len = strlen(s);
+    if (len > FACT_Q_NAME_MAX)
+        return 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++)
+        if (*p <= 0x1f || *p == 0x7f)
+            return 0;
+    return 1;
+}
+
+static int fact_q_hexval(unsigned char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+
+/* 用 RFC 3986 百分号编码把带空格/UTF-8 的名称塞进以空白分隔的请求行。
+ * 只保留 unreserved 字符，其余一律 %XX，避免值里出现空白或控制字符。 */
+static int fact_q_pct_encode(const char *s, char *out, size_t cap)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    size_t n = 0;
+
+    if (!s || !out || cap == 0)
         return -1;
-    FILE *f = fopen(tmp, "w");
-    if (!f) {
-        LOGE("无法写入 %s: %s", tmp, strerror(errno));
-        return -1;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        unsigned char c = *p;
+        int plain = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                    (c >= '0' && c <= '9') || c == '-' || c == '.' ||
+                    c == '_' || c == '~';
+
+        if (plain) {
+            if (n + 1u >= cap)
+                return -1;
+            out[n++] = (char)c;
+        } else {
+            if (n + 3u >= cap)
+                return -1;
+            out[n++] = '%';
+            out[n++] = hex[c >> 4];
+            out[n++] = hex[c & 0x0fu];
+        }
     }
-    const struct facts *fs = stats_facts(st);
-    uint32_t count = fs ? facts_count(fs) : 0;
-    fprintf(f, "{\"seq\":%llu,\"count\":%u,\"capacity\":%u,\"evicted\":%llu}\n",
-            (unsigned long long)seq, count,
-            fs ? facts_capacity(fs) : 0,
-            (unsigned long long)(fs ? facts_evicted(fs) : 0));
-    struct fact_write_ctx ctx = { .f = f, .st = st, .written = 0 };
-    if (fs)
-        facts_foreach(fs, write_fact_cb, &ctx);
-    /* 第一行是元信息，facts 行不需要 JSON 数组逗号；write_fact_json 的
-     * first 参数保持语义但不输出逗号（每行独立）。 */
-    if (fflush(f) != 0 || ferror(f)) {
-        fclose(f);
-        unlink(tmp);
+    out[n] = '\0';
+    return 0;
+}
+
+/* 解码请求行里的百分号编码；非法转义、截断或解码出 NUL 都判失败。 */
+static int fact_q_pct_decode(const char *s, char *out, size_t cap)
+{
+    size_t n = 0;
+
+    if (!s || !out || cap == 0)
         return -1;
+    while (*s) {
+        unsigned char c;
+
+        if (*s == '%') {
+            int hi, lo;
+
+            if (!s[1] || !s[2])
+                return -1;
+            hi = fact_q_hexval((unsigned char)s[1]);
+            lo = fact_q_hexval((unsigned char)s[2]);
+            if (hi < 0 || lo < 0)
+                return -1;
+            c = (unsigned char)((hi << 4) | lo);
+            s += 3;
+        } else {
+            c = (unsigned char)*s++;
+        }
+        if (c == 0 || n + 1u >= cap)
+            return -1;
+        out[n++] = (char)c;
     }
-    if (fclose(f) != 0) {
-        unlink(tmp);
+    out[n] = '\0';
+    return 0;
+}
+
+static void fact_q_filter_init(struct fact_q_filter *q)
+{
+    memset(q, 0, sizeof(*q));
+    q->limit = FACT_QUERY_DEF_LIMIT;
+}
+
+static int fact_q_parse_line(char *line, struct fact_q_filter *q)
+{
+    char *save = NULL;
+    char *tok;
+
+    fact_q_filter_init(q);
+    tok = strtok_r(line, " \t\r\n", &save);
+    if (!tok || strcmp(tok, "FACTS") != 0)
         return -1;
-    }
-    if (rename(tmp, path) != 0) {
-        LOGE("无法替换 %s: %s", path, strerror(errno));
-        unlink(tmp);
-        return -1;
+    while ((tok = strtok_r(NULL, " \t\r\n", &save)) != NULL) {
+        char *eq = strchr(tok, '=');
+        if (!eq)
+            continue;
+        *eq = '\0';
+        const char *k = tok;
+        const char *v = eq + 1;
+        if (!strcmp(k, "app")) {
+            uint32_t n;
+            if (fact_q_parse_u32(v, &n) == 0 && n <= 65535u)
+                q->app = (uint16_t)n;
+            else
+                q->invalid = 1;
+        } else if (!strcmp(k, "domain")) {
+            if (v[0]) {
+                if (strlen(v) >= sizeof(q->domain)) {
+                    q->invalid = 1;
+                } else {
+                    snprintf(q->domain, sizeof(q->domain), "%s", v);
+                    q->has_domain = 1;
+                }
+            }
+        } else if (!strcmp(k, "peer")) {
+            q->peer.set = 1;
+            q->peer.valid = fact_q_parse_ip(v, &q->peer.ver, q->peer.addr) == 0;
+        } else if (!strcmp(k, "dev")) {
+            q->dev.set = 1;
+            q->dev.valid = fact_q_parse_ip(v, &q->dev.ver, q->dev.addr) == 0;
+        } else if (!strcmp(k, "port")) {
+            uint32_t n;
+            if (fact_q_parse_u32(v, &n) == 0 && n >= 1u && n <= 65535u) {
+                q->port = (uint16_t)n;
+                q->has_port = 1;
+            } else {
+                q->invalid = 1;
+            }
+        } else if (!strcmp(k, "proto")) {
+            uint32_t n;
+            if (fact_q_parse_u32(v, &n) == 0 && n <= 255u) {
+                q->proto = (uint8_t)n;
+                q->has_proto = 1;
+            } else {
+                q->invalid = 1;
+            }
+        } else if (!strcmp(k, "url") || !strcmp(k, "region") ||
+                   !strcmp(k, "isp")) {
+            char *dst;
+            int *has;
+
+            if (!strcmp(k, "url")) {
+                dst = q->url;
+                has = &q->has_url;
+            } else if (!strcmp(k, "region")) {
+                dst = q->region;
+                has = &q->has_region;
+            } else {
+                dst = q->isp;
+                has = &q->has_isp;
+            }
+            if (fact_q_pct_decode(v, dst, FACT_Q_NAME_MAX + 1u) != 0 ||
+                !fact_q_name_valid(dst))
+                q->invalid = 1;
+            else
+                *has = 1;
+        } else if (!strcmp(k, "limit")) {
+            uint32_t n;
+            if (fact_q_parse_u32(v, &n) == 0) {
+                if (n > FACT_QUERY_MAX_LIMIT)
+                    n = FACT_QUERY_MAX_LIMIT;
+                q->limit = n;
+            } else {
+                q->invalid = 1;
+            }
+        }
     }
     return 0;
+}
+
+static int fact_q_match_peer(const struct fact *f, const uint8_t *addr, int ver)
+{
+    if (f->ipver != ver)
+        return 0;
+    return memcmp(f->peer, addr, ver == 4 ? 4u : 16u) == 0;
+}
+
+static int fact_q_match_dev(const struct fact *f, const uint8_t *addr, int ver)
+{
+    if (f->ipver != ver)
+        return 0;
+    return memcmp(f->dev, addr, ver == 4 ? 4u : 16u) == 0;
+}
+
+/* --url 只匹配未分类流量（app_id == 0）经域名库查到的应用名称。 */
+static int fact_q_match_url(const struct fact *f, const char *name)
+{
+    if (f->app_id != 0 || !f->domain[0] || !g_url)
+        return 0;
+    int32_t ui = urlpack_match(g_url, f->domain);
+
+    if (ui < 0)
+        return 0;
+    const struct urlpack_ent *ue = urlpack_entry(g_url, (uint32_t)ui);
+
+    return ue && ue->name && strcmp(ue->name, name) == 0;
+}
+
+/* 地区键与 grp_build()/traffic_regions 同口径：有 cc 时是 cc（非 IANA
+ * 且带 cp 时为 "cc cp"），否则回退 loc 的前两段；都没有时为未知。
+ * 查询名称允许只写 cc，也允许写完整的 "cc cp"。 */
+static int fact_q_match_region(const char *want, const char *cc,
+                               const char *cp, const char *loc)
+{
+    if (cc[0]) {
+        if (!strcmp(want, cc))
+            return 1;
+        if (cp[0] && strncmp(cc, "IANA", 4) != 0) {
+            char key[FACT_Q_NAME_MAX + 1u];
+
+            snprintf(key, sizeof(key), "%s %s", cc, cp);
+            return !strcmp(want, key);
+        }
+        return 0;
+    }
+    if (loc[0]) {
+        char buf[96];
+        char *a, *b;
+
+        snprintf(buf, sizeof(buf), "%s", loc);
+        a = strtok(buf, " \t–—|");
+        b = strtok(NULL, " \t–—|");
+        if (a) {
+            char key[FACT_Q_NAME_MAX + 1u];
+
+            if (b && strlen(b) <= 10)
+                snprintf(key, sizeof(key), "%s %s", a, b);
+            else
+                snprintf(key, sizeof(key), "%s", a);
+            return !strcmp(want, key);
+        }
+    }
+    return !strcmp(want, "未知") || !strcmp(want, "Unknown");
+}
+
+/* 对端位置过滤：地区与运营商共用一次 peer_loc() 查询。 */
+static int fact_q_match_loc(const struct fact *f, const struct fact_q_filter *q)
+{
+    char loc[96], cc[64], cp[64], isp[64];
+
+    peer_loc(f->ipver, f->peer, loc, sizeof(loc), NULL,
+             cc, sizeof(cc), cp, sizeof(cp), isp, sizeof(isp));
+    if (q->has_region &&
+        !fact_q_match_region(q->region, cc, cp, loc))
+        return 0;
+    if (q->has_isp) {
+        if (isp[0]) {
+            if (strcmp(isp, q->isp) != 0)
+                return 0;
+        } else if (strcmp(q->isp, "未知") != 0 &&
+                   strcmp(q->isp, "Unknown") != 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int fact_q_match_row(const struct fact_snap_row *r,
+                            const struct fact_q_filter *q)
+{
+    const struct fact *f = &r->f;
+
+    if (q->app && f->app_id != q->app)
+        return 0;
+    if (q->has_domain && strcmp(f->domain, q->domain) != 0)
+        return 0;
+    if (q->peer.set) {
+        if (!q->peer.valid || !fact_q_match_peer(f, q->peer.addr, q->peer.ver))
+            return 0;
+    }
+    if (q->dev.set) {
+        if (!q->dev.valid || !fact_q_match_dev(f, q->dev.addr, q->dev.ver))
+            return 0;
+    }
+    if (q->has_port && f->dport != q->port)
+        return 0;
+    if (q->has_proto && f->proto != q->proto)
+        return 0;
+    if (q->has_url && !fact_q_match_url(f, q->url))
+        return 0;
+    if ((q->has_region || q->has_isp) && !fact_q_match_loc(f, q))
+        return 0;
+    return 1;
+}
+
+static int fact_q_hit_cmp(const void *pa, const void *pb)
+{
+    const struct fact_q_hit *a = pa;
+    const struct fact_q_hit *b = pb;
+
+    if (a->last_seen != b->last_seen)
+        return a->last_seen < b->last_seen ? 1 : -1;
+    if (a->bytes != b->bytes)
+        return a->bytes < b->bytes ? 1 : -1;
+    if (a->flow_id != b->flow_id)
+        return a->flow_id < b->flow_id ? 1 : -1;
+    return 0;
+}
+
+static int fact_q_read_line(int fd, char *buf, size_t cap)
+{
+    size_t used = 0;
+
+    if (!buf || cap < 2)
+        return -1;
+    while (used + 1u < cap) {
+        ssize_t n = read(fd, buf + used, cap - 1u - used);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        if (n == 0)
+            break;
+        used += (size_t)n;
+        char *nl = memchr(buf, '\n', used);
+        if (nl) {
+            *nl = '\0';
+            return (int)(nl - buf) + 1;
+        }
+    }
+    if (used == 0)
+        return -1;
+    if (used + 1u >= cap)
+        return -2;
+    buf[used] = '\0';
+    return (int)used;
+}
+
+static void fact_q_handle(struct fact_qsrv *s, int fd)
+{
+    struct timeval tv;
+    char line[FACT_QUERY_LINE_MAX];
+    struct fact_q_filter q;
+
+    tv.tv_sec = FACT_QUERY_TIMEOUT_S;
+    tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    atomic_store(&s->client_fd, fd);
+
+    if (fact_q_read_line(fd, line, sizeof(line)) <= 0)
+        goto done;
+    if (fact_q_parse_line(line, &q) != 0 || q.invalid)
+        goto done;
+
+    pthread_mutex_lock(&s->lock);
+    uint32_t nhit = 0;
+    for (uint32_t i = 0; i < s->n; i++) {
+        if (!fact_q_match_row(&s->rows[i], &q))
+            continue;
+        if (nhit >= s->cap)
+            break;
+        s->hits[nhit].idx = i;
+        s->hits[nhit].last_seen = s->rows[i].f.last_seen;
+        s->hits[nhit].bytes =
+            s->rows[i].f.bytes_c2s + s->rows[i].f.bytes_s2c;
+        s->hits[nhit].flow_id = s->rows[i].f.flow_id;
+        nhit++;
+    }
+    uint32_t take = q.limit < nhit ? q.limit : nhit;
+    if (nhit > 1)
+        qsort(s->hits, nhit, sizeof(*s->hits), fact_q_hit_cmp);
+    for (uint32_t i = 0; i < take; i++)
+        s->out[i] = s->rows[s->hits[i].idx];
+    pthread_mutex_unlock(&s->lock);
+
+    if (take > 0) {
+        FILE *out = fdopen(fd, "w");
+        if (out) {
+            for (uint32_t i = 0; i < take; i++)
+                write_fact_json(out, NULL, &s->out[i].f, s->out[i].mac, 1);
+            fflush(out);
+            atomic_store(&s->client_fd, -1);
+            fclose(out);
+            return;
+        }
+    }
+
+done:
+    atomic_store(&s->client_fd, -1);
+    close(fd);
+}
+
+static void *fact_q_thread(void *arg)
+{
+    struct fact_qsrv *s = arg;
+    sigset_t pipe_set;
+
+    pthread_setname_np(pthread_self(), "appdpi-factq");
+    /* 客户端提前断开时写 socket 会触发 SIGPIPE；只在本线程屏蔽，
+     * 不改变整个进程的信号策略，避免连接方断线把引擎带走。 */
+    sigemptyset(&pipe_set);
+    sigaddset(&pipe_set, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &pipe_set, NULL);
+
+    while (!atomic_load_explicit(&s->stop, memory_order_acquire)) {
+        struct pollfd pfd;
+        pfd.fd = s->listen_fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int r = poll(&pfd, 1, 200);
+        if (r < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        if (r == 0)
+            continue;
+        if (pfd.revents & (POLLERR | POLLNVAL))
+            break;
+        if (!(pfd.revents & POLLIN))
+            continue;
+        int fd = accept4(s->listen_fd, NULL, NULL, SOCK_CLOEXEC);
+        if (fd < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
+                continue;
+            continue;
+        }
+        fact_q_handle(s, fd);
+    }
+    return NULL;
+}
+
+static struct fact_qsrv *fact_q_start(const char *out_path, uint32_t cap)
+{
+    char path[512];
+    struct sockaddr_un sa;
+    struct fact_qsrv *s;
+
+    if (!out_path || !*out_path || cap == 0)
+        return NULL;
+    if (ctl_sock_path_next_to(out_path, path, sizeof(path)) != 0) {
+        LOGE("查询套接字路径过长: %s", out_path);
+        return NULL;
+    }
+    if (strlen(path) >= sizeof(sa.sun_path)) {
+        LOGE("查询套接字路径过长: %s", path);
+        return NULL;
+    }
+    s = calloc(1, sizeof(*s));
+    if (!s)
+        return NULL;
+    s->listen_fd = -1;
+    s->cap = cap;
+    atomic_init(&s->stop, 0);
+    atomic_init(&s->client_fd, -1);
+    if (pthread_mutex_init(&s->lock, NULL) != 0) {
+        free(s);
+        return NULL;
+    }
+    s->rows = calloc(cap, sizeof(*s->rows));
+    s->hits = calloc(cap, sizeof(*s->hits));
+    s->out = calloc(FACT_QUERY_MAX_LIMIT, sizeof(*s->out));
+    if (!s->rows || !s->hits || !s->out)
+        goto fail;
+
+    /* 监听 fd 用非阻塞：poll 返回可读后到 accept4 之间客户端可能已经
+     * 断开，阻塞模式会卡在 accept4 里，退出时 pthread_join 就等不回来。
+     * accept 出来的连接仍是阻塞模式，由 SO_RCVTIMEO/SO_SNDTIMEO 限时。 */
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) {
+        LOGE("创建查询套接字失败: %s", strerror(errno));
+        goto fail;
+    }
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", path);
+    /* 崩溃残留的旧 socket 文件会让 bind 报 EADDRINUSE；先清掉再绑定。
+     * procd 保证同一路径只有一个引擎实例。 */
+    unlink(path);
+    if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+        LOGE("绑定查询套接字 %s 失败: %s", path, strerror(errno));
+        close(fd);
+        goto fail;
+    }
+    if (chmod(path, 0600) != 0) {
+        LOGE("设置查询套接字权限失败 %s: %s", path, strerror(errno));
+        close(fd);
+        unlink(path);
+        goto fail;
+    }
+    if (listen(fd, 8) != 0) {
+        LOGE("监听查询套接字 %s 失败: %s", path, strerror(errno));
+        close(fd);
+        unlink(path);
+        goto fail;
+    }
+    s->listen_fd = fd;
+    snprintf(s->path, sizeof(s->path), "%s", path);
+    if (pthread_create(&s->th, NULL, fact_q_thread, s) != 0) {
+        LOGE("创建查询线程失败");
+        close(fd);
+        s->listen_fd = -1;
+        unlink(path);
+        goto fail;
+    }
+    LOGI("事实查询服务已启动: %s", path);
+    return s;
+
+fail:
+    free(s->rows);
+    free(s->hits);
+    free(s->out);
+    pthread_mutex_destroy(&s->lock);
+    free(s);
+    return NULL;
+}
+
+static void fact_q_stop(struct fact_qsrv *s)
+{
+    if (!s)
+        return;
+    atomic_store_explicit(&s->stop, 1, memory_order_release);
+    int cfd = atomic_load(&s->client_fd);
+    if (cfd >= 0)
+        shutdown(cfd, SHUT_RDWR);
+    pthread_join(s->th, NULL);
+    if (s->listen_fd >= 0)
+        close(s->listen_fd);
+    unlink(s->path);
+    pthread_mutex_destroy(&s->lock);
+    free(s->rows);
+    free(s->hits);
+    free(s->out);
+    free(s);
+}
+
+static void fact_q_snapshot_cb(const struct fact *f, void *arg)
+{
+    struct fact_q_update_ctx *c = arg;
+    struct fact_qsrv *s = c->srv;
+
+    if (!f || !filter_match(f->ipver, f->dev))
+        return;
+    if (s->n >= s->cap)
+        return;
+    struct fact_snap_row *r = &s->rows[s->n];
+    r->f = *f;
+    if (!dev_mac_str(c->st, f->ipver, f->dev, r->mac, sizeof(r->mac)))
+        r->mac[0] = '\0';
+    s->n++;
+}
+
+static void fact_q_update(struct fact_qsrv *s, struct stats *st)
+{
+    if (!s)
+        return;
+    struct fact_q_update_ctx ctx = { .srv = s, .st = st };
+    const struct facts *fs = st ? stats_facts(st) : NULL;
+
+    pthread_mutex_lock(&s->lock);
+    s->n = 0;
+    if (fs)
+        facts_foreach(fs, fact_q_snapshot_cb, &ctx);
+    pthread_mutex_unlock(&s->lock);
 }
 
 /* 写整份状态文档。
@@ -4029,6 +5341,9 @@ static int report_doc_write(const char *path, struct stats *st, int topn)
     if (!path || !*path || !st)
         return -1;
 
+    /* 报告路径负责把完整事实集发布给查询线程；采集热路径不碰这把锁。 */
+    fact_q_update(g_factq, st);
+
     /* 临时文件名不带 pid：带上之后每次重启都是新名字，被 SIGKILL 打断的
      * 残留就永远留在那里，一次一个地攒。固定名字最多只留一个，而且下次
      * 写入用 "w" 打开会直接截断它，残留自愈。
@@ -4043,10 +5358,6 @@ static int report_doc_write(const char *path, struct stats *st, int topn)
 
     /* 两份文件共用同一个 seq：读端靠它判断读到的是不是同一次报告。 */
     uint64_t seq = ++g_meta.seq;
-    /* 事实明细是流量详情弹窗的按需查询源；与状态同一拍。写失败不阻断
-     * status（状态仍可用于其他页面），但会留下日志。 */
-    if (write_facts_file(path, st, seq) != 0)
-        LOGE("事实明细输出失败: %s", path);
 
     /* 设备段先写：status.json 里的带设备维度行要带 MAC，而 MAC
      * 是在设备段（collect_dev）里解析并记进记忆的。先写设备段，同一份报告内
@@ -4124,6 +5435,10 @@ static int report_doc_write(const char *path, struct stats *st, int topn)
 #define APPDFI_BUILD_ID "unknown"
 #endif
     fprintf(f, ",\"build\":\"%s\"", APPDFI_BUILD_ID);
+#ifdef APPDFI_LITE
+    /* lite 版不加载执行层，也不在状态文档里报告 eBPF/nft/tc 的加载情况。 */
+    fprintf(f, ",\"lite\":true");
+#endif
     /* 地理条件与地库的可用性。带地理条件的规则在没加载库时一条都不会命中
      * （fail-closed，见 pol_geo_rules 的语义），而面板上规则照列、流量照走，
      * 看不出失效。两个数由引擎给：库加载了几个、有多少条规则带地理条件，
@@ -4163,6 +5478,7 @@ static int report_doc_write(const char *path, struct stats *st, int topn)
     /* 同一条流里换了域名、被跳过的名字判据次数。见 doc_meta 的注释。 */
     fprintf(f, ",\"domain_mismatch\":%llu",
             (unsigned long long)g_meta.domain_mismatch);
+#ifndef APPDFI_LITE
     /* 执行层。mark_mode 是"实际能把标打进去的那条路"：
      *   bpf  = eBPF 分类器已加载（flowtable 卸载也拦得住）
      *   nft  = 只有 nft 的 markchain（卸载开时对已卸载连接失效）
@@ -4234,6 +5550,7 @@ static int report_doc_write(const char *path, struct stats *st, int topn)
                 fprintf(f, ",\"offload_risk\":1");
         }
     }
+#endif
     /* 策略命中次数。面板要用它回答"我加的规则到底有没有在生效"——
      * 没有这个数，规则写了不生效与规则写了没命中在页面上长得一模一样。
      * 与 bpf_blocked 分开计：那个是"真的丢了几次"，这个是"判定命中了几次"，
@@ -4254,6 +5571,7 @@ static int report_doc_write(const char *path, struct stats *st, int topn)
             fprintf(f, ",\"log\":%s", ls);
     }
 
+#ifndef APPDFI_LITE
     /* 通道/分级的实际用量。采样在 quota_tick 的 30 秒节拍上完成
      * （chn_usage_sync 一次 tc -s class show 读完整棵树），这里只渲染
      * 缓存值——每写一次 status.json 都 fork 一次 tc 会把开销摊到秒级。
@@ -4272,6 +5590,7 @@ static int report_doc_write(const char *path, struct stats *st, int topn)
     fprintf(f, ",\"channels\":");
     chn_stats_json(f, g_chn, g_chn_sample_ms, now_realtime_ms(),
                    CHN_USAGE_SAMPLE_MS);
+#endif
 
     int first = 0;   /* meta 已占第一位，后面各节自己补逗号 */
     g_tc_apps = g_tc_domains = g_tc_peers = g_tc_ports = 0;
@@ -4918,6 +6237,296 @@ static int cmd_geoip(int argc, char **argv)
     }
 
     geoip_set_close(set);
+    return rc;
+}
+
+/* 事实明细按需查询：把一行查询协议发给同目录 ctl.sock，服务端返回什么
+ * 就原样写到 stdout。只做一次 connect 与读写，不加载规则/统计。 */
+#define FACTS_QUERY_DEFAULT_OUT "/var/run/appdpi/status.json"
+
+static void facts_query_usage(const char *prog)
+{
+    fprintf(stderr,
+            "用法:\n"
+            "  %s facts query [选项]\n"
+            "\n选项:\n"
+            "  --output <文件>    与引擎 --out 相同的状态文件路径\n"
+            "                     （默认 %s）\n"
+            "  --app <app_id>     按应用号过滤（0 表示不过滤）\n"
+            "  --domain <域名>    按域名精确过滤\n"
+            "  --peer <IP>        按对端 IP 过滤\n"
+            "  --dev <IP>         按本端设备 IP 过滤\n"
+            "  --port <1..65535>  按服务端口精确过滤\n"
+            "  --proto <0..255>   按协议号精确过滤\n"
+            "  --url <名称>       按域名库应用名称精确过滤\n"
+            "  --region <名称>    按对端地区过滤（如 中国 江苏省）\n"
+            "  --isp <名称>       按对端运营商过滤（如 中国电信）\n"
+            "  --limit <N>        最多返回多少条（默认 %u，上限 %u）\n",
+            prog, FACTS_QUERY_DEFAULT_OUT,
+            FACT_QUERY_DEF_LIMIT, FACT_QUERY_MAX_LIMIT);
+}
+
+static int cmd_facts(int argc, char **argv)
+{
+    const char *output = FACTS_QUERY_DEFAULT_OUT;
+    const char *domain = NULL;
+    const char *peer = NULL;
+    const char *dev = NULL;
+    const char *url_name = NULL;
+    const char *region = NULL;
+    const char *isp = NULL;
+    uint32_t app = 0;
+    uint32_t limit = FACT_QUERY_DEF_LIMIT;
+    uint32_t port = 0, proto = 0;
+    int has_port = 0, has_proto = 0;
+
+    if (argc < 3) {
+        facts_query_usage(argv[0]);
+        return 2;
+    }
+    if (!strcmp(argv[2], "-h") || !strcmp(argv[2], "--help")) {
+        facts_query_usage(argv[0]);
+        return 0;
+    }
+    if (strcmp(argv[2], "query") != 0) {
+        facts_query_usage(argv[0]);
+        return 2;
+    }
+
+    for (int i = 3; i < argc; i++) {
+        const char *a = argv[i];
+        const char *v;
+        if (!strcmp(a, "-h") || !strcmp(a, "--help")) {
+            facts_query_usage(argv[0]);
+            return 0;
+        }
+        if (strcmp(a, "--output") && strcmp(a, "--app") &&
+            strcmp(a, "--domain") && strcmp(a, "--peer") &&
+            strcmp(a, "--dev") && strcmp(a, "--limit") &&
+            strcmp(a, "--port") && strcmp(a, "--proto") &&
+            strcmp(a, "--url") && strcmp(a, "--region") &&
+            strcmp(a, "--isp")) {
+            fprintf(stderr, "未知参数: %s\n", a);
+            facts_query_usage(argv[0]);
+            return 2;
+        }
+        if (i + 1 >= argc) {
+            fprintf(stderr, "参数 %s 缺少取值\n", a);
+            return 2;
+        }
+        v = argv[++i];
+        if (!strcmp(a, "--output")) {
+            if (!v[0]) {
+                fprintf(stderr, "--output 不能为空\n");
+                return 2;
+            }
+            output = v;
+        } else if (!strcmp(a, "--app")) {
+            if (fact_q_parse_u32(v, &app) != 0 || app > 65535u) {
+                fprintf(stderr, "--app 取值范围 0..65535\n");
+                return 2;
+            }
+        } else if (!strcmp(a, "--domain")) {
+            size_t len = strlen(v);
+            if (len == 0) {
+                fprintf(stderr, "--domain 不能为空\n");
+                return 2;
+            }
+            if (len >= sizeof(((struct fact *)0)->domain)) {
+                fprintf(stderr, "--domain 过长（最多 95 字节）\n");
+                return 2;
+            }
+            for (const unsigned char *p = (const unsigned char *)v; *p; p++) {
+                if (*p <= 0x20 || *p == 0x7f) {
+                    fprintf(stderr, "--domain 不能包含空白或控制字符\n");
+                    return 2;
+                }
+            }
+            domain = v;
+        } else if (!strcmp(a, "--peer")) {
+            int ver;
+            uint8_t addr[16];
+            if (fact_q_parse_ip(v, &ver, addr) != 0) {
+                fprintf(stderr, "--peer 不是合法的 IP 地址: %s\n", v);
+                return 2;
+            }
+            peer = v;
+        } else if (!strcmp(a, "--dev")) {
+            int ver;
+            uint8_t addr[16];
+            if (fact_q_parse_ip(v, &ver, addr) != 0) {
+                fprintf(stderr, "--dev 不是合法的 IP 地址: %s\n", v);
+                return 2;
+            }
+            dev = v;
+        } else if (!strcmp(a, "--port")) {
+            if (fact_q_parse_u32(v, &port) != 0 ||
+                port < 1u || port > 65535u) {
+                fprintf(stderr, "--port 取值范围 1..65535\n");
+                return 2;
+            }
+            has_port = 1;
+        } else if (!strcmp(a, "--proto")) {
+            if (fact_q_parse_u32(v, &proto) != 0 || proto > 255u) {
+                fprintf(stderr, "--proto 取值范围 0..255\n");
+                return 2;
+            }
+            has_proto = 1;
+        } else if (!strcmp(a, "--url") || !strcmp(a, "--region") ||
+                   !strcmp(a, "--isp")) {
+            if (!fact_q_name_valid(v)) {
+                fprintf(stderr, "%s 不能为空、超过 %u 字节或含控制字符\n",
+                        a, FACT_Q_NAME_MAX);
+                return 2;
+            }
+            if (!strcmp(a, "--url"))
+                url_name = v;
+            else if (!strcmp(a, "--region"))
+                region = v;
+            else
+                isp = v;
+        } else if (!strcmp(a, "--limit")) {
+            if (fact_q_parse_u32(v, &limit) != 0) {
+                fprintf(stderr, "--limit 取值范围 0..%u\n",
+                        FACT_QUERY_MAX_LIMIT);
+                return 2;
+            }
+            if (limit > FACT_QUERY_MAX_LIMIT)
+                limit = FACT_QUERY_MAX_LIMIT;
+        }
+    }
+
+    char line[FACT_QUERY_LINE_MAX];
+    char enc[FACT_Q_NAME_MAX * 3u + 1u];
+    int off = 0;
+#define FACTS_APPEND(...) do {                                                \
+        int n_ = snprintf(line + off, sizeof(line) - (size_t)off, __VA_ARGS__); \
+        if (n_ < 0 || (size_t)n_ >= sizeof(line) - (size_t)off) {             \
+            fprintf(stderr, "查询参数过长\n");                                 \
+            return 2;                                                         \
+        }                                                                     \
+        off += n_;                                                            \
+    } while (0)
+    FACTS_APPEND("FACTS");
+    if (app)
+        FACTS_APPEND(" app=%u", (unsigned)app);
+    if (domain && domain[0])
+        FACTS_APPEND(" domain=%s", domain);
+    if (peer)
+        FACTS_APPEND(" peer=%s", peer);
+    if (dev)
+        FACTS_APPEND(" dev=%s", dev);
+    if (has_port)
+        FACTS_APPEND(" port=%u", (unsigned)port);
+    if (has_proto)
+        FACTS_APPEND(" proto=%u", (unsigned)proto);
+    if (url_name) {
+        if (fact_q_pct_encode(url_name, enc, sizeof(enc)) != 0) {
+            fprintf(stderr, "查询参数过长\n");
+            return 2;
+        }
+        FACTS_APPEND(" url=%s", enc);
+    }
+    if (region) {
+        if (fact_q_pct_encode(region, enc, sizeof(enc)) != 0) {
+            fprintf(stderr, "查询参数过长\n");
+            return 2;
+        }
+        FACTS_APPEND(" region=%s", enc);
+    }
+    if (isp) {
+        if (fact_q_pct_encode(isp, enc, sizeof(enc)) != 0) {
+            fprintf(stderr, "查询参数过长\n");
+            return 2;
+        }
+        FACTS_APPEND(" isp=%s", enc);
+    }
+    FACTS_APPEND(" limit=%u", (unsigned)limit);
+    if ((size_t)off + 1u >= sizeof(line)) {
+        fprintf(stderr, "查询参数过长\n");
+        return 2;
+    }
+    line[off++] = '\n';
+    line[off] = '\0';
+#undef FACTS_APPEND
+
+    char sock[512];
+    struct sockaddr_un sa;
+    if (ctl_sock_path_next_to(output, sock, sizeof(sock)) != 0) {
+        fprintf(stderr, "状态文件路径过长: %s\n", output);
+        return 2;
+    }
+    if (strlen(sock) >= sizeof(sa.sun_path)) {
+        fprintf(stderr, "查询套接字路径过长: %s\n", sock);
+        return 2;
+    }
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        fprintf(stderr, "创建查询套接字失败: %s\n", strerror(errno));
+        return 1;
+    }
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", sock);
+    struct timeval tv;
+    tv.tv_sec = FACT_QUERY_TIMEOUT_S;
+    tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+        fprintf(stderr, "无法连接查询服务 %s: %s\n", sock, strerror(errno));
+        close(fd);
+        return 1;
+    }
+
+    size_t sent = 0;
+    size_t len = (size_t)off;
+    while (sent < len) {
+        ssize_t w = send(fd, line + sent, len - sent, MSG_NOSIGNAL);
+        if (w < 0) {
+            if (errno == EINTR)
+                continue;
+            fprintf(stderr, "发送查询请求失败: %s\n", strerror(errno));
+            close(fd);
+            return 1;
+        }
+        if (w == 0) {
+            fprintf(stderr, "发送查询请求失败: 连接已关闭\n");
+            close(fd);
+            return 1;
+        }
+        sent += (size_t)w;
+    }
+
+    char buf[8192];
+    int rc = 0;
+    for (;;) {
+        ssize_t r = read(fd, buf, sizeof(buf));
+        if (r < 0) {
+            if (errno == EINTR)
+                continue;
+            fprintf(stderr, "读取查询结果失败: %s\n", strerror(errno));
+            rc = 1;
+            break;
+        }
+        if (r == 0)
+            break;
+        size_t wrote = 0;
+        while (wrote < (size_t)r) {
+            ssize_t w = write(STDOUT_FILENO, buf + wrote, (size_t)r - wrote);
+            if (w < 0) {
+                if (errno == EINTR)
+                    continue;
+                fprintf(stderr, "写出查询结果失败: %s\n", strerror(errno));
+                rc = 1;
+                break;
+            }
+            wrote += (size_t)w;
+        }
+        if (rc)
+            break;
+    }
+    close(fd);
     return rc;
 }
 
@@ -8073,6 +9682,10 @@ static void bpf_attach_mounts(void)
  *    第一次重拨。 */
 static void bpf_retry_req_mount(void)
 {
+#ifdef APPDFI_LITE
+    /* lite 版不加载执行层，也不给请求方向挂 eBPF 分类器。 */
+    return;
+#else
     if (!g_bpf_down_ok)
         return;
     if (!g_exec || !exec_is_active(g_exec) || !exec_bpf_ok(g_exec))
@@ -8127,6 +9740,7 @@ static void bpf_retry_req_mount(void)
         g_bpf_attached = 1;
         LOGI("请求方向的分类器已补挂上（启动时没有默认路由）");
     }
+#endif
 }
 
 /* 策略从"没有任何组"变成"有组"时，执行层是在启动阶段被跳过的那一段。
@@ -8283,6 +9897,11 @@ static int seconds_to_midnight(void)
 }
 
 static unsigned long long g_quota_blocks;
+static void pol_log_hit(const struct tuple *k, struct flow *f, uint32_t app_id,
+                        int client_is_src, const struct pol_decision *d,
+                        const char *type, int enforced);
+
+#ifndef APPDFI_LITE
 /* 今天已经断过流的通道（按通道 id 索引，通道上限 192）。跨天清零：
  * 用量是新的，限额也该重新有额度 */
 #define QUOTA_DONE_MAX 256
@@ -8305,10 +9924,6 @@ static int quota_skip(const struct tuple *k, int client_is_src)
         return 1;
     return pkt_addr_is_private(k->ipver, daddr);
 }
-
-static void pol_log_hit(const struct tuple *k, struct flow *f, uint32_t app_id,
-                        int client_is_src, const struct pol_decision *d,
-                        const char *type, int enforced);
 
 static void quota_block_one(struct flow *f, void *arg)
 {
@@ -8382,6 +9997,7 @@ static void quota_tick(int64_t now_ms)
              g_quota_blocks - g_quota_blocks_before);
     }
 }
+#endif
 
 static void reload_rejudge_flows(void)
 {
@@ -8414,6 +10030,11 @@ static int reload_build(const char *dir, struct reload_result *out)
     out->pol = NULL;
     out->objs = NULL;
     out->chn = NULL;
+#ifdef APPDFI_LITE
+    /* lite 版不加载策略、对象与通道，SIGHUP 不产生控制面配置切换。 */
+    (void)dir;
+    return -1;
+#else
     if (!dir)
         return -1;
 
@@ -8430,6 +10051,7 @@ static int reload_build(const char *dir, struct reload_result *out)
     out->objs = no;
     out->chn = nc;
     return 0;
+#endif
 }
 
 /* 把构建好的配置挂上去并重判活跃流。必须在采集线程的 dispatch 之间执行：
@@ -10216,6 +11838,16 @@ int main(int argc, char **argv)
         usage(argv[0]);
         return 2;
     }
+#ifdef APPDFI_LITE
+    /* lite 版只做识别与统计，不包含策略、通道、限速与阻断那套控制面。
+     * 手敲这些子命令时直接拒绝，而不是让它读一份永远不会生效的配置。 */
+    if (!strcmp(argv[1], "policy") || !strcmp(argv[1], "sched") ||
+        !strcmp(argv[1], "channel") || !strcmp(argv[1], "rate") ||
+        !strcmp(argv[1], "object") || !strcmp(argv[1], "trafficlog")) {
+        fprintf(stdout, "appdpi-lite 不包含限速与阻断功能\n");
+        return 1;
+    }
+#endif
     if (!strcmp(argv[1], "sched"))
         return cmd_sched(argc, argv);
     if (!strcmp(argv[1], "channel"))
@@ -10232,6 +11864,8 @@ int main(int argc, char **argv)
         return cmd_custom(argc, argv);
     if (!strcmp(argv[1], "urlpack"))
         return cmd_urlpack(argc, argv);
+    if (!strcmp(argv[1], "facts"))
+        return cmd_facts(argc, argv);
     if (!strcmp(argv[1], "series"))
         return cmd_series(argc, argv);
     if (!strcmp(argv[1], "storage"))
@@ -10248,11 +11882,19 @@ int main(int argc, char **argv)
         /* --json 要认：其它子命令都有这条，脚本里统一解析才不用为它开特例 */
         for (int i = 2; i < argc; i++) {
             if (!strcmp(argv[i], "--json")) {
+#ifdef APPDFI_LITE
+                printf("{\"version\":\"%s\",\"lite\":true}\n", APPDFI_VERSION);
+#else
                 printf("{\"version\":\"%s\"}\n", APPDFI_VERSION);
+#endif
                 return 0;
             }
         }
+#ifdef APPDFI_LITE
+        printf("appdpi %s (lite)\n", APPDFI_VERSION);
+#else
         printf("appdpi %s\n", APPDFI_VERSION);
+#endif
         return 0;
     }
     if (strcmp(argv[1], "capture")) {
@@ -10283,7 +11925,11 @@ int main(int argc, char **argv)
     int series_interval = 0;
     int series_keep = 0;
     /* 默认 nft：面板上已经没有阻断方式这个开关，选阻断就该真的丢。 */
+#ifdef APPDFI_LITE
+    const char *block_mode = "none";
+#else
     const char *block_mode = "nft";
+#endif
     int keep_days = 0;
     /* -1 表示未启用；0 对 flow/dns 是即时，对快照类是默认 15 秒。 */
     int log_ip_s = -1, log_flow = -1;
@@ -10294,7 +11940,44 @@ int main(int argc, char **argv)
     const char *nft_table = NULL;
     int n_geoip = 0;
 
-    if (parse_args(argc, argv, &o, &rules_path, &rulepack_path,
+    /* 展开 --config：配置文件参数在前，命令行（去掉 --config 自身）在后。
+     * parse_args 顺序解析，后出现的同键值覆盖前面的，于是命令行优先。
+     * 展开出的字符串必须活到进程退出（parse_args 会直接存指针），
+     * 在 exit 时统一释放。 */
+    struct cfg_args *merged = &g_cfg_merged;
+    if (cfg_args_push(merged, argv[0]) != 0 ||
+        cfg_args_push(merged, argv[1]) != 0) {
+        fprintf(stderr, "内存不足，无法展开参数\n");
+        cfg_args_free(merged);
+        return 2;
+    }
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--config") != 0)
+            continue;
+        if (i + 1 >= argc) {
+            fprintf(stderr, "参数 --config 缺少配置文件路径\n");
+            cfg_args_free(merged);
+            return 2;
+        }
+        if (cfg_load_file(argv[++i], merged) != 0) {
+            cfg_args_free(merged);
+            return 2;
+        }
+    }
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--config") == 0) {
+            i++;    /* 上面已展开，跳过路径值 */
+            continue;
+        }
+        if (cfg_args_push(merged, argv[i]) != 0) {
+            fprintf(stderr, "内存不足，无法展开参数\n");
+            cfg_args_free(merged);
+            return 2;
+        }
+    }
+    (void)atexit(cfg_args_free_atexit);
+
+    if (parse_args(merged->n, merged->v, &o, &rules_path, &rulepack_path,
                    &userpack_path,
                    &duration,
                    &json, &show, &n_geoip, &out_path, &host,
@@ -10305,7 +11988,12 @@ int main(int argc, char **argv)
                    &log_peer_s, &log_dns, &log_syslog, &log_dir,
                    &log_keep) != 0)
         return 2;
+#ifdef APPDFI_LITE
+    /* lite 版不加载执行层：无论配置/命令行怎么写，都按只判定不丢包处理。 */
+    block_mode = "none";
+#endif
     facts_set_default_cap((uint32_t)g_fact_cap);
+    facts_set_per_app_cap((uint32_t)g_detail_max);
     if (!o.iface && !o.pcap_file) {
         fprintf(stderr, "需要 --iface 或 --pcap\n");
         return 2;
@@ -10727,6 +12415,7 @@ int main(int argc, char **argv)
      * 没有目录就没有可落的东西。一条规则都没有时 pol_eval_active 直接
      * 返回未命中，等于不判定，不需要额外开关。 */
     if (persist_path) {
+#ifndef APPDFI_LITE
         g_pol = pol_load(persist_path);
         /* 带地理条件的规则依赖地库。没开 --geoip 时它们一条都不会命中，
          * 而界面上规则看起来完全正常——和当初 --inip 写错地址、--tos 下发
@@ -10743,6 +12432,7 @@ int main(int argc, char **argv)
         g_chn = chn_load(persist_path);
         /* 分级槽位用尽只在配置溢出时打一行告警；没有溢出时什么也不输出 */
         chn_warn_overflow(g_chn);
+#endif
         char tdir[256];
         dir_or_sub(g_traffic_dir_opt, persist_path, "traffic", tdir, sizeof(tdir));
         g_tlog = trafficlog_new_at(tdir,
@@ -10762,6 +12452,7 @@ int main(int argc, char **argv)
         collector_set_settle_cb(c, pol_log_end, NULL);
         g_collector = c;
         collector_set_reload_cb(c, reload_config, (void *)persist_path);
+#ifndef APPDFI_LITE
         if (g_pol && g_pol->n_rules > 0)
             LOGI("策略已加载：%d 条规则，%d 个时段", g_pol->n_rules,
                  g_pol->n_scheds);
@@ -10852,6 +12543,7 @@ int main(int argc, char **argv)
          * 放在这里而不是 exec_new 里面：exec 只管 nft/eBPF 的加载，
          * 不认识规则库，也不该认识。 */
         sync_first_packet_block();
+#endif
     }
 
     /* 孤立参数：配了却不生效，而且一声不吭。项目里对这类情况已有约定
@@ -10866,6 +12558,28 @@ int main(int argc, char **argv)
         !log_peer_s && !log_dns)
         LOGW("--log-syslog 指定了目标，但没有任何 --log-<类别> 打开，"
              "不会有记录发出");
+
+    /* 在线抓包启动时清掉旧版本在 --out 同目录遗留的事实明细快照；
+     * 现在明细统一经 ctl.sock 按需查询，不再写这个文件。ENOENT 属正常。 */
+    if (!o.pcap_file && out_path) {
+        char stale[512];
+        if (stale_facts_path_next_to(out_path, stale, sizeof(stale)) != 0)
+            LOGW("遗留事实明细路径过长: %s", out_path);
+        else if (unlink(stale) != 0 && errno != ENOENT)
+            LOGW("清理遗留事实明细失败：%s: %s", stale, strerror(errno));
+    }
+
+    /* 在线模式启动按需查询服务；离线回放不启动，避免把回放结果混进
+     * 系统级 ctl.sock。socket 与 status.json 同目录，由报告路径发布快照。
+     * 没有周期报告（--report 0）就没有快照可发布，此时不监听——否则
+     * 查询会成功返回空集，看起来像“没有数据”而不是“服务没工作”。 */
+    if (!o.pcap_file && out_path && o.report_s > 0) {
+        g_factq = fact_q_start(out_path, facts_capacity(stats_facts(st)));
+        if (!g_factq)
+            LOGW("事实查询服务未启动；appdpi facts query 将不可用");
+    } else if (!o.pcap_file && out_path) {
+        LOGW("未启用周期报告（--report 0），事实查询服务不启动");
+    }
 
     /* 主线程不改名：pthread_setname_np 作用在主线程上会连进程的 comm
      * 一起改掉（/proc/PID/comm 变成 appdpi-main），pgrep -x appdpi、
@@ -11017,6 +12731,13 @@ int main(int argc, char **argv)
          * 与 --out / 控制线程两条路的口径保持一致 */
         live_recount(st, collector_flow_table(c));
         report(st, show, topn, json);
+    }
+
+    /* 收尾快照已经发布，停掉查询线程并清理 ctl.sock。必须先 join 再
+     * 释放任何渲染依赖（g_url/g_geoip 等在后面才释放）。 */
+    if (g_factq) {
+        fact_q_stop(g_factq);
+        g_factq = NULL;
     }
 
     collector_free(c);

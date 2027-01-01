@@ -8,6 +8,11 @@ USE_PROCD=1
 PROG=/usr/bin/appdpi
 RUN_DIR=/var/run/appdpi
 
+# lite 版没有限速与阻断能力：配置键、限速下发与停服清理都按版本裁剪。
+is_lite() {
+	"$PROG" version 2>/dev/null | grep -q "(lite)"
+}
+
 # LAN 设备的真实名字。面板上采集接口与限速接口都可以填 auto，由这里解析。
 #
 # 首选 ubus 报的 l3_device：网桥机器上是 br-lan，lan 直接绑在某个网口上的
@@ -65,15 +70,16 @@ start_service() {
 	local enabled iface rulepack userpack urlpack url_lib idle fact_cap total_max detail_max report output snaplen max_flows memory_max log_level
 	local geo_enabled geo_db geo_override
 	local pdir traffic_keep series_keep series_interval block_mode block_to block_table
-	local log_ip log_flow log_syslog log_dir log_keep log_arg
+	local log_ip log_flow log_syslog log_dir log_keep
 	local oui_file
-	local linklocal linklocal_arg
-	local medium_hookers medium_hookers_arg
+	local linklocal
+	local medium_hookers
 	local log_app log_domain log_peer log_dns
 	local log_ip_enabled log_flow_enabled log_app_enabled
 	local log_domain_enabled log_peer_enabled log_dns_enabled
 	local log_ip_val log_flow_val log_app_val log_domain_val log_peer_val log_dns_val
-	local lease_path lease_arg
+	local lease_path geo_any
+	local lite=0
 
 	config_load appdpi
 	# 总开关。关掉时 procd 不建实例，引擎完全不启动：不占内存、不跑识别、
@@ -83,6 +89,7 @@ start_service() {
 		logger -t appdpi "服务已停用（main.enabled=0），不启动采集进程"
 		return 0
 	fi
+	is_lite && lite=1
 	# auto（默认）交给 resolve_iface 探测；指到具体网口时照用，设备上没有
 	# 那个网口才回退——见 resolve_iface 上面的注释。
 	config_get iface    main iface    'auto'
@@ -105,13 +112,9 @@ start_service() {
 	# fe80:: 只是链路本地地址，不是设备的稳定身份：默认不显示，设备既没有
 	# ULA 也没有全局地址时才需要它顶上。开着不影响任何流量统计。
 	config_get_bool linklocal main linklocal 0
-	linklocal_arg=""
-	[ "$linklocal" = "1" ] && linklocal_arg="--linklocal"
 	# 中置信 hooker（[hookers_medium] 段）。默认关：低置信判据可能归错
 	# 应用，按应用的阻断/限速会波及正常流量。保存/重载后生效。
 	config_get_bool medium_hookers main medium_hookers 0
-	medium_hookers_arg=""
-	[ "$medium_hookers" = "1" ] && medium_hookers_arg="--medium-hookers"
 	# 流表容量：0 交给引擎按可用内存自动定（见 flow_auto_max）。不在 shell 里
 	# 另算一遍——内存口径只该有一个来源，两份实现必然漂移。
 	config_get max_flows main max_flows '0'
@@ -151,26 +154,25 @@ start_service() {
 	fi
 	# 单独指定的目录要先建出来：引擎只在启动时 mkdir 自己那层，父目录
 	# 不存在会直接失败，服务起不来。挂在 /tmp 上的目录重启后本来就不存在。
-	local dir_arg=""
 	if [ -n "$series_dir" ]; then
 		mkdir -p "$series_dir" 2>/dev/null
-		dir_arg="$dir_arg --series-dir '$series_dir'"
 	fi
-	if [ -n "$traffic_dir" ]; then
+	if [ "$lite" != "1" ] && [ -n "$traffic_dir" ]; then
 		mkdir -p "$traffic_dir" 2>/dev/null
-		dir_arg="$dir_arg --traffic-dir '$traffic_dir'"
 	fi
 
 	# 采样间隔留给用户调：想看更细的趋势就调小，但历史点的间隔不会跟着变
 	config_get series_interval persist series_interval '60'
 	# 阻断方式不再是面板上的开关：阻断是规则的动作，选阻断就该真的丢包。
 	# 默认值从 none 改成 nft，配置里没有这一项的老安装也按 nft 走
-	config_get block_mode block   mode       'nft'
-	# 老配置里可能还存着 none：面板已经没有这个开关，继续按 none 跑就等于
-	# 阻断规则全部失效、界面上还看不出来。统一按 nft 执行
-	if [ "$block_mode" != "nft" ]; then
-		logger -t appdpi "阻断方式 '$block_mode' 已废弃，按 nft 运行"
-		block_mode=nft
+	if [ "$lite" != "1" ]; then
+		config_get block_mode block   mode       'nft'
+		# 老配置里可能还存着 none：面板已经没有这个开关，继续按 none 跑就等于
+		# 阻断规则全部失效、界面上还看不出来。统一按 nft 执行
+		if [ "$block_mode" != "nft" ]; then
+			logger -t appdpi "阻断方式 '$block_mode' 已废弃，按 nft 运行"
+			block_mode=nft
+		fi
 	fi
 	# 控制面解耦：报告、执行下发、配置构建都在控制线程，采集线程不再
 	# 在收包间歇里写文档、fork nft、读盘。默认开；个别机型若有异常可
@@ -225,7 +227,6 @@ start_service() {
 	# /etc/dhcp.leases，而引擎的缺省是 /tmp/dhcp.leases。这里把实际路径
 	# 显式传给引擎，否则主机名（尤其是 IPv4）永远读不到。
 	lease_path=$(uci -q get dhcp.@dnsmasq[0].leasefile)
-	[ -n "$lease_path" ] && lease_arg="--leases '$lease_path'"
 
 	[ -f "$rulepack" ] || {
 		logger -t appdpi "规则库不存在: $rulepack"
@@ -247,116 +248,150 @@ start_service() {
 		mkdir -p "$pdir"
 	fi
 
-	# 地理库是可选的。配置开了但文件还没下载时，跳过而不是让服务起不来。
-	# 覆盖表排在前面：先给的源优先命中。db 里可以写多个路径（空格分隔），
-	# 每个都转成一个 --geoip，顺序保持不变。
-	local geo_arg=""
-	if [ "$geo_enabled" = "1" ]; then
-		if [ -n "$geo_override" ] && [ -f "$geo_override" ]; then
-			geo_arg="--geoip '$geo_override'"
-		fi
-		for _f in $geo_db; do
-			if [ -f "$_f" ]; then
-				geo_arg="$geo_arg --geoip '$_f'"
-			else
-				logger -t appdpi "地理库不存在，先跳过: $_f"
+	# 启动参数统一写进配置文件，procd 命令行只保留 --config：htop 里不再
+	# 是一长串参数，令牌等敏感值也不会出现在进程命令行中。配置文件在
+	# umask 077 下创建并 chmod 600，只有 root 可读。
+	# key 就是去掉 -- 的选项名；多值 geoip 写多行，布尔开关只在启用时写。
+	mkdir -p "$RUN_DIR"
+	rm -f "$RUN_DIR/appdpi.conf"
+	(
+		umask 077
+		{
+			printf '# 由 /etc/init.d/appdpi 生成\n'
+			printf 'iface = %s\n' "$iface"
+			printf 'rulepack = %s\n' "$rulepack"
+			printf 'idle = %s\n' "$idle"
+			printf 'fact-cap = %s\n' "$fact_cap"
+			printf 'total-max = %s\n' "$total_max"
+			printf 'detail-max = %s\n' "$detail_max"
+			printf 'report = %s\n' "$report"
+			printf 'snaplen = %s\n' "$snaplen"
+			printf 'max-flows = %s\n' "$max_flows"
+			printf 'memory-max = %s\n' "$memory_max"
+			printf 'log-level = %s\n' "$log_level"
+			printf 'persist = %s\n' "$pdir"
+			if [ -n "$series_dir" ]; then
+				printf 'series-dir = %s\n' "$series_dir"
 			fi
-		done
-	fi
-
-	# 用户包只在文件存在时传：绝大多数设备上没有自定义应用，传一个不存在的
-	# 路径会让引擎每次启动都打一条告警——那是噪声，不是错误。
-	local userpack_arg=""
-	if [ -n "$userpack" ] && [ -f "$userpack" ]; then
-		userpack_arg="--userpack '$userpack'"
-	fi
-
-	# 域名库：开关关掉与文件不存在都当作「没有这个功能」，不传参数、
-	# 不打告警——可选功能不该在别人的日志里刷存在感。
-	local urlpack_arg=""
-	if [ "$url_lib" = "1" ] && [ -n "$urlpack" ] && [ -f "$urlpack" ]; then
-		urlpack_arg="--urlpack '$urlpack'"
-	fi
-
-	# CDN 库同样是可选的：文件不在就不传参数，引擎不会为此报错，
-	# 输出里只是没有 cdn 字段。
-	# 还有一层 gating：CDN 归属只对"有地理位置"的域名有意义（面板把它放在
-	# 域名表的「位置」旁边一并读），没装地理库时开了也只是白读一遍库文件。
-	# 所以要求 geo_arg 非空——至少一个地理库文件存在且已启用。
-	local cdn_arg=""
-	if [ -n "$cdn_file" ] && [ -f "$cdn_file" ]; then
-		if [ -n "$geo_arg" ]; then
-			cdn_arg="--cdn '$cdn_file'"
-		else
-			logger -t appdpi "未启用地理库，先不加载 CDN 服务商库: $cdn_file"
-		fi
-	fi
-
-	# OUI 厂商库独立于地理库：只要文件存在就加载，设备厂商才看得出来。
-	# 不放在 geo_arg 的开关下——没装地理库的设备同样需要厂商标注。
-	local oui_arg=""
-	if [ -n "$oui_file" ] && [ -f "$oui_file" ]; then
-		oui_arg="--oui '$oui_file'"
-	fi
-
-	# 日志外发参数。只有勾选启用才传；-1 明确表示关闭，0 在引擎里
-	# 对 flow/dns 是即时；快照类已在上面把 0 归一为 5 秒。
-	log_arg=""
-	if [ "$log_ip_enabled" = "1" ] || [ "$log_flow_enabled" = "1" ] || \
-	   [ "$log_app_enabled" = "1" ] || [ "$log_domain_enabled" = "1" ] || \
-	   [ "$log_peer_enabled" = "1" ] || [ "$log_dns_enabled" = "1" ]; then
-		log_ip_val="$log_ip"; [ "$log_ip_enabled" = "1" ] || log_ip_val=-1
-		log_flow_val="$log_flow"; [ "$log_flow_enabled" = "1" ] || log_flow_val=-1
-		log_app_val="$log_app"; [ "$log_app_enabled" = "1" ] || log_app_val=-1
-		log_domain_val="$log_domain"; [ "$log_domain_enabled" = "1" ] || log_domain_val=-1
-		log_peer_val="$log_peer"; [ "$log_peer_enabled" = "1" ] || log_peer_val=-1
-		log_dns_val="$log_dns"; [ "$log_dns_enabled" = "1" ] || log_dns_val=-1
-		log_arg="--log-ip '$log_ip_val' --log-flow '$log_flow_val' \
-			--log-app '$log_app_val' --log-domain '$log_domain_val' \
-			--log-peer '$log_peer_val' --log-dns '$log_dns_val'"
-		[ -n "$log_syslog" ] && log_arg="$log_arg --log-syslog '$log_syslog'"
-		# 保留天数无条件传：留给引擎的默认值一旦和这里不一致，面板上
-		# 那个「保留多少天」就会与实际行为对不上
-		log_arg="$log_arg --log-keep '$log_keep'"
-		[ -n "$log_dir" ] && log_arg="$log_arg --log-dir '$log_dir'"
-		[ -n "$log_http" ] && log_arg="$log_arg --log-http '$log_http'"
-		[ -n "$log_spool" ] && log_arg="$log_arg --log-spool '$log_spool'"
-		[ -n "$log_token" ] && log_arg="$log_arg --log-token '$log_token'"
-		log_arg="$log_arg --log-gzip '$log_gzip' \
-			--log-spool-max-mb '$log_spool_max_mb' \
-			--log-spool-merge-mb '$log_spool_merge_mb'"
-	fi
+			if [ "$lite" != "1" ] && [ -n "$traffic_dir" ]; then
+				printf 'traffic-dir = %s\n' "$traffic_dir"
+			fi
+			if [ "$lite" != "1" ]; then
+				printf 'traffic-keep = %s\n' "$traffic_keep"
+				printf 'traffic-max = %s\n' "$traffic_max"
+			fi
+			printf 'series-keep = %s\n' "$series_keep"
+			printf 'series-interval = %s\n' "$series_interval"
+			printf 'async-ctl = %s\n' "$async_ctl"
+			if [ "$lite" != "1" ]; then
+				printf 'block-mode = %s\n' "$block_mode"
+				printf 'block-timeout = %s\n' "$block_to"
+				printf 'nft-table = %s\n' "$block_table"
+			fi
+			printf 'out = %s\n' "$output"
+			if [ "$linklocal" = "1" ]; then
+				printf 'linklocal = 1\n'
+			fi
+			if [ "$medium_hookers" = "1" ]; then
+				printf 'medium-hookers = 1\n'
+			fi
+			# 地理库是可选的。配置开了但文件还没下载时，跳过而不是让服务
+			# 起不来。覆盖表排在前面：先给的源优先命中。db 里可以写多个
+			# 路径（空格分隔），每个都写成一行 geoip，顺序保持不变。
+			geo_any=0
+			if [ "$geo_enabled" = "1" ]; then
+				if [ -n "$geo_override" ] && [ -f "$geo_override" ]; then
+					printf 'geoip = %s\n' "$geo_override"
+					geo_any=1
+				fi
+				for _f in $geo_db; do
+					if [ -f "$_f" ]; then
+						printf 'geoip = %s\n' "$_f"
+						geo_any=1
+					else
+						logger -t appdpi "地理库不存在，先跳过: $_f"
+					fi
+				done
+			fi
+			# CDN 库同样是可选的：文件不在就不写参数，引擎不会为此报错。
+			# CDN 归属只对「有地理位置」的域名有意义，所以要求至少有一个
+			# 地理库文件存在且已启用（geo_any=1）。
+			if [ -n "$cdn_file" ] && [ -f "$cdn_file" ]; then
+				if [ "$geo_any" = "1" ]; then
+					printf 'cdn = %s\n' "$cdn_file"
+				else
+					logger -t appdpi "未启用地理库，先不加载 CDN 服务商库: $cdn_file"
+				fi
+			fi
+			# OUI 厂商库独立于地理库：只要文件存在就加载。
+			if [ -n "$oui_file" ] && [ -f "$oui_file" ]; then
+				printf 'oui = %s\n' "$oui_file"
+			fi
+			# 用户包只在文件存在时写：绝大多数设备上没有自定义应用，写一个
+			# 不存在的路径会让引擎每次启动都打一条告警——那是噪声，不是错误。
+			if [ -n "$userpack" ] && [ -f "$userpack" ]; then
+				printf 'userpack = %s\n' "$userpack"
+			fi
+			# 域名库：开关关掉与文件不存在都当作「没有这个功能」，不写参数、
+			# 不打告警——可选功能不该在别人的日志里刷存在感。
+			if [ "$url_lib" = "1" ] && [ -n "$urlpack" ] && [ -f "$urlpack" ]; then
+				printf 'urlpack = %s\n' "$urlpack"
+			fi
+			if [ -n "$lease_path" ]; then
+				printf 'leases = %s\n' "$lease_path"
+			fi
+			# 日志外发参数。只有勾选启用才写；-1 明确表示关闭，0 在引擎里
+			# 对 flow/dns 是即时；快照类已在上面把 0 归一为 5 秒。
+			if [ "$log_ip_enabled" = "1" ] || [ "$log_flow_enabled" = "1" ] || \
+			   [ "$log_app_enabled" = "1" ] || [ "$log_domain_enabled" = "1" ] || \
+			   [ "$log_peer_enabled" = "1" ] || [ "$log_dns_enabled" = "1" ]; then
+				log_ip_val="$log_ip"; [ "$log_ip_enabled" = "1" ] || log_ip_val=-1
+				log_flow_val="$log_flow"; [ "$log_flow_enabled" = "1" ] || log_flow_val=-1
+				log_app_val="$log_app"; [ "$log_app_enabled" = "1" ] || log_app_val=-1
+				log_domain_val="$log_domain"; [ "$log_domain_enabled" = "1" ] || log_domain_val=-1
+				log_peer_val="$log_peer"; [ "$log_peer_enabled" = "1" ] || log_peer_val=-1
+				log_dns_val="$log_dns"; [ "$log_dns_enabled" = "1" ] || log_dns_val=-1
+				printf 'log-ip = %s\n' "$log_ip_val"
+				printf 'log-flow = %s\n' "$log_flow_val"
+				printf 'log-app = %s\n' "$log_app_val"
+				printf 'log-domain = %s\n' "$log_domain_val"
+				printf 'log-peer = %s\n' "$log_peer_val"
+				printf 'log-dns = %s\n' "$log_dns_val"
+				if [ -n "$log_syslog" ]; then
+					printf 'log-syslog = %s\n' "$log_syslog"
+				fi
+				# 保留天数无条件写：留给引擎的默认值一旦和这里不一致，面板上
+				# 那个「保留多少天」就会与实际行为对不上
+				printf 'log-keep = %s\n' "$log_keep"
+				if [ -n "$log_dir" ]; then
+					printf 'log-dir = %s\n' "$log_dir"
+				fi
+				if [ -n "$log_http" ]; then
+					printf 'log-http = %s\n' "$log_http"
+				fi
+				if [ -n "$log_spool" ]; then
+					printf 'log-spool = %s\n' "$log_spool"
+				fi
+				if [ -n "$log_token" ]; then
+					printf 'log-token = %s\n' "$log_token"
+				fi
+				printf 'log-gzip = %s\n' "$log_gzip"
+				printf 'log-spool-max-mb = %s\n' "$log_spool_max_mb"
+				printf 'log-spool-merge-mb = %s\n' "$log_spool_merge_mb"
+			fi
+		} > "$RUN_DIR/appdpi.conf"
+	) || {
+		logger -t appdpi "无法写入启动配置文件: $RUN_DIR/appdpi.conf"
+		return 1
+	}
+	chmod 600 "$RUN_DIR/appdpi.conf" 2>/dev/null
 
 
 	procd_open_instance
-	# 用 sh -c 包一层是为了把 JSON Lines 重定向到文件：procd 的 stdout
-	# 只会转给 logd，面板要读的是一个可轮询的普通文件。exec 让 sh 原地
-	# 变成 appdpi，procd 追踪的仍是真实的数据面进程。
-	# --out 由引擎自己原子写入（临时文件 + rename），面板读到的永远是完整文档。
-	# 不要把 stdout 重定向到同一个文件：日志会混进 JSON，面板解析必然失败。
-	procd_set_param command /bin/sh -c "exec $PROG capture \
-		--iface '$iface' \
-		--rulepack '$rulepack' \
-		--idle '$idle' \
-		--fact-cap '$fact_cap' \
-		--total-max '$total_max' \
-		--detail-max '$detail_max' \
-		--report '$report' \
-		--snaplen '$snaplen' \
-		--max-flows '$max_flows' \
-		--memory-max '$memory_max' \
-		--log-level '$log_level' \
-		--persist '$pdir' $dir_arg \
-		--traffic-keep '$traffic_keep' \
-		--traffic-max '$traffic_max' \
-		--series-keep '$series_keep' \
-		--series-interval '$series_interval' \
-		--async-ctl '$async_ctl' \
-		--block-mode '$block_mode' \
-		--block-timeout '$block_to' \
-		--nft-table '$block_table' \
-		--out '$output' $log_arg $geo_arg $cdn_arg $oui_arg $userpack_arg \
-		$urlpack_arg $lease_arg $linklocal_arg $medium_hookers_arg"
+	# 完整参数都在上面的配置文件里，命令行只保留 --config。
+	# 状态文档由引擎自己原子写入（临时文件 + rename），面板读到的永远是
+	# 完整文档；日志走 stdout，由 procd 转给 logd。
+	procd_set_param command "$PROG" capture --config "$RUN_DIR/appdpi.conf"
 	# 数据面程序：崩溃后立即重启，但不无限重启（60 秒内超过 5 次就停）
 	procd_set_param respawn 3600 5 5
 	procd_set_param stdout 1
@@ -365,20 +400,23 @@ start_service() {
 	# 采集器把 JSON Lines 写到 stdout，由 procd 转到日志文件
 	# 用户包也算输入文件：改完不 restart 时 procd 的 file 校验能提示出来
 	# 域名库也参与 procd 的输入文件校验：换了库不重启时能提示出来
-	if [ -n "$userpack_arg" ] && [ -n "$urlpack_arg" ]; then
-		procd_set_param file "$rulepack" "$userpack" "$urlpack"
-	elif [ -n "$userpack_arg" ]; then
-		procd_set_param file "$rulepack" "$userpack"
-	elif [ -n "$urlpack_arg" ]; then
-		procd_set_param file "$rulepack" "$urlpack"
-	else
-		procd_set_param file "$rulepack"
+	# 启动配置文件同样参与校验：手工改完不重启时能提示出来
+	set -- "$rulepack"
+	if [ -n "$userpack" ] && [ -f "$userpack" ]; then
+		set -- "$@" "$userpack"
 	fi
+	if [ "$url_lib" = "1" ] && [ -n "$urlpack" ] && [ -f "$urlpack" ]; then
+		set -- "$@" "$urlpack"
+	fi
+	set -- "$@" "$RUN_DIR/appdpi.conf"
+	procd_set_param file "$@"
 	procd_close_instance
 
 	# 限速与阻断放在服务起来之后：接口可能还在等拨号/网桥就绪，先睡 1 秒
 	# 再试一次；失败不阻塞服务（限速没生效不影响识别与阻断）
-	( sleep 1; apply_qos ) >/dev/null 2>&1 &
+	if [ "$lite" != "1" ]; then
+		( sleep 1; apply_qos ) >/dev/null 2>&1 &
+	fi
 }
 
 service_triggers() {
@@ -392,6 +430,10 @@ service_triggers() {
 # 队列时命令返回 3，这里**不加 --force**：开机时没人看着，不能替用户把
 # SQM/CAKE 顶掉；面板上会提示并让人确认。
 apply_qos() {
+	# lite 版没有通道/限速控制面，不向内核下发任何队列。
+	if is_lite; then
+		return 0
+	fi
 	config_load appdpi
 	config_get_bool qos_on qos enabled 1
 	[ "$qos_on" = "1" ] || return 0
@@ -436,7 +478,9 @@ apply_qos() {
 reload_service() {
 	procd_send_signal appdpi '*' HUP
 	# uci commit 之后（设置页保存）也走这里：接口/链路速率可能变了
-	apply_qos >/dev/null 2>&1 || true
+	if ! is_lite; then
+		apply_qos >/dev/null 2>&1 || true
+	fi
 }
 
 stop_service() {
@@ -444,6 +488,10 @@ stop_service() {
 	# 单设备限速是"按需下发、不随服务启动"的，所以不能用某个开关来决定
 	# 要不要清——服务一停就该清，否则重启后旧规则还在，与文档承诺不符。
 	[ -x /usr/bin/appdpi ] || return 0
+	# lite 版没有下发过限速/通道规则，停服时没有要清理的 tc 树。
+	if is_lite; then
+		return 0
+	fi
 	config_load appdpi
 	# 清理接口就是采集接口：限速树、通道树都是引擎按它建的，清自己的东西不
 	# 需要第二份配置。原来这里读 rate.lan_iface，和采集接口是两个真相来源，

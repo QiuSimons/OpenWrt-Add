@@ -22,6 +22,13 @@ MODE="${3:-all}"
 # 聚合时同名文件会互相覆盖；APK 的最终文件名统一由包元数据里的 arch 决定，
 # 通用包必须落到 <name>-<version>-noarch.apk（如 appdpi-rulepack-<version>-noarch.apk）。
 TARGET_ARCH="${4:-}"
+# 可选环境变量 DL_CACHE：缓存目录。非空时复用 feeds 与 dl/ 下载缓存，并把
+# 本次拉取到的内容写回该目录；为空时保持原有的在线构建流程。
+DL_CACHE="${DL_CACHE:-}"
+case "$DL_CACHE" in
+    ""|/) ;;
+    */) DL_CACHE=${DL_CACHE%/} ;;
+esac
 
 case "$MODE" in
 common|core|all) ;;
@@ -32,13 +39,62 @@ esac
 [ -f ./scripts/feeds ] || { echo "当前目录不是 SDK 根（找不到 ./scripts/feeds）" >&2; exit 1; }
 
 echo "==> 拉取 feeds（$MODE）"
+if [ "$MODE" = core ]; then
+    FEEDS="base packages"
+else
+    FEEDS="base packages luci"
+fi
+
+feeds_cache_hit=0
+if [ -n "$DL_CACHE" ]; then
+    feeds_cache_hit=1
+    for f in $FEEDS; do
+        if [ ! -d "$DL_CACHE/feeds/$f" ]; then
+            feeds_cache_hit=0
+            break
+        fi
+    done
+fi
+
+if [ "$feeds_cache_hit" = 1 ]; then
+    echo "    命中 feeds 缓存：$DL_CACHE/feeds"
+    mkdir -p feeds
+    for f in $FEEDS; do
+        rm -rf "feeds/$f"
+        cp -a "$DL_CACHE/feeds/$f" "feeds/$f"
+    done
+    ./scripts/feeds update -i
+else
+    if [ "$MODE" != core ]; then
+        ./scripts/feeds update base packages luci
+    fi
+    if [ "$MODE" != common ]; then
+        # 核心包只需要 C 编译依赖；不拉 luci-base，core 每个平台少一次 feed/克隆。
+        [ "$MODE" = all ] || ./scripts/feeds update base packages
+    fi
+    if [ -n "$DL_CACHE" ]; then
+        echo "    保存 feeds 缓存：$DL_CACHE/feeds"
+        mkdir -p "$DL_CACHE/feeds"
+        for f in $FEEDS; do
+            # 历史命令里的 base 不一定是真实 feed（SDK 的 base 包不在 feeds 下），
+            # 目录不存在时跳过，避免缓存写回失败。
+            [ -d "feeds/$f" ] || continue
+            dst="$DL_CACHE/feeds/$f"
+            tmp="$DL_CACHE/feeds/.$f.tmp.$$"
+            rm -rf "$tmp"
+            mkdir -p "$tmp"
+            cp -a "feeds/$f/." "$tmp/"
+            find "$tmp" -name .git -type d -prune -exec rm -rf {} +
+            rm -rf "$dst"
+            mv "$tmp" "$dst"
+        done
+    fi
+fi
+
 if [ "$MODE" != core ]; then
-    ./scripts/feeds update base packages luci
     ./scripts/feeds install luci-base
 fi
 if [ "$MODE" != common ]; then
-    # 核心包只需要 C 编译依赖；不拉 luci-base，core 每个平台少一次 feed/克隆。
-    [ "$MODE" = all ] || ./scripts/feeds update base packages
     ./scripts/feeds install libpcap zlib
 fi
 
@@ -53,12 +109,24 @@ if [ "$MODE" != common ]; then
         echo 'CONFIG_PACKAGE_libpcap=y' >> .config
     grep -qx 'CONFIG_PACKAGE_zlib=y' .config 2>/dev/null || \
         echo 'CONFIG_PACKAGE_zlib=y' >> .config
+    # libgcc1 与引擎二进制一起发布，供缺少 libgcc_s 的社区固件离线安装。
+    grep -qx 'CONFIG_PACKAGE_libgcc=y' .config 2>/dev/null || \
+        echo 'CONFIG_PACKAGE_libgcc=y' >> .config
 fi
 if [ "$MODE" != core ]; then
     grep -qx 'CONFIG_PACKAGE_luci-base=y' .config 2>/dev/null || \
         echo 'CONFIG_PACKAGE_luci-base=y' >> .config
 fi
 make defconfig >/dev/null
+
+if [ -n "$DL_CACHE" ] && [ -d "$DL_CACHE/dl" ]; then
+    echo "==> 导入 dl 缓存"
+    mkdir -p dl
+    for f in "$DL_CACHE"/dl/*; do
+        [ -e "$f" ] || continue
+        cp -a "$f" dl/
+    done
+fi
 
 build_common() {
     echo "==> 编译通用包（x86 SDK）"
@@ -84,6 +152,8 @@ build_common() {
     # 生成；只清一次，不能清第二个包时把刚生成的 .lmo 一起删掉。
     # 依赖字段保留 +appdpi +luci-base，但 NO_DEPS=1 避免通用 runner 把
     # 每个平台的 appdpi 核心重新编一遍。
+    # luci-app-appdpi 与 luci-app-appdpi-lite 定义在同一目录的 Makefile 里，
+    # 编译目录目标会同时产出两个包；这里只列目录目标，避免为子包名构造不存在的目标。
     make package/appdpi/luci-app-appdpi/clean >/dev/null 2>&1 || true
     for p in luci-app-appdpi luci-i18n-appdpi-zh-cn; do
         echo "    $p"
@@ -94,11 +164,15 @@ build_common() {
 
 build_core() {
     echo "==> 编译核心包（目标平台 SDK）"
-    # 核心目标只编 appdpi；libpcap/zlib 显式预编译，NO_DEPS=1 防止把
+    # 核心目标编完整版与精简版；libpcap/zlib 显式预编译，NO_DEPS=1 防止把
     # appdpi-rulepack（通用包）和内核模块依赖再走一遍。
     make package/feeds/base/libpcap/compile -j"$(nproc)" || exit 1
     make package/feeds/base/zlib/compile -j"$(nproc)" || exit 1
+    # libgcc1 随 toolchain 包产出，通常落在 bin/targets/*/packages/。
+    make package/toolchain/compile -j"$(nproc)" || exit 1
     make package/appdpi/appdpi/clean >/dev/null 2>&1 || true
+    # appdpi 与 appdpi-lite 定义在同一目录的 Makefile 里，编译目录目标会
+    # 同时产出两个包，collect() 再把两者都收集走。
     make package/appdpi/appdpi/compile -j"$(nproc)" NO_DEPS=1 APPDFI_SRC_DIR="$SRC" \
         SOURCE=package/appdpi/appdpi || exit 1
 }
@@ -110,6 +184,18 @@ elif [ "$MODE" = common ]; then
     build_common
 else
     build_core
+fi
+
+if [ -n "$DL_CACHE" ]; then
+    echo "==> 保存 dl 缓存"
+    mkdir -p "$DL_CACHE/dl"
+    for f in dl/*; do
+        [ -e "$f" ] || continue
+        case "$f" in
+            *.dl) continue ;;
+        esac
+        cp -a "$f" "$DL_CACHE/dl/"
+    done
 fi
 
 echo "==> 收集产物"
@@ -195,6 +281,101 @@ collect() {
     done
 }
 
+# 把 appdpi-lite 与它运行时需要的 4 个包打成一个扁平 zip，供社区固件离线安装。
+# 依赖包可能分处 bin/packages（libpcap1、zlib）与 bin/targets/*/packages
+# （libgcc1），所以统一从 bin/ 搜索；apk 侧车只给 Release 体积统计用，不进 zip。
+package_lite_bundle() {
+    lite_pkg=""
+    for f in "$OUT"/appdpi-lite_*.ipk "$OUT"/appdpi-lite-[0-9]*.apk; do
+        [ -f "$f" ] || continue
+        lite_pkg=$f
+        break
+    done
+    [ -n "$lite_pkg" ] || {
+        echo "缺少 appdpi-lite 包，无法生成依赖压缩包" >&2
+        exit 1
+    }
+
+    base=$(basename "$lite_pkg")
+    case "$base" in
+        *.apk)
+            ext=apk
+            arch=$(apk_arch_of "$lite_pkg") || {
+                echo "无法读取 appdpi-lite 的 APK 架构：$lite_pkg" >&2
+                exit 1
+            }
+            rest=${base#appdpi-lite-}
+            suffix="-${arch}.apk"
+            case "$rest" in
+                *"$suffix") version=${rest%"$suffix"} ;;
+                *)
+                    echo "无法从文件名解析 appdpi-lite 版本：$base" >&2
+                    exit 1
+                    ;;
+            esac
+            ;;
+        *.ipk)
+            ext=ipk
+            rest=${base#appdpi-lite_}
+            rest=${rest%.ipk}
+            version=${rest%%_*}
+            arch=${rest#*_}
+            [ -n "$version" ] && [ "$version" != "$rest" ] && [ -n "$arch" ] || {
+                echo "无法从文件名解析 appdpi-lite 版本或架构：$base" >&2
+                exit 1
+            }
+            ;;
+        *)
+            echo "未知的 appdpi-lite 包格式：$base" >&2
+            exit 1
+            ;;
+    esac
+    [ -n "$version" ] && [ -n "$arch" ] || {
+        echo "无法从包名解析 appdpi-lite 版本或架构：$base" >&2
+        exit 1
+    }
+
+    find_dep() {
+        find bin -type f -name "$1" ! -name '*-dev*' ! -name '*-dbg*' \
+            2>/dev/null | LC_ALL=C sort | head -n 1
+    }
+    libpcap=$(find_dep "libpcap1*.${ext}")
+    zlib_pkg=$(find_dep "zlib*.${ext}")
+    libgcc=$(find_dep "libgcc1*.${ext}")
+
+    [ -n "$libpcap" ] || {
+        echo "缺少运行时依赖包：libpcap1（${ext}）" >&2
+        exit 1
+    }
+    [ -n "$zlib_pkg" ] || {
+        echo "缺少运行时依赖包：zlib（${ext}）" >&2
+        exit 1
+    }
+    [ -n "$libgcc" ] || {
+        echo "缺少运行时依赖包：libgcc1（${ext}）" >&2
+        exit 1
+    }
+
+    zip_name="appdpi-lite-${version}-${arch}-${ext}.zip"
+    zip_path="$OUT/$zip_name"
+    python3 - "$zip_path" "$lite_pkg" "$libpcap" "$zlib_pkg" "$libgcc" <<'PY' || exit 1
+import sys
+import zipfile
+from pathlib import Path
+
+out = Path(sys.argv[1])
+inputs = [Path(arg) for arg in sys.argv[2:]]
+for path in inputs:
+    if not path.is_file():
+        raise SystemExit(f"缺少依赖压缩包输入：{path}")
+
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+    for path in inputs:
+        archive.write(path, arcname=path.name)
+PY
+    printf '    %s  %s（依赖压缩包）\n' "$(du -h "$zip_path" | cut -f1)" "$zip_name"
+}
+
 if [ "$MODE" = common ]; then
     # 通用包必须以 _all 结尾；明确排除 appdpi_ 核心包。APK 文件名由上面的
     # normalize_apk_name() 按元数据补成 <name>-<version>-noarch.apk。
@@ -203,12 +384,15 @@ if [ "$MODE" = common ]; then
         -o -name 'appdpi-cdn*.ipk' -o -name 'appdpi-cdn*.apk' \
         -o -name 'appdpi-oui*.ipk' -o -name 'appdpi-oui*.apk' \
         -o -name 'appdpi-geoip-*.ipk' -o -name 'appdpi-geoip-*.apk' \
-        -o -name 'luci-app-appdpi*.ipk' -o -name 'luci-app-appdpi*.apk' \
+        -o -name 'luci-app-appdpi_*.ipk' -o -name 'luci-app-appdpi-*.apk' \
+        -o -name 'luci-app-appdpi-lite_*.ipk' -o -name 'luci-app-appdpi-lite-*.apk' \
         -o -name 'luci-i18n-appdpi*.ipk' -o -name 'luci-i18n-appdpi*.apk'
 elif [ "$MODE" = core ]; then
     # 24.10 (ipk) 与 25.12 (apk) 的核心包文件名不同：apk 用连字符，
     # 且版本号以数字开头；不要用 appdpi-* 以免把通用包也算进来。
-    collect -name 'appdpi_*.ipk' -o -name 'appdpi-[0-9]*.apk'
+    # 完整版与精简版都要收集，并保留各自的架构后缀。
+    collect -name 'appdpi_*.ipk' -o -name 'appdpi-lite_*.ipk' \
+        -o -name 'appdpi-[0-9]*.apk' -o -name 'appdpi-lite-[0-9]*.apk'
 else
     collect -name 'appdpi*.ipk' -o -name 'appdpi*.apk' \
         -o -name 'luci-app-appdpi*.ipk' -o -name 'luci-app-appdpi*.apk' \
@@ -216,4 +400,8 @@ else
 fi
 
 [ "$n" -gt 0 ] || { echo "没有产出任何包" >&2; exit 1; }
+if [ "$MODE" != common ]; then
+    echo "==> 打包 appdpi-lite 依赖压缩包"
+    package_lite_bundle
+fi
 echo "    共 $n 个包"

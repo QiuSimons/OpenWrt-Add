@@ -63,6 +63,19 @@ function parseLines(raw) {
 	return out;
 }
 
+/* lite 版没有策略与执行层，状态文档里会带 meta.lite:true。 */
+function isLiteDoc(doc) {
+	return Boolean(doc && doc.meta && doc.meta.lite);
+}
+
+/* lite 版没有策略，地理条件告警也就不会出现。 */
+function healthBanners(doc) {
+	const list = aui.health(doc);
+	if (!isLiteDoc(doc))
+		return aui.banners(list);
+	return aui.banners(list.filter(function (b) { return b.kind !== 'geo'; }));
+}
+
 
 
 function cell(content, cls) {
@@ -92,6 +105,60 @@ function rowMatches(ctx, row) {
 	return false;
 }
 
+/* 设备页域名库应用行要用的关系明细按地址向引擎查：有 ip 参数只查这个
+ * 地址；按 mac 进入时从 devices 段找出同一台设备（同 MAC、符合 fam）的
+ * 全部地址并行查询，再按 flow_id 去重合并。 */
+function deviceFactIps(doc, ip, mac, fam) {
+	if (ip)
+		return [ ip ];
+	const out = [];
+	if (!mac || !doc)
+		return out;
+	(doc.devices || []).forEach(function (d) {
+		if (!d || d.mac !== mac)
+			return;
+		const addrs = [ d.ip ]
+			.concat(Array.isArray(d.addrs) ? d.addrs : [])
+			.concat(Array.isArray(d.last_addrs) ? d.last_addrs : []);
+		addrs.forEach(function (a) {
+			if (!a)
+				return;
+			const af = String(a).indexOf(':') >= 0 ? '6' : '4';
+			if (fam && af !== fam)
+				return;
+			if (out.indexOf(a) < 0)
+				out.push(a);
+		});
+	});
+	return out;
+}
+
+function loadDeviceFacts(doc, ip, mac, fam) {
+	const ips = deviceFactIps(doc, ip, mac, fam);
+	if (!ips.length)
+		return Promise.resolve([]);
+	return Promise.all(ips.map(function (addr) {
+		return aui.queryColdFacts({ dev: addr, limit: 512 });
+	})).then(function (parts) {
+		const seen = {};
+		const rows = [];
+		parts.forEach(function (part) {
+			(part || []).forEach(function (f) {
+				if (!f)
+					return;
+				if (f.flow_id != null) {
+					const key = String(f.flow_id);
+					if (seen[key])
+						return;
+					seen[key] = true;
+				}
+				rows.push(f);
+			});
+		});
+		return rows;
+	}).catch(function () { return []; });
+}
+
 return view.extend({
 	load() {
 		/* 入口参数：mac + fam 是主路径（一台设备的 v4 与 v6 是两个地址，
@@ -109,15 +176,21 @@ return view.extend({
 		]).then(function (r) {
 			const dir = r[2];
 			const doc = (r[0] && typeof r[0] === 'object') ? r[0] : null;
-			/* 只有域名库应用行还需要事实集；未装/未开域名库时不为这一页多读 1 MB。 */
+			/* 只有域名库应用行还需要关系明细；未装/未开域名库时不为这一页
+			 * 发起查询。明细统一经 ctl.sock 按需查询，不再读取事实快照。 */
 			const needFacts = (self.ip || self.mac) && doc &&
 				doc.traffic_urls && doc.traffic_urls.length;
 			const factsP = needFacts
-				? aui.loadFacts(doc).catch(function() { return null; })
-				: Promise.resolve(null);
+				? loadDeviceFacts(doc, self.ip, self.mac, self.fam)
+				: Promise.resolve([]);
+			/* lite 版没有策略与通道，也不装对应页面；不读这两份文件，
+			 * 免得 ACL 精简后出现无意义的权限拒绝。 */
+			const lite = isLiteDoc(doc);
 			return Promise.all([
-				aui.readText(dir + '/policy.jsonl', { fs: fs }),
-				aui.readText(dir + '/channels.jsonl', { fs: fs }),
+				lite ? Promise.resolve(null)
+				     : aui.readText(dir + '/policy.jsonl', { fs: fs }),
+				lite ? Promise.resolve(null)
+				     : aui.readText(dir + '/channels.jsonl', { fs: fs }),
 				factsP
 			]).then(function (x) {
 			uci.unload('appdpi');
@@ -456,19 +529,22 @@ return view.extend({
 			}
 		};
 
+		const lite = isLiteDoc(doc);
+		const heads = [
+			E('th', { 'class': 'th' }, [ _('Peer') ]),
+			E('th', { 'class': 'th' }, [ _('Protocol') ]),
+			E('th', { 'class': 'th' }, [ _('Port') ]),
+			E('th', { 'class': 'th' }, [ _('Application') ]),
+			E('th', { 'class': 'th' }, [ _('Domain') ]),
+			E('th', { 'class': 'th' }, [ _('Location') ]),
+			E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+			E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
+			E('th', { 'class': 'th' }, [ _('Duration') ])
+		];
+		if (!lite)
+			heads.push(E('th', { 'class': 'th' }, [ _('Rule action') ]));
 		const tbl = E('table', { 'class': 'table' }, [
-			E('tr', { 'class': 'tr table-titles' }, [
-				E('th', { 'class': 'th' }, [ _('Peer') ]),
-				E('th', { 'class': 'th' }, [ _('Protocol') ]),
-				E('th', { 'class': 'th' }, [ _('Port') ]),
-				E('th', { 'class': 'th' }, [ _('Application') ]),
-				E('th', { 'class': 'th' }, [ _('Domain') ]),
-				E('th', { 'class': 'th' }, [ _('Location') ]),
-				E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
-				E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
-				E('th', { 'class': 'th' }, [ _('Duration') ]),
-				E('th', { 'class': 'th' }, [ _('Rule action') ])
-			])
+			E('tr', { 'class': 'tr table-titles' }, heads)
 		]);
 
 		/* 断开一条连接：删 conntrack 表项。这是破坏性操作，先确认——

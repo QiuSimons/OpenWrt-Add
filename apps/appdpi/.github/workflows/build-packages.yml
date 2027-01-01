@@ -144,6 +144,19 @@ jobs:
             --out openwrt/luci-app-appdpi/files/apps.json \
             --strip-orphans
 
+      - name: 缓存 OpenWrt SDK 压缩包
+        uses: actions/cache@v4
+        with:
+          path: .ci-sdk-cache
+          key: openwrt-sdk-x86_64-${{ matrix.sdk }}-${{ matrix.sdk == 'openwrt-24.10' && '24.10.6' || '25.12.2' }}-v1
+
+      - name: 缓存 feeds 与 dl
+        uses: actions/cache@v4
+        with:
+          path: .ci-dl-cache
+          key: openwrt-dl-common-${{ matrix.sdk }}-${{ matrix.sdk == 'openwrt-24.10' && '24.10.6' || '25.12.2' }}-v1
+          restore-keys: openwrt-dl-common-${{ matrix.sdk }}-
+
       - name: 在 x86 SDK 容器里编译通用包
         run: |
           # zxipv6wry 上游只发 7z，容器里没有解压器；在 runner 上先解出。
@@ -154,6 +167,8 @@ jobs:
           rm -rf "$GITHUB_WORKSPACE/.ci-dist"
           mkdir -p "$GITHUB_WORKSPACE/.ci-dist"
           chmod 777 "$GITHUB_WORKSPACE/.ci-dist"
+          mkdir -p "$GITHUB_WORKSPACE/.ci-sdk-cache" "$GITHUB_WORKSPACE/.ci-dl-cache"
+          chmod 777 "$GITHUB_WORKSPACE/.ci-sdk-cache" "$GITHUB_WORKSPACE/.ci-dl-cache"
 
           # SDK 版本固定在已发布版本，避开 openwrt-*/SNAPSHOT 重建时
           # sha256sums 与 .asc 不同步、归档地址短暂不可用的问题。
@@ -162,18 +177,20 @@ jobs:
             -e CDN_PREBUILT="$GITHUB_WORKSPACE/.ci-data/cdn.txt" \
             -e OUI_PREBUILT="$GITHUB_WORKSPACE/.ci-data/oui.txt" \
             -e VERSION_PATH="releases/${{ matrix.sdk == 'openwrt-24.10' && '24.10.6' || '25.12.2' }}" \
+            -e DL_CACHE="$GITHUB_WORKSPACE/.ci-dl-cache" \
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
             -w /builder \
             "ghcr.io/openwrt/sdk:x86_64-${{ matrix.sdk }}" \
-            /bin/sh -c "bash setup.sh && exec /bin/sh '$GITHUB_WORKSPACE/scripts/sdk-build.sh' '$GITHUB_WORKSPACE' '$GITHUB_WORKSPACE/.ci-dist' common"
-          sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE/.ci-dist"
+            /bin/sh -c "sh '$GITHUB_WORKSPACE/scripts/sdk-setup.sh' '$GITHUB_WORKSPACE/.ci-sdk-cache' && exec /bin/sh '$GITHUB_WORKSPACE/scripts/sdk-build.sh' '$GITHUB_WORKSPACE' '$GITHUB_WORKSPACE/.ci-dist' common"
+          sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE/.ci-dist" "$GITHUB_WORKSPACE/.ci-sdk-cache" "$GITHUB_WORKSPACE/.ci-dl-cache"
 
       - name: 检查通用产物
         run: |
           set -eu
           ls -lah .ci-dist
           for pat in 'appdpi-rulepack*' 'appdpi-urlpack*' 'appdpi-cdn*' 'appdpi-oui*' \
-                     'appdpi-geoip-*' 'luci-app-appdpi*' 'luci-i18n-appdpi*'; do
+                     'appdpi-geoip-*' 'luci-app-appdpi*' 'luci-app-appdpi-lite*' \
+                     'luci-i18n-appdpi*'; do
             ls .ci-dist/$pat.${{ matrix.pkg_ext }} >/dev/null 2>&1 || {
               echo "没有产出 $pat.${{ matrix.pkg_ext }}" >&2
               exit 1
@@ -214,27 +231,66 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: 缓存 OpenWrt SDK 压缩包
+        uses: actions/cache@v4
+        with:
+          path: .ci-sdk-cache
+          key: openwrt-sdk-${{ matrix.arch }}-${{ matrix.sdk }}-${{ matrix.sdk == 'openwrt-24.10' && '24.10.6' || '25.12.2' }}-v1
+
+      - name: 缓存 feeds 与 dl
+        uses: actions/cache@v4
+        with:
+          path: .ci-dl-cache
+          key: openwrt-dl-core-${{ matrix.sdk }}-${{ matrix.sdk == 'openwrt-24.10' && '24.10.6' || '25.12.2' }}-v1
+          restore-keys: openwrt-dl-core-${{ matrix.sdk }}-
+
       - name: 在目标 SDK 容器里编译核心包
         run: |
           rm -rf "$GITHUB_WORKSPACE/.ci-dist"
           mkdir -p "$GITHUB_WORKSPACE/.ci-dist"
           chmod 777 "$GITHUB_WORKSPACE/.ci-dist"
+          mkdir -p "$GITHUB_WORKSPACE/.ci-sdk-cache" "$GITHUB_WORKSPACE/.ci-dl-cache"
+          chmod 777 "$GITHUB_WORKSPACE/.ci-sdk-cache" "$GITHUB_WORKSPACE/.ci-dl-cache"
 
           # 每个平台各拉一次自己的 SDK；VERSION_PATH 同样固定到发布版本。
           docker run --rm \
             -e APPDFI_BUILD="$(echo "$GITHUB_SHA" | cut -c1-7)" \
             -e VERSION_PATH="releases/${{ matrix.sdk == 'openwrt-24.10' && '24.10.6' || '25.12.2' }}" \
+            -e DL_CACHE="$GITHUB_WORKSPACE/.ci-dl-cache" \
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
             -w /builder \
             "ghcr.io/openwrt/sdk:${{ matrix.arch }}-${{ matrix.sdk }}" \
-            /bin/sh -c "bash setup.sh && exec /bin/sh '$GITHUB_WORKSPACE/scripts/sdk-build.sh' '$GITHUB_WORKSPACE' '$GITHUB_WORKSPACE/.ci-dist' core '${{ matrix.arch }}'"
-          sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE/.ci-dist"
+            /bin/sh -c "sh '$GITHUB_WORKSPACE/scripts/sdk-setup.sh' '$GITHUB_WORKSPACE/.ci-sdk-cache' && exec /bin/sh '$GITHUB_WORKSPACE/scripts/sdk-build.sh' '$GITHUB_WORKSPACE' '$GITHUB_WORKSPACE/.ci-dist' core '${{ matrix.arch }}'"
+          sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE/.ci-dist" "$GITHUB_WORKSPACE/.ci-sdk-cache" "$GITHUB_WORKSPACE/.ci-dl-cache"
 
       - name: 检查核心产物
         run: |
           set -eu
           ls -lah .ci-dist
-          ls .ci-dist/appdpi*.${{ matrix.pkg_ext }} >/dev/null 2>&1
+          for pkg in appdpi appdpi-lite; do
+            if [ "${{ matrix.pkg_ext }}" = ipk ]; then
+              pat="${pkg}_*.ipk"
+            else
+              pat="${pkg}-[0-9]*.apk"
+            fi
+            ls .ci-dist/$pat >/dev/null 2>&1 || {
+              echo "没有产出 $pkg.${{ matrix.pkg_ext }}" >&2
+              exit 1
+            }
+          done
+          ls .ci-dist/appdpi-lite*-${{ matrix.pkg_ext }}.zip >/dev/null 2>&1 || {
+            echo "没有产出 appdpi-lite 依赖压缩包 (.zip)" >&2
+            exit 1
+          }
+          for f in .ci-dist/appdpi-lite*-${{ matrix.pkg_ext }}.zip; do
+            listing=$(python3 -m zipfile -l "$f")
+            for dep in appdpi-lite libpcap zlib libgcc; do
+              printf '%s\n' "$listing" | grep -q "$dep" || {
+                echo "$f 缺少依赖包：$dep" >&2
+                exit 1
+              }
+            done
+          done
 
       - name: 上传核心产物
         uses: actions/upload-artifact@v4
@@ -298,12 +354,20 @@ jobs:
           chmod 644 "$keys_dir/appdpi-ipk.pub" "$keys_dir/appdpi-apk.pem"
           echo "enabled=true" >> "$GITHUB_OUTPUT"
 
+      - name: 恢复 SDK 缓存
+        if: steps.signing.outputs.enabled == 'true'
+        uses: actions/cache@v4
+        with:
+          path: .ci-sdk-cache
+          key: openwrt-sdk-x86_64-openwrt-25.12-25.12.2-v1
+
       - name: 在 SDK 容器里生成签名软件源
         if: steps.signing.outputs.enabled == 'true'
         shell: bash
         run: |
           set -eu
           keys_dir="$RUNNER_TEMP/appdpi-feed-keys"
+          mkdir -p "$GITHUB_WORKSPACE/.ci-sdk-cache"
           docker run --rm \
             --user 0:0 \
             -e VERSION_PATH=releases/25.12.2 \
@@ -311,7 +375,8 @@ jobs:
             -v "$keys_dir:$keys_dir:ro" \
             -w /builder \
             "ghcr.io/openwrt/sdk:x86_64-openwrt-25.12" \
-            /bin/sh -c "bash setup.sh && exec /bin/sh '$GITHUB_WORKSPACE/scripts/build-feed.sh' '$GITHUB_WORKSPACE/release-dist' '$keys_dir' '$GITHUB_WORKSPACE/release-dist'"
+            /bin/sh -c "sh '$GITHUB_WORKSPACE/scripts/sdk-setup.sh' '$GITHUB_WORKSPACE/.ci-sdk-cache' && exec /bin/sh '$GITHUB_WORKSPACE/scripts/build-feed.sh' '$GITHUB_WORKSPACE/release-dist' '$keys_dir' '$GITHUB_WORKSPACE/release-dist'"
+          sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE/.ci-sdk-cache"
 
       - name: 检查软件源产物
         if: steps.signing.outputs.enabled == 'true'
@@ -335,7 +400,10 @@ jobs:
         shell: bash
         run: |
           set -eu
-          python3 scripts/release-notes.py --dist release-dist --out release-notes.md
+          python3 scripts/release-notes.py --dist release-dist \
+            --tag "${{ needs.prepare.outputs.release_tag }}" \
+            --repo "${{ github.repository }}" \
+            --out release-notes.md
 
       - name: 收集 Release 资产
         id: assets
@@ -344,7 +412,7 @@ jobs:
           SIGNING_ENABLED: ${{ steps.signing.outputs.enabled }}
         run: |
           set -eu
-          files="release-dist/*.ipk release-dist/*.apk"
+          files="release-dist/*.ipk release-dist/*.apk release-dist/*.zip"
           if [ "$SIGNING_ENABLED" = "true" ]; then
             files="$files release-dist/Packages.gz release-dist/Packages.sig release-dist/appdpi-ipk.pub release-dist/appdpi-apk.pem release-dist/packages-*.adb"
           fi

@@ -155,11 +155,6 @@ function moreLink(page, tab, label) {
 		E('span', { 'style': 'padding:0 .45em 0 .1em; margin-left:-.05em' }, [ '\u00bb' ])
 	]);
 }
-/* 应用名可点这件事三个页面都要，实现只留一份在 aui.appCell 里；
- * 这里只剩"包一层 td" */
-function appCell(doc, names, appId) {
-	return cell(aui.appCell(doc, names, appId));
-}
 
 /* 概览每张表只显示前 N 行（默认 20，可在设置里改）。被截掉的那些如果不
  * 说一声，用户看到的就是"某个设备/应用时有时无"——它只是在第 N 名边界上
@@ -178,6 +173,19 @@ function truncatedHint(total, lim) {
 		? [ _('Top N only').replace('N', String(lim)) ]
 		: [];
 	return E('span', { 'class': 'appdpi-hint' }, text);
+}
+
+/* lite 版没有执行层与控制面，状态文档里会带 meta.lite:true。 */
+function isLiteDoc(doc) {
+	return Boolean(doc && doc.meta && doc.meta.lite);
+}
+
+/* lite 版没有策略，也就不会出现「策略用了地理条件却没加载库」的提示。 */
+function healthBanners(doc) {
+	const list = aui.health(doc);
+	if (!isLiteDoc(doc))
+		return aui.banners(list);
+	return aui.banners(list.filter(function (b) { return b.kind !== 'geo'; }));
 }
 
 /* 执行层状态：阻断与限速实际走通了哪条路。
@@ -341,22 +349,26 @@ return view.extend({
 		add(_('Resident Memory'), meta.mem_rss_kb
 			? aui.fmtBytes(meta.mem_rss_kb * 1024) : '');
 		add(_('Capture Interface'), meta.iface || '');
-		/* 执行层：阻断与限速到底走通了哪条路。mark_mode 是引擎自己判定的
-		 * 实际打标路径（bpf / nft / none），bpf_attached 说明 eBPF 程序有没有
-		 * 真的挂上。两者要一起看：mark_mode=bpf 但没挂上，等于什么都没做。
-		 * 这一项在面板别处都没有，而它恰恰决定阻断与限速是否生效。 */
-		add(_('Enforcement'), enforcementText(meta));
-		/* 子键判定与上行打标是一对：都是 eBPF 里"可能静默缺失"的子能力，
-		 * 与 Enforcement 同一类，而 Enforcement 只回答打标走的是哪条路。
-		 * 两项**成对出现、成对省略**：只加一项会把两列从 6/6 排成 6/5
-		 * （用户明确说过"加一个不整齐不如不加"）。老引擎没有 bpf_subkeys
-		 * 字段，两项都不画，仍是 5/5；nft/none 模式下画"子键判定：降级"
-		 * 会让人以为 eBPF 在用而子键坏了，所以也只跟 bpf 模式一起出。 */
-		if (meta.mark_mode === 'bpf' && meta.bpf_subkeys !== undefined &&
-		    meta.bpf_up_attached !== undefined) {
-			add(_('Upstream Marking'), upstreamMarkingText(meta));
-			add(_('Subkey Gating'), Number(meta.bpf_subkeys)
-				? _('Enabled') : _('Degraded'));
+		/* 执行层只存在于完整版：lite 版不加载 eBPF/nft/tc，也不显示
+		 * 打标状态、子键判定与上行挂载情况。 */
+		if (!isLiteDoc(doc)) {
+			/* 执行层：阻断与限速到底走通了哪条路。mark_mode 是引擎自己判定的
+			 * 实际打标路径（bpf / nft / none），bpf_attached 说明 eBPF 程序有没有
+			 * 真的挂上。两者要一起看：mark_mode=bpf 但没挂上，等于什么都没做。
+			 * 这一项在面板别处都没有，而它恰恰决定阻断与限速是否生效。 */
+			add(_('Enforcement'), enforcementText(meta));
+			/* 子键判定与上行打标是一对：都是 eBPF 里"可能静默缺失"的子能力，
+			 * 与 Enforcement 同一类，而 Enforcement 只回答打标走的是哪条路。
+			 * 两项**成对出现、成对省略**：只加一项会把两列从 6/6 排成 6/5
+			 * （用户明确说过"加一个不整齐不如不加"）。老引擎没有 bpf_subkeys
+			 * 字段，两项都不画，仍是 5/5；nft/none 模式下画"子键判定：降级"
+			 * 会让人以为 eBPF 在用而子键坏了，所以也只跟 bpf 模式一起出。 */
+			if (meta.mark_mode === 'bpf' && meta.bpf_subkeys !== undefined &&
+			    meta.bpf_up_attached !== undefined) {
+				add(_('Upstream Marking'), upstreamMarkingText(meta));
+				add(_('Subkey Gating'), Number(meta.bpf_subkeys)
+					? _('Enabled') : _('Degraded'));
+			}
 		}
 
 		/* 两列排布：10 项排成单列时右侧空一大片，而每项的值都很短。
@@ -403,7 +415,7 @@ return view.extend({
 			E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 			E('th', { 'class': 'th' }, [ _('Downstream Rate') ]),
 			E('th', { 'class': 'th' }, [ _('Upstream Rate') ]),
-			E('th', { 'class': 'th' }, [ _('Top Application') ]),
+			E('th', { 'class': 'th' }, [ _('Active Applications') ]),
 			E('th', { 'class': 'th' }, [ _('Online Time') ]),
 			E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 		);
@@ -460,7 +472,8 @@ return view.extend({
 				aui.num(io.up, d.out_bytes),
 				aui.num(aui.fmtRate(d.in_bps), d.in_bps),
 				aui.num(aui.fmtRate(d.out_bps), d.out_bps),
-				appCell(doc, names, d.top_app),
+				/* 与「在线用户」同一口径：按最近活动时间排序，最多 5 个 */
+				aui.activeAppsCell(doc, d, names, 5),
 				aui.num(aui.fmtDuration(d.online_ms), d.online_ms),
 				/* 与流量详情页同一套相对时间（自己是不是刚被写过，
 				 * 比"在线时长"更能看出这台设备还在不在） */
@@ -655,7 +668,7 @@ return view.extend({
 
 			const doc = this.parse(data);
 			/* 健康横幅随每次刷新重画：服务停了要给提示，恢复后要自动消失 */
-			const bn = aui.banners(aui.health(doc));
+			const bn = healthBanners(doc);
 			if (bn)
 				root.appendChild(bn);
 			if (!doc) {

@@ -55,6 +55,7 @@ define Package/luci-app-appdpi
   TITLE:=appdpi 应用识别面板
   URL:=https://github.com/appdpi/appdpi
   DEPENDS:=+appdpi +luci-base
+  # 互斥声明只写在 luci-app-appdpi-lite 一侧，避免 Kconfig 递归依赖。
   PKGARCH:=all
 endef
 
@@ -102,4 +103,52 @@ define Package/luci-app-appdpi/postinst
 exit 0
 endef
 
+define Package/luci-app-appdpi-lite
+  SECTION:=luci
+  CATEGORY:=LuCI
+  SUBMENU:=3. Applications
+  TITLE:=appdpi 应用识别面板（精简监控版）
+  URL:=https://github.com/appdpi/appdpi
+  DEPENDS:=+appdpi-lite +luci-base
+  CONFLICTS:=luci-app-appdpi
+  PKGARCH:=all
+endef
+
+define Package/luci-app-appdpi-lite/description
+appdpi 的精简监控面板。
+ 保留全局流量概况、在线设备、流量详情、历史趋势、规则库、日志外发与设置；
+ 不提供策略与通道、流量日志等依赖执行层或完整版引擎的页面。
+endef
+
+define Package/luci-app-appdpi-lite/install
+	$(INSTALL_DIR) $(1)/www/luci-static/resources/appdpi
+	$(INSTALL_DATA) ./files/luci/htdocs/luci-static/resources/appdpi/*.js \
+		$(1)/www/luci-static/resources/appdpi/
+	$(INSTALL_DATA) ./files/luci/htdocs/luci-static/resources/appdpi/*.css \
+		$(1)/www/luci-static/resources/appdpi/
+	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/appdpi
+	# 精简版不安装策略与流量日志视图，其余页面全部交付。
+	$(INSTALL_DATA) $(filter-out ./files/luci/view/appdpi/policy.js ./files/luci/view/appdpi/trafficlog.js,$(wildcard ./files/luci/view/appdpi/*.js)) \
+		$(1)/www/luci-static/resources/view/appdpi/
+	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d
+	$(INSTALL_DATA) ./files/luci/menu.d/luci-app-appdpi-lite.json \
+		$(1)/usr/share/luci/menu.d/luci-app-appdpi-lite.json
+	$(INSTALL_DIR) $(1)/usr/share/appdpi
+	if [ -f ./files/apps.json ]; then \
+		$(INSTALL_DATA) ./files/apps.json $(1)/usr/share/appdpi/apps.json; \
+	fi
+	$(INSTALL_DIR) $(1)/usr/share/rpcd/acl.d
+	$(INSTALL_DATA) ./files/luci/acl.d/luci-app-appdpi-lite.json \
+		$(1)/usr/share/rpcd/acl.d/luci-app-appdpi-lite.json
+endef
+
+# 与完整版一致：ACL 更新后重启 rpcd 才生效。
+define Package/luci-app-appdpi-lite/postinst
+#!/bin/sh
+[ -x /etc/init.d/rpcd ] || exit 0
+/etc/init.d/rpcd restart >/dev/null 2>&1
+exit 0
+endef
+
 $(eval $(call BuildPackage,luci-app-appdpi))
+$(eval $(call BuildPackage,luci-app-appdpi-lite))

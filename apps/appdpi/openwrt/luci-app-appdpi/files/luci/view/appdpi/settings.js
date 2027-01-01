@@ -89,8 +89,8 @@ const ENGINE = [
 	[ 'main', 'max_flows', '0', _('Maximum number of connections tracked at once. Leave 0 (recommended) to size it from available memory, about 1/8 of RAM within 16384-262144. Raise it only if the flow-table eviction count on the overview page keeps growing.'), true ],
 	[ 'main', 'idle', '0', _('How long an idle connection stays in the flow table, in seconds. Leave 0 (recommended) for per-protocol values: TCP 1200, UDP 200. A number here applies to both protocols.'), true ],
 	[ 'main', 'total_max', '200', _('Maximum rows on each traffic detail total table. Sorted by recent activity; default 200, allowed 1-1000. This is a display limit, not the fact-store capacity.'), true ],
-	[ 'main', 'detail_max', '32', _('Maximum rows in each popup sub-table of the traffic detail page. Default 32, allowed 1-1000; the popup still reports the total number of matching rows.'), true ],
-	[ 'main', 'fact_cap', '4096', _('Fact-store capacity: how many recent flow relationships are retained for popup history and device-page domain-library app rows. Default 4096, allowed 256-65536. This is separate from the display limits above.'), true ],
+	[ 'main', 'detail_max', '32', _('Maximum rows in each popup sub-table of the traffic detail page, and also the per-application retention limit in the in-memory fact store (oldest records of that application are evicted first). Default 32, allowed 1-1000.'), true ],
+	[ 'main', 'fact_cap', '4096', _('Upper limit of historical flow relationships aggregated in memory (range 256-65536). Detail records are queried from the engine on demand and are not written to a snapshot file.'), true ],
 	[ 'main', 'memory_max', '0', _('Soft RSS ceiling in MB; 0 = off. When exceeded, the engine drops reclaimable GeoIP file-page cache and idle reassembly blocks, and uses the budget to size the automatic flow table (1/8 of budget within 16384-262144). It does not drop active flows or rules; if the live working set itself is above the ceiling, the process may still exceed it and logs a warning.'), true ],
 	[ 'main', 'report', '5', _('How often the engine updates its statistics, in seconds. Default 5. The pages show whatever was written last, so a larger value makes the numbers lag behind; a smaller value is more current but costs more CPU.'), true ],
 ];
@@ -130,6 +130,23 @@ const STORE = [
 	[ 'main', 'output', '/var/run/appdpi/status.json', _('Default: /var/run/appdpi. Directory of the statistics snapshot read by the panel. The default is on a memory-backed filesystem, so it is cleared on reboot. After a change the panel reads from the new location without a page refresh.'), false ]
 ];
 
+/* lite 版引擎在状态文档的 meta 里标记 lite:true。设置页拿到的是状态原文，
+ * 先解析出这个标记；状态文档还没就绪时按完整版渲染。 */
+function isLiteStatus(raw) {
+	if (!raw)
+		return false;
+	let doc = raw;
+	if (typeof raw === 'string') {
+		try {
+			doc = JSON.parse(raw);
+		}
+		catch (e) {
+			return false;
+		}
+	}
+	return Boolean(doc && doc.meta && doc.meta.lite);
+}
+
 function field(label, el, hint) {
 	return E('div', { 'class': 'cbi-value' }, [
 		E('label', { 'class': 'cbi-value-title' }, [ label ]),
@@ -162,7 +179,7 @@ function humanBytes(n) {
  *
  * 配置部分（策略、通道与 IP 组）不按天清理、也不给删除按钮，单独列一行只会
  * 让人以为漏了按钮，所以不列；表上方的「全部」汇总仍然把配置算进去。 */
-function storageBlock(st, dir, baseArgs) {
+function storageBlock(st, dir, baseArgs, lite) {
 	const body = E('tbody', {});
 	const total = E('span', {});
 	/* 统计、重算与清空必须查同一组目录：三份数据可以各自在不同位置，
@@ -174,7 +191,11 @@ function storageBlock(st, dir, baseArgs) {
 		while (body.firstChild)
 			body.removeChild(body.firstChild);
 
-		(s.parts || []).forEach(function (p) {
+		const parts = (s.parts || []).filter(function (p) {
+			/* lite 版不产生流量日志，磁盘占用里也不再列这一行 */
+			return !lite || p.name !== 'traffic';
+		});
+		parts.forEach(function (p) {
 			body.appendChild(E('tr', { 'class': 'tr' }, [
 				E('td', { 'class': 'td' }, [ p.label || p.name ]),
 				E('td', { 'class': 'td' }, [ humanBytes(p.bytes) ]),
@@ -194,8 +215,19 @@ function storageBlock(st, dir, baseArgs) {
 			]));
 		});
 
-		total.textContent = _('Total') + ': ' + humanBytes(s.total_bytes) +
-			' / ' + s.total_files + ' ' + _('files') + ' ';
+		/* 总量与列出的行保持同一口径：lite 过滤掉流量日志后，
+		 * 从后端总量里减掉那一份，避免出现「看不到行但总数更大」。 */
+		let totalBytes = Number(s.total_bytes) || 0;
+		let totalFiles = Number(s.total_files) || 0;
+		if (lite) {
+			((s.parts || []).filter(function (p) { return p.name === 'traffic'; }))
+				.forEach(function (p) {
+					totalBytes -= Number(p.bytes) || 0;
+					totalFiles -= Number(p.files) || 0;
+				});
+		}
+		total.textContent = _('Total') + ': ' + humanBytes(totalBytes) +
+			' / ' + totalFiles + ' ' + _('files') + ' ';
 	};
 
 	/* 重新跑一次 storage：删除是外部动作，只有重新统计才知道结果 */
@@ -312,10 +344,12 @@ return view.extend({
 				aui.execJson([ '/usr/bin/appdpi' ].concat(largs), { fs: fs }),
 				new Promise(function (r) { setTimeout(function () { r(null); }, 2500); })
 			]).then(function (storage) {
-					return { geo: r[1], raw: r[2], storage: storage, dir: dir,
+					return { geo: r[1], raw: r[2], lite: isLiteStatus(r[2]),
+					         storage: storage, dir: dir,
 					         storageArgs: largs, urlLib: !!r[3] };
 				}, function () {
-					return { geo: r[1], raw: r[2], storage: null, dir: dir,
+					return { geo: r[1], raw: r[2], lite: isLiteStatus(r[2]),
+					         storage: null, dir: dir,
 					         storageArgs: largs, urlLib: !!r[3] };
 				});
 		});
@@ -329,6 +363,9 @@ return view.extend({
 	render: function (data) {
 		const self = this;
 		const out = [];
+		/* 状态文档里带 lite:true 时隐藏限速、阻断与流量日志相关设置；
+		 * 文档尚未就绪时按完整版渲染，避免把完整版功能误藏起来。 */
+		const lite = Boolean(data && (data.lite || isLiteStatus(data.raw)));
 
 		out.push(aui.styleLink());
 		/* 标题与说明同一张卡片，与其它页一致 */
@@ -467,7 +504,7 @@ return view.extend({
 					: it[1] === 'idle' ? _('Flow Idle Timeout (seconds)')
 					: it[1] === 'total_max' ? _('Traffic Detail Total Rows')
 					: it[1] === 'detail_max' ? _('Popup Detail Rows')
-					: it[1] === 'fact_cap' ? _('Fact Set Capacity')
+					: it[1] === 'fact_cap' ? _('Historical Detail Retention Limit')
 					: it[1] === 'memory_max' ? _('Memory Limit (MB)')
 					: it[1] === 'report' ? _('Statistics Update Interval (seconds)')
 					: it[1] === 'output' ? _('Status Snapshot Directory')
@@ -509,21 +546,32 @@ return view.extend({
 		if (data && data.geo)
 			out.push.apply(out, gdb.render(data.geo));
 
-		build(_('Rate Limiting and Blocking'),
-			_('Applies rate limit strategies to the kernel queue on one interface. Fill in the interface and the real line rate once; saving a strategy or rule then takes effect immediately, and it is restored on boot. Existing queues from other tools (SQM/CAKE) are never replaced without asking.') + ' ' +
-			_('Blocking is set per rule: choose Block as the action in a rule. Log entries come from the Log tick, not from the action. Only traffic that actually passes through this device can be blocked; flows taken over by a proxy or accelerator (dae, honk, kdae) never reach the classifier and are therefore out of scope. Rules that match on an application only affect traffic the engine could attribute to an application; traffic with no application attribution has to be matched by IP, port or address objects instead.'),
-			QOS);
+		if (!lite) {
+			build(_('Rate Limiting and Blocking'),
+				_('Applies rate limit strategies to the kernel queue on one interface. Fill in the interface and the real line rate once; saving a strategy or rule then takes effect immediately, and it is restored on boot. Existing queues from other tools (SQM/CAKE) are never replaced without asking.') + ' ' +
+				_('Blocking is set per rule: choose Block as the action in a rule. Log entries come from the Log tick, not from the action. Only traffic that actually passes through this device can be blocked; flows taken over by a proxy or accelerator (dae, honk, kdae) never reach the classifier and are therefore out of scope. Rules that match on an application only affect traffic the engine could attribute to an application; traffic with no application attribution has to be matched by IP, port or address objects instead.'),
+				QOS);
+		}
 
 		build(_('Storage and Data'),
 		      _('State and logs are best kept on persistent storage. In a memory-backed temporary directory such as /tmp they are lost on reboot.'),
-		      STORE);
+		      STORE.filter(function (it) {
+			      /* lite 版没有流量日志，对应保留期、条数、目录与页面行数
+			       * 都不再渲染，避免留下面向已移除页面的空设置。 */
+			      if (!lite)
+				      return true;
+			      return it[1] !== 'traffic_keep' &&
+			             it[1] !== 'traffic_max' &&
+			             it[1] !== 'traffic_dir' &&
+			             it[1] !== 'traffic_panel_lines';
+		      }));
 
 		/* 保留天数是可以调的，但调之前得知道现在占了多大——2 MB 和
 		 * 800 MB 差两个数量级，不看数字就只能盲调。日期范围这一列是
 		 * 保留期有没有真生效的直接证据：最老那天应该落在保留天数附近。 */
 		if (data.storage)
 			out.push(storageBlock(data.storage,
-				data.dir || '/etc/appdpi/state', data.storageArgs));
+				data.dir || '/etc/appdpi/state', data.storageArgs, lite));
 
 		/* 面板显示：行数存在 UCI（option panel_rows，默认 10），随配置备份
 		 * 一起走。改它立刻落盘，但不重启采集进程——为改个显示条数重启引擎
@@ -653,12 +701,18 @@ return view.extend({
 					{ kind: 'series', need: keepSeries * 300 * 1024,
 					  from: uci.get(NS, 'persist', 'series_dir') || (oldDir + '/series'),
 					  to: val('series_dir') || (newDir + '/series'),
-					  label: _('History Sample Directory') },
-					{ kind: 'traffic', need: keepTraffic * 200 * 1024,
-					  from: uci.get(NS, 'persist', 'traffic_dir') || (oldDir + '/traffic'),
-					  to: val('traffic_dir') || (newDir + '/traffic'),
-					  label: _('Traffic Log Directory') }
+					  label: _('History Sample Directory') }
 				].filter(function (j) { return j.from !== j.to; });
+				/* lite 版没有流量日志：路径变了也不搬那一份，避免在
+				 * 已隐藏该设置时还弹迁移提示。 */
+				if (!lite) {
+					const traffic = { kind: 'traffic', need: keepTraffic * 200 * 1024,
+					                  from: uci.get(NS, 'persist', 'traffic_dir') || (oldDir + '/traffic'),
+					                  to: val('traffic_dir') || (newDir + '/traffic'),
+					                  label: _('Traffic Log Directory') };
+					if (traffic.from !== traffic.to)
+						jobs.push(traffic);
+				}
 
 				/* 状态快照目录只检查可写：它本来就重启即清空，没有历史可搬 */
 				const snap = val('output') || '/var/run/appdpi';

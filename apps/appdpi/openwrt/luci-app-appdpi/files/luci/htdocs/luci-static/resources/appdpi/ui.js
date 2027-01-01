@@ -177,7 +177,6 @@ function paths() {
 			status: dir + '/status.json',
 			devices: dir + '/devices.json',
 			ips: dir + '/ips.json',
-			facts: dir + '/facts.jsonl',
 			persist: persist,
 			series: get('persist', 'series_dir', persist + '/series'),
 			traffic: get('persist', 'traffic_dir', persist + '/traffic'),
@@ -315,46 +314,83 @@ function loadSnapshot(fsmod) {
 
 /* ---------- 事实集：流量详情弹窗 ---------- */
 
-/* 事实集是最近流关系的运行期镜像（facts.jsonl），与 status 同一拍写出。
- * 弹窗打开时按需读取、缓存在同一状态快照下；不把所有明细塞进 status。 */
-let factsCache = { seq: null, fileSeq: null, rows: null };
+/* 事实集是最近流关系的运行期镜像，只存在于引擎内存；明细查询统一经
+ * ctl.sock 按需获取，不在页面里读取或缓存整份事实快照。 */
 
-function factsSeq(doc) {
-	const m = doc && doc.meta;
-	return (m && m.seq != null) ? String(m.seq) : null;
+/* ---------- 事实查询：关系明细统一按需查询 ---------- */
+
+/* 关系明细只存在于引擎内存，经 ctl.sock 由 appdpi facts query 返回。
+ * 命令失败、旧引擎没有子命令或查询服务没开时，严格查询返回 null
+ * （与"查到 0 条"的 [] 区分）；调用方据此显示明细不可用，不能把弹窗
+ * 卡住或报错，也不再退回任何快照文件。 */
+const COLD_FACT_LIMIT = 512;
+
+function buildFactsQueryArgv(filter, statusPath) {
+	const argv = [ '/usr/bin/appdpi', 'facts', 'query', '--output', statusPath ];
+	filter = filter || {};
+	if (filter.app != null && filter.app !== '' && Number(filter.app) > 0)
+		argv.push('--app', String(filter.app));
+	if (filter.domain)
+		argv.push('--domain', String(filter.domain));
+	if (filter.peer)
+		argv.push('--peer', String(filter.peer));
+	if (filter.dev)
+		argv.push('--dev', String(filter.dev));
+	if (filter.port)
+		argv.push('--port', String(filter.port));
+	if (filter.proto != null)
+		argv.push('--proto', String(filter.proto));
+	if (filter.url)
+		argv.push('--url', String(filter.url));
+	if (filter.region)
+		argv.push('--region', String(filter.region));
+	if (filter.isp)
+		argv.push('--isp', String(filter.isp));
+	const limit = Number(filter.limit);
+	argv.push('--limit', String(limit > 0 ? limit : COLD_FACT_LIMIT));
+	return argv;
 }
 
-function loadFacts(doc) {
-	const seq = factsSeq(doc);
-	if (factsCache.rows && factsCache.seq === seq)
-		return Promise.resolve(factsCache.rows);
-	return paths().then(function(p) {
-		return fetchDoc(p.facts, { timeout: 15000 });
-	}).then(function(r) {
-		if (!r || !r.ok)
-			return null;
-		const rows = [];
-		let fileSeq = null;
-		String(r.text || '').split(/\r?\n/).forEach(function(line) {
-			const t = line.trim();
-			if (!t)
+function parseFactJsonl(text) {
+	const rows = [];
+	String(text || '').split(/\r?\n/).forEach(function(line) {
+		const t = line.trim();
+		if (!t)
+			return;
+		try {
+			const o = JSON.parse(t);
+			if (!o || typeof o !== 'object' || Array.isArray(o))
 				return;
-			try {
-				const o = JSON.parse(t);
-				/* 第一行是元信息。facts 与 status 由同一采集循环先后写出，
-				 * 页面刷新与弹窗打开之间可能正好跨过一拍；此时取较新的
-				 * facts，不能用旧的窗口明细兜底而出现两套数据。 */
-				if (o && o.flow_id == null && o.seq != null)
-					fileSeq = String(o.seq);
-				else if (o && o.dev != null && o.peer != null && o.flow_id != null)
-					rows.push(o);
-			} catch (e) {
-				/* 坏行不拖垮整个弹窗；下一条正常行仍可显示 */
-			}
-		});
-		factsCache = { seq: seq, fileSeq: fileSeq, rows: rows };
-		return rows;
-	}, function() { return null; });
+			/* 查询服务只回记录行，元信息行防御性排除 */
+			if (o.flow_id == null && o.seq != null)
+				return;
+			rows.push(o);
+		} catch (e) {
+			/* 单行损坏不影响其余记录 */
+		}
+	});
+	return rows;
+}
+
+function queryFactsStrict(filter) {
+	filter = filter || {};
+	/* 与 loadSnapshot 同源：状态文件路径从当前 UCI 配置解析，不写死 */
+	return paths().then(function(p) {
+		return execText(buildFactsQueryArgv(filter, p.status), { timeout: 8000 });
+	}).then(function(text) {
+		if (text == null)
+			return null;
+		return parseFactJsonl(text);
+	}).catch(function() {
+		return null;
+	});
+}
+
+/* 兼容旧调用方：只要数据、不区分"查询不可用"与"没有命中" */
+function queryColdFacts(filter) {
+	return queryFactsStrict(filter).then(function(rows) {
+		return rows == null ? [] : rows;
+	});
 }
 
 function factBytes(f) {
@@ -364,6 +400,13 @@ function factBytes(f) {
 function factLimit(doc) {
 	const v = Number(doc && doc.meta && doc.meta.detail_max);
 	return (v > 0) ? v : 32;
+}
+
+/* 弹窗子表最多显示 detail_max 行；一次多取几倍，让按实体聚合后的
+ * 每张子表不至于只拿到 detail_max 条原始事实。上限与 appdpi facts
+ * query 的 --limit 上限一致。 */
+function factQueryLimit(doc) {
+	return Math.min(2048, Math.max(factLimit(doc) * 4, 512));
 }
 
 function factSort(list) {
@@ -493,235 +536,402 @@ function factSummary(rows) {
 		_('Last Activity') + ' ' + fmtAgo(last);
 }
 
+function factCloseRow() {
+	return E('div', { 'class': 'right' }, [
+		E('button', { 'class': 'btn', 'click': function() { ui.hideModal(); } }, [ _('Close') ])
+	]);
+}
+
 function factModalOpen(title, blocks) {
-	ui.showModal(title, blocks.concat([
-		E('div', { 'class': 'right' }, [
-			E('button', { 'class': 'btn', 'click': function() { ui.hideModal(); } }, [ _('Close') ])
+	const dlg = ui.showModal(title, (blocks || []).concat([ factCloseRow() ]),
+		'appdpi-modal');
+	return { dlg: dlg || null, title: title };
+}
+
+/* 原地替换弹窗内容区：保留同一个对话框，只重画正文与关闭按钮。
+ * 拿不到 LuCI 返回的对话框节点时退回 showModal（它本来也复用同一个
+ * 弹窗），避免在测试桩或精简实现上直接报错。 */
+function factModalReplace(handle, title, blocks) {
+	const kids = (blocks || []).concat([ factCloseRow() ]);
+	const dlg = handle && handle.dlg;
+	if (dlg && 'firstChild' in dlg &&
+	    typeof dlg.removeChild === 'function' &&
+	    typeof dlg.appendChild === 'function') {
+		while (dlg.firstChild)
+			dlg.removeChild(dlg.firstChild);
+		dlg.appendChild(E('h4', {}, [ title ]));
+		kids.forEach(function(k) { dlg.appendChild(k); });
+		handle.title = title;
+		return handle;
+	}
+	const next = ui.showModal(title, kids, 'appdpi-modal');
+	return { dlg: next || null, title: title };
+}
+
+function factLoadingBlock() {
+	return E('p', { 'class': 'cbi-section-descr' }, [
+		_('Querying historical records...')
+	]);
+}
+
+/* 冷查询拿到的事实补进临时文档，交给同一套 factTable 渲染：主机名、
+ * 厂商与排序都沿用快照里的设备信息和现有实现，不另写一份。 */
+function factColdDoc(doc, rows) {
+	const cold = Object.assign({}, doc || {});
+	cold.traffic_facts = rows || [];
+	return cold;
+}
+
+/* 弹窗事实加载：一律向引擎查完整事实集。严格查询返回 null 才代表
+ * 不可用，空数组是正常的"没有命中"；不可用时直接返回 unavailable，
+ * 不退回任何快照文件。 */
+function loadModalFacts(doc, filter, matchFn) {
+	filter = filter || {};
+	matchFn = matchFn || function() { return true; };
+	return queryFactsStrict(filter).then(function(rows) {
+		if (rows == null)
+			return { unavailable: true };
+		const list = rows.filter(matchFn);
+		return { rows: rows, list: list, doc: factColdDoc(doc, rows) };
+	});
+}
+
+function factAppBlocks(doc, list) {
+	const limit = factLimit(doc);
+	const devs = factAgg(list, function(f) { return f.mac || f.dev; });
+	const domains = factAgg(list, function(f) { return f.domain; });
+	const peers = factAgg(list, function(f) { return f.peer; });
+	const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
+	blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
+		factDeviceHeaders(doc),
+		devs, function(u) { return factDeviceCells(doc, u); }, limit));
+	blocks.push.apply(blocks, factTable(doc, _('Domains'),
+		[ _('Domain'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
+		domains, function(x) {
+			return [ domainCell(doc, x.domain), num(fmtBytes(x.down), Number(x.down) || 0), num(fmtBytes(x.up), Number(x.up) || 0), num(fmtAgo(x.last), Number(x.last) || 0) ];
+		}, limit));
+	blocks.push.apply(blocks, factTable(doc, _('Peers'),
+		[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
+		peers, function(p) {
+			return [ peerCell(doc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
+		}, limit));
+	return blocks;
+}
+
+/* traffic_dev_apps 只有累计口径：应用/域名/对端明细过期后，退而给出
+ * 用过该应用的设备列表。字段映射到 factDeviceCells 的通用行形状，
+ * 主机名、厂商列与其它弹窗保持一致。 */
+function factDevAppRows(doc, appId, filter) {
+	return (doc && Array.isArray(doc.traffic_dev_apps) ? doc.traffic_dev_apps : [])
+		.filter(function(a) {
+			if (!a || Number(a.app_id) !== Number(appId))
+				return false;
+			return !filter || filter(a);
+		}).map(function(a) {
+			return {
+				dev: a.dev,
+				mac: a.mac,
+				down: Number(a.in_bytes != null ? a.in_bytes : a.down) || 0,
+				up: Number(a.out_bytes != null ? a.out_bytes : a.up) || 0,
+				last: Number(a.last) || 0
+			};
+		});
+}
+
+function factDeviceAppBlocks(doc, rows) {
+	if (!rows.length)
+		return [];
+	const blocks = [
+		E('p', { 'class': 'cbi-section-descr' }, [
+			_('Detailed peer/domain records have expired; showing cumulative device summary.')
 		])
-	]), 'appdpi-modal');
+	];
+	blocks.push.apply(blocks, factTable(doc, _('Devices that used this application'),
+		factDeviceHeaders(doc),
+		rows, function(u) { return factDeviceCells(doc, u); }, factLimit(doc)));
+	return blocks;
 }
 
 function factClose() {
 	ui.hideModal();
 }
 
-function factUnavailable() {
-	factModalOpen(_('Traffic details'), [
+function factUnavailableBlocks() {
+	return [
 		E('p', {}, [ _('The detail snapshot is unavailable. Refresh the page.') ])
-	]);
+	];
+}
+
+function factUnavailable() {
+	factModalOpen(_('Traffic details'), factUnavailableBlocks());
 }
 
 /* 流量详情与各页共用的弹窗：明细一律来自事实集。 */
 function trafficAppDetailModal(doc, appId, urlName, opts) {
 	doc = doc || {};
 	opts = opts || {};
-	return loadFacts(doc).then(function(rows) {
-		if (!rows) {
-			factUnavailable();
+	const names = buildAppNames(doc);
+	/* appId 与 urlName 同时给出时取并集：应用行合并了同名域名库
+	 * 条目，弹窗也必须覆盖两边，不能在总表有值、弹窗只剩一半。 */
+	const extraMatch = (typeof opts.filter === 'function') ? opts.filter : null;
+	const match = function(f) {
+		const appHit = appId && (Number(f.app_id) || 0) === Number(appId);
+		const urlHit = urlName && f.url_name === urlName;
+		return (appHit || urlHit || (!urlName && !appId && !Number(f.app_id))) &&
+		       (!extraMatch || extraMatch(f));
+	};
+	const title = urlName ? urlName
+		: (((opts.url && opts.url.name) || appLabel(names, appId)) ||
+		   _('Unknown'));
+	const limit = factQueryLimit(doc);
+	const modal = factModalOpen(title, [ factLoadingBlock() ]);
+	const apply = function(res) {
+		if (res.unavailable) {
+			factModalReplace(modal, title, factUnavailableBlocks());
 			return;
 		}
-		const names = buildAppNames(doc);
-		/* appId 与 urlName 同时给出时取并集：应用行合并了同名域名库
-		 * 条目，弹窗也必须覆盖两边，不能在总表有值、弹窗只剩一半。 */
-		const extraMatch = (typeof opts.filter === 'function') ? opts.filter : null;
-		const match = function(f) {
-			const appHit = appId && (Number(f.app_id) || 0) === Number(appId);
-			const urlHit = urlName && f.url_name === urlName;
-			return (appHit || urlHit || (!urlName && !appId && !Number(f.app_id))) &&
-			       (!extraMatch || extraMatch(f));
-		};
-		const list = rows.filter(match);
-		const title = urlName ? urlName
-			: (((opts.url && opts.url.name) || appLabel(names, appId)) ||
-			   _('Unknown'));
-		if (!list.length) {
-			factModalOpen(title, [ E('p', {}, [ _('No data for this application in the current snapshot.') ]) ]);
+		if (res.list.length) {
+			factModalReplace(modal, title, factAppBlocks(res.doc, res.list));
 			return;
 		}
-		const limit = factLimit(doc);
-		const devs = factAgg(list, function(f) { return f.mac || f.dev; });
-		const domains = factAgg(list, function(f) { return f.domain; });
-		const peers = factAgg(list, function(f) { return f.peer; });
-		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
-		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
-			factDeviceHeaders(doc),
-			devs, function(u) { return factDeviceCells(doc, u); }, limit));
-		blocks.push.apply(blocks, factTable(doc, _('Domains'),
-			[ _('Domain'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
-			domains, function(x) {
-				return [ domainCell(doc, x.domain), num(fmtBytes(x.down), Number(x.down) || 0), num(fmtBytes(x.up), Number(x.up) || 0), num(fmtAgo(x.last), Number(x.last) || 0) ];
-			}, limit));
-		blocks.push.apply(blocks, factTable(doc, _('Peers'),
-			[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
-			peers, function(p) {
-				return [ peerCell(doc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
-			}, limit));
-		factModalOpen(title, blocks);
-	});
+		/* 完整事实集里也没有逐条明细：设备累计表仍在 status 中，
+		 * 给出还能回答的汇总，并说明这不是逐条历史。 */
+		const devs = appId > 0 ? factDevAppRows(doc, appId, extraMatch) : [];
+		if (devs.length) {
+			factModalReplace(modal, title,
+				factDeviceAppBlocks(res.doc, devs));
+			return;
+		}
+		factModalReplace(modal, title, [
+			E('p', {}, [ _('No data for this application in the current snapshot.') ])
+		]);
+	};
+
+	/* 应用行可能同时按 app_id 与 url_name 命中两边；并行向引擎各查一次，
+	 * 按 flow_id 去重合并，避免两条查询返回同一批记录时重复统计。 */
+	if (appId && urlName) {
+		return Promise.all([
+			queryFactsStrict({ app: appId, limit: limit }),
+			queryFactsStrict({ url: urlName, limit: limit })
+		]).then(function(parts) {
+			if (parts[0] == null && parts[1] == null)
+				return { unavailable: true };
+			const seen = {};
+			const rows = [];
+			parts.forEach(function(part) {
+				(part || []).forEach(function(f) {
+					if (!f)
+						return;
+					if (f.flow_id != null) {
+						const key = String(f.flow_id);
+						if (seen[key])
+							return;
+						seen[key] = true;
+					}
+					rows.push(f);
+				});
+			});
+			return { rows: rows,
+			         list: rows.filter(match),
+			         doc: factColdDoc(doc, rows) };
+		}).then(apply);
+	}
+
+	const filter = { limit: limit };
+	if (appId)
+		filter.app = appId;
+	else if (urlName)
+		filter.url = urlName;
+	return loadModalFacts(doc, filter, match).then(apply);
 }
 
 function trafficUrlDetailModal(doc, name) {
 	return trafficAppDetailModal(doc, 0, name);
 }
 
+function factDomainBlocks(doc, list) {
+	const limit = factLimit(doc);
+	const devs = factAgg(list, function(f) { return f.mac || f.dev; });
+	const peers = factAgg(list, function(f) { return f.peer; });
+	const apps = factAgg(list, factAppKey);
+	const names = buildAppNames(doc);
+	const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
+	blocks.push.apply(blocks, factTable(doc, _('Peers for this domain'),
+		[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
+		peers, function(p) {
+			return [ peerCell(doc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
+		}, limit));
+	blocks.push.apply(blocks, factTable(doc, _('Devices that used this domain'),
+		factDeviceHeaders(doc),
+		devs, function(u) { return factDeviceCells(doc, u); }, limit));
+	blocks.push.apply(blocks, factTable(doc, _('Applications'),
+		[ _('Application'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
+		apps, function(a) {
+			return [ trafficAppCell(doc, names, a.app_id,
+			                        a.url_name || null),
+			         num(fmtBytes(a.down), Number(a.down) || 0), num(fmtBytes(a.up), Number(a.up) || 0), num(fmtAgo(a.last), Number(a.last) || 0) ];
+		}, limit));
+	return blocks;
+}
+
 function trafficDomainDetailModal(doc, domain) {
 	doc = doc || {};
-	return loadFacts(doc).then(function(rows) {
-		if (!rows) {
-			factUnavailable();
-			return;
-		}
-		const list = rows.filter(function(f) { return f.domain === domain; });
-		if (!list.length) {
-			factModalOpen(_('Domain') + ' ' + domain, [
+	const title = _('Domain') + ' ' + domain;
+	const modal = factModalOpen(title, [ factLoadingBlock() ]);
+	return loadModalFacts(doc, { domain: domain, limit: factQueryLimit(doc) },
+		function(f) { return f.domain === domain; })
+		.then(function(res) {
+			if (res.unavailable) {
+				factModalReplace(modal, title, factUnavailableBlocks());
+				return;
+			}
+			if (res.list.length) {
+				factModalReplace(modal, title,
+					factDomainBlocks(res.doc, res.list));
+				return;
+			}
+			factModalReplace(modal, title, [
 				E('p', {}, [ _('No data for this domain in the current snapshot.') ])
 			]);
-			return;
-		}
-		const limit = factLimit(doc);
-		const devs = factAgg(list, function(f) { return f.mac || f.dev; });
-		const peers = factAgg(list, function(f) { return f.peer; });
-		const apps = factAgg(list, factAppKey);
-		const names = buildAppNames(doc);
-		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
-		blocks.push.apply(blocks, factTable(doc, _('Peers for this domain'),
-			[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
-			peers, function(p) {
-				return [ peerCell(doc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
-			}, limit));
-		blocks.push.apply(blocks, factTable(doc, _('Devices that used this domain'),
-			factDeviceHeaders(doc),
-			devs, function(u) { return factDeviceCells(doc, u); }, limit));
-		blocks.push.apply(blocks, factTable(doc, _('Applications'),
-			[ _('Application'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
-			apps, function(a) {
-				return [ trafficAppCell(doc, names, a.app_id,
-				                        a.url_name || null),
-				         num(fmtBytes(a.down), Number(a.down) || 0), num(fmtBytes(a.up), Number(a.up) || 0), num(fmtAgo(a.last), Number(a.last) || 0) ];
-			}, limit));
-		factModalOpen(_('Domain') + ' ' + domain, blocks);
-	});
+		});
+}
+
+function factPeerBlocks(doc, list) {
+	const limit = factLimit(doc);
+	const devs = factAgg(list, function(f) { return f.mac || f.dev; });
+	const apps = factAgg(list, factAppKey);
+	const doms = factAgg(list, function(f) { return f.domain; });
+	const names = buildAppNames(doc);
+	const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
+	blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
+		factDeviceHeaders(doc),
+		devs, function(u) { return factDeviceCells(doc, u); }, limit));
+	blocks.push.apply(blocks, factTable(doc, _('Applications'),
+		[ _('Application'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
+		apps, function(a) {
+			return [ trafficAppCell(doc, names, a.app_id,
+			                        a.url_name || null),
+			         num(fmtBytes(a.down), Number(a.down) || 0), num(fmtBytes(a.up), Number(a.up) || 0), num(fmtAgo(a.last), Number(a.last) || 0) ];
+		}, limit));
+	blocks.push.apply(blocks, factTable(doc, _('Domains'),
+		[ _('Domain'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
+		doms, function(x) {
+			return [ domainCell(doc, x.domain), num(fmtBytes(x.down), Number(x.down) || 0), num(fmtBytes(x.up), Number(x.up) || 0), num(fmtAgo(x.last), Number(x.last) || 0) ];
+		}, limit));
+	return blocks;
 }
 
 function trafficPeerDetailModal(doc, ip) {
 	doc = doc || {};
-	return loadFacts(doc).then(function(rows) {
-		if (!rows) {
-			factUnavailable();
-			return;
-		}
-		const list = rows.filter(function(f) { return f.peer === ip; });
-		if (!list.length) {
-			factModalOpen(_('Peer') + ' ' + ip, [
+	const title = _('Peer') + ' ' + ip;
+	const modal = factModalOpen(title, [ factLoadingBlock() ]);
+	return loadModalFacts(doc, { peer: ip, limit: factQueryLimit(doc) },
+		function(f) { return f.peer === ip; })
+		.then(function(res) {
+			if (res.unavailable) {
+				factModalReplace(modal, title, factUnavailableBlocks());
+				return;
+			}
+			if (res.list.length) {
+				factModalReplace(modal, title,
+					factPeerBlocks(res.doc, res.list));
+				return;
+			}
+			factModalReplace(modal, title, [
 				E('p', {}, [ _('No data for this peer in the current snapshot.') ])
 			]);
-			return;
-		}
-		const limit = factLimit(doc);
-		const devs = factAgg(list, function(f) { return f.mac || f.dev; });
-		const apps = factAgg(list, factAppKey);
-		const doms = factAgg(list, function(f) { return f.domain; });
-		const names = buildAppNames(doc);
-		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
-		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
-			factDeviceHeaders(doc),
-			devs, function(u) { return factDeviceCells(doc, u); }, limit));
-		blocks.push.apply(blocks, factTable(doc, _('Applications'),
-			[ _('Application'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
-			apps, function(a) {
-				return [ trafficAppCell(doc, names, a.app_id,
-				                        a.url_name || null),
-				         num(fmtBytes(a.down), Number(a.down) || 0), num(fmtBytes(a.up), Number(a.up) || 0), num(fmtAgo(a.last), Number(a.last) || 0) ];
-			}, limit));
-		blocks.push.apply(blocks, factTable(doc, _('Domains'),
-			[ _('Domain'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
-			doms, function(x) {
-				return [ domainCell(doc, x.domain), num(fmtBytes(x.down), Number(x.down) || 0), num(fmtBytes(x.up), Number(x.up) || 0), num(fmtAgo(x.last), Number(x.last) || 0) ];
-			}, limit));
-		factModalOpen(_('Peer') + ' ' + ip, blocks);
-	});
+		});
 }
 
 function trafficPortDetailModal(doc, port) {
 	doc = doc || {};
 	const p = Number(port) || 0;
-	return loadFacts(doc).then(function(rows) {
-		if (!rows) {
-			factUnavailable();
-			return;
-		}
-		const list = rows.filter(function(f) { return (Number(f.dport) || 0) === p; });
-		if (!list.length) {
-			factModalOpen(_('Port') + ' ' + p, [
-				E('p', {}, [ _('No data for this port in the current snapshot.') ])
-			]);
-			return;
-		}
-		const limit = factLimit(doc);
-		const apps = factAgg(list, factAppKey);
-		const peers = factAgg(list, function(f) { return f.peer; });
-		const devs = factAgg(list, function(f) { return f.mac || f.dev; });
-		const names = buildAppNames(doc);
-		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
-		blocks.push.apply(blocks, factTable(doc, _('Applications'),
-			[ _('Application'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
-			apps, function(a) {
-				return [ trafficAppCell(doc, names, a.app_id,
-				                        a.url_name || null),
-				         num(fmtBytes(a.down), Number(a.down) || 0), num(fmtBytes(a.up), Number(a.up) || 0), num(fmtAgo(a.last), Number(a.last) || 0) ];
-			}, limit));
-		blocks.push.apply(blocks, factTable(doc, _('Peers'),
-			[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
-			peers, function(p) {
-				return [ peerCell(doc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
-			}, limit));
-		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
-			factDeviceHeaders(doc),
-			devs, function(u) { return factDeviceCells(doc, u); }, limit));
-		factModalOpen(_('Port') + ' ' + p, blocks);
-	});
+	const title = _('Port') + ' ' + p;
+	const modal = factModalOpen(title, [ factLoadingBlock() ]);
+	return loadModalFacts(doc, { port: p, limit: factQueryLimit(doc) },
+		function(f) { return (Number(f.dport) || 0) === p; })
+		.then(function(res) {
+			if (res.unavailable) {
+				factModalReplace(modal, title, factUnavailableBlocks());
+				return;
+			}
+			if (!res.list.length) {
+				factModalReplace(modal, title, [
+					E('p', {}, [ _('No data for this port in the current snapshot.') ])
+				]);
+				return;
+			}
+			const list = res.list;
+			const tableDoc = res.doc;
+			const limit = factLimit(tableDoc);
+			const apps = factAgg(list, factAppKey);
+			const peers = factAgg(list, function(f) { return f.peer; });
+			const devs = factAgg(list, function(f) { return f.mac || f.dev; });
+			const names = buildAppNames(tableDoc);
+			const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
+			blocks.push.apply(blocks, factTable(tableDoc, _('Applications'),
+				[ _('Application'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
+				apps, function(a) {
+					return [ trafficAppCell(tableDoc, names, a.app_id,
+					                        a.url_name || null),
+					         num(fmtBytes(a.down), Number(a.down) || 0), num(fmtBytes(a.up), Number(a.up) || 0), num(fmtAgo(a.last), Number(a.last) || 0) ];
+				}, limit));
+			blocks.push.apply(blocks, factTable(tableDoc, _('Peers'),
+				[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
+				peers, function(p) {
+					return [ peerCell(tableDoc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
+				}, limit));
+			blocks.push.apply(blocks, factTable(tableDoc, _('Devices in use'),
+				factDeviceHeaders(tableDoc),
+				devs, function(u) { return factDeviceCells(tableDoc, u); }, limit));
+			factModalReplace(modal, title, blocks);
+		});
 }
 
 /* 协议详情：设备页的协议列点进来；按事实集过滤协议并给同样的三张表。 */
 function trafficProtoDetailModal(doc, proto, label) {
 	doc = doc || {};
 	const p = Number(proto) || 0;
-	return loadFacts(doc).then(function(rows) {
-		if (!rows) {
-			factUnavailable();
-			return;
-		}
-		const title = _('Protocol') + ' ' + (label || String(p));
-		const list = rows.filter(function(f) { return (Number(f.proto) || 0) === p; });
-		if (!list.length) {
-			factModalOpen(title, [
-				E('p', {}, [ _('No data for this protocol in the current snapshot.') ])
-			]);
-			return;
-		}
-		const limit = factLimit(doc);
-		const names = buildAppNames(doc);
-		const apps = factAgg(list, factAppKey);
-		const peers = factAgg(list, function(f) { return f.peer; });
-		const devs = factAgg(list, function(f) { return f.mac || f.dev; });
-		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
-		blocks.push.apply(blocks, factTable(doc, _('Applications'),
-			[ _('Application'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
-			apps, function(a) {
-				return [ trafficAppCell(doc, names, a.app_id,
-				                        a.url_name || null),
-				         num(fmtBytes(a.down), Number(a.down) || 0), num(fmtBytes(a.up), Number(a.up) || 0), num(fmtAgo(a.last), Number(a.last) || 0) ];
-			}, limit));
-		blocks.push.apply(blocks, factTable(doc, _('Peers'),
-			[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
-			peers, function(p) {
-				return [ peerCell(doc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
-			}, limit));
-		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
-			factDeviceHeaders(doc),
-			devs, function(u) { return factDeviceCells(doc, u); }, limit));
-		factModalOpen(title, blocks);
-	});
+	const title = _('Protocol') + ' ' + (label || String(p));
+	const modal = factModalOpen(title, [ factLoadingBlock() ]);
+	return loadModalFacts(doc, { proto: proto, limit: factQueryLimit(doc) },
+		function(f) { return (Number(f.proto) || 0) === p; })
+		.then(function(res) {
+			if (res.unavailable) {
+				factModalReplace(modal, title, factUnavailableBlocks());
+				return;
+			}
+			if (!res.list.length) {
+				factModalReplace(modal, title, [
+					E('p', {}, [ _('No data for this protocol in the current snapshot.') ])
+				]);
+				return;
+			}
+			const list = res.list;
+			const tableDoc = res.doc;
+			const limit = factLimit(tableDoc);
+			const names = buildAppNames(tableDoc);
+			const apps = factAgg(list, factAppKey);
+			const peers = factAgg(list, function(f) { return f.peer; });
+			const devs = factAgg(list, function(f) { return f.mac || f.dev; });
+			const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
+			blocks.push.apply(blocks, factTable(tableDoc, _('Applications'),
+				[ _('Application'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
+				apps, function(a) {
+					return [ trafficAppCell(tableDoc, names, a.app_id,
+					                        a.url_name || null),
+					         num(fmtBytes(a.down), Number(a.down) || 0), num(fmtBytes(a.up), Number(a.up) || 0), num(fmtAgo(a.last), Number(a.last) || 0) ];
+				}, limit));
+			blocks.push.apply(blocks, factTable(tableDoc, _('Peers'),
+				[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
+				peers, function(p) {
+					return [ peerCell(tableDoc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
+				}, limit));
+			blocks.push.apply(blocks, factTable(tableDoc, _('Devices in use'),
+				factDeviceHeaders(tableDoc),
+				devs, function(u) { return factDeviceCells(tableDoc, u); }, limit));
+			factModalReplace(modal, title, blocks);
+		});
 }
 
 /* 区域/归属分组：组的统计行仍是累计口径；明细用事实集过滤同样的组键。 */
@@ -744,28 +954,35 @@ function factGroupKey(f, kind) {
 
 function trafficGroupDetailModal(doc, label, kind) {
 	doc = doc || {};
-	return loadFacts(doc).then(function(rows) {
-		if (!rows) {
-			factUnavailable();
-			return;
-		}
-		const list = rows.filter(function(f) { return factGroupKey(f, kind) === label; });
-		if (!list.length) {
-			factModalOpen(label, [
-				E('p', {}, [ _('No data for this group in the current snapshot.') ])
-			]);
-			return;
-		}
-		const limit = factLimit(doc);
-		const peers = factAgg(list, function(f) { return f.peer; });
-		const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
-		blocks.push.apply(blocks, factTable(doc, _('Peers'),
-			[ _('Peer address'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
-			peers, function(p) {
-				return [ peerCell(doc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
-			}, limit));
-		factModalOpen(label, blocks);
-	});
+	const modal = factModalOpen(label, [ factLoadingBlock() ]);
+	const filter = kind === 'isp'
+		? { isp: label, limit: factQueryLimit(doc) }
+		: { region: label, limit: factQueryLimit(doc) };
+	return loadModalFacts(doc, filter,
+		function(f) { return factGroupKey(f, kind) === label; })
+		.then(function(res) {
+			if (res.unavailable) {
+				factModalReplace(modal, label, factUnavailableBlocks());
+				return;
+			}
+			if (!res.list.length) {
+				factModalReplace(modal, label, [
+					E('p', {}, [ _('No data for this group in the current snapshot.') ])
+				]);
+				return;
+			}
+			const list = res.list;
+			const tableDoc = res.doc;
+			const limit = factLimit(tableDoc);
+			const peers = factAgg(list, function(f) { return f.peer; });
+			const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
+			blocks.push.apply(blocks, factTable(tableDoc, _('Peers'),
+				[ _('Peer address'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
+				peers, function(p) {
+					return [ peerCell(tableDoc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
+				}, limit));
+			factModalReplace(modal, label, blocks);
+		});
 }
 
 function trafficAppCell(doc, names, appId, urlName) {
@@ -3484,6 +3701,55 @@ function appCell(doc, names, appId, urlInfo) {
 	return trafficAppCell(doc, names, appId, urlName || null);
 }
 
+/* 活跃应用单元格：设备×应用的累计表里，属于该设备的非零 app_id 记录
+ * 按 MAC 合并（没有 MAC 时退回 IP / addrs）。每个应用汇总最近活动时间与
+ * 累计字节数，按最近活跃排在最前、同一时刻按字节数兜底，最多取 limit 个
+ * （默认 5）。应用名可点开流量详情弹窗，以「、」分隔；没有活跃应用时显示
+ * '-'。返回完整的 <td>，供「在线用户」与「在线设备」两张表共用。 */
+function activeAppsCell(doc, dev, names, limit) {
+	const ip = (dev && dev.ip) || '';
+	const mac = (dev && dev.mac) || '';
+	const addrs = (dev && Array.isArray(dev.addrs)) ? dev.addrs : [];
+	const mine = function (x) {
+		if (!x)
+			return false;
+		if (mac && x.mac)
+			return x.mac === mac;
+		return x.dev === ip || addrs.indexOf(x.dev) >= 0;
+	};
+	const max = (limit === undefined || limit === null) ? 5 : limit;
+
+	const seen = {};
+	((doc && doc.traffic_dev_apps) || []).forEach(function (a) {
+		if (!mine(a) || !a.app_id)
+			return;
+		const e = seen[a.app_id] ||
+			(seen[a.app_id] = { id: a.app_id, bytes: 0, last: 0 });
+		e.bytes += Number(a.bytes) || 0;
+		e.last = Math.max(e.last, Number(a.last) || 0);
+	});
+
+	const list = Object.keys(seen).map(function (k) { return seen[k]; });
+	if (!list.length)
+		return E('td', { 'class': 'td' }, [ '-' ]);
+
+	/* 最近活跃的排最前；同一时刻按累计字节数，避免刷新时行序来回跳 */
+	list.sort(function (a, b) {
+		return (b.last - a.last) || (b.bytes - a.bytes);
+	});
+
+	/* 应用名做成可点：点开就能看到它连了哪些对端、访问了哪些域名 */
+	const out = [];
+	list.slice(0, max).forEach(function (e, i) {
+		if (i)
+			out.push('、');
+		out.push(appLinkNode(appLabel(names, e.id), function () {
+			trafficAppDetailModal(doc, e.id);
+		}));
+	});
+	return E('td', { 'class': 'td' }, out);
+}
+
 /* 应用名与域名库名共用同一种链接节点。 */
 function appLinkNode(label, onClick) {
 	const attrs = { 'href': 'javascript:void(0)' };
@@ -3731,59 +3997,63 @@ function urlNameModal(doc, entry, opts) {
 	const allDomains = !!opts.allDomains;
 	const rawDomains = !!opts.rawDomains;
 	const libDomains = (entry && entry.domains) || [];
-	return loadFacts(doc).then(function(rows) {
-		if (!rows) {
-			factUnavailable();
-			return;
-		}
-		const inLib = function(domain) {
-			return libDomains.some(function(d) {
-				return domainUnder(String(domain), bareRule(d));
-			});
-		};
-		const list = rows.filter(function(f) {
-			return f.url_name === name ||
-				(Number(f.app_id) === 0 && f.domain && inLib(f.domain));
+	const inLib = function(domain) {
+		return libDomains.some(function(d) {
+			return domainUnder(String(domain), bareRule(d));
 		});
-		const limit = factLimit(doc);
-		const domRows = [];
-		libDomains.forEach(function(d) {
-			const t = urlTrafficFor(doc, live, d);
-			if (!allDomains && !(t.bytes > 0 || t.flows > 0))
+	};
+	const match = function(f) {
+		return f.url_name === name ||
+			(Number(f.app_id) === 0 && f.domain && inLib(f.domain));
+	};
+	const modal = factModalOpen(name, [ factLoadingBlock() ]);
+	return loadModalFacts(doc, { url: name, limit: factQueryLimit(doc) }, match)
+		.then(function(res) {
+			if (res.unavailable) {
+				factModalReplace(modal, name, factUnavailableBlocks());
 				return;
-			domRows.push({
-				label: rawDomains ? String(d) : bareRule(d),
-				raw: rawDomains,
-				bytes: t.bytes,
-				down: t.down,
-				up: t.up,
-				flows: t.flows
+			}
+			const list = res.list;
+			const tableDoc = res.doc;
+			const limit = factLimit(tableDoc);
+			const domRows = [];
+			libDomains.forEach(function(d) {
+				const t = urlTrafficFor(tableDoc, live, d);
+				if (!allDomains && !(t.bytes > 0 || t.flows > 0))
+					return;
+				domRows.push({
+					label: rawDomains ? String(d) : bareRule(d),
+					raw: rawDomains,
+					bytes: t.bytes,
+					down: t.down,
+					up: t.up,
+					flows: t.flows
+				});
 			});
+			const devs = factAgg(list, function(f) { return f.mac || f.dev; });
+			const peers = factAgg(list, function(f) { return f.peer; });
+			const blocks = [];
+			if (entry && entry.cat)
+				blocks.push(E('p', { 'class': 'cbi-section-descr' }, [
+					_('Category') + ': ' + entry.cat
+				]));
+			blocks.push(E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]));
+			blocks.push.apply(blocks, factTable(tableDoc, _('Domains'),
+				[ _('Domain'), _('Total Downstream Traffic'), _('Total Upstream Traffic') ],
+				domRows, function(x) {
+					return [ x.raw ? x.label : domainCell(tableDoc, x.label),
+					         num(fmtBytes(x.down), Number(x.down) || 0), num(fmtBytes(x.up), Number(x.up) || 0) ];
+				}, limit));
+			blocks.push.apply(blocks, factTable(tableDoc, _('Devices in use'),
+				factDeviceHeaders(tableDoc),
+				devs, function(u) { return factDeviceCells(tableDoc, u); }, limit));
+			blocks.push.apply(blocks, factTable(tableDoc, _('Peers'),
+				[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
+				peers, function(p) {
+					return [ peerCell(tableDoc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
+				}, limit));
+			factModalReplace(modal, name, blocks);
 		});
-		const devs = factAgg(list, function(f) { return f.mac || f.dev; });
-		const peers = factAgg(list, function(f) { return f.peer; });
-		const blocks = [];
-		if (entry && entry.cat)
-			blocks.push(E('p', { 'class': 'cbi-section-descr' }, [
-				_('Category') + ': ' + entry.cat
-			]));
-		blocks.push(E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]));
-		blocks.push.apply(blocks, factTable(doc, _('Domains'),
-			[ _('Domain'), _('Total Downstream Traffic'), _('Total Upstream Traffic') ],
-			domRows, function(x) {
-				return [ x.raw ? x.label : domainCell(doc, x.label),
-				         num(fmtBytes(x.down), Number(x.down) || 0), num(fmtBytes(x.up), Number(x.up) || 0) ];
-			}, limit));
-		blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
-			factDeviceHeaders(doc),
-			devs, function(u) { return factDeviceCells(doc, u); }, limit));
-		blocks.push.apply(blocks, factTable(doc, _('Peers'),
-			[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
-			peers, function(p) {
-				return [ peerCell(doc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
-			}, limit));
-		factModalOpen(name, blocks);
-	});
 }
 
 function miniTable(headers, rows, emptyText) {
@@ -3930,6 +4200,7 @@ return baseclass.extend({
 	safeSourceRoute: safeSourceRoute,
 	sourceRoute: sourceRoute,
 	appCell: appCell,
+	activeAppsCell: activeAppsCell,
 	urlAppCell: urlAppCell,
 	trafficAppItems: trafficAppItems,
 	trafficDomainItems: trafficDomainItems,
@@ -3972,7 +4243,11 @@ return baseclass.extend({
 	onlineDevices: onlineDevices,
 	ioText: ioText,
 	famBytes: famBytes,
-	loadFacts: loadFacts,
+	buildFactsQueryArgv: buildFactsQueryArgv,
+	factQueryLimit: factQueryLimit,
+	queryFactsStrict: queryFactsStrict,
+	queryColdFacts: queryColdFacts,
+	loadModalFacts: loadModalFacts,
 	trafficAppDetailModal: trafficAppDetailModal,
 	trafficUrlDetailModal: trafficUrlDetailModal,
 	trafficDomainDetailModal: trafficDomainDetailModal,

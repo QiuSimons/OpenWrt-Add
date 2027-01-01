@@ -1474,6 +1474,9 @@ static void try_identify(struct collector *c, struct flow *f, const struct pkt_i
             if (c->rf && c->rf->has_ipcache_col &&
                 !(rules_app_cache_flags(c->rf, id) & APP_F_IPCACHE))
                 cache_ok = 0;
+            /* 公网主动打进内网且内网无任何回包（单向扫描）不写关联表，避免扫描器复用源端口污染多个目标端口。 */
+            if (!to_server && f->bytes_c2s == 0)
+                cache_ok = 0;
             if (cache_ok) {
                 if (pi->ipver == 4) {
                     ipmap_put(ntohl(*(const uint32_t *)(to_server ? pi->dst.v4
@@ -1777,7 +1780,8 @@ void collector_feed(struct collector *c, const uint8_t *buf, uint32_t caplen,
      * 本条流自己的载荷解析得到（payload_best_domain，长度与 IP 字面量都过滤过），
      * 有值就不该借别人的归属。 */
     if (f->state != FLOW_IDENTIFIED && !f->domain[0] &&
-        (key.proto == 6 || key.proto == 17)) {
+        (key.proto == 6 || key.proto == 17) &&
+        (to_server || f->bytes_c2s > 0)) {
         uint16_t inherited = 0;
         if (pi.ipver == 4) {
             const void *srv = to_server ? (const void *)pi.dst.v4

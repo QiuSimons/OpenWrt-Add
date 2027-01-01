@@ -120,6 +120,8 @@ define Package/appdpi
   #     不划算，所以只列为推荐包。
   DEPENDS:=+libpcap +zlib +libgcc1 +tc-full +kmod-sched-core +kmod-sched-bpf \
            +ca-bundle +uclient-fetch +appdpi-rulepack
+  # 互斥声明只写在 appdpi-lite 一侧：OpenWrt 会把它翻成 Kconfig 的
+  # depends on，两侧都写会生成递归依赖，defconfig 直接报错。
 endef
 
 define Package/appdpi/description
@@ -205,6 +207,13 @@ define Build/Compile
 		CFLAGS="$(TARGET_CFLAGS) $(TARGET_CPPFLAGS) -O2" \
 		APPDPI_BUILD="$(APPDPI_BUILD)" \
 		LDLIBS="-lpcap -lz"
+	$(MAKE) -C $(PKG_BUILD_DIR) \
+		$(TARGET_CONFIGURE_OPTS) \
+		CC="$(TARGET_CC)" \
+		CFLAGS="$(TARGET_CFLAGS) $(TARGET_CPPFLAGS) -O2" \
+		APPDPI_BUILD="$(APPDPI_BUILD)" \
+		LDLIBS="-lpcap -lz" \
+		LITE=1 TARGET_BIN=appdpi-lite OBJ_SUFFIX=.lite
 endef
 
 define Package/appdpi/install
@@ -236,4 +245,75 @@ define Package/appdpi/install
 	$(INSTALL_DIR) $(1)/etc/appdpi/state
 endef
 
+define Package/appdpi-lite
+  SECTION:=net
+  CATEGORY:=Network
+  SUBMENU:=Traffic Control
+  TITLE:=设备级应用识别与流量统计（精简监控版，无内核模块依赖）
+  URL:=https://github.com/appdpi/appdpi
+  # 与完整版不同，精简版只保留识别、统计与日志能力，不依赖 tc / nft /
+  # 内核模块；规则库仍是启动硬依赖，缺了引擎会直接退出。
+  DEPENDS:=+libpcap +zlib +libgcc1 +appdpi-rulepack
+  CONFLICTS:=appdpi
+endef
+
+define Package/appdpi-lite/description
+设备级应用识别与流量统计精简监控版，只做应用识别、统计与日志外发，
+不包含限速与阻断功能，也不依赖任何内核模块。
+endef
+
+define Package/appdpi-lite/conffiles
+/etc/config/appdpi
+endef
+
+define Package/appdpi-lite/postinst
+#!/bin/sh
+# 配置是 conffile，升级不会自动覆盖。旧版默认把规则库/域名库放在别的
+# 文件名下，重命名后配置里的路径可能已不存在，新引擎会报"规则库不存在"
+# 并停在未启动状态——真机升级时实际踩到过。这里只在这一种情况下，到原
+# 目录里找同扩展名的文件并把配置指过去；用户自定义且仍然有效的路径不动。
+if command -v uci >/dev/null 2>&1; then
+	for key in rulepack urlpack; do
+		old=$$(uci -q get appdpi.main.$$key 2>/dev/null) || old=""
+		[ -n "$$old" ] || continue
+		[ -f "$$old" ] && continue
+		dir=$${old%/*}
+		suffix=$${old##*.}
+		new=""
+		for f in "$$dir"/*."$$suffix"; do
+			[ -f "$$f" ] && new="$$f" && break
+		done
+		[ -n "$$new" ] && uci set "appdpi.main.$$key=$$new"
+	done
+	if [ -n "$$(uci changes appdpi 2>/dev/null)" ]; then
+		uci commit appdpi >/dev/null 2>&1 || true
+	fi
+fi
+# 地理库改为随软件包升级：清掉旧版本留下的每日自动更新任务与脚本，
+# 免得升级后还在后台下载、覆盖软件包提供的库文件。
+rm -f /usr/lib/appdpi/geoip-cron.sh /usr/lib/appdpi/geoip-auto.sh
+if [ -f /etc/crontabs/root ] && grep -q '# appdpi-geoip' /etc/crontabs/root; then
+	grep -v '# appdpi-geoip' /etc/crontabs/root > /etc/crontabs/root.tmp 2>/dev/null
+	mv /etc/crontabs/root.tmp /etc/crontabs/root
+	chmod 600 /etc/crontabs/root
+	/etc/init.d/cron reload >/dev/null 2>&1 || /etc/init.d/cron restart >/dev/null 2>&1
+fi
+[ -x /etc/init.d/appdpi ] || exit 0
+/etc/init.d/appdpi enable >/dev/null 2>&1
+/etc/init.d/appdpi restart >/dev/null 2>&1 || /etc/init.d/appdpi start >/dev/null 2>&1
+exit 0
+endef
+
+define Package/appdpi-lite/install
+	$(INSTALL_DIR) $(1)/usr/bin
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/appdpi-lite $(1)/usr/bin/appdpi
+	$(INSTALL_DIR) $(1)/etc/init.d
+	$(INSTALL_BIN) ./files/appdpi.init $(1)/etc/init.d/appdpi
+	$(INSTALL_DIR) $(1)/etc/config
+	$(INSTALL_CONF) ./files/appdpi.config $(1)/etc/config/appdpi
+	$(INSTALL_DIR) $(1)/etc/appdpi/geoip
+	$(INSTALL_DIR) $(1)/etc/appdpi/state
+endef
+
 $(eval $(call BuildPackage,appdpi))
+$(eval $(call BuildPackage,appdpi-lite))

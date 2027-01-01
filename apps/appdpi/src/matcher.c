@@ -342,22 +342,26 @@ static uint16_t match_pcdn_proto(struct dpi_ctx *ctx)
                 memcmp(p, "\x4e\x09\x87\xa0\x87\xa0\x38\xbc", 8) == 0)
                 return APP_PCDN_OTHER;
 
-            /* 2281：首包头长自洽的四种形态。 */
-            if (p[0] == 0x13 && len >= 33 &&
-                (p[1] == 0x01 || p[1] == 0x02) &&
-                (((uint32_t)p[2] << 8) | p[3]) == len)
-                return APP_PCDN_DOUYIN;
-            if (p[0] == 0x12 && len >= 4 &&
-                (p[1] >= 0x01 && p[1] <= 0x03) &&
-                (((uint32_t)p[2] << 8) | p[3]) == len)
-                return APP_PCDN_DOUYIN;
-            if (p[0] == 0x00 && len >= 20 &&
-                len == (((uint32_t)p[2] << 8) | p[3]) + 20u &&
-                p[4] == 0x02 && p[5] == 0x12)
-                return APP_PCDN_DOUYIN;
-            if (p[0] == 0x01 && len >= 4 && len <= 255 &&
-                p[2] == 0x00 && p[3] == len)
-                return APP_PCDN_DOUYIN;
+            /* 2281：首包头长自洽的四种形态。
+             * 只在客户端发往服务端时匹配，且排除 2123（GTP-C）等标准
+             * 控制端口，避免公网入站扫描包误命中。 */
+            if (ctx->to_server && ctx->dport != 2123 && ctx->sport != 2123) {
+                if (p[0] == 0x13 && len >= 33 &&
+                    (p[1] == 0x01 || p[1] == 0x02) &&
+                    (((uint32_t)p[2] << 8) | p[3]) == len)
+                    return APP_PCDN_DOUYIN;
+                if (p[0] == 0x12 && len >= 4 &&
+                    (p[1] >= 0x01 && p[1] <= 0x03) &&
+                    (((uint32_t)p[2] << 8) | p[3]) == len)
+                    return APP_PCDN_DOUYIN;
+                if (p[0] == 0x00 && len >= 20 &&
+                    len == (((uint32_t)p[2] << 8) | p[3]) + 20u &&
+                    p[4] == 0x02 && p[5] == 0x12)
+                    return APP_PCDN_DOUYIN;
+                if (p[0] == 0x01 && len >= 16 && len <= 255 &&
+                    p[2] == 0x00 && p[3] == len)
+                    return APP_PCDN_DOUYIN;
+            }
         }
 
         /* 2353：两个端口上的固定报文头。 */

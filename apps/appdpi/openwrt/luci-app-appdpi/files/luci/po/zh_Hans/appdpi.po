@@ -2470,6 +2470,15 @@ msgstr "条"
 msgid "No data for this application in the current snapshot."
 msgstr "当前快照里还没有这个应用的数据。"
 
+msgid "Querying historical records..."
+msgstr "正在查询历史记录…"
+
+msgid "Detailed peer/domain records have expired; showing cumulative device summary."
+msgstr "详细的对端/域名记录已过期，下面显示累计设备汇总。"
+
+msgid "Devices that used this application"
+msgstr "使用过的设备"
+
 msgid "No data for this group in the current snapshot."
 msgstr "当前快照里还没有这个分组的数据。"
 
@@ -2485,11 +2494,11 @@ msgstr "条。"
 msgid "Maximum rows on each traffic detail total table. Sorted by recent activity; default 200, allowed 1-1000. This is a display limit, not the fact-store capacity."
 msgstr "流量详情每张总表最多显示多少行。按最近活动排序，默认 200，范围 1–1000。这只是显示上限，不是事实集容量。"
 
-msgid "Maximum rows in each popup sub-table of the traffic detail page. Default 32, allowed 1-1000; the popup still reports the total number of matching rows."
-msgstr "流量详情每个弹窗子表最多显示多少行。默认 32，范围 1–1000；弹窗仍会报告命中的总行数。"
+msgid "Maximum rows in each popup sub-table of the traffic detail page, and also the per-application retention limit in the in-memory fact store (oldest records of that application are evicted first). Default 32, allowed 1-1000."
+msgstr "流量详情各弹窗子表最多显示的行数，同时作为单个应用在内存事实集中的保留上限（超出时优先淘汰该应用最旧记录）。默认 32，允许 1-1000。"
 
-msgid "Fact-store capacity: how many recent flow relationships are retained for popup history and device-page domain-library app rows. Default 4096, allowed 256-65536. This is separate from the display limits above."
-msgstr "事实集容量：为弹窗历史与设备页域名库应用行保留多少条最近流关系。默认 4096，范围 256–65536。它与上面的显示上限分开。"
+msgid "Upper limit of historical flow relationships aggregated in memory (range 256-65536). Detail records are queried from the engine on demand and are not written to a snapshot file."
+msgstr "内存中聚合保存的历史流关系上限（范围 256–65536）；明细记录按需向引擎查询，不写入快照文件。"
 
 msgid "Traffic Detail Total Rows"
 msgstr "流量详情总表行数"
@@ -2497,8 +2506,8 @@ msgstr "流量详情总表行数"
 msgid "Popup Detail Rows"
 msgstr "弹窗明细行数"
 
-msgid "Fact Set Capacity"
-msgstr "事实集容量"
+msgid "Historical Detail Retention Limit"
+msgstr "历史明细保留上限"
 
 msgid "Memory Limit (MB)"
 msgstr "内存上限（MB）"

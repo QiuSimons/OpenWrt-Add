@@ -1,0 +1,119 @@
+{
+ "luci-app-appdpi": {
+  "description": "appdpi 状态读取与精简版监控配置",
+  "read": {
+   "file": {
+    "/etc/appdpi/appdpi.rulepack": [
+     "read"
+    ],
+    "/tmp/appdpi/status.json": [
+     "read"
+    ],
+    "/tmp/run/appdpi/status.json": [
+     "read"
+    ],
+    "/usr/share/appdpi/apps.json": [
+     "read"
+    ],
+    "/var/run/appdpi/status.json": [
+     "read"
+    ],
+    "/etc/appdpi/geoip/*": [
+     "read"
+    ],
+    "/usr/bin/appdpi facts *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi series *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi geoip *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi cdn *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi urlpack *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi rules *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi custom *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi storage *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi version": [
+     "exec"
+    ],
+    "/etc/init.d/appdpi *": [
+     "exec"
+    ],
+    "/bin/sh /usr/lib/appdpi/update-geoip.sh *": [
+     "exec"
+    ],
+    "/bin/sh /usr/lib/appdpi/data-update.sh *": [
+     "exec"
+    ]
+   },
+   "ubus": {
+    "file": [
+     "list",
+     "stat",
+     "read"
+    ]
+   },
+   "uci": [
+    "appdpi"
+   ]
+  },
+  "write": {
+   "file": {
+    "/usr/bin/appdpi facts *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi series *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi geoip *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi cdn *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi urlpack *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi rules *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi custom *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi storage *": [
+     "exec"
+    ],
+    "/usr/bin/appdpi version": [
+     "exec"
+    ],
+    "/etc/init.d/appdpi *": [
+     "exec"
+    ],
+    "/bin/sh /usr/lib/appdpi/update-geoip.sh *": [
+     "exec"
+    ],
+    "/bin/sh /usr/lib/appdpi/data-update.sh *": [
+     "exec"
+    ],
+    "/etc/config/appdpi": [
+     "write"
+    ]
+   },
+   "uci": [
+    "appdpi"
+   ]
+  }
+ }
+}

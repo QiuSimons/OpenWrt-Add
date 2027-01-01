@@ -42,13 +42,13 @@
 
 流量展示分为五层，避免把有限窗口临时拼成累计数：
 
-- **事实集**（`src/facts.c`、运行期 `facts.jsonl`）：一条流一条关系事实，包含活跃流与已结算流，按 `flow_id` 去重、按最近活动淘汰；用于关系明细弹窗与设备页域名库应用行，容量由 `fact_cap` 控制，重启清空。
+- **事实集**（`src/facts.c`）：活跃流按 `flow_id` 精确投影，流结算后按 `(ipver, dev, app_id, domain, peer)` 聚合，同一关系只保留一行；容量满时按应用公平淘汰，每个曾出现的应用保底最近 2 条已结算关系。用于关系明细弹窗与设备页域名库应用行，容量由 `fact_cap` 控制，重启清空；只保留在内存，不写快照文件。
 - **实时集**：当前活跃流、设备在线状态、速率与活跃连接数，只回答“现在”。
 - **累计集**：`app_stat`、`domain_stat`、`peer_stat`、`dev_app_stat` 以及端口、域名设备关系等累计表，启动以来累计；总表的流量、流数和最近活动从这里直接输出，不由事实集反算。
 - **持久历史**：`series` 趋势、流量日志与 applog spool，保持既有格式；跨重启保存。
 - **静态规则数据**：规则库、`apps.json`、配置、GeoIP/CDN/URL 库；不是流量统计。
 
-流量详情总表每类最多 `total_max` 行，按最近活动排序；弹窗按 `detail_max` 行截断，并在弹窗内显示匹配总数。`status.json` 的 `traffic_*` 小节（含 `traffic_dev_apps`、`traffic_urls`）是设备详情、在线用户、规则库域名列表与流量详情的唯一状态来源；不再输出旧 `apps`/`app_detail`/`domains`/`url`/`peers`/`flows`/`live_flows`/`port_stat`/`cc_stat`/`isp_stat` 段。`facts.jsonl` 与 `status.json` 同目录、同一 `seq`，不写入持久目录。
+流量详情总表每类最多 `total_max` 行，按最近活动排序；弹窗按 `detail_max` 行截断，并在弹窗内显示匹配总数。`status.json` 的 `traffic_*` 小节（含 `traffic_dev_apps`、`traffic_urls`）是设备详情、在线用户、规则库域名列表与流量详情的唯一状态来源；不再输出旧 `apps`/`app_detail`/`domains`/`url`/`peers`/`flows`/`live_flows`/`port_stat`/`cc_stat`/`isp_stat` 段。完整事实集由同目录 `ctl.sock` 上的 `appdpi facts query` 按需查询，不写入快照文件（仅在线抓包且 `--report > 0` 时启动，权限 0600）。
 
 applog 的六类日志字段与触发算法不因数据分层改变；日志序列化仍由累计集供给，格式保持兼容。
 

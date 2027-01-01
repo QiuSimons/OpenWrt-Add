@@ -25,6 +25,7 @@ appdpi version
 | `rules` | 按应用号查看规则库中的规则 |
 | `custom` | 管理用户自定义应用 |
 | `urlpack` | 查看域名库内容 |
+| `facts` | 通过本地 Unix 域套接字按需查询历史关系明细 |
 
 ## 离线回放
 
@@ -69,6 +70,29 @@ appdpi version
 - `--cdn <文件>`：附加 CDN 归属
 - `--block-mode nft|none`：阻断模式
 - `--log-dir <目录>`、`--log-http <地址>`、`--log-syslog <地址>`：日志外发目标
+
+## 配置文件
+
+`capture` 支持用 `--config <路径>` 从配置文件读取启动参数：
+
+```sh
+./appdpi capture --config /etc/appdpi/appdpi.conf
+```
+
+配置文件每行一项，格式为 `key = value`；`key` 是去掉 `--` 的选项名，也可直接用 `--选项名`，其中的 `_` 会按 `-` 处理。空行与 `#` 开头的注释行会被忽略，值首尾可用一对 `"` 或 `'` 包裹。布尔开关（如 `linklocal`、`medium-hookers`、`json`）写 `1`/`true`/`yes`/`on` 开启，写 `0`/`false`/`no`/`off` 关闭；可重复的 `geoip` 写成多行。配置文件内不能再写 `config`。
+
+命令行参数优先于配置文件：两者可同时使用，同一个选项以命令行上的值为准。OpenWrt 服务由 `/etc/init.d/appdpi` 将启动参数写入 `/var/run/appdpi/appdpi.conf`（权限 `0600`），再仅以 `--config` 启动引擎。
+
+## 事实明细查询
+
+在线抓包且启用周期报告（`--report > 0`）时，引擎在 `--out` 同目录监听本地 Unix 域套接字 `ctl.sock`（权限 `0600`，退出时清理）。事实集只保留在引擎内存，明细统一通过 `facts query` 按需查询：
+
+```sh
+appdpi facts query --output /var/run/appdpi/status.json \
+    --app 5 --domain example.com --limit 100
+```
+
+`--output` 默认 `/var/run/appdpi/status.json`，并据此推导 `ctl.sock` 路径。`--app`、`--domain`、`--peer`、`--dev` 均可选，过滤条件为精确匹配；`--limit` 默认 `256`，上限 `2048`。命令把服务端返回的 JSONL 原样写到标准输出，与服务端通信超时为 2 秒，正常查询在 20 ms 内完成。没有周期报告（`--report 0`）或离线 `--pcap` 回放模式不启动套接字。
 
 ## 规则查询
 

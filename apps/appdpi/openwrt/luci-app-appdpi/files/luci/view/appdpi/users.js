@@ -58,57 +58,6 @@ return view.extend({
 	 * 只看 conns 会漏掉 UDP——DNS 这类请求没有连接概念，但速率不为零；
 	 * 只看速率会漏掉刚建好、还没跑满一个采样周期的连接。 */
 
-
-	/* 某终端此刻在跑哪些应用。按流量从大到小——连接多但全是小包的噪声
-	 * 不该排在前面。
-	 *
-	 * 应用来自累计 traffic_dev_apps（按设备×应用的汇总，不随总表截断丢行）；
-	 * 按 MAC 合并双栈地址，没有 MAC 时退回地址列表。 */
-	activeApps: function (doc, dev, names) {
-		const ip = (dev && dev.ip) || '';
-		const mac = (dev && dev.mac) || '';
-		const addrs = (dev && Array.isArray(dev.addrs)) ? dev.addrs : [];
-		const mine = function (x) {
-			if (!x)
-				return false;
-			if (mac && x.mac)
-				return x.mac === mac;
-			return x.dev === ip || addrs.indexOf(x.dev) >= 0;
-		};
-
-		const seen = {};
-		((doc && doc.traffic_dev_apps) || []).forEach(function (a) {
-			if (!mine(a) || !a.app_id)
-				return;
-			const e = seen[a.app_id] ||
-				(seen[a.app_id] = { id: a.app_id, bytes: 0 });
-			e.bytes += a.bytes || 0;
-		});
-
-		const list = Object.keys(seen).map(function (k) { return seen[k]; });
-		if (!list.length)
-			return '';
-
-		list.sort(function (a, b) { return b.bytes - a.bytes; });
-		/* 应用名做成可点：这里是"这台设备此刻在跑什么"，点开就能看到它连了
-		 * 哪些对端、访问了哪些域名，比只给一个名字有用得多。 */
-		const parts = list.slice(0, 4).map(function (e) {
-			return E('a', {
-				'href': 'javascript:void(0)',
-				'click': function () { aui.trafficAppDetailModal(doc, e.id); }
-			}, [ aui.appLabel(names, e.id) ]);
-		});
-
-		/* 逗号拼回一行：原来 join 成字符串，现在元素之间要自己插分隔符 */
-		const out = [];
-		parts.forEach(function (el, i) {
-			if (i)
-				out.push('、');
-			out.push(el);
-		});
-		return out;
-	},
-
 	render: function (data) {
 		const self = this;
 		const root = E('div', {});
@@ -227,14 +176,9 @@ return view.extend({
 					 * "开了多久"，这一列说明"刚才还在不在动"——两者一起看
 					 * 才分得清一台挂着长连接却不干活的机器 */
 					aui.num(aui.ago(d.last), d.last),
-					/* 有活跃应用时返回的是元素数组（应用名可点），
-					 * 没有时是空串——别把空数组塞进 td，那会是一个空单元格
-					 * 而不是一个 "-" */
-					cell((function (ap) {
-						if (!ap || (Array.isArray(ap) && !ap.length))
-							return '-';
-						return Array.isArray(ap) ? E('span', {}, ap) : ap;
-					})(self.activeApps(doc, d, names)))
+					/* 活跃应用与概览「在线设备」共用 aui.activeAppsCell：
+					 * 按最近活动时间排序，最多 5 个，应用名可点开详情 */
+					aui.activeAppsCell(doc, d, names, 5)
 				);
 				return row;
 			});
