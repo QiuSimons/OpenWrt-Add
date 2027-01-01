@@ -1,5 +1,7 @@
 # tcp-bbr3
 
+R8 在 STARTUP 中检查重传反馈是否足以再次计入带宽平台，不引入新参数。主要针对丢包和 ACK 抖动下的异常早退，并不保证每条连接提速。该源码包未在目标路由器部署。
+
 OpenWrt 内核模块 `kmod-tcp-bbr3`，注册的 TCP 拥塞控制算法名为 `bbr3`。基于 [hrimfaxi/tcp_bbr_modules](https://github.com/hrimfaxi/tcp_bbr_modules/tree/c5c557584175b5fed8939bf91ec249aed158597d)。
 
 仅影响本机发送的 TCP 数据，包括本机代理建立的连接。纯路由、NAT 转发和 QUIC 不受影响。下载方向的拥塞控制由远端发送方决定。

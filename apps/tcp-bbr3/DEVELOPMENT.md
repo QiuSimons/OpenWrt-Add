@@ -2,7 +2,13 @@
 
 ## 补丁顺序
 
-`001-build-compat.patch` 适配主线内核接口和外置模块构建。`002-probe-recovery.patch` 管理连接状态、发布诊断快照并调整带宽探测。两份补丁必须依次应用到 Makefile 指定的上游提交。
+`001-build-compat.patch` 适配主线内核接口和外置模块构建。`002-probe-recovery.patch` 管理连接状态、发布诊断快照并调整带宽探测。`003-startup-feedback.patch` 限制重传反馈的重复计数。三份补丁必须依次应用到 Makefile 指定的上游提交。
+
+## STARTUP 反馈独立性
+
+增长判定和轮次边界仍沿用 R7。首次未增长计数记录 `tcp_mstamp`；后续仅当采样关联重传、minRTT 已知、距上次有效计数不足 minRTT 且 ACK 阶段也不足 minRTT 时，跳过本次未增长计数。与上次计数或 ACK 侧任一跨度达到 minRTT 就放行。不丢弃速率样本，不改变丢包或 ECN 退出判定。
+
+`cycle_mstamp` 在 STARTUP 之外仍由带宽探测阶段写入。计数归零后不使用旧时间戳；首次计数会覆盖它。新增判断位于非应用受限、未达增长门槛的轮次起点，不新增每连接状态。完整回归还覆盖增长重置、时间边界、未知 minRTT 和 PROBE_BW 时钟隔离。
 
 ## 带宽探测
 

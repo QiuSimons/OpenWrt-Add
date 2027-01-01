@@ -1,0 +1,24 @@
+--- a/tcp_bbr3.c
++++ b/tcp_bbr3.c
+@@ -2032,6 +2032,21 @@
+ 	}
+ 	if (!bbr->round_start)
+ 		return;
++	/* A retransmit can advance the delivery round while only the
++	 * send phase covers a full RTT. Do not count another plateau
++	 * observation inside that RTT without fresh ACK evidence.
++	 * cycle_mstamp is otherwise idle in STARTUP.
++	 */
++	if (bbr->mode == BBR_STARTUP) {
++		u64 now = tcp_sk(sk)->tcp_mstamp;
++
++		if (bbr->full_bw_cnt && rs->is_retrans &&
++		    bbr->min_rtt_us != ~0U &&
++		    now - bbr->cycle_mstamp < bbr->min_rtt_us &&
++		    tcp_stamp_us_delta(now, rs->prior_mstamp) < bbr->min_rtt_us)
++			return;
++		bbr->cycle_mstamp = now;
++	}
+ 	++bbr->full_bw_cnt;
+ 	bbr->full_bw_now = bbr->full_bw_cnt >= full_cnt;
+ 	bbr->full_bw_reached |= bbr->full_bw_now;

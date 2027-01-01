@@ -75,11 +75,15 @@ struct tcp_plb_state {
 };
 struct sock;
 struct rate_sample {
+    u64 prior_mstamp;
+    bool is_retrans;
     u32 acked_sacked, prior_in_flight, delivered_ce, prior_delivered;
     long interval_us, rtt_us;
     int delivered, losses;
     bool is_app_limited, is_ack_delayed;
 };
+static inline u32 tcp_stamp_us_delta(u64 now, u64 then)
+{ return now > then ? (u32)(now - then) : 0; }
 struct tcp_bbr_info {
     u32 bbr_bw_lo, bbr_bw_hi, bbr_min_rtt, bbr_pacing_gain, bbr_cwnd_gain;
 };
@@ -94,6 +98,7 @@ static u32 tcp_jiffies32;
 #define WARN_ONCE(cond, ...) assert(!(cond))
 #define tcp_packets_in_flight(tp) ((tp)->inflight)
 struct tcp_sock {
+    u64 tcp_mstamp;
     u32 delivered, mss_cache, inflight, app_limited;
 };
 struct sock {
@@ -192,6 +197,57 @@ int main(void)
     union tcp_cc_info out;
     struct bbr_context ctx = {0};
     bool update = true;
+
+    /* Short retransmit ACK phases do not prove a second plateau. */
+    reset();
+    b.mode = BBR_STARTUP;
+    b.round_start = 1;
+    b.full_bw = 100;
+    ctx.sample_bw = 110;
+    rs.is_retrans = true;
+    sk.tp.tcp_mstamp = (1ULL << 32) - 50000;
+    rs.prior_mstamp = sk.tp.tcp_mstamp - 1000;
+    bbr_check_full_bw_reached(&sk, &rs, &ctx);
+    CHECK(b.full_bw_cnt == 1);
+    sk.tp.tcp_mstamp += 99999;
+    rs.prior_mstamp = sk.tp.tcp_mstamp - 1000;
+    bbr_check_full_bw_reached(&sk, &rs, &ctx);
+    CHECK(b.full_bw_cnt == 1);
+    sk.tp.tcp_mstamp++;
+    bbr_check_full_bw_reached(&sk, &rs, &ctx);
+    CHECK(b.full_bw_cnt == 2);
+    rs.prior_mstamp = sk.tp.tcp_mstamp - b.min_rtt_us;
+    bbr_check_full_bw_reached(&sk, &rs, &ctx);
+    CHECK(b.full_bw_now && b.full_bw_reached);
+
+    reset();
+    b.mode = BBR_STARTUP;
+    b.round_start = 1;
+    b.full_bw = 100;
+    b.full_bw_cnt = 1;
+    sk.tp.tcp_mstamp = 5000;
+    bbr_check_full_bw_reached(&sk, &rs, &ctx);
+    CHECK(b.full_bw_cnt == 2); /* not a retransmit */
+    rs.is_retrans = true;
+    ctx.sample_bw = 125;
+    bbr_check_full_bw_reached(&sk, &rs, &ctx);
+    CHECK(!b.full_bw_cnt && b.full_bw == 125);
+    ctx.sample_bw = 0;
+    b.full_bw_cnt = 1;
+    b.min_rtt_us = ~0U;
+    bbr_check_full_bw_reached(&sk, &rs, &ctx);
+    CHECK(b.full_bw_cnt == 2);
+
+    reset();
+    b.full_bw = 100;
+    b.round_start = 1;
+    b.full_bw_cnt = 1;
+    rs.is_retrans = true;
+    b.cycle_mstamp = 42;
+    sk.tp.tcp_mstamp = 50;
+    bbr_check_full_bw_reached(&sk, &rs, &ctx);
+    CHECK(b.full_bw_cnt == 2 && b.cycle_mstamp == 42);
+
 
     reset();
     rs.prior_in_flight = 256;
@@ -391,6 +447,7 @@ def main():
         assert "!bbr_rs_lost(rs)" in function(source, "bbr_run_fast_path")
         assert "bbr_priv(sk)->diag_bw_valid = false;" in source
         helpers = [
+            "bbr_reset_full_bw", "bbr_check_full_bw_reached",
             "bbr_max_bw", "bbr_bw", "bbr_rate_bytes_per_sec",
             "bbr_is_inflight_too_high", "bbr_handle_inflight_too_high",
             "bbr_update_gains", "bbr_probe_rtt_cwnd", "bbr_update_min_rtt",
