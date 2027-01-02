@@ -13,8 +13,6 @@
 		}
 	},
 	"admin/status/appdpi/device": {
-		"title": "设备详情",
-		"order": 11,
 		"action": {
 			"type": "view",
 			"path": "appdpi/device"

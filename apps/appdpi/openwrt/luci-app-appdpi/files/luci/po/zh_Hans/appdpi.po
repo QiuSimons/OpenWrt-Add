@@ -381,6 +381,9 @@ msgstr "目标"
 msgid "Detected Applications"
 msgstr "识别应用"
 
+msgid "Detailed view"
+msgstr "详细显示"
+
 msgid "Device Details"
 msgstr "设备详情"
 
@@ -1301,6 +1304,9 @@ msgstr "保留天数必须是非负整数："
 msgid "Retransmissions"
 msgstr "重传"
 
+msgid "Redirecting to online clients..."
+msgstr "正在跳转到在线用户..."
+
 msgid "Suspected relay node"
 msgstr "疑似转发节点（行为统计，非确认）"
 
@@ -1817,8 +1823,8 @@ msgstr "该应用在规则库里没有静态判据。它仍可能由协议栈（
 msgid "Rows the engine keeps for applications, domains, peers and connections; the overview, pop-ups and detail pages share them. Default 100; anything beyond this count is truncated, and values above 200 are not recommended for the reason given above."
 msgstr "引擎为应用、域名、对端、连接各保留的行数，概览、弹窗与详情页共用。默认 100，超出此项目数的部分会被截断，但不建议设为超过 200 的值，原因同上。"
 
-msgid "Rows shown in each overview table. Default 10; a larger value shows more, but do not exceed 200: an oversized response makes the page render slower and can even make the data request be refused."
-msgstr "概览页每张表显示的行数。默认 10，调大后显示更完整，但不建议设为超过 200 的值，过大的数据返回会使页面渲染更慢，甚至导致数据拒绝返回。"
+msgid "Rows shown in each overview table. Default 10; a larger value shows more complete results."
+msgstr "概览页每张表显示的行数。默认 10，调大后显示更完整。"
 
 msgid "Enforcement"
 msgstr "执行层"

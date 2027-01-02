@@ -534,7 +534,7 @@ return view.extend({
 
 		return E('div', { 'class': 'cbi-section' }, [
 			E('h3', { 'class': 'appdpi-h3-split' }, [
-				moreLink('device', null, _('Online Devices')),
+				moreLink('users', null, _('Online Devices')),
 				truncatedHint(rows.length, aui.overviewRows())
 			]),
 			aui.scrollX(tbl)

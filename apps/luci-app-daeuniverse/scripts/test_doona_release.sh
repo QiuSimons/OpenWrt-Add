@@ -100,4 +100,18 @@ if install_tag v0.2.0 2>/dev/null; then echo "Allowed mismatched archive" >&2; e
 mkdir "$work/fresh"
 doona_check_update "https://github.com/Zakkaus/doona/releases/download/v1.0.0/doona-1.0.0.tar.gz" "$work/new" "$work/fresh"
 [ "$(doona_installed_tag "$work/fresh")" = v1.0.0 ]
+
+mkdir -p "$work/compact/assets"
+echo 'versionText:"0.1.0-rc10"' > "$work/compact/assets/index-ui.js"
+doona_check_update "https://github.com/Zakkaus/doona/releases/download/v0.1.0-rc.10/doona-0.1.0-rc.10.tar.gz" "$work/old" "$work/compact"
+
+# API, pagination and fallback share one deadline.
+(
+    deadline=75; workdir=$work; prefix=
+    doona_now() { echo 72; }
+    curl() { while [ "$1" != --max-time ]; do shift; done; [ "$2" -eq 3 ]; }
+    doona_fetch https://github.com/Zakkaus/doona/releases
+    doona_now() { echo 75; }
+    if doona_fetch https://github.com/Zakkaus/doona/releases 2>/dev/null; then exit 1; fi
+)
 echo "Doona release selection tests passed"

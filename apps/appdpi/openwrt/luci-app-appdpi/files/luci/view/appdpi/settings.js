@@ -685,7 +685,7 @@ return view.extend({
 			E('div', { 'class': 'cbi-value-field' }, [
 				rowsEl,
 				E('div', { 'class': 'cbi-value-description' }, [
-					_('Rows shown in each overview table. Default 10; a larger value shows more, but do not exceed 200: an oversized response makes the page render slower and can even make the data request be refused.')
+					_('Rows shown in each overview table. Default 10; a larger value shows more complete results.')
 				])
 			])
 		]);

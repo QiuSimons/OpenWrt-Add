@@ -43,6 +43,9 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v7
 
+      - name: Run host regression tests before building
+        run: bash scripts/check.sh
+
       - name: Generate version metadata
         id: meta
         shell: bash
@@ -92,14 +95,13 @@ jobs:
 
           sdks=()
           for major in "${majors[@]}"; do
-            latest=$(echo "$tags" | grep -E "^${major}\.[0-9.]+$" | sort -V | tail -n 1 || true)
-            [ -z "$latest" ] && latest=$(echo "$tags" | grep -E "^${major}\." | sort -V | tail -n 1 || true)
+            latest=$(printf '%s\n' "$tags" | grep -E "^${major}[.][0-9]+[.][0-9]+$" | sort -V | tail -n 1 || true)
 
             if [ -n "$latest" ]; then
               echo "OpenWrt ${major} -> ${latest}"
               sdks+=("$latest")
             else
-              echo "::error::No OpenWrt release tag found for major: ${major}"
+              echo "::error::No stable OpenWrt release tag found for major: ${major}"
               exit 1
             fi
           done
@@ -113,7 +115,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch:
+        arch: &package_archs
           - aarch64_generic
           - x86_64
 
@@ -172,9 +174,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch:
-          - aarch64_generic
-          - x86_64
+        arch: *package_archs
 
     steps:
       - name: Checkout source
@@ -222,11 +222,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch:
-          - aarch64_generic
-          - x86_64
+        arch: *package_archs
         sdk: ${{ fromJson(needs.prepare.outputs.sdks) }}
 
+    env:
+      FEEDNAME: packages_ci
+      PACKAGES: honk dae ${{ matrix.arch == 'x86_64' && 'luci-app-daeuniverse' || '' }}
+      NO_REFRESH_CHECK: true
+      NO_SHFMT_CHECK: true
     steps:
       - name: Checkout source
         uses: actions/checkout@v7
@@ -268,20 +271,12 @@ jobs:
         env:
           CONTAINER: docker.io/openwrt/sdk
           ARCH: ${{ matrix.arch }}-${{ matrix.sdk }}
-          FEEDNAME: packages_ci
-          PACKAGES: honk dae ${{ matrix.arch == 'x86_64' && 'luci-app-daeuniverse' || '' }}
-          NO_REFRESH_CHECK: true
-          NO_SHFMT_CHECK: true
 
       - name: Build packages (failsafe)
         if: steps.sdk.outputs.source != 'upstream'
         shell: bash
         env:
           SDK_IMAGE: ${{ steps.sdk.outputs.image }}
-          FEEDNAME: packages_ci
-          PACKAGES: honk dae ${{ matrix.arch == 'x86_64' && 'luci-app-daeuniverse' || '' }}
-          NO_REFRESH_CHECK: true
-          NO_SHFMT_CHECK: true
         run: bash .github/actions/sdk-failsafe/run-upstream-entrypoint.sh
 
       - name: Prepare renamed artifacts

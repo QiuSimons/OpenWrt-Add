@@ -46,7 +46,7 @@ runs:
           echo "source=upstream" >> "$GITHUB_OUTPUT"
           echo "image=${upstream}" >> "$GITHUB_OUTPUT"
         else
-          echo "::warning::SDK image ${upstream} is not published; building ${SDK_VERSION} from the official tarball."
+          echo "::warning::SDK image ${upstream} could not be confirmed after retries; building ${SDK_VERSION} from the official tarball."
           bash "${GITHUB_ACTION_PATH}/build-official-sdk-image.sh" "$SDK_ARCH" "$SDK_VERSION" "$local_image"
           echo "source=official-tarball" >> "$GITHUB_OUTPUT"
           echo "image=${local_image}" >> "$GITHUB_OUTPUT"

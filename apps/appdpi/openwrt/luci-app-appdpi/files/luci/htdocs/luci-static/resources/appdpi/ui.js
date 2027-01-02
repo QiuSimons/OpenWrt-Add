@@ -24,7 +24,7 @@ const MAX_MS = 300000;
 /* 静态资源版本号：打包安装时由 openwrt/luci-app-appdpi/Makefile 按
  * $(PKG_VERSION)-$(PKG_RELEASE) 改写。改用"发版即换 URL"而不是每次
  * 加载换时间戳：同一版本内静态文件不变，浏览器可以正常复用缓存。 */
-const ASSET_VER = '20270101';
+const ASSET_VER = '20270102';
 
 /* ---------- 快照读取 ---------- */
 

@@ -5,6 +5,7 @@ set -e
 init="$(dirname "$0")/../luci-app-daeuniverse/root/etc/init.d/daeuniverse"
 exec unshare --user --map-root-user --mount --propagation private "${TEST_SHELL:-sh}" -e -s -- "$init" <<'TEST'
 extra_command() { :; }
+IPKG_INSTROOT=$(cd "$(dirname "$1")/../.." && pwd)
 . "$1"
 get_wan_dns() { printf '%s\n' "$wan"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -65,6 +66,81 @@ if hijack_resolv_conf; then fail "write verification failure ignored"; fi
 check_snapshot rollback 192.0.2.3
 restore_resolv_conf
 check_snapshot second_stop 127.0.0.1
+
+# Replace sleep only inside the isolated namespace. Absolute targets are
+# observed through the shell function's local offset, not wall-clock time.
+IPKG_INSTROOT=/tmp
+mkdir -p /tmp/var/lock
+hijack_resolv_conf startup
+[ ! -e "$RESOLV_FILE.retry" ] || fail "scheduled a retry with WAN already available"
+restore_resolv_conf
+
+# Simulate the extra pipe descriptor rcS passes alongside stdout/stderr.
+mkfifo /tmp/boot-pipe
+exec 7<>/tmp/boot-pipe
+sleep() {
+    [ ! -p /proc/self/fd/7 ] || exit 1
+    echo "$offset" >> /tmp/probes
+    if [ "$offset" = "$ready_at" ]; then wan=192.0.2.40; fi
+}
+wan=
+ready_at=15
+hijack_resolv_conf startup
+exec 7>&-
+wait "$!"
+check_snapshot delayed_WAN 192.0.2.40
+[ "$(xargs < /tmp/probes)" = "5 15" ] || fail "did not stop after successful retry"
+restore_resolv_conf
+
+for ready_at in 60 never; do
+    : > /tmp/probes
+    hijack_resolv_conf startup
+    wait "$!"
+    [ "$(xargs < /tmp/probes)" = "5 15 35 60" ] || fail "wrong retry schedule"
+    if [ "$ready_at" = 60 ]; then
+        check_snapshot final_retry 192.0.2.40
+    else
+        check_snapshot timeout 119.29.29.29
+        grep -Fxq "nameserver 223.5.5.5" "$jail" || fail "lost secondary fallback"
+    fi
+    restore_resolv_conf
+done
+
+# Simulate the final deadline without waiting a minute. The bounded probe
+# may legitimately return after crossing the next second.
+hijack_resolv_conf
+echo late > "$RESOLV_FILE.retry"
+(
+    dns_uptime() { cat /tmp/uptime; }
+    echo 100 > /tmp/uptime
+    sleep() { echo $((100 + offset)) > /tmp/uptime; }
+    get_wan_dns() {
+        [ "$(dns_uptime)" = 160 ] || return 0
+        echo 161 > /tmp/uptime
+        echo 192.0.2.60
+    }
+    retry_wan_dns late 100 "$(cat "$RESOLV_FILE")"
+)
+check_snapshot late_result 192.0.2.60
+restore_resolv_conf
+
+# A restart can reuse both the inode and the kernel mount ID. The first
+# worker must not replace a later start's identical fallback snapshot.
+ready_at=never
+hijack_resolv_conf startup
+wait "$!"
+old_generation=$(cat "$RESOLV_FILE.retry")
+old_snapshot=$(cat "$RESOLV_FILE")
+restore_resolv_conf
+hijack_resolv_conf startup
+wait "$!"
+read -r now rest < /proc/uptime
+ready_at=5
+( retry_wan_dns "$old_generation" "${now%%.*}" "$old_snapshot" )
+check_snapshot stale_worker 119.29.29.29
+restore_resolv_conf
+[ ! -e "$RESOLV_FILE.retry" ] || fail "retry generation survived stop"
+unset -f sleep
 
 # A failed bind or read-only remount must not leave jailed readers on WAN DNS.
 mount() {

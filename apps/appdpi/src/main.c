@@ -1035,13 +1035,10 @@ static uint32_t g_ndarows;
 
 static struct dev_row *g_devrows;
 static uint32_t g_ndev;
-/* 趋势图的在线用户数。由设备段写完 devices.json 后顺手数出来，下一拍
- * 采样点取用（同一线程，无共享）。不能直接数设备表：表项只增不删，
- * IPv6 隐私地址轮换一次就多一行，按全表数会随运行时间单调上涨。 */
+/* 趋势图的在线用户数。每次采样点按当前统计表实时数出并同步到这里，
+ * 不依赖设备段输出，无人打开页面时也不会停在旧值。 */
 static uint32_t g_live_devs, g_live_devs4, g_live_devs6;
-/* 上面三个数是否已经由至少一次设备段输出算过。进程刚起来时在线标记还都是
- * 0（它们由设备段输出维护），这一拍不写用户字段——写 0 会在图上留一个
- * "用户掉到 0"的假点，缺字段才是诚实的"还没有数据"。 */
+/* 是否已经完成过至少一次在线用户计数。 */
 static int g_live_seeded;
 /* 采集线程的活统计表指针：主线程在启动采集前赋值、停掉采集后清零。
  * 日志填充只从它读设备 MAC，控制线程写快照不再改写这个全局。 */
@@ -2632,8 +2629,40 @@ static void app_bytes_acc_cb(const struct app_stat *a, void *arg)
     }
 }
 
-static void series_sample(struct report_ctx *rc, const struct collect_counters *ccp,
-                          int64_t flow_count)
+static void hostinfo_refresh_throttled(void);
+
+/* 按与 collect_dev 相同的在线判定统计当前在线的地址数。
+ * 表项只增不删，不能按全表数，必须逐条走在线状态判定。 */
+struct live_count_ctx {
+    struct stats *st;
+    uint32_t devs, devs4, devs6;
+};
+
+static void count_live_dev(const struct dev_stat *d, void *arg)
+{
+    struct live_count_ctx *ctx = arg;
+    if (!filter_match(d->ipver, d->addr))
+        return;
+    int64_t now_ref = g_report_now_ms > 0 ? g_report_now_ms : now_realtime_ms();
+    int present = g_hi && hostinfo_present(g_hi, d->ipver, d->addr);
+    int traffic = d->last_seen > 0 &&
+                  now_ref - d->last_seen <= (int64_t)g_live_hold_s * 1000;
+    int ident_ok = g_pcap_file != NULL || present || d->conns >= 1;
+    int hit = traffic && ident_ok;
+    int expired = d->last_seen <= 0 ||
+                  now_ref - d->last_seen > (int64_t)g_live_grace_s * 1000;
+    int live = stats_dev_live(ctx->st, d->ipver, d->addr, hit, expired);
+    if (!live)
+        return;
+    ctx->devs++;
+    if (d->ipver == 4)
+        ctx->devs4++;
+    if (d->ipver == 6 && !pkt_addr_is_private(6, d->addr))
+        ctx->devs6++;
+}
+
+static void series_sample(struct report_ctx *rc, struct stats *st,
+                          const struct collect_counters *ccp, int64_t flow_count)
 {
     struct collect_counters cc = *ccp;
     struct series_point p;
@@ -2641,7 +2670,7 @@ static void series_sample(struct report_ctx *rc, const struct collect_counters *
     memset(&p, 0, sizeof(p));
 
     struct rate_sum rs = { (int64_t)time(NULL), 0, 0 };
-    stats_foreach_dev(rc->st, sum_dev_rate, &rs);
+    stats_foreach_dev(st, sum_dev_rate, &rs);
     p.has_bps = 1;
     p.bpsin = rs.in;
     p.bpsout = rs.out;
@@ -2671,17 +2700,20 @@ static void series_sample(struct report_ctx *rc, const struct collect_counters *
      * 它的 total 到容量就停住，图上于是出现一条爬到 4096 就再也不动的线 */
     p.has_flow = 1;
     p.flow = flow_count > 0 ? (uint64_t)flow_count : 0;
-    /* 趋势图数的是"当前在线"，不是设备表里的历史条目：表项只增不删，
-     * IPv6 隐私地址轮换一次就多一条，按全表画会随运行时间单调上涨。
-     * 计数在设备段输出时按 devices.json 的同一个 live 标记数出（上一拍
-     * 的结果，晚一个报告间隔），与面板"在线用户"是同一套判定。 */
-    if (g_live_seeded) {
-        p.has_devs = 1;
-        p.devs = g_live_devs;
-        p.has_users = 1;
-        p.devs4 = g_live_devs4;
-        p.devs6 = g_live_devs6;
-    }
+    /* 趋势图数的是"当前在线"，与面板"在线用户"用同一套判定，直接按
+     * 当前快照实时统计，不再等设备段输出，避免无人打开页面时停在旧值。 */
+    hostinfo_refresh_throttled();
+    struct live_count_ctx lctx = { .st = st };
+    stats_foreach_dev(st, count_live_dev, &lctx);
+    g_live_devs = lctx.devs;
+    g_live_devs4 = lctx.devs4;
+    g_live_devs6 = lctx.devs6;
+    g_live_seeded = 1;
+    p.has_devs = 1;
+    p.devs = lctx.devs;
+    p.has_users = 1;
+    p.devs4 = lctx.devs4;
+    p.devs6 = lctx.devs6;
 
     if (dt > 0) {
         /* 应用速率：stats 只记累计字节，这里与上一次采样比出增量。
@@ -2693,7 +2725,7 @@ static void series_sample(struct report_ctx *rc, const struct collect_counters *
             /* 首帧只记基线，不产生速率：否则第一次采样会把开机以来的累计
              * 字节全算成这一秒的速率，图上出现一个假尖峰 */
             inited = 1;
-            app_rate_base(rc->st, last_bytes);
+            app_rate_base(st, last_bytes);
         }
         /* 与上面对齐：采集器累计字节差算出这一窗口的总速率，未知流量
          * 的减法要跟应用速率用同一个窗口 */
@@ -2701,7 +2733,7 @@ static void series_sample(struct report_ctx *rc, const struct collect_counters *
         uint64_t total_bps = (uint64_t)((double)(cc.bytes - last_bytes_total)
                                        * 8.0 / dt);
         last_bytes_total = cc.bytes;
-        app_rate_fill(rc->st, last_bytes, dt, total_bps, &p);
+        app_rate_fill(st, last_bytes, dt, total_bps, &p);
     }
 
     if (g_meta.iface)
@@ -2732,8 +2764,6 @@ static int64_t now_realtime_ms(void)
 {
     return (int64_t)time(NULL) * 1000;
 }
-
-static void hostinfo_refresh_throttled(void);
 
 struct ip_emit_ctx {
     int n;
@@ -3184,7 +3214,7 @@ static void report_sample(struct report_ctx *rc, struct stats *st,
     if (!rc)
         return;
     if (rc->series)
-        series_sample(rc, cc, flow_count);
+        series_sample(rc, st, cc, flow_count);
     /* 四类快照各有自己的间隔：原来只判 logx_on，等于把 --log-ip 10 忽略成了
      * report 的 5 秒，配置里写的间隔根本没被用上。生成后只刷本类，避免把
      * flow/dns 的批量缓冲一起冲掉。 */

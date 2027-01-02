@@ -77,7 +77,7 @@ Honk 默认 DNS 使用上游新版 Tier 2 管线（`cache {}`、`resolver {}` �
 
 ### 1. 预编译 `honk-core`
 
-需要 Rust、`zig`、`bpf-linker`、`cargo-zigbuild`、`clang`、`llvm` 与 `file`。`honk/honk_toolchain.sh` 按 honk 的 commit 读取 bpf-linker 版本和校验和，CI 使用最新版 Zig。
+需要 Rust、`zig`、`bpf-linker`、`cargo-zigbuild`、`clang`、`llvm` 与 `file`。`honk/honk_toolchain.sh` 按 honk 的 commit 读取 bpf-linker 版本和校验和，CI 固定使用最近验证过的 Zig 0.17.1。
 
 ```bash
 ./honk/build_honk_core.sh x86_64
@@ -107,6 +107,12 @@ make package/luci-app-daeuniverse/compile V=s
 ```
 
 在 `menuconfig` 中取消 `DAEU_WITH_HONK` 或 `DAEU_WITH_DAE` 可只打包一个核心。仅安装 dae 时，首次启用前在全局设置中选择 dae。每个核心的默认预编译输出只保留最后一次构建的架构；需要同时保存两个架构时，用第二个参数指定不同输出路径。
+
+### 4. 本地回归检查
+
+在 Linux 仓库根目录运行 `bash scripts/check.sh`，需要 Bash、Node.js 18+、Git、静态 C 编译环境、`file` 和可创建独立挂载命名空间的 `unshare`。有 `ucode` 时也会运行 API 重建测试。DNS 测试只操作隔离命名空间中的临时挂载，不操作主机的 DNS。
+
+两个构建脚本都需要仓库中的 `scripts/core_build.sh`，请保留完整的仓库目录结构。
 
 ## CI 缓存
 

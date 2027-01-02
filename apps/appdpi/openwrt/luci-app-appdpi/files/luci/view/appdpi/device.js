@@ -244,6 +244,9 @@ return view.extend({
 		this.ip = queryArg('ip');
 		this.mac = queryArg('mac');
 		this.fam = queryArg('fam');
+		/* 无参访问不再需要设备列表：直接跳转到「在线用户」，不读快照与 UCI */
+		if (!this.ip && !this.mac)
+			return Promise.resolve({});
 		return Promise.all([
 			aui.loadSnapshot(fs),
 			aui.loadUci(),
@@ -727,262 +730,6 @@ return view.extend({
 		]);
 	},
 
-	/* 侧边菜单里的"设备详情"入口不带 ip 参数，而这一页是按 ip 过滤的。
-	 * 没参数时列一张设备表让用户挑：报一句"缺少 ip 参数"看起来像是页面
-	 * 坏了，其实只是入口没有上下文。 */
-	renderPicker(raw) {
-		const root = E('div', {});
-		/* 设备多的时候翻表格找一台很难：列表按流量排序，找"192.168.123.100"
-		 * 得一行一行看。搜索框与「在线用户」页同款、同位置（表格右上、居右），
-		 * 输入即过滤，不需要点按钮。 */
-		let keyword = '';
-		let last = raw;
-
-		const draw = function(data) {
-			last = data;
-			while (root.firstChild)
-				root.removeChild(root.firstChild);
-
-			const doc = this.parse(data);
-			const bn = aui.banners(aui.health(doc));
-			if (bn)
-				root.appendChild(bn);
-
-			if (!doc) {
-				root.appendChild(this.notFound(
-					_('Failed to read the status file. Make sure the service is running: /etc/init.d/appdpi status')));
-				return;
-			}
-
-			/* 未加载 MAC 厂商库时整列不画：设备行上没有 mfg 字段 */
-			const showMfg = aui.ouiLoaded(doc);
-
-			/* 在线优先，其次按累计流量降序。
-			 *
-			 * 引擎已经按这个顺序输出（cmp_dev），但这里又排了一次、只按
-			 * 流量——离线设备只要历史流量大就会插到在线设备前面，看起来
-			 * 像排序坏了。面板不能假设引擎的顺序，所以自己排一遍，规则
-			 * 与 cmp_dev 保持一致。 */
-			/* 没有任何身份的行不进选择表：既没有 MAC，也没有在用地址。
-			 * 引擎新版本已经不再产出这种行（残留地址的统计行），但升级
-			 * 过程中面板可能读到旧快照；这种行画出来就是一行点不开的
-			 * 「离线设备」，认不出是谁、也进不去详情页，直接跳过。 */
-			const devs = (doc.devices || []).filter(function(d) {
-				return d.mac || aui.hasAddr(d);
-			}).sort(function(a, b) {
-				const la = a.live ? 1 : 0;
-				const lb = b.live ? 1 : 0;
-				if (la !== lb)
-					return lb - la;
-				const sa = (Number(a.in_bytes) || 0) + (Number(a.out_bytes) || 0);
-				const sb = (Number(b.in_bytes) || 0) + (Number(b.out_bytes) || 0);
-				if (sa !== sb)
-					return sb - sa;
-				return String(a.ip || '').localeCompare(String(b.ip || ''));
-			}).filter(function (d) {
-				if (!keyword)
-					return true;
-				const hay = [ d.ip, d.mac, d.hostname, d.mfg, d.mfg_raw ]
-					.concat(Array.isArray(d.addrs) ? d.addrs : [])
-					.join(' ').toLowerCase();
-				return hay.indexOf(keyword.toLowerCase()) >= 0;
-			});
-
-			if (!devs.length) {
-				root.appendChild(this.notFound(keyword
-					? _('No matching device.')
-					: _('No device data yet.')));
-				return;
-			}
-
-			const heads = [
-				E('th', { 'class': 'th' }, [ _('Device') ]),
-				E('th', { 'class': 'th' }, [ _('Hostname / MAC') ])
-			];
-			if (showMfg)
-				heads.push(E('th', { 'class': 'th' }, [ _('Manufacturer') ]));
-			heads.push(
-				E('th', { 'class': 'th' }, [ _('Active Connection Count') ]),
-				E('th', { 'class': 'th' }, [ _('Handshake RTT') ]),
-				E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
-				E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
-				E('th', { 'class': 'th' }, [ _('Online Time') ]),
-				E('th', { 'class': 'th' }, [ _('Last Activity') ])
-			);
-			const tbl = E('table', { 'class': 'table' }, [
-				E('tr', { 'class': 'tr table-titles' }, heads)
-			]);
-
-			/* 设备选择表的「握手时延」格：两行固定形态。
-			 * 第一行 RTT 与客户端段（两段拼一起才是一次完整握手）；
-			 * 第二行 MSS 与重传，用同一档淡色。整格两行是刻意的：
-			 * 挤一行会把这一列顶到 277 px，表宽超过视口就多一条横向
-			 * 滚动条；交给自动折行又会把分隔符甩到行尾。 */
-			const buildRttCell = function(d) {
-				const dim = { 'class': 'appdpi-nowrap', 'style': 'opacity:.7' };
-				const line1 = [ E('span', { 'class': 'appdpi-nowrap' },
-					[ (d.rtt_ms != null) ? (d.rtt_ms.toFixed(1) + ' ms') : '-' ]) ];
-				if (d.clnt_ms != null)
-					line1.push(E('span', dim, [ ' + ' + d.clnt_ms.toFixed(1) + ' ms' ]));
-				const line2 = [];
-				if (d.mss != null)
-					line2.push(E('span', dim, [ 'MSS ' + String(d.mss) ]));
-				if (d.retrans > 0) {
-					if (line2.length)
-						line2.push(E('span', dim, [ ' · ' ]));
-					line2.push(E('span', dim, [ _('Retransmissions') + ' ' + String(d.retrans) ]));
-				}
-				/* SYN TTL 多数投票：客户端 SYN 的 IP TTL 均值，对照 OS
-				 * 家族（Linux 64 / Windows 128 / 嵌入式 255）。诊断列。 */
-				if (d.syn_ttl != null && d.syn_ttl > 0) {
-					if (line2.length)
-						line2.push(E('span', dim, [ ' · ' ]));
-					line2.push(E('span', dim, [ 'TTL ' + String(d.syn_ttl) ]));
-				}
-				const kids = line1.slice();
-				/* 逐个 push：把数组整个当成子节点会被 E() 拼成
-				 * `[object HTMLSpanElement]` 写进格子（真机上出现过）。 */
-				if (line2.length) {
-					kids.push(E('br'));
-					line2.forEach(function(k) { kids.push(k); });
-				}
-				return E('td', { 'class': 'td' }, kids);
-			};
-
-			const rows = devs.map(function(d) {
-				/* 一台设备一行：引擎按 MAC 把 v4/v6 与换过的地址并到 addrs，
-				 * 这里照「在线用户」的样子分上下两行显示——只看主地址的话，
-				 * 一条 v6 记录的设备会像是"只有 v6"。 */
-				/* 主地址可能不在 addrs 里：引擎按 MAC 合并 v4/v6 行时，
-				 * 若这一行的主地址是 v6 而并进了一个 v4，它会把 v4 提成
-				 * ip、并把它从 addrs 里删掉（避免同一条地址显示两遍）。
-				 * 只渲染 addrs 的话主地址就整个看不见了，面板却还在说
-				 * "另有 1 个地址未列出"——少的那个就是它。这里补回去。 */
-				/* 离线设备没有在用地址（引擎把 ip 清空），但详情页仍要能
-				 * 打开：按 MAC 进，明细按 MAC 过滤。a 为 null 时用 label
-				 * 当链接文字，不带 ip 参数。 */
-				const link = function(a, label) {
-					if (a === null || a === undefined) {
-						if (!d.mac)
-							return E('span', {}, [ label || _('Offline device') ]);
-						return E('a', {
-							'href': aui.deviceUrl({ mac: d.mac })
-						}, [ label || _('Offline device') ]);
-					}
-					return E('a', {
-						'href': aui.deviceUrl({
-							ip: a,
-							mac: d.mac,
-							fam: a.indexOf(':') >= 0 ? '6' : '4'
-						})
-					}, [ aui.addrEl(a) ]);
-				};
-				/* 地址格统一由 aui.addrCell 画（每族默认一个，其余折叠在「 +」后） */
-				const addrCell = aui.addrCell(d, link);
-				/* 离线设备的速率、连接数、握手样本都停在最后一次在线时的
-				 * 数值上——把它们照原样列出来，看着像这台机器此刻还连着
-				 * 几十条、时延还是 31 ms。那是历史残留，不是现状：连接数
-				 * 与握手时延两列对离线设备写「-」，与「在线用户」页只列
-				 * 在线设备的口径对上。 */
-				const offline = !d.live;
-				const row = [
-					addrCell,
-					/* 名称在上、MAC 在下；认不出来只写 MAC——这一列不能空着。 */
-					E('td', { 'class': 'td' }, [ aui.devLabelCell(d) ])
-				];
-				if (showMfg)
-					row.push(aui.mfgCell(d));
-				row.push(
-					offline ? aui.num('-') : aui.num(String(d.conns != null ? d.conns : 0)),
-					/* 时延与重传挤在一格：设备表已经 7 列，再加两列在窄屏上
-					 * 会把地址列压成竖排。没有样本只写 "-" */
-					/* 两行：上面握手两段时延，下面 MSS 与重传。
-					 * 挤成一行时这一列要 277 px（四段加起来 `31.9 ms + 2.0 ms
-					 * · MSS 1446 · 重传 47`），表宽被推过视口、页面多一条横向
-					 * 滚动条；靠自动折行又会把分隔符甩到行尾。固定两行既不
-					 * 顶宽，断点也确定。没有样本时只写 `-`。 */
-					offline ? E('td', { 'class': 'td' }, [ '-' ]) : buildRttCell(d),
-					aui.num(d.in_h || aui.fmtBytes(d.in_bytes), d.in_bytes),
-					aui.num(d.out_h || aui.fmtBytes(d.out_bytes), d.out_bytes),
-					aui.num(aui.fmtDuration(d.online_ms), d.online_ms),
-					aui.num(aui.ago(d.last), d.last)
-				);
-				return row;
-			});
-
-			aui.fillTable(tbl, rows, E('em', {}, [ _('No devices') ]));
-			root.appendChild(aui.scrollX(tbl));
-		}.bind(this);
-
-		const ctl = aui.control(null, function() { timer.restart(); });
-
-				/* 手动刷新也保留横向滚动位置：与自动刷新同一条路径 */
-		/* 视图实例先存下来：repaint 里是直接调用 fn()，没有接收者，
-		 * 靠 .bind(this) 拿不到 view（早先自动刷新每跳一次就在这里抛
-		 * TypeError，只是抛在 draw 之后，页面看着还在刷新） */
-		const view = this;
-		const refresh = function() { return aui.repaint(root, refreshBody); };
-		const refreshBody = function() {
-			return aui.loadSnapshot(fs).then(function(d) {
-				draw(d);
-				const doc = view.parse(d);
-				if (doc && doc.meta && doc.meta.ts)
-					ctl.setStamp(doc.meta.ts);
-			}.bind(this));
-		};
-
-		/* 刷新按钮交给 control 排在间隔下拉框右边，不再独占一行 */
-		ctl.el.appendChild(E('button', {
-			'class': 'btn cbi-button cbi-button-action',
-			'style': 'margin-left:.45em',
-			'click': ui.createHandlerFn(this, refresh)
-		}, [ _('Refresh') ]));
-
-		const timer = aui.poll(refresh, root);
-
-		/* 与「在线用户」页同一个位置：表格右上、居右。两页的搜索框做同一件事，
-		 * 位置一样就不用在两个页面上找两遍。 */
-		const search = E('input', {
-			'type': 'text',
-			'class': 'cbi-input-text appdpi-search',
-			'placeholder': aui.ouiLoaded(this.parse(raw))
-				? _('Filter by IP, hostname, MAC or manufacturer')
-				: _('Filter by IP, hostname or MAC'),
-			'input': function (ev) {
-				keyword = ev.target.value.trim();
-				draw(last);
-			},
-			'keyup': function (ev) {
-				if (ev.key === 'Escape') {
-					ev.target.value = '';
-					keyword = '';
-					draw(last);
-				}
-			}
-		});
-
-		draw(raw);
-
-		const first = this.parse(raw);
-		if (first && first.meta && first.meta.ts)
-			ctl.setStamp(first.meta.ts);
-
-		return aui.page([
-			aui.styleLink(),
-			E('div', { 'class': 'cbi-section' }, [
-				aui.head(_('Device Details'), ctl.el),
-				E('p', { 'class': 'cbi-section-descr' },
-					[ _('Every device seen since the service started, ordered by total traffic. Click an address for its own applications, peers and connections.') ])
-			]),
-			/* 搜索框进主体那张卡片：它过滤的就是这张表，单独的盒子在
-			 * Footstrap 下会多出一条边框 */
-			E('div', { 'class': 'cbi-section' }, [
-				E('div', { 'class': 'appdpi-search-row' }, [ search ]),
-				root
-			])
-		]);
-	},
-
 	/* 设备级限速与阻断：都写进策略，不另开一套 tc 命令。
 	 *
 	 * 原来这里走 `appdpi rate --dev <ip>`，直接给自己建 tc 类树。问题是同一件
@@ -1080,8 +827,12 @@ return view.extend({
 	render(data) {
 		/* load() 同时给了快照与 uci：限速要用 uci 里的 LAN 接口名 */
 		const raw = (data && data.raw !== undefined) ? data.raw : data;
-		if (!this.ip && !this.mac)
-			return this.renderPicker(raw);
+		if (!this.ip && !this.mac) {
+			window.location.replace(L.url('admin/status/appdpi/users'));
+			return E('div', { 'class': 'cbi-section' }, [
+				E('p', {}, [ _('Redirecting to online clients...') ])
+			]);
+		}
 
 		const first = this.parse(raw);
 		const lite = Boolean((data && data.lite) || isLiteDoc(first));

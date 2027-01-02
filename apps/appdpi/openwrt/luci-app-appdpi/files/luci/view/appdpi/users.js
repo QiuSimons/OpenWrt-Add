@@ -31,6 +31,42 @@ function makeTable(heads, nowrap) {
 	]);
 }
 
+/* 「握手时延」格：两行固定形态。
+ * 第一行 RTT 与客户端段（两段拼一起才是一次完整握手）；
+ * 第二行 MSS 与重传、TTL，用同一档淡色。整格两行是刻意的：
+ * 挤一行会把这一列顶宽，表宽超过视口就多一条横向滚动条；
+ * 交给自动折行又会把分隔符甩到行尾。没有样本时只写 "-"。 */
+function buildRttCell(d) {
+	const dim = { 'class': 'appdpi-nowrap', 'style': 'opacity:.7' };
+	const line1 = [ E('span', { 'class': 'appdpi-nowrap' },
+		[ (d.rtt_ms != null) ? (d.rtt_ms.toFixed(1) + ' ms') : '-' ]) ];
+	if (d.clnt_ms != null)
+		line1.push(E('span', dim, [ ' + ' + d.clnt_ms.toFixed(1) + ' ms' ]));
+	const line2 = [];
+	if (d.mss != null)
+		line2.push(E('span', dim, [ 'MSS ' + String(d.mss) ]));
+	if (d.retrans > 0) {
+		if (line2.length)
+			line2.push(E('span', dim, [ ' · ' ]));
+		line2.push(E('span', dim, [ _('Retransmissions') + ' ' + String(d.retrans) ]));
+	}
+	if (d.syn_ttl != null && d.syn_ttl > 0) {
+		if (line2.length)
+			line2.push(E('span', dim, [ ' · ' ]));
+		line2.push(E('span', dim, [ 'TTL ' + String(d.syn_ttl) ]));
+	}
+	const kids = line1.slice();
+	/* 逐个 push：把数组整个当成子节点会被 E() 拼成
+	 * `[object HTMLSpanElement]` 写进格子（真机上出现过）。 */
+	if (line2.length) {
+		kids.push(E('br'));
+		line2.forEach(function (k) { kids.push(k); });
+	}
+	const td = E('td', { 'class': 'td' }, kids);
+	td.dataset.sort = (d.rtt_ms != null) ? String(d.rtt_ms) : '-1';
+	return td;
+}
+
 return view.extend({
 	load: function () {
 		/* 一起把 DHCP 租约与 UCI 读进来：主机名一列靠租约、自定义备注名
@@ -67,6 +103,13 @@ return view.extend({
 		 * 刷新来的新数据冲掉了 */
 		let latest = data;
 		let keyword = '';
+		/* 视图模式只对当前浏览器生效；没存过或值不是 '1' 一律按简洁模式。 */
+		let detailMode = false;
+		try {
+			detailMode = (localStorage.getItem('appdpi.users.detail') === '1');
+		} catch (e) {
+			detailMode = false;
+		}
 
 		const draw = function (raw) {
 			if (raw !== undefined)
@@ -163,17 +206,29 @@ return view.extend({
 				];
 				if (showMfg)
 					row.push(aui.mfgCell(d));
+				const io = aui.ioText(d);
 				row.push(
-					/* 这一页列最多（九个），数字格必须自己挂不换行的类：
+					/* 数字格必须自己挂不换行的类：
 					 * `8.39 Mbps`、`1.00 MB / 512.00 KB` 在窄列里都会被
 					 * 断成两行，读数时得先拼回去 */
-					aui.num(String(d.conns || 0)),
+					aui.num(String(d.conns || 0))
+				);
+				if (detailMode)
+					row.push(buildRttCell(d));
+				row.push(
+					/* 上下行速率拆成独立两列，各自按原始 bps 排序 */
 					aui.num(aui.fmtRate(d.in_bps || 0), d.in_bps || 0),
-					aui.num(aui.fmtRate(d.out_bps || 0), d.out_bps || 0),
-					aui.num((function (io) {
-						return io.down + ' / ' + io.up;
-					})(aui.ioText(d))),
-					aui.num(aui.fmtDuration(d.online_ms || 0), d.online_ms || 0),
+					aui.num(aui.fmtRate(d.out_bps || 0), d.out_bps || 0)
+				);
+				if (detailMode) {
+					row.push(
+						/* 累计上下行同样独立成列，按原始字节数排序 */
+						aui.num(io.down, d.in_bytes || 0),
+						aui.num(io.up, d.out_bytes || 0),
+						aui.num(aui.fmtDuration(d.online_ms || 0), d.online_ms || 0)
+					);
+				}
+				row.push(
 					/* 最近活动：最后一次看到它发包的时刻。在线时长说明
 					 * "开了多久"，这一列说明"刚才还在不在动"——两者一起看
 					 * 才分得清一台挂着长连接却不干活的机器 */
@@ -188,15 +243,31 @@ return view.extend({
 			const heads = [ _('Client'), _('Hostname / MAC') ];
 			if (showMfg)
 				heads.push(_('Manufacturer'));
-			heads.push(
-				_('Active Connection Count'),
-				_('Download Rate'), _('Upload Rate'), _('Total Download / Upload'),
-				_('Online Time'), _('Last Activity'), _('Active Applications')
-			);
-			/* 主机名/供应商/累计/在线时长/最近活动这几列的表头都是短词，
-			 * 在窄列里会被逐字竖排；「活跃应用」本来就长，允许它换行。
-			 * 插入「制造商」列后，nowrap 的列下标整体后移一格。 */
-			const tbl = makeTable(heads, showMfg ? [ 1, 2, 6, 7, 8 ] : [ 1, 5, 6, 7 ]);
+			heads.push(_('Active Connection Count'));
+			if (detailMode) {
+				heads.push(
+					_('Handshake RTT'), _('Download Rate'), _('Upload Rate'),
+					_('Total Downstream Traffic'), _('Total Upstream Traffic'),
+					_('Online Time')
+				);
+			} else {
+				heads.push(_('Download Rate'), _('Upload Rate'));
+			}
+			heads.push(_('Last Activity'), _('Active Applications'));
+			/* 主机名/供应商/握手时延/实时速率/累计/在线时长/最近活动这几列
+			 * 的表头都是短词，在窄列里会被逐字竖排；「活跃应用」本来就长，
+			 * 允许它换行。插入「制造商」列后，nowrap 的列下标整体后移一格。
+			 * 简洁模式 8 列：Client, Hostname, [Mfg], Conns, Down, Up, Last, Apps；
+			 * 详细模式 12 列：Client, Hostname, [Mfg], Conns, RTT, Down, Up,
+			 * TotalDown, TotalUp, Online, Last, Apps。 */
+			let nowrap;
+			if (detailMode) {
+				nowrap = showMfg ? [ 1, 2, 4, 5, 6, 7, 8, 9, 10 ]
+					: [ 1, 3, 4, 5, 6, 7, 8, 9 ];
+			} else {
+				nowrap = showMfg ? [ 1, 2, 4, 5, 6 ] : [ 1, 3, 4, 5 ];
+			}
+			const tbl = makeTable(heads, nowrap);
 			aui.fillTable(tbl, rows, E('em', {}, [ _('No online clients') ]));
 			root.appendChild(aui.scrollX(tbl));
 
@@ -256,6 +327,21 @@ return view.extend({
 			}
 		});
 
+		const detailToggle = E('input', { 'type': 'checkbox' });
+		detailToggle.checked = detailMode;
+		detailToggle.addEventListener('change', function () {
+			detailMode = !!detailToggle.checked;
+			try {
+				localStorage.setItem('appdpi.users.detail', detailMode ? '1' : '0');
+			} catch (e) {
+				/* 隐私模式等场景下 localStorage 不可用，仅本次会话生效 */
+			}
+			draw();
+		});
+		const detailLabel = E('label', {
+			'class': 'appdpi-detail-toggle'
+		}, [ detailToggle, _('Detailed view') ]);
+
 		return aui.page([
 			aui.styleLink(),
 			/* 刷新条跟标题同一行，搜索框单独一行、靠右：它管的是下面那张
@@ -269,7 +355,7 @@ return view.extend({
 				])
 			]),
 			E('div', { 'class': 'cbi-section' }, [
-				E('div', { 'class': 'appdpi-search-row' }, [ search ]),
+				E('div', { 'class': 'appdpi-search-row' }, [ search, detailLabel ]),
 				root
 			])
 		]);
