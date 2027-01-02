@@ -133,6 +133,47 @@ class SnapshotTest(unittest.TestCase):
         self.assertTrue((self.src / "openwrt/appdpi-cdn/Makefile").read_text().startswith("DATA_VERSION:=2025.01.01\n"))
         self.assertFalse((self.src / "openwrt/appdpi-oui/Makefile").read_text().startswith("DATA_VERSION:=2025.01.01\n"))
 
+    def test_discover_by_version_not_directory(self):
+        current = self.src / "openwrt"
+        db = current / "new-provider"
+        db.mkdir()
+        (db / "Makefile").write_text("PKG_VERSION = ${DATA_VERSION}\n")
+        other = current / "geoip-viewer"
+        other.mkdir()
+        (other / "Makefile").write_text("# PKG_VERSION:=$(DATA_VERSION)\nPKG_VERSION:=1.0\n")
+        self.prepare()
+        self.assertEqual((db / data.MARKER).read_text(), "data-2025.01.01\n")
+        self.assertFalse((other / data.MARKER).exists())
+        db = db.rename(current / "renamed-db")
+        (db / data.MARKER).unlink()
+        self.prepare(refresh=True)
+        stamp = (current / data.STAMP).read_text()
+        self.assertNotEqual(stamp, "2025.01.01\n")
+        self.assertEqual((db / data.MARKER).read_text(), "data-" + stamp)
+        data.stage_versions(current)
+        self.assertTrue((db / "Makefile").read_text().startswith("DATA_VERSION:=" + stamp))
+        self.assertFalse((other / "Makefile").read_text().startswith("DATA_VERSION:="))
+
+    def test_builder_change_invalidates_only_its_data_package(self):
+        current = self.src / "openwrt"
+        builder = self.src / "scripts/build-lite.py"
+        builder.write_text("# v1")
+        db = current / "dual-stack"
+        db.mkdir()
+        (db / "Makefile").write_text("PKG_VERSION:=$(DATA_VERSION)\nBUILD:=$(ROOT)/scripts/build-lite.py\n")
+        self.prepare()
+        data.stage_versions(current)
+        manifest = db / ".appdpi-build-inputs"
+        before = manifest.read_bytes()
+        self.assertIn(b"scripts/build-lite.py", before)
+        self.assertFalse((current / self.cdn.directory / manifest.name).exists())
+        data.stage_versions(current)
+        self.assertEqual(manifest.read_bytes(), before)
+        builder.write_text("# v2")
+        data.stage_versions(current)
+        self.assertNotEqual(manifest.read_bytes(), before)
+        self.assertEqual((db / "Makefile").read_text().count("DATA_VERSION:="), 1)
+
     def test_invalid_oui_repeated_rows(self):
         path = self.root / "oui.txt"
         path.write_bytes(b"000000\tvendor\n" * 50001)

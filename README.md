@@ -128,7 +128,8 @@ bash core/scripts/check.sh
   `bash core/scripts/update.sh --only ECMPilot` 用 Node.js 和 npm 构建面板，快照存放在 `apps/ECMPilot/src`。编译固件不需要 Node.js，CI 预编译核心和 LuCI RPC。
 - `Periodic Maintenance` 每周一北京时间 02:37 统一维护 `v2ray-geodata` 发布号和 AppDPI 数据，手动可选 `all`、`v2ray-geodata` 或 `appdpi`。只合并成功项的变更，推送一次后派发一次 feed 构建；无变化不构建，部分失败仍标记为失败。
 - appdpi 由 custom.sh 同步到 apps/appdpi，每天跟随上游源码与规则重生成 apps.json；容器内用 APPDFI_SRC_DIR=/feed/appdpi 编译快照，不再拉取上游。
-  OUI、CDN、ZX 分别识别上游内置文件、脚本产物或已验证的原生下载。仅复用文件，不用旧目录覆盖新规则。生成脚本非零退出视为故障；脚本缺失或未提供某项时用独立 SDK 构建并检查该 APK。新增数据库或更名需更新 `appdpi_data.py` 的 `PACKAGES` 约定。
+  同步时按 `openwrt/*/Makefile` 中以 `$(DATA_VERSION)` 或 `${DATA_VERSION}` 开头的 `PKG_VERSION` 识别数据包，不依赖目录名。上游自行下载、生成或内置的同类包自动跟随整批刷新。打包副本还跟踪配方直接引用的 `scripts/`、`tools/` 文件和 `data-version.mk`，这些文件变化会使相关数据包的 APK 缓存失效。
+  OUI、CDN、ZX 另需校验和留存数据，分别识别上游内置文件、脚本产物或已验证的原生下载。仅复用文件，不用旧目录覆盖新规则。生成脚本非零退出视为故障；脚本缺失或未提供某项时用独立 SDK 构建并检查该 APK。只有需要额外准备或校验载荷的包才需维护 `appdpi_data.py` 的 `PACKAGES` 和对应校验规则。
   `.data-refresh-date` 表示整批刷新日，数据包的 `.upstream-source-hash` 记录来源和各自版本日期，仅在打包副本设置 `DATA_VERSION`。单库补齐不抬高其他库版本。
 - 其余包（含依赖目标内核 BTF 的 vmlinux-btf）在 OpenWrt SDK 容器内正常编译。
 - SDK 使用 OpenWrt 原生 `CONFIG_CCACHE`，按架构和 SDK 版本复用插件及依赖的 C/C++ 编译结果，每组上限 512 MB。APK 全部命中时跳过编译；仅访问时间或 ccache 计数变化不触发上传。

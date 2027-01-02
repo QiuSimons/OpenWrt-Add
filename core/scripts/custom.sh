@@ -266,16 +266,25 @@ sync_appdpi() {
            python3 "$src/tools/export_apps.py" --rulepack "$src/rules/appdpi.rulepack" \
                 --out "$openwrt/luci-app-appdpi/files/apps.json" --strip-orphans; then
             # 包目录外的源码用快照摘要失效；数据包按刷新日单独打标。
-            local tree_hash=""
+            local tree_hash="" recipe pkg
+            local -a excludes=() sources=()
+            for recipe in "$openwrt"/*/Makefile; do
+                [ -f "$recipe" ] || continue
+                pkg="${recipe%/Makefile}"
+                if [ -f "$pkg/.upstream-source-hash" ]; then
+                    # 数据包由 appdpi_data.py 打标，周刷新不应触发引擎重编。
+                    excludes+=( ! -path "openwrt/${pkg##*/}/*" )
+                else
+                    sources+=("$pkg")
+                fi
+            done
             tree_hash="$(cd "$src" && find Makefile src scripts rules tools openwrt -type f \
-                ! -path 'openwrt/geoip-*' ! -path 'openwrt/appdpi-cdn/*' ! -path 'openwrt/appdpi-oui/*' \
+                "${excludes[@]}" \
                 ! -path 'openwrt/.data-refresh-date' -print0 |
                 LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)" || tree_hash=""
             if [ -n "$tree_hash" ]; then
-                local pkg
-                for pkg in appdpi appdpi-rulepack appdpi-urlpack luci-app-appdpi luci-i18n-appdpi-zh-cn; do
-                    [ -d "$openwrt/$pkg" ] || continue
-                    printf '%s\n' "$tree_hash" > "$openwrt/$pkg/.upstream-source-hash" || { reject_sync "$tmp_dir" "$target"; return 1; }
+                for pkg in "${sources[@]}"; do
+                    printf '%s\n' "$tree_hash" > "$pkg/.upstream-source-hash" || { reject_sync "$tmp_dir" "$target"; return 1; }
                 done
                 finish_sync "$tmp_dir" "$src" "$REPO_ROOT/$target"
                 return $?

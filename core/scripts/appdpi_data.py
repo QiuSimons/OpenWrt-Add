@@ -49,6 +49,10 @@ PACKAGES = (
 STAMP = ".data-refresh-date"
 MARKER = ".upstream-source-hash"
 PREPARE = "scripts/prepare-ci-data.sh"
+# PACKAGES 仅登记需要保存并校验载荷的包，其他数据包按版本声明发现。
+DATA_RECIPE = re.compile(
+    r"^[ \t]*PKG_VERSION[ \t]*[:?]?=[ \t]*(?:\$\(DATA_VERSION\)|\$\{DATA_VERSION\})", re.M
+)
 
 
 def sdk_archive(work):
@@ -168,9 +172,11 @@ def prepare(src, previous, work, refresh):
     if native:
         print("appdpi: SDK 验证自下载包:", *(p.name for p in native), flush=True)
         verify_native(src, native, work, today)
-    for directory in current.glob("geoip-*"):
-        if (directory / "Makefile").is_file() and directory.name not in {p.directory for p in modes}:
-            (directory / MARKER).write_text(f"data-{date}\n")
+    # 自行下载、生成或随包提供数据时，只管理版本，不改写上游配方。
+    snapshots = {p.directory for p in modes}
+    for recipe in current.glob("*/Makefile"):
+        if recipe.parent.name not in snapshots and DATA_RECIPE.search(recipe.read_text()):
+            (recipe.parent / MARKER).write_text(f"data-{date}\n")
     for pkg, mode in modes.items():
         version = dates.get(pkg, today)
         print(f"appdpi: {pkg.directory} -> {mode} ({version})")
@@ -180,6 +186,11 @@ def prepare(src, previous, work, refresh):
 
 def stage_versions(current):
     """只修改临时 feed；保留未刷新的数据库版本，不改上游源码。"""
+    # 增量构建只计算包目录指纹，需一并记录配方直接引用的公共输入。
+    root = current.parent
+    inputs = [current / "data-version.mk"]
+    for name in ("scripts", "tools"):
+        inputs.extend(sorted((root / name).rglob("*")))
     for marker in current.glob(f"*/{MARKER}"):
         match = re.fullmatch(r"(?:data|native|bundled)-([0-9]{4}[.][0-9]{2}[.][0-9]{2})",
                              marker.read_text().strip())
@@ -189,6 +200,16 @@ def stage_versions(current):
             text = recipe.read_text()
             if not text.startswith(line):
                 recipe.write_text(line + text)
+            deps = []
+            for path in inputs:
+                ref = path.name if path.parent == current else path.relative_to(root).as_posix()
+                if ref in text and not path.is_symlink() and path.is_file():
+                    deps.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {ref}\n")
+            manifest = marker.parent / ".appdpi-build-inputs"
+            if deps:
+                manifest.write_text("".join(deps))
+            else:
+                manifest.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
