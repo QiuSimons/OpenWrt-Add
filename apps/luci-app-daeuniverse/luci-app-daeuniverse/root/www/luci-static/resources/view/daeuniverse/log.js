@@ -10,16 +10,16 @@ function clearButton(onCleared) {
 		'class': 'btn cbi-button cbi-button-remove',
 		'click': function() {
 			btnClear.disabled = true;
-			daeu.callClearLog().then(function(res) {
+			return daeu.callClearLog().then(function(res) {
 				if (!res || res.success !== true)
 					throw new Error(daeu.msgText(res, _('Failed to clear logs')));
-				btnClear.disabled = false;
-			onCleared();
+				onCleared();
 				daeu.showNotification(null, E('p', _('Logs cleared successfully.')), 'info');
 			}).catch(function(err) {
-				btnClear.disabled = false;
-				daeu.showNotification(null, E('p', _('Failed to clear logs:') + ' ' + (err.message || err)), 'error');
-			});
+				var message = err.message || err;
+				if (message !== _('Failed to clear logs')) message = _('Failed to clear logs:') + ' ' + message;
+				daeu.showNotification(null, E('p', message), 'error');
+			}).finally(function() { btnClear.disabled = false; });
 		}
 	}, _('Clear logs'));
 	return btnClear;

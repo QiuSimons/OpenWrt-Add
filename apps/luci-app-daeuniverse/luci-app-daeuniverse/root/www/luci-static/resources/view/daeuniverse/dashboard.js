@@ -311,15 +311,6 @@ function readyPanel(dashType, profile, activeCore, frame, finish) {
 	return { node: stateReady, update: update };
 }
 
-function finishInstall(dashType, activeCore, targetDir, reload) {
-	return daeu.switchDashboardAndWait(dashType, false, activeCore, targetDir).then(function(res) {
-		if (res && res.pending)
-			daeu.showNotification(null, E('p', _('Saved, but the panel files are not installed yet — download the panel first.')), 'warning');
-	}).catch(function(err) {
-		daeu.showNotification(null, E('p', _('Failed to switch dashboard:') + ' ' + (err.message || err)), 'error');
-	}).then(function() { reload(true); });
-}
-
 return view.extend({
 	handleSaveApply: null,
 	handleSave: null,
@@ -352,7 +343,8 @@ return view.extend({
 		]);
 
 		function finishDashboardInstall(targetDir) {
-			return finishInstall(dashType, activeCore, targetDir, loadInfo);
+			return daeu.switchDashboardAndWait(dashType, false, activeCore, targetDir)
+				.finally(function() { loadInfo(true); });
 		}
 
 		var missing = missingPanel(dashType, profile, finishDashboardInstall);

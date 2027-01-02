@@ -7757,21 +7757,41 @@ test('older devices: a newer client whose last frames were legacy or HT ones is 
 		'a Wi-Fi 4 device stays one');
 });
 
+test('older devices: a Wi-Fi 5 client that moves to 2.4 GHz is shown and marked as the Wi-Fi 4 one it is there', () => {
+	const model = load('vantage.model'), self = Object.create(view), A = '00:00:5E:00:53:01';
+	self.st = { bestStd: Object.create(null) };
+	const ap = (ifname, band, htmode) => ({ up: true, config: { band, htmode }, interfaces: [ { ifname, config: { ssid: 'home', mode: 'ap' } } ] });
+	const sta = f => f ? [ { mac: A, signal: -60, rx: Object.assign({ rate: 72200, mhz: 20 }, f), tx: Object.assign({ rate: 72200, mhz: 20 }, f) } ] : [];
+	const poll = (on5, on2) => {
+		const m = model.build({ wifi: { radio0: ap('phy0-ap0', '5g', 'HE80'), radio1: ap('phy1-ap0', '2g', 'HE20') },
+			iwinfo: { 'phy0-ap0': { htmode: 'HE80' }, 'phy1-ap0': { htmode: 'HE20' } },
+			assoc: { 'phy0-ap0': sta(on5), 'phy1-ap0': sta(on2) } });
+		self.stickyGen(m);
+		return [ m.clients.map(c => [ c.band, c.gen, c.legacyOnRadio ]), m.radios.map(r => r.legacy) ];
+	};
+	assert.deepEqual(poll({ vht: true }, null), [ [ [ '5g', 'Wi-Fi 5', false ] ], [ 0, 0 ] ]);
+	/* the radio it left can list it for a while yet */
+	assert.deepEqual(poll({}, { ht: true }), [ [ [ '5g', 'Wi-Fi 5', false ], [ '2g', 'Wi-Fi 4', true ] ], [ 0, 1 ] ]);
+	assert.deepEqual(poll(null, {}), [ [ [ '2g', 'Wi-Fi 4', true ] ], [ 0, 1 ] ]);
+	assert.deepEqual(poll({ ht: true }, null), [ [ [ '5g', 'Wi-Fi 5', false ] ], [ 0, 0 ] ], 'back on 5 GHz');
+});
+
 test('presence: partial reads preserve the last baseline without growing unbounded client history', () => {
 	const self = Object.create(view), before = { firstSeen: { original: 10 } };
-	self.st = { presence: before, hist: { net: {} }, clientHist: { original: [] }, bestStd: { original: 'HE' } };
+	self.st = { presence: before, hist: { net: {} }, clientHist: { original: [] }, bestStd: { 'original 5g': 'HE' } };
 	self.saveStore = () => {};
 	for (let i = 0; i < 100; i++) {
 		const mac = 'test-' + i;
 		self.st.clientHist[mac] = [];
-		self.st.bestStd[mac] = 'HE';
+		self.st.bestStd[mac + ' 5g'] = 'HE';
 		self.keepSeen({ uplinks: [] }, { firstSeen: { [mac]: 20 + i } }, 20 + i, true);
 	}
 	assert.equal(self.st.presence, before);
 	assert.deepEqual(Object.keys(self.st.clientHist), [ 'original', 'test-99' ]);
-	assert.deepEqual(Object.keys(self.st.bestStd), [ 'original', 'test-99' ]);
+	assert.deepEqual(Object.keys(self.st.bestStd), [ 'original 5g', 'test-99 5g' ]);
 	self.keepSeen({ uplinks: [] }, { firstSeen: {} }, 130, false);
 	assert.deepEqual(Object.keys(self.st.clientHist), []);
+	assert.deepEqual(Object.keys(self.st.bestStd), []);
 });
 
 test('clients: unmeasured experience has no number and sorts last either way', () => withClientsDom(() => {

@@ -134,6 +134,23 @@ function create(dashType, profile, modal, finishDashboardInstall) {
 		}
 	}
 
+	function finish(message) {
+		resetButton();
+		if (!modal) {
+			if (message) daeu.showNotification(null, E('p', message), 'warning');
+			return;
+		}
+		status.className = 'alert-message ' + (message ? 'warning' : 'success');
+		status.innerText = message || _('Installation completed successfully!');
+		status.style.display = 'block';
+		if (message) return;
+		button.className = 'btn cbi-button cbi-button-apply';
+		button.innerText = _('Close');
+		button.onclick = function() { ui.hideModal(); };
+		cancel.style.display = 'none';
+		cancel.disabled = true;
+	}
+
 	function start() {
 		var selected = radios.filter(function(radio) { return radio.checked; })[0] || radios[0];
 		var url = selected.value === 'custom' ? (customInput.value || '').trim() : selected.value;
@@ -146,20 +163,12 @@ function create(dashType, profile, modal, finishDashboardInstall) {
 		if (cancel) cancel.disabled = true;
 		status.style.display = 'none';
 		triggerDashboardDownload(url, dashType, logBox, progress, function(success, targetDir) {
-			resetButton();
-			if (modal) {
-				status.className = 'alert-message ' + (success ? 'success' : 'warning');
-				status.innerText = success ? _('Installation completed successfully!') : _('Installation failed. Please check logs.');
-				status.style.display = 'block';
-				if (success) {
-					button.className = 'btn cbi-button cbi-button-apply';
-					button.innerText = _('Close');
-					button.onclick = function() { ui.hideModal(); };
-					cancel.style.display = 'none';
-					cancel.disabled = true;
-				}
-			}
-			if (success) finishDashboardInstall(targetDir);
+			if (!success) return finish(_('Installation failed. Please check logs.'));
+			finishDashboardInstall(targetDir).then(function(res) {
+				finish(res.pending ? _('Saved, but the panel files are not installed yet — download the panel first.') : null);
+			}, function(err) {
+				finish(err.saved ? err.message : _('Failed to switch dashboard:') + ' ' + (err.message || err));
+			});
 		});
 	}
 	button.onclick = start;

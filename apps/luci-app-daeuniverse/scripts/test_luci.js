@@ -100,3 +100,118 @@ test("frame does not navigate after detach or while the service is stopped", asy
     assert.equal(frame.iframe.src, "about:blank");
     assert.equal(removed, resized);
 });
+
+test("clear logs uses the full RPC reply and rejects stale log reads", async () => {
+    let reply, clear, textarea, resolveRead;
+    const notices = [];
+    const rpc = { declare: ({ method, expect }) => async () => {
+        if (method === "get_log") return new Promise(resolve => { resolveRead = resolve; });
+        assert.equal(method, "clear_log");
+        // LuCI projects the first named expect field instead of returning the object.
+        const [key] = Object.keys(expect || {});
+        return key ? reply[key] ?? expect[key] : reply;
+    } };
+    const daeu = load("daeuniverse/common", { rpc, editor: {}, uci: { load: async () => {}, sections: () => [], get: () => "dae" },
+        navigation: { tabs: [], update() {} } });
+    daeu.addElementPoll = () => {};
+    daeu.showNotification = (_, node, type) => notices.push([type, node.text]);
+    function E(tag, attrs, text) {
+        if (tag === "p") return { text: attrs };
+        const el = { ...attrs, text, style: {} };
+        if (tag === "textarea") textarea = el;
+        if (tag === "button" && text === "Clear logs") clear = el;
+        return el;
+    }
+    load("view/daeuniverse/log", { daeu, E, document: { addEventListener() {} } }).render();
+    textarea.value = "old";
+    reply = { success: true };
+    clear.click();
+    await new Promise(setImmediate);
+    assert.deepEqual(notices, [["info", "Logs cleared successfully."]]);
+    assert.equal(clear.disabled, false);
+    resolveRead({ log: "stale" });
+    await new Promise(setImmediate);
+    assert.equal(textarea.value, "");
+    textarea.value = "new";
+    reply = { success: false, message: "read-only" };
+    clear.click();
+    await new Promise(setImmediate);
+    assert.deepEqual(notices[1], ["error", "Failed to clear logs: read-only"]);
+    assert.equal(textarea.value, "new");
+    assert.equal(clear.disabled, false);
+    reply = { success: false, code: "log_clear_failed", message: "Unable to clear log file" };
+    await clear.click();
+    assert.deepEqual(notices[2], ["error", "Failed to clear logs"]);
+});
+
+test("global editor reloads only after a successful write, including Save then Apply", async () => {
+    const calls = [];
+    const uci = { load: async () => {}, sections: () => [{core: "dae"}], changes: async () => ({}),
+        get: (_, sid, key) => ({core: "honk", enabled: "1"})[key] };
+    const rpc = { declare: ({method}) => async () => { calls.push(method); return {success: true}; } };
+    const daeu = load("daeuniverse/common", { rpc, uci, editor: {}, navigation: {tabs: [], update() {}} });
+    daeu.showNotification = () => {};
+    const page = load("view/daeuniverse/global", { daeu, uci, form: {} });
+    const option = { depends() {}, isActive: () => true };
+    let content = "original", onChange;
+    const map = { save(cb) { option.write("config", content); return cb(); } };
+    daeu.bindConfigSave(map, "honk");
+    daeu.bindCodeMirrorToMap = (_, fn) => { onChange = fn; };
+    page.addEditor(map, { option: () => option }, "config", "honk", []);
+    map._loadedConfig["/etc/daeuniverse/honk/config.dae"] = content;
+    page._sectionId = "config"; page._configMap = map; page.handleSave = () => map.save();
+    onChange?.("edited"); onChange?.("original");
+    await page.handleSaveApply();
+    assert.deepEqual(calls, []);
+    content = "new";
+    await page.handleSave();
+    await page.handleSaveApply();
+    await page.handleSaveApply();
+    assert.deepEqual(calls, ["save_config", "reload"]);
+});
+
+test("layout refresh only reloads an enabled service", async () => {
+    for (const enabled of [false, true]) {
+        let button;
+        const calls = [];
+        const daeu = { isServiceEnabled: () => enabled, callReload: async () => calls.push("reload"),
+            callConvertHonkLayout: async () => ({success: true, changed: true, layout: "merged", backup_dir: "backup"}) };
+        const page = load("view/daeuniverse/global", { daeu, ui: {showModal() {}},
+            E(tag, attrs, text) { if (tag === "button") button = { ...attrs, text }; return {style: {}}; },
+            window: { location: { reload: () => calls.push("refresh") } } });
+        Object.assign(page, { _initialCore: "honk", _layoutStatus: {supported: true}, _layoutButtons: [],
+            _configMap: {}, _coreOption: {formvalue: () => "honk"}, checkLayoutEdits: async () => {} });
+        await page.convertLayout("merge");
+        assert.equal(button.text, enabled ? "Reload and Refresh" : "Refresh Page");
+        await button.click({ currentTarget: button });
+        assert.deepEqual(calls, enabled ? ["reload", "refresh"] : ["refresh"]);
+    }
+});
+
+test("dashboard update waits for activation before reporting success", async () => {
+    let poll, status, resolve, reject;
+    const deps = {
+        E(tag, attrs) {
+            const el = { ...attrs, style: {}, addEventListener() {} };
+            if (attrs?.class === "alert-message") status = el;
+            return el;
+        },
+        poll: { add(fn) { poll = fn; }, remove() {} }, ui: { hideModal() {} },
+        document: { body: { contains: () => true } },
+        daeu: { callDownloadDashboard: async () => ({success: true, task_id: "id"}),
+            callDownloadStatus: async () => ({status: "SUCCESS"}) }
+    };
+    const downloads = load("daeuniverse/dashboarddownload", deps);
+    const update = downloads.create("doona", {githubRelease: "url"}, true,
+        () => new Promise((ok, fail) => { resolve = ok; reject = fail; }));
+    for (const success of [false, true]) {
+        update.button.onclick(); await Promise.resolve(); await poll();
+        assert.equal(update.button.disabled, true);
+        assert.equal(status.style.display, "none");
+        if (success) resolve({pending: false});
+        else reject({saved: true, message: "restart failed"});
+        await Promise.resolve();
+        assert.equal(update.button.disabled, false);
+        assert.equal(status.innerText, success ? "Installation completed successfully!" : "restart failed");
+    }
+});

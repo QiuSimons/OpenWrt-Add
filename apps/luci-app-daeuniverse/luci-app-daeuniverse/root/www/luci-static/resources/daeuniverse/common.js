@@ -88,7 +88,7 @@ var callGetLog = rpc.declare({
 var callClearLog = rpc.declare({
 	object: 'luci.daeuniverse',
 	method: 'clear_log',
-	expect: { success: true }
+	expect: { }
 });
 
 var callDashboardInfo = rpc.declare({
@@ -292,6 +292,7 @@ function bindConfigSave(m, core) {
 				return callSaveConfig(core, files).then(function(resp) {
 					if (!resp || resp.success !== true)
 						throw new Error(msgText(resp, _('Failed to save configuration')));
+					m._configDirty = true;
 					files.forEach(function(file) { m._loadedConfig[file.path] = file.content; });
 					m._pendingConfig = {};
 				});
@@ -300,7 +301,7 @@ function bindConfigSave(m, core) {
 	};
 }
 
-function configFileOption(m, o, path, onChange) {
+function configFileOption(m, o, path) {
 	o.load = function() {
 		delete m._loadedConfig[path];
 		return readFile(path).then(function(content) {
@@ -320,8 +321,6 @@ function configFileOption(m, o, path, onChange) {
 			return;
 		}
 		m._pendingConfig[path] = content;
-		m._configDirty = true;
-		if (onChange) onChange();
 	};
 	o.remove = function(section_id) {
 		return this.write(section_id, '');

@@ -92,7 +92,6 @@ return view.extend({
 		this.addServiceOptions(s, installed, versions, layoutOptions);
 		this.addEditor(m, s, sid, initialCore, layoutOptions);
 		var self = this;
-		this._editorDirty = false;
 		this._initialCore = initialCore;
 		this._configMap = m;
 		this._layoutOptions = layoutOptions;
@@ -171,7 +170,6 @@ return view.extend({
 			? '/etc/daeuniverse/dae/config.d/global.dae'
 			: '/etc/daeuniverse/honk/config.dae';
 
-		var self = this;
 		var entryOption = initialCore === 'dae' ? 'dae_config_file' : 'honk_config_file';
 		var defaultEntry = initialCore === 'dae'
 			? '/etc/daeuniverse/dae/config.dae'
@@ -201,12 +199,8 @@ return view.extend({
 			o.rows = 25;
 			o.wrap = 'off';
 			layoutOptions.push(o);
-			daeu.configFileOption(m, o, globalFilePath, function() {
-				self._editorDirty = true;
-			});
-			daeu.bindCodeMirrorToMap(m, function() {
-				self._editorDirty = true;
-			});
+			daeu.configFileOption(m, o, globalFilePath);
+			daeu.bindCodeMirrorToMap(m);
 		}
 	},
 
@@ -280,6 +274,7 @@ return view.extend({
 			if (resp.layout !== (mode === 'merge' ? 'merged' : 'split') || typeof resp.changed !== 'boolean' ||
 				typeof resp.backup_dir !== 'string' || (resp.changed && !resp.backup_dir))
 				throw new Error(_('Invalid configuration layout response.'));
+			var reload = resp.changed && daeu.isServiceEnabled();
 			var finishing = false;
 			var reloadError = E('p', { 'class': 'alert-message warning', 'role': 'alert', 'style': 'display:none' });
 			ui.showModal(_('Configuration Layout'), [
@@ -294,7 +289,7 @@ return view.extend({
 						button.disabled = true;
 						reloadError.style.display = 'none';
 						return self.checkLayoutEdits().then(function() {
-							return resp.changed ? daeu.callReload().then(daeu.checkOperationResult) : null;
+							return reload ? daeu.callReload().then(daeu.checkOperationResult) : null;
 						}).then(function() {
 							window.location.reload();
 						}).catch(function(err) {
@@ -304,7 +299,7 @@ return view.extend({
 							finishing = false;
 							button.disabled = false;
 						});
-					} }, resp.changed ? _('Reload and Refresh') : _('Refresh Page'))
+					} }, reload ? _('Reload and Refresh') : _('Refresh Page'))
 				])
 			]);
 		}).catch(function(err) {
@@ -343,10 +338,9 @@ return view.extend({
 		}).then(function(changes) {
 			if (changes && changes.daeuniverse && changes.daeuniverse.length)
 				return applySettings(mode);
-			return applyEditor(sid, self._editorDirty);
+			return applyEditor(sid, self._configMap._configDirty);
 		}).then(function(result) {
 			if (result && result.applyPending) return;
-			self._editorDirty = false;
 			self._configMap._configDirty = false;
 		}).catch(function(err) {
 			daeu.showNotification(null, E('p', _('Failed to apply configuration:') + ' ' + (err.message || err)), 'error', 6000);
