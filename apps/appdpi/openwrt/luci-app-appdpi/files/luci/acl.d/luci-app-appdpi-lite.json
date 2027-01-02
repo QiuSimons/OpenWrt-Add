@@ -56,6 +56,12 @@
     ],
     "/bin/sh /usr/lib/appdpi/data-update.sh *": [
      "exec"
+    ],
+    "/usr/bin/appdpi snapshot": [
+     "exec"
+    ],
+    "/usr/bin/appdpi snapshot *": [
+     "exec"
     ]
    },
    "ubus": {
@@ -109,6 +115,12 @@
     ],
     "/etc/config/appdpi": [
      "write"
+    ],
+    "/usr/bin/appdpi snapshot": [
+     "exec"
+    ],
+    "/usr/bin/appdpi snapshot *": [
+     "exec"
     ]
    },
    "uci": [

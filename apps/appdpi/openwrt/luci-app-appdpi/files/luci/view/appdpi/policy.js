@@ -362,10 +362,21 @@ function selectInput(id, options, value, onChange) {
 	}, [ o[1] ])));
 }
 
-/* 状态目录的两个候选。init 在 /etc/appdpi/state 建不出来时会退到内存态
- * （/var/run/appdpi/state），这时策略与通道仍会被写出来，只是重启即丢。
- * 只认前一个的话，回退之后这两个页面会一直是空的，看不出发生了什么 */
-const STATUS_PATH = '/var/run/appdpi/status.json';
+/* 快照可能已经是 aui.loadSnapshot() 解析好的对象，也可能是旧的原始
+ * JSON 文本；两种都收，读不到或解析失败一律按没有处理。 */
+function parseSnapshotDoc(raw) {
+	if (!raw)
+		return null;
+	if (typeof raw === 'object')
+		return Array.isArray(raw) ? null : raw;
+	try {
+		const doc = JSON.parse(raw);
+		return doc && typeof doc === 'object' && !Array.isArray(doc) ? doc : null;
+	}
+	catch (e) {
+		return null;
+	}
+}
 
 
 /* 表格统一走 aui.fillTable：分页、表头保留与空态都在那边，这里不再存副本。
@@ -1642,7 +1653,7 @@ return view.extend({
 			objects(dir),
 			/* 执行层的真实状态：mark_mode 与 flow_offloading 的组合决定了
 			 * 限速到底会不会生效，面板不该让用户自己猜 */
-			aui.readText(STATUS_PATH, { fs: fs })
+			aui.loadSnapshot(fs)
 		]).then(function (r) {
 			/* 限速下发参数与当前内核状态。uci 只在这里读：render 结束后
 			 * 就 unload 了，保存后的自动下发还得用 */
@@ -1653,10 +1664,9 @@ return view.extend({
 				wan_iface: uci.get('appdpi', 'qos', 'wan_iface') || '',
 				wan_mbps: Number(uci.get('appdpi', 'qos', 'wan_mbps')) || 0
 			};
-			let iface = '';
-			try {
-				iface = (JSON.parse(r[6] || '{}') || {}).iface || '';
-			} catch (e) { iface = ''; }
+			const statusDoc = parseSnapshotDoc(r[6]);
+			const iface = (statusDoc && (statusDoc.iface ||
+				(statusDoc.meta && statusDoc.meta.iface))) || '';
 			const dev = qos.lan_iface || iface || '';
 			const st = (dev && dev !== 'auto')
 				? aui.execText([ '/usr/bin/appdpi', 'channel', 'status',
@@ -1672,12 +1682,12 @@ return view.extend({
 		const chn = parseLines(data[1]);
 		const objs = Array.isArray(data[5]) ? data[5] : [];
 		let execMeta = null;
-		/* 通道的实时读数（当前速率）来自 status.json 的 channels.items，
+		/* 通道的实时读数（当前速率）来自快照的 channels.items，
 		 * 与 channels.jsonl 里的配置按 id 合并。没有流量的通道后端不写条目，
 		 * 所以缺条目是正常状态，不是错误。 */
 		let chnLive = {};
 		try {
-			const st = data[6] ? JSON.parse(data[6]) : null;
+			const st = parseSnapshotDoc(data[6]);
 			execMeta = st ? (st.meta || null) : null;
 			const items = st && st.channels && Array.isArray(st.channels.items)
 				? st.channels.items : [];
@@ -1697,7 +1707,9 @@ return view.extend({
 		STATE_DIR = stateDir;
 		let execIface = '';
 		try {
-			execIface = (JSON.parse(data[6] || '{}') || {}).iface || '';
+			const st = parseSnapshotDoc(data[6]);
+			execIface = (st && (st.iface ||
+				(st.meta && st.meta.iface))) || '';
 		} catch (e) { execIface = ''; }
 		QOS_DEV = QOS.lan_iface || execIface || '';
 		uci.unload('appdpi');
@@ -1759,7 +1771,7 @@ return view.extend({
 		/* 带地理条件的规则依赖地库：引擎在库没加载时让它们一条都不命中
 		 * （fail-closed，否则一条 --geo-not 就能在库没下载时掐掉出口）。
 		 * 代价是失效静默——规则照列、流量照走，只有 stderr 一行 W。两个
-		 * 计数由引擎写进 status.json 的 meta，这里把话说到页面上。 */
+		 * 计数由引擎写进快照的 meta，这里把话说到页面上。 */
 		const geoRules = execMeta && typeof execMeta.geo_rules === 'number'
 			? execMeta.geo_rules : 0;
 		const geoDbs = execMeta && typeof execMeta.geoip === 'number'
@@ -1941,7 +1953,7 @@ return view.extend({
 			], chn.map(c => [
 				c.name || '-',
 				/* 配置值是"允许跑多快"，这一列是"现在实际跑多快"。
-				 * 后者是最近一个采样窗的平均值（见 status.json 的
+				 * 后者是最近一个采样窗的平均值（见快照的
 				 * sample.interval_ms），不是瞬时值，也不能当限速值用。 */
 				chnLive[String(c.id)]
 					? aui.fmtRate(chnLive[String(c.id)].rate_bps || 0)

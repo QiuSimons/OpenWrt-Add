@@ -753,11 +753,11 @@ test('Appearance: the templates and the login page read the same keys, in the sa
 	/* Low-power router: the login page draws no particles, picked the same way */
 	assert.ok(loginJs.includes("localStorage.getItem('vantage.power.own'); p[2] = localStorage.getItem('vantage.power')"));
 	assert.match(loginJs, /if \(pick === 'none' \|\| power === 'low'\) return;/);
-	assert.ok(login.includes("look('power', [ 'normal', 'low' ])") && login.includes('data-vt-look-power="{{ look_power }}"'));
+	assert.ok(login.includes("look('power', [ 'normal', 'low' ])") && login.includes('data-vt-look-power="{{ entityencode(look_power, true) }}"'));
 	/* Motion when not in focus (#131): the dashboard's attribute, the refresh dot and the login page follow the pick */
 	assert.ok(header.includes("look('unfocused', 'vantage.unfocused.own', 'vantage.unfocused', [ 'still', 'moving' ])"));
 	assert.ok(header.includes("look('unfocused', [ 'still', 'moving' ])"), 'the template keeps the same values');
-	assert.ok(login.includes("look('unfocused', [ 'still', 'moving' ])") && login.includes('data-vt-look-unfocused="{{ look_unfocused }}"'));
+	assert.ok(login.includes("look('unfocused', [ 'still', 'moving' ])") && login.includes('data-vt-look-unfocused="{{ entityencode(look_unfocused, true) }}"'));
 	assert.ok(loginJs.includes("localStorage.getItem('vantage.unfocused.own'); u[2] = localStorage.getItem('vantage.unfocused')"));
 	assert.match(loginJs, /if \(unfocused !== 'moving'\) \{\n\t\twindow\.addEventListener\('blur'/, 'the login page pauses on blur unless picked');
 	assert.ok(src.includes("root.toggleAttribute('data-vt-blur', !document.hasFocus() && root.getAttribute('data-vt-unfocused') !== 'moving')"));
@@ -795,7 +795,7 @@ test('Appearance: the templates and the login page read the same keys, in the sa
 	const SIZES = "[ '100', '125', '150', '200' ]";
 	assert.ok(header.includes(`look('text', ${SIZES})`) && login.includes(`look('text', ${SIZES})`), 'the templates keep the same sizes');
 	assert.ok(header.includes(`r.setAttribute('data-vt-text', look('text', 'vantage.text.own', 'vantage.text', ${SIZES}));`), 'this browser\'s pick, before the first paint');
-	assert.ok(login.includes('data-vt-look-text="{{ look_text }}"'));
+	assert.ok(login.includes('data-vt-look-text="{{ entityencode(look_text, true) }}"'));
 	assert.ok(login.includes(`ok = ${SIZES}; p = '100';\n\ttry { v[0] = localStorage.getItem('vantage.text.own'); v[2] = localStorage.getItem('vantage.text'); } catch (e) {}`), 'the login page picks by the same order');
 	assert.ok(login.includes("r.setAttribute('data-vt-text', p);"));
 	for (const [ name, page ] of [ [ 'header.ut', header ], [ 'sysauth.ut', login ] ]) {
@@ -813,7 +813,7 @@ test('Appearance: the templates and the login page read the same keys, in the sa
 		'and Appearance, which that resize closes, opens again under its button, the focus where it was: the sizes can be tried in a row');
 	for (const [ name, k ] of Object.entries(LOOK)) {
 		assert.match(k.own, /^vantage\.[a-z]+\.own$/, name);
-		assert.ok(header.includes(`data-vt-look-${name}="{{ look_${name} }}"`), `header hands over ${name}`);
+		assert.ok(header.includes(`data-vt-look-${name}="{{ entityencode(look_${name}, true) }}"`), `header hands over ${name}`);
 	}
 	assert.deepEqual(LOOK.theme.ok, [ 'auto', 'light', 'dark' ]);
 	assert.deepEqual(LOOK.login.ok, [ 'grid', 'stars', 'none' ]);
@@ -1019,7 +1019,7 @@ test('Customize: the theme, the template and the dashboard keep the same chart s
 	assert.deepEqual(paths, new Function('return ' + /^var PATH_FORMS = (\[[^\]]*\]);/m.exec(app)[1])());
 	assert.deepEqual(paths, [ 'full', 'compact' ]);
 	assert.ok(header.includes("const look_path = look('path', [ 'full', 'compact' ]);"));
-	assert.ok(header.includes('data-vt-look-path="{{ look_path }}"'), 'handed to the page as the chart style is');
+	assert.ok(header.includes('data-vt-look-path="{{ entityencode(look_path, true) }}"'), 'handed to the page as the chart style is');
 	assert.match(app, /lookAttr\('data-vt-look-path'\)/, 'and read there');
 	/* the theme writes a form it knows and nothing else under that name */
 	const pick = name => { const at = src.indexOf('function ' + name + '('); return src.slice(at, src.indexOf('\n}\n', at) + 2); };
@@ -1031,7 +1031,7 @@ test('Customize: the theme, the template and the dashboard keep the same chart s
 	/* the provider tiles picked (#308): one form in the theme, the template and the dashboard */
 	const ids = /const VIEW_PROVIDERS = (\/.*\/);/.exec(src)[1];
 	assert.ok(header.includes(`match(v, ${ids})`) && app.includes(`var PROVIDERS_FORM = ${ids};`), 'the same form in all three');
-	assert.ok(header.includes('data-vt-look-providers="{{ look_providers }}"'));
+	assert.ok(header.includes('data-vt-look-providers="{{ entityencode(look_providers, true) }}"'));
 	for (const v of [ 'dns', 'dns modem', 'dns modem tailnet', '-' ]) assert.ok(viewValue('providers', v), v);
 	for (const v of [ '', 'dns ', ' dns', 'dns  modem', 'a b c d', 'DNS', 'abcdefgh', '- dns', 'dns;x', null, [ 'dns' ] ]) assert.ok(!viewValue('providers', v), JSON.stringify(v));
 	const form = /const VIEW_LAYOUT = (\/.*\/);/.exec(src)[1];

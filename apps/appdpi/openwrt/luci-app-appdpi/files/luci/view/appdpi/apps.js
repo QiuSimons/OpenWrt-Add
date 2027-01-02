@@ -18,7 +18,6 @@
  */
 
 const APPS_PATH = '/usr/share/appdpi/apps.json';
-const STATUS_PATH = '/var/run/appdpi/status.json';
 /* 域名库是可选数据：文件不存在时整页不出现「域名库」这个标签，设置页也
  * 不出现对应开关（见 settings.js）。 */
 const URLPACK_PATH = '/etc/appdpi/appdpi.urlpack';
@@ -39,9 +38,10 @@ const TAB_CUSTOM = [ 'custom', _('Custom Signatures') ];
  * 打开页面不做无用的 IO，点谁读谁。
  */
 function openAppDetail(appId) {
-	return aui.readText(STATUS_PATH, { fs: fs }).then(function(raw) {
+	return aui.loadSnapshot(fs).then(function(raw) {
 		let doc = null;
-		try { doc = raw ? JSON.parse(raw) : null; } catch (e) { doc = null; }
+		try { doc = raw ? (typeof raw === 'object' ? raw : JSON.parse(raw)) : null; }
+		catch (e) { doc = null; }
 		if (!doc) {
 			aui.toast(E('p', {}, [
 				_('Cannot read the status file yet; the engine may still be starting.')
@@ -741,6 +741,420 @@ function splitLines(text) {
 	}).filter(function(s) { return s !== ''; });
 }
 
+/* ---- 自定义应用导入导出 ----------------------------------------------
+ *
+ * 导出文件是 `custom list --json` 的 apps 原样加一层版本信封：规则字段的
+ * 口径只有引擎这一份，页面不再另造一种可移植格式。应用号是设备本地的，
+ * 导入时忽略它——新应用由命令行自动分配；同名覆盖时才复用目标设备上那个
+ * 应用的号（--id）。导入逐条走 `custom add`，一条失败不影响下一条。
+ */
+const CUSTOM_EXPORT_FORMAT = 'appdpi-custom-v1';
+const CUSTOM_EXPORT_NAME = 'appdpi-custom-apps.json';
+/* 与命令行 custom add 的 CUSTOM_MAX_APPS 一致：超过这个数的文件一定导入不完，
+ * 一次读完再逐条跑上千次命令只会把页面卡住 */
+const CUSTOM_IMPORT_MAX_APPS = 1024;
+
+function customExportDoc(apps) {
+	return {
+		format: CUSTOM_EXPORT_FORMAT,
+		exported_at: new Date().toISOString(),
+		apps: (apps || []).map(function(a) {
+			return {
+				id: a.id,
+				name: a.name,
+				cat: a.cat,
+				rules: (a.rules || []).map(function(r) {
+					return {
+						type: r.type,
+						match: r.match,
+						pattern: r.pattern
+					};
+				})
+			};
+		})
+	};
+}
+
+/* 浏览器里生成 JSON 并触发下载。非浏览器环境（离线回归）直接返回 false，
+ * 调用方据此给出提示；写法与 ui.js 的 csvDownload 一致，避免引入第二套
+ * 下载方式。JSON 不加 BOM：它会被编辑器与 `JSON.parse` 直接读。 */
+function customDownloadJson(filename, doc) {
+	if (typeof document === 'undefined' || !document ||
+	    typeof Blob === 'undefined' || typeof URL === 'undefined' ||
+	    typeof URL.createObjectURL !== 'function' ||
+	    typeof document.createElement !== 'function')
+		return false;
+	const blob = new Blob([ JSON.stringify(doc, null, 2) + '\n' ],
+		{ type: 'application/json;charset=utf-8' });
+	const url = URL.createObjectURL(blob);
+	const a = document.createElement('a');
+	a.href = url;
+	a.download = filename;
+	a.style.display = 'none';
+	if (document.body && document.body.appendChild)
+		document.body.appendChild(a);
+	if (typeof a.click === 'function')
+		a.click();
+	if (a.parentNode && a.parentNode.removeChild)
+		a.parentNode.removeChild(a);
+	setTimeout(function() {
+		if (typeof URL.revokeObjectURL === 'function')
+			URL.revokeObjectURL(url);
+	}, 0);
+	return true;
+}
+
+function exportCustomApps(btn) {
+	btn.disabled = true;
+	return aui.customApps(true).then(function(apps) {
+		if (apps === null) {
+			aui.toast(E('p', {}, [
+				_('Could not read the custom application list. The service may be stopped, or the command is not permitted.')
+			]), 'danger');
+			return;
+		}
+		if (!apps.length) {
+			aui.toast(E('p', {}, [
+				_('No custom applications to export.')
+			]), 'warning');
+			return;
+		}
+		if (!customDownloadJson(CUSTOM_EXPORT_NAME, customExportDoc(apps))) {
+			aui.toast(E('p', {}, [
+				_('This browser cannot download files.')
+			]), 'danger');
+			return;
+		}
+		aui.toast(E('p', {}, [
+			_('Exported %d custom applications.')
+				.replace('%d', String(apps.length))
+		]));
+	}).catch(function(e) {
+		aui.toast(E('p', {}, [
+			_('Could not read the custom application list. The service may be stopped, or the command is not permitted.') + ' ' +
+			customFailText(e)
+		]), 'danger');
+	}).then(function() {
+		btn.disabled = false;
+	});
+}
+
+/* 文件内容 → 导出格式。只认带 apps 数组的对象；format 缺省时按当前格式
+ * 处理（手写的精简文件方便），写了别的版本号就拒绝——不同版本的字段含义
+ * 可能已经变了，硬导只会写进半份错误的规则。 */
+function customImportDoc(text) {
+	let doc = null;
+	try {
+		doc = JSON.parse(String(text == null ? '' : text));
+	} catch (e) {
+		throw new Error(_('Import failed: the content is not valid JSON.'));
+	}
+	if (!doc || typeof doc !== 'object' || Array.isArray(doc) ||
+	    !Array.isArray(doc.apps))
+		throw new Error(_('Import failed: the JSON does not contain an apps array.'));
+	if (doc.format != null && doc.format !== CUSTOM_EXPORT_FORMAT)
+		throw new Error(_('Import failed: the format is not appdpi-custom-v1.'));
+	if (!doc.apps.length)
+		throw new Error(_('Import failed: no applications in the JSON.'));
+	if (doc.apps.length > CUSTOM_IMPORT_MAX_APPS) {
+		throw new Error(
+			_('Import failed: more than %d applications.')
+				.replace('%d', String(CUSTOM_IMPORT_MAX_APPS)));
+	}
+	return doc.apps;
+}
+
+/* 一条导入记录 → custom add 的参数。应用的 id 不在这里用：新应用号由
+ * 命令行分配，同名覆盖用目标设备上已有的号（见 customImportForm）。 */
+function customImportSpec(app) {
+	if (!app || typeof app !== 'object' || Array.isArray(app))
+		throw new Error(_('Not an application object.'));
+	const name = app.name == null ? '' : String(app.name).trim();
+	if (!name)
+		throw new Error(_('The application name is required.'));
+	if (/\s/.test(name))
+		throw new Error(_('The application name cannot contain spaces.'));
+	const cat = app.cat == null ? '' : String(app.cat).trim();
+	if (cat && /\s/.test(cat))
+		throw new Error(_('The category name cannot contain spaces.'));
+	if (!Array.isArray(app.rules) || !app.rules.length)
+		throw new Error(_('The application has no matching features.'));
+
+	const args = [];
+	app.rules.forEach(function(r) {
+		if (!r || typeof r !== 'object' || Array.isArray(r))
+			throw new Error(_('The matching feature is not an object.'));
+		const type = String(r.type == null ? '' : r.type).toLowerCase();
+		const match = r.match == null ? '' : String(r.match);
+		const pattern = r.pattern == null ? '' : String(r.pattern);
+		if (!pattern)
+			throw new Error(_('The matching feature has no pattern.'));
+		/* 用户包按空白分词，带空格的模式会被命令拒；先在页面上拦住，
+		 * 免得把一条坏规则当成失败留给命令行解释 */
+		if (/\s/.test(pattern))
+			throw new Error(_('Matching features cannot contain spaces:') + ' ' + pattern);
+		if (type === 'domain') {
+			if (!match)
+				throw new Error(_('The domain feature is missing its match mode.'));
+			args.push('--domain', match + ':' + pattern);
+		} else if (type === 'url') {
+			args.push('--url-contains', pattern);
+		} else if (type === 'ua') {
+			args.push('--ua-contains', pattern);
+		} else if (type === 'port') {
+			if (!match)
+				throw new Error(_('The port feature is missing its protocol.'));
+			args.push('--port', match + ':' + pattern);
+		} else if (type === 'ip') {
+			/* IPv4/IPv6 都走 --ip：命令行按地址写法自己认，IPv6 的方括号
+			 * 写法已经在 pattern 里，原样传回去即可 */
+			args.push('--ip', pattern);
+		} else {
+			throw new Error(_('Unsupported matching feature type:') + ' ' +
+				(type || '?'));
+		}
+	});
+	return { name: name, cat: cat, args: args };
+}
+
+/* 同名覆盖按应用号最小的那条：引擎允许同名的多个应用（界面不管），
+ * 挑一个确定的而不是看命令输出顺序。 */
+function customNameIndex(apps) {
+	const byName = {};
+	(apps || []).forEach(function(a) {
+		if (!a || a.name == null)
+			return;
+		const name = String(a.name).trim();
+		const id = Number(a.id);
+		if (!name || !isFinite(id))
+			return;
+		if (byName[name] == null || id < byName[name])
+			byName[name] = id;
+	});
+	return byName;
+}
+
+function customImportSummary(result) {
+	let msg = _('Import finished: %d succeeded, %d skipped, %d failed')
+		.replace('%d', String(result.ok))
+		.replace('%d', String(result.skipped))
+		.replace('%d', String(result.failed));
+	if (result.firstError)
+		msg += ' ' + _('First failure:') + ' ' + result.firstError;
+	return msg;
+}
+
+function readCustomFile(file) {
+	return new Promise(function(resolve, reject) {
+		if (typeof FileReader !== 'undefined') {
+			const r = new FileReader();
+			r.onload = function() {
+				resolve(String(r.result == null ? '' : r.result));
+			};
+			r.onerror = function() {
+				reject(r.error || new Error(_('Failed to read the selected file:')));
+			};
+			r.readAsText(file);
+			return;
+		}
+		if (file && typeof file.text === 'function') {
+			file.text().then(function(t) { resolve(String(t)); }, reject);
+			return;
+		}
+		reject(new Error(_('This browser cannot read local files.')));
+	});
+}
+
+function customImportForm(reload) {
+	const status = E('p', {
+		'class': 'cbi-section-descr',
+		'style': 'min-height:1.2em; margin-top:.6em'
+	});
+	const textIn = E('textarea', {
+		'id': 'appdpi-cu-import-text',
+		'class': 'cbi-input-text',
+		'rows': 8,
+		'style': 'width:100%',
+		'placeholder': '{"format":"appdpi-custom-v1","apps":[...]}',
+		'input': function() { status.textContent = ''; }
+	});
+	const fileIn = E('input', {
+		'id': 'appdpi-cu-import-file',
+		'type': 'file',
+		'accept': '.json,application/json',
+		'change': function(ev) {
+			const input = (ev && ev.target) || fileIn;
+			const f = input.files && input.files.length ? input.files[0] : null;
+			if (!f)
+				return;
+			readCustomFile(f).then(function(text) {
+				textIn.value = text;
+				status.textContent = '';
+			}).catch(function(e) {
+				aui.toast(E('p', {}, [
+					_('Failed to read the selected file:') + ' ' +
+					customFailText(e)
+				]), 'danger');
+			});
+		}
+	});
+	const overwriteIn = E('input', {
+		'id': 'appdpi-cu-import-overwrite',
+		'type': 'checkbox'
+	});
+
+	/* 表单值从 document.getElementById 读：与 customForm 同一套写法，
+	 * 离线回归也靠 document.getElementById 的桩喂值（见 tools/viewtest.js）。
+	 * 真实 DOM 里返回的就是上面那个节点；桩返回另一个对象时优先取它，
+	 * 这样测试填的 docFields 与代码直接改节点两种方式都成立。 */
+	const fieldText = function(id, node) {
+		const el = (typeof document !== 'undefined' && document &&
+		            typeof document.getElementById === 'function')
+			? document.getElementById(id) : null;
+		if (el && el !== node && el.value != null && String(el.value) !== '')
+			return String(el.value);
+		return node && node.value != null ? String(node.value) : '';
+	};
+	const fieldChecked = function(id, node) {
+		const el = (typeof document !== 'undefined' && document &&
+		            typeof document.getElementById === 'function')
+			? document.getElementById(id) : null;
+		return !!(el && el !== node && el.checked) || !!(node && node.checked);
+	};
+
+	const runImport = function() {
+		const text = fieldText('appdpi-cu-import-text', textIn);
+		const overwrite = fieldChecked('appdpi-cu-import-overwrite', overwriteIn);
+		let apps;
+		try {
+			apps = customImportDoc(text);
+		} catch (e) {
+			const msg = customFailText(e);
+			status.textContent = msg;
+			aui.toast(E('p', {}, [ msg ]), 'danger');
+			return Promise.resolve();
+		}
+
+		importBtn.disabled = true;
+		status.textContent = '';
+		return aui.customApps(true).then(function(existing) {
+			if (existing === null)
+				throw new Error(
+					_('Could not read the custom application list, so nothing was imported.'));
+			const byName = customNameIndex(existing);
+			const seen = {};
+			const result = { ok: 0, skipped: 0, failed: 0, firstError: '' };
+			const fail = function(label, reason) {
+				result.failed++;
+				if (!result.firstError)
+					result.firstError = label + ': ' + reason;
+			};
+			let chain = Promise.resolve();
+			apps.forEach(function(raw, i) {
+				chain = chain.then(function() {
+					const label = (raw && typeof raw === 'object' &&
+					               raw.name != null &&
+					               String(raw.name).trim() !== '')
+						? String(raw.name).trim() : '#' + (i + 1);
+					let spec;
+					try {
+						spec = customImportSpec(raw);
+						if (seen[spec.name])
+							throw new Error(
+								_('The same name appears more than once in the file.'));
+						seen[spec.name] = 1;
+					} catch (e) {
+						fail(label, customFailText(e));
+						return;
+					}
+
+					/* 覆盖按目标设备上已有的号走 --replace：既清掉旧特征，
+					 * 又不会因为导入文件里的号与别的应用撞号而失败 */
+					const dupId = byName[spec.name];
+					if (dupId != null && !overwrite) {
+						result.skipped++;
+						return;
+					}
+					const args = [ 'custom', 'add',
+						'--userpack', USERPACK_PATH ];
+					if (dupId != null)
+						args.push('--id', String(dupId));
+					args.push('--name', spec.name);
+					if (spec.cat)
+						args.push('--cat', spec.cat);
+					args.push.apply(args, spec.args);
+					if (dupId != null)
+						args.push('--replace');
+
+					return fs.exec(APPDPI_BIN, args).then(function(res) {
+						if (!res || res.code !== 0)
+							throw new Error((res && (res.stderr || res.stdout)) ||
+								_('Failed to save the custom application'));
+						result.ok++;
+					}).catch(function(e) {
+						fail(spec.name, customFailText(e));
+					});
+				});
+			});
+
+			return chain.then(function() {
+				const msg = customImportSummary(result);
+				status.textContent = msg;
+				/* 一条都没写进去就不重启：重启是为了让新用户包生效，
+				 * 全跳过/全失败时用户包没变 */
+				if (!result.ok) {
+					importBtn.disabled = false;
+					aui.toast(E('p', {}, [ msg ]),
+						result.failed ? 'danger' : 'warning');
+					return;
+				}
+				return restartEngine(importBtn, msg).then(function() {
+					ui.hideModal();
+					return reload();
+				});
+			});
+		}).catch(function(e) {
+			importBtn.disabled = false;
+			const msg = customFailText(e);
+			status.textContent = msg;
+			aui.toast(E('p', {}, [ msg ]), 'danger');
+		});
+	};
+
+	const importBtn = E('button', {
+		'class': 'btn cbi-button cbi-button-apply',
+		'click': runImport
+	}, [ _('Import') ]);
+
+	ui.showModal(_('Import Custom Applications'), [
+		E('p', { 'class': 'cbi-section-descr' }, [
+			_('Choose a .json file, or paste the exported JSON below.')
+		]),
+		E('div', { 'class': 'cbi-value' }, [
+			E('label', { 'class': 'cbi-value-title' }, [ _('Select file') ]),
+			E('div', { 'class': 'cbi-value-field' }, [ fileIn ])
+		]),
+		E('div', { 'class': 'cbi-value' }, [
+			E('label', { 'class': 'cbi-value-title' }, [ _('JSON content') ]),
+			E('div', { 'class': 'cbi-value-field' }, [ textIn ])
+		]),
+		E('p', {}, [
+			overwriteIn,
+			' ',
+			_('Overwrite applications with the same name')
+		]),
+		E('p', { 'class': 'cbi-value-description' }, [
+			_('Leave unchecked to skip applications whose name already exists.')
+		]),
+		status,
+		E('div', { 'class': 'right' }, [
+			E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Cancel') ]),
+			' ',
+			importBtn
+		])
+	]);
+}
+
 /* 自定义应用一节。读不到（null）与一条都没有要分开说：前者是命令没跑成，
  * 后者是正常起点，引导语完全不同。 */
 function customSection(list, redraw) {
@@ -749,9 +1163,22 @@ function customSection(list, redraw) {
 		'class': 'btn cbi-button cbi-button-add appdpi-add',
 		'click': function() { customForm(null, redraw); }
 	}, [ _('Add Custom Application') ]);
+	/* 导出/导入与新建放在同一行：三者都是整张自定义应用表的动作。
+	 * 导出自己重读一次清单（不拿当前渲染的那份），因为页面开着的时候
+	 * 用户包可能已经被别处改过。 */
+	const exportBtn = E('button', {
+		'class': 'btn cbi-button',
+		'click': function() { return exportCustomApps(exportBtn); }
+	}, [ _('Export') ]);
+	const importBtn = E('button', {
+		'class': 'btn cbi-button',
+		'click': function() { customImportForm(redraw); }
+	}, [ _('Import') ]);
 	/* 新建入口放在表格下方左侧：动作属于这张表，看完内容顺手就能加
 	 * （位置与 class 照政策与通道页的 secFoot） */
-	const addFoot = E('div', { 'class': 'appdpi-add-row' }, [ addBtn ]);
+	const addFoot = E('div', { 'class': 'appdpi-add-row' }, [
+		addBtn, ' ', exportBtn, ' ', importBtn
+	]);
 
 	box.appendChild(E('p', { 'class': 'cbi-section-descr' }, [
 		_('Applications you define yourself. Fill in the features that identify them, and the engine attributes matching traffic to them. Stored separately from the signature library, so library updates never overwrite them.')
@@ -943,9 +1370,13 @@ return view.extend({
 				return urlpackList().then(function(lib) {
 					if (!lib)
 						return null;
-					return aui.readText(STATUS_PATH, { fs: fs }).then(function(raw) {
+					return aui.loadSnapshot(fs).then(function(raw) {
 						let status = null;
-						try { status = raw ? JSON.parse(raw) : null; }
+						try {
+							status = raw
+								? (typeof raw === 'object' ? raw : JSON.parse(raw))
+								: null;
+						}
 						catch (e) { status = null; }
 						return { lib: lib, status: status };
 					});

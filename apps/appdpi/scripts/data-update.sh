@@ -16,6 +16,9 @@
 # 跟着上游 规则库 走自己的版本号，升级/回滚都走包管理器，与引擎分开。
 #
 # 用法：
+#   data-update.sh --versions
+#     只列出已安装的 appdpi-* 数据包「包名<TAB>版本号」，供面板展示真实
+#     版本号；零网络、零写盘
 #   data-update.sh <target> [-b] [-f] [-q]
 #     target    cdn       只更新 CDN 库（路径取 appdpi.cdn.file）
 #               geoip     只更新地理库（交给 update-geoip.sh -a）
@@ -37,6 +40,32 @@
 # 门禁见 AGENTS.md；本地离线验证的做法见 docs/install.md 的「更新数据文件」。
 
 set -u
+
+# 快速只读子模式：只输出已安装的 appdpi-* 数据包「包名<TAB>版本号」。
+# 面板打开设置页时用它拿数据包真实版本，要求零网络、零写盘，所以放在参数
+# 解析最前面，不依赖 pkg-install.sh，也不碰后面任何状态文件。
+if [ "${1:-}" = "--versions" ]; then
+    if command -v apk >/dev/null 2>&1; then
+        # apk list --installed 每行首列形如 appdpi-cdn-2027.01.01-r1，
+        # 末尾两段是 <版本>-r<release>，其余是包名（包名本身带连字符）。
+        apk list --installed 2>/dev/null | awk '
+            $1 ~ /^appdpi-/ {
+                n = split($1, f, "-")
+                if (n >= 4 && f[n] ~ /^r[0-9]+$/ &&
+                    f[n - 1] ~ /^[0-9][0-9.]*$/) {
+                    name = f[1]
+                    for (i = 2; i <= n - 2; i++)
+                        name = name "-" f[i]
+                    printf "%s\t%s-%s\n", name, f[n - 1], f[n]
+                }
+            }'
+    elif command -v opkg >/dev/null 2>&1; then
+        # opkg list-installed 每行是「包名 - 版本号」。
+        opkg list-installed 2>/dev/null | awk '
+            /^appdpi-/ && $2 == "-" { printf "%s\t%s\n", $1, $3 }'
+    fi
+    exit 0
+fi
 
 # CDN 包安装到的路径（包内 layout 固定，改它要改 appdpi-data 的包定义）。
 CDN_PKG_PATH="/etc/appdpi/cdn.txt"

@@ -63,10 +63,11 @@ ifneq ($(APPDFI_SRC_DIR),)
 	$(CP) $(APPDFI_SRC_DIR)/scripts $(PKG_BUILD_DIR)/
 	# 工作区里可能留着宿主机编译的 .o（glibc 编的），拷进来会让 make 认为
 	# 不需要重编，直接拿它们去链接目标平台的 libc，符号对不上。
-	# 唯一的例外是 TC 分类器的字节码：它本来就是预编译入库的产物，
-	# 与宿主机 libc 无关（BPF 指令集与 CPU 架构无关），删了设备上就没有
-	# 可加载的程序，eBPF 打标会静默退回 nft
-	-find $(PKG_BUILD_DIR) -name '*.o' -not -path '*/bpf/appdpi_tc.o' -delete
+	# 唯一的例外是 TC 分类器与统计旁路的字节码：它们本来就是预编译入库的
+	# 产物，与宿主机 libc 无关（BPF 指令集与 CPU 架构无关），删了设备上就
+	# 没有可加载的程序，eBPF 打标/旁路统计会静默退回 nft/pcap
+	-find $(PKG_BUILD_DIR) -name '*.o' -not -path '*/bpf/appdpi_tc.o' \
+		-not -path '*/bpf/appdpi_acct.o' -delete
 	-find $(PKG_BUILD_DIR) -name '*.d' -delete
 	-rm -f $(PKG_BUILD_DIR)/$(PKG_NAME)
   endef
@@ -229,9 +230,10 @@ define Package/appdpi/install
 	$(INSTALL_DIR) $(1)/etc/config
 	$(INSTALL_CONF) ./files/appdpi.config $(1)/etc/config/appdpi
 	$(INSTALL_DIR) $(1)/usr/lib/appdpi
-	# eBPF 分类器字节码。引擎按这个固定路径加载（src/bpf_load.h 的
-	# APPDFI_BPF_OBJ），换路径要两处一起改
+	# eBPF 分类器与统计旁路字节码。引擎按固定路径加载（src/bpf_load.h 的
+	# APPDFI_BPF_OBJ），换路径要两处一起改。旁路程序只装完整版，精简版不装
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/src/bpf/appdpi_tc.o $(1)/usr/lib/appdpi/appdpi_tc.o
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/src/bpf/appdpi_acct.o $(1)/usr/lib/appdpi/appdpi_acct.o
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/scripts/update-geoip.sh $(1)/usr/lib/appdpi/update-geoip.sh
 	# 数据文件（地理库、CDN、规则包）都随软件包升级，页面不再提供下载；
 	# 这里只装清单/迁移脚本。下载与安装的公共部分在 pkg-install.sh，
@@ -313,7 +315,7 @@ define Package/appdpi-lite/install
 	$(INSTALL_CONF) ./files/appdpi.config $(1)/etc/config/appdpi
 	$(INSTALL_DIR) $(1)/etc/appdpi/geoip
 	$(INSTALL_DIR) $(1)/etc/appdpi/state
-	# 精简版不含 tc/eBPF，不装 appdpi_tc.o，但 LuCI「设置 - IP 地理库」
+	# 精简版不含 tc/eBPF，不装 appdpi_tc.o/appdpi_acct.o，但 LuCI「设置 - IP 地理库」
 	# 依赖这几个辅助脚本读取清单与安装数据包。
 	$(INSTALL_DIR) $(1)/usr/lib/appdpi
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/scripts/update-geoip.sh $(1)/usr/lib/appdpi/update-geoip.sh

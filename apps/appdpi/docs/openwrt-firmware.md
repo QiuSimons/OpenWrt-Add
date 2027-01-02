@@ -36,15 +36,22 @@ make menuconfig
 
 | 菜单项 | 选择 | 说明 |
 |---|---|---|
-| `Network -> Traffic Control -> appdpi` | `*` | 引擎、服务与命令行 |
+| `Network -> Traffic Control -> appdpi` | `*` | 完整版引擎、服务与命令行 |
+| `Network -> Traffic Control -> appdpi-lite` | `*` | 精简版引擎，零内核模块依赖；与 `appdpi` 互斥 |
 | `Network -> Traffic Control -> appdpi-rulepack` | `*` | 规则库，引擎硬依赖 |
 | `Network -> Traffic Control -> appdpi-urlpack` | 可选 `*` | 域名库 |
+| `Network -> Traffic Control -> appdpi-oui` | 可选 `*` | OUI MAC 厂商库 |
 | `Network -> Traffic Control -> appdpi-cdn` | 可选 `*` | CDN 服务商库 |
 | `Network -> Traffic Control -> appdpi-geoip-*` | 可选 `*` | 四个地理库 |
-| `LuCI -> Applications -> luci-app-appdpi` | `*` | LuCI 管理面板 |
-| `LuCI -> Translations -> luci-i18n-appdpi-zh-cn` | `*` | 中文翻译 |
+| `LuCI -> Applications -> luci-app-appdpi` | `*` | 完整版 LuCI 管理面板；与 `luci-app-appdpi-lite` 互斥 |
+| `LuCI -> Applications -> luci-app-appdpi-lite` | `*` | 精简版 LuCI 管理面板；与 `luci-app-appdpi` 互斥 |
+| `LuCI -> Translations -> luci-i18n-appdpi-zh-cn` | `*` | 中文翻译，两版面板共用 |
 
-同时确保 `libpcap`、`zlib`、`luci-base` 以及 `kmod-sched-core`、`kmod-sched-bpf` 等依赖被随固件选中。
+`appdpi` 与 `appdpi-lite` 只能二选一，`luci-app-appdpi` 与 `luci-app-appdpi-lite`
+同样只能二选一，且面板需与引擎版本对应。`luci-i18n-appdpi-zh-cn` 为两版面板共用。
+
+两版都需确保 `libpcap`、`zlib`、`luci-base` 被随固件选中；完整版还需
+`tc-full`、`kmod-sched-core`、`kmod-sched-bpf` 等内核模块相关依赖，精简版不需要。
 
 ### 4. 指定本地源码并编译固件
 

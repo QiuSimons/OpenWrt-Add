@@ -73,6 +73,9 @@ define Package/luci-app-appdpi/install
 	# 逐个列文件时漏一行，包照样构建成功、装到设备上却 404。
 	$(INSTALL_DATA) ./files/luci/htdocs/luci-static/resources/appdpi/*.js \
 		$(1)/www/luci-static/resources/appdpi/
+	# 静态资源版本号按包版本注入：升级后 CSS 的 ?v= 跟着变，浏览器
+	# 立即取新样式，不再靠每次整页加载换时间戳。
+	sed -i "s/const ASSET_VER = '[^']*'/const ASSET_VER = '$(PKG_VERSION)-$(PKG_RELEASE)'/" $(1)/www/luci-static/resources/appdpi/ui.js
 	$(INSTALL_DATA) ./files/luci/htdocs/luci-static/resources/appdpi/*.css \
 		$(1)/www/luci-static/resources/appdpi/
 	# 通配符安装而不是逐个列文件：新增页面时漏写一行，包会照常构建成功、
@@ -124,6 +127,8 @@ define Package/luci-app-appdpi-lite/install
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/appdpi
 	$(INSTALL_DATA) ./files/luci/htdocs/luci-static/resources/appdpi/*.js \
 		$(1)/www/luci-static/resources/appdpi/
+	# 精简版也从源码安装 ui.js，缓存版本号同样按包版本注入。
+	sed -i "s/const ASSET_VER = '[^']*'/const ASSET_VER = '$(PKG_VERSION)-$(PKG_RELEASE)'/" $(1)/www/luci-static/resources/appdpi/ui.js
 	$(INSTALL_DATA) ./files/luci/htdocs/luci-static/resources/appdpi/*.css \
 		$(1)/www/luci-static/resources/appdpi/
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/appdpi

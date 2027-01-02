@@ -1250,6 +1250,22 @@ test('docs/TILES.md shows the example provider\'s two files as they are', () => 
 	assert.ok(doc.includes('```js\n' + fs.readFileSync(PLUGIN, 'utf8') + '```\n'), 'its plugin');
 });
 
+test('uplink providers (#312): a share names its address family unless both are known and equal', () => withDom(() => {
+	const show = ann => {
+		const slot = { el: new FNode('div'), dot: new FNode('span'), text: new FNode('span') };
+		const prov = { id: 'lpool', title: 'Linkpool', byIface: { wan: Object.assign({ interface: 'wan', role: null, share4: null, share6: null, health: null, note: null }, ann) } };
+		view.paintUplinkProv.call(view, slot, { iface: 'wan' }, prov);
+		const sec = view.uplinkProviderSection.call(view, { iface: 'wan' }, prov);
+		return [ slot.text.textContent, slot.el.getAttribute('title'), sec.find('vt-kv')[0].all().find(n => n.tagName === 'DD').textContent ];
+	};
+	const by = ', reported by Linkpool (lpool)';
+	assert.deepEqual(show({ share4: 70 }), [ '70% IPv4', '70% of new IPv4 connections' + by, '70% of new IPv4 connections' ]);
+	assert.deepEqual(show({ share6: 70 }), [ '70% IPv6', '70% of new IPv6 connections' + by, '70% of new IPv6 connections' ]);
+	assert.deepEqual(show({ share4: 70, share6: 70 }), [ '70%', '70% of new connections' + by, '70% of new connections' ]);
+	assert.deepEqual(show({ share4: 70, share6: 0 }), [ '70% IPv4', '70% of new IPv4 connections · 0% of new IPv6 connections' + by, '70% of new IPv4 connections0% of new IPv6 connections' ]);
+	assert.deepEqual(show({ share4: 0 })[0], '0% IPv4', 'a measured zero is a share');
+}));
+
 test('uplink providers (#312): active pick, unavailable fallback, immediate invalid clear, 3-interval/30s expiry and pendingView guard', async () => {
 	const uplinks = require('../dev/replay/uplinks');
 	assert.ok(model.uplinkProvider(uplinks.lpoolStatus()));

@@ -17,6 +17,7 @@
 #include "ipmap.h"
 #include "netseg.h"
 #include "rate.h"
+#include "matcher.h"
 #include "rules.h"
 #include "urlpack.h"
 #include "objects.h"
@@ -160,6 +161,7 @@ static const char *g_logx_iface_name;
 #include <arpa/inet.h>
 
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
@@ -173,6 +175,14 @@ static int g_linklocal;
 /* 规则包 [hookers_medium] 段：低置信候选，默认不加载。声明的资源只有
  * 规则包一个文件，开关只影响识别结果，所以放在命令行全局，不走配置结构。 */
 static int g_medium_hookers;
+/* 中置信特征多流共识门控：默认开启。开启时单条流命中中置信特征先记录、
+ * 不采纳，等 120 秒内另一条流确认；关闭后恢复一次命中即采纳。 */
+static int g_medium_consensus = 1;
+/* eBPF 旁路计量开关：完整版默认开启，--ebpf-acct=0 或配置 ebpf-acct = 0
+ * 可关闭；Lite 版没有 eBPF 旁路，始终走 libpcap（编译时不定义此变量）。 */
+#ifndef APPDFI_LITE
+static int g_ebpf_acct = 1;
+#endif
 /* 在线判定的两道门（秒）：60 秒内有流量才算"在用"，连续 180 秒没流量才
  * 转离线。中间维持上一次的状态——单阈值会把"两包间隔 61 秒"的设备判成
  * 每分钟上下线一次（真机上确实有这样的 PC）。 */
@@ -217,6 +227,7 @@ static void usage(const char *prog)
             "      [--domain <域名>] [--peer <IP>] [--dev <IP>] [--limit <N>]\n"
             "      [--port <1..65535>] [--proto <0..255>] [--url <名称>]\n"
             "      [--region <名称>] [--isp <名称>]\n"
+            "  %s snapshot [--output <status.json>] [--section all|meta]\n"
             "  %s version\n"
             "\n其它子命令（不带参数即打印用法）:\n"
 #ifndef APPDFI_LITE
@@ -271,6 +282,12 @@ static void usage(const char *prog)
 #else
             "                     低置信判据可能把流量归错应用，请确认后再开启\n"
 #endif
+            "  --medium-consensus[=0|1]  中置信特征多流共识门控（默认 1）。\n"
+            "                     1=同一对端/端口/协议在 120 秒内被另一条流再次\n"
+            "                     命中同一中置信特征后才采纳；0=单次命中即采纳\n"
+            "  --ebpf-acct[=0|1]  eBPF 旁路计量开关（完整版默认 1）。\n"
+            "                     1=已分类流走只读 eBPF 旁路统计，挂载失败自动\n"
+            "                     回退 libpcap；0=强制 libpcap。Lite 版始终用 libpcap\n"
             "  --leases <文件>    DHCP 租约（默认 /tmp/dhcp.leases 与 /etc/dhcp.leases）\n"
             "  --geoip <xdb>      地理库，给对端 IP 附上位置（可选）\n"
             "  --urlpack <库>     域名库（appdpi.urlpack），规则库判不出应用时\n"
@@ -309,7 +326,7 @@ static void usage(const char *prog)
             "  --nft-table <名>     nft 表名（默认 appdpi）\n"
 #endif
             ,
-            prog, prog, prog, prog, prog, prog, prog, prog, prog);
+            prog, prog, prog, prog, prog, prog, prog, prog, prog, prog);
 }
 
 /* 设备段是否只输出在线设备（--devices online）。默认 all：设备详情页要
@@ -352,9 +369,25 @@ static int g_total_max = 200;
 /* 内存软上限（MB），0=关闭。超过时回收 GeoIP 文件页/闲置重组块；
  * 同时作为自动流表容量的预算依据（显式 --max-flows 仍优先）。 */
 static int g_memory_max_mb;
-/* 各流量详情总表的完整行数，供顶栏/表脚显示“显示前 N / 共 M”。 */
-static uint32_t g_tc_apps, g_tc_domains, g_tc_peers, g_tc_ports;
-static uint32_t g_tc_regions, g_tc_isps;
+/* 一次文档/逐行输出的渲染选项。
+ *
+ * 这些开关原先都是文件级全局：status.json 与 devices.json/ips.json 分三次
+ * 渲染，每次临时改写 g_emit_devices/g_emit_ips/g_ips_fp 等标志。在线快照
+ * 改成由查询线程按需渲染后，渲染方与报告方不再是同一线程，这种“先改全局
+ * 再调渲染”的用法会把两边的输出串在一起。所以把每次渲染的开关与计数都
+ * 收进调用方栈上的这一份，渲染函数只读它，不再碰跨线程的全局状态。 */
+struct report_fp_opts {
+    int emit_devices;        /* 是否输出 devices 段 */
+    int devices_full;        /* 设备段是否全量（不按 topn 截断） */
+    int emit_ips;            /* 是否收集按地址明细 */
+    FILE *ips_fp;            /* 非空：ips 写进这个文件；空：内联进当前文档 */
+    int emit_devices_total;  /* 内联文档是否在 devices 后补 devices_total */
+    int ips_written;         /* 输出：是否真的写出了 ips 数组 */
+    uint32_t dev_rows_total; /* 输出：本次合并后的设备行数 */
+    /* 各流量详情总表的完整行数，供顶栏/表脚显示“显示前 N / 共 M”。 */
+    uint32_t tc_apps, tc_domains, tc_peers, tc_ports;
+    uint32_t tc_regions, tc_isps;
+};
 
 /* 域名库：--urlpack 给的路径与加载结果。0=没给/不存在，1=已加载，2=给了但坏 */
 static struct urlpack *g_url;
@@ -388,6 +421,44 @@ static int parse_args(int argc, char **argv, struct collector_opts *o,
     for (int i = 2; i < argc; i++) {
         const char *a = argv[i];
         const char *v = (i + 1 < argc) ? argv[i + 1] : NULL;
+
+        /* 带可选取值的布尔项：--medium-consensus 表示开启，等号或空格后跟
+         * 0/1 可显式关闭/开启。放在 needs_value 之前，避免把紧随其后的
+         * 另一个选项误当取值。 */
+        if (!strcmp(a, "--medium-consensus") ||
+            !strncmp(a, "--medium-consensus=", 18)) {
+            const char *eq = strchr(a, '=');
+            const char *val = eq ? eq + 1 : NULL;
+            if (!val && v && (!strcmp(v, "0") || !strcmp(v, "1"))) {
+                val = v;
+                i++;
+            }
+            if (val && strcmp(val, "0") && strcmp(val, "1")) {
+                fprintf(stderr, "--medium-consensus 取值只能是 0 或 1: %s\n",
+                        val);
+                return -1;
+            }
+            g_medium_consensus = (!val || !strcmp(val, "1")) ? 1 : 0;
+            continue;
+        }
+        /* 与 medium-consensus 同样的可选取值布尔项。Lite 版也接受并校验
+         * 该参数，只是编译时忽略赋值，采集模式始终报告 pcap。 */
+        if (!strcmp(a, "--ebpf-acct") || !strncmp(a, "--ebpf-acct=", 12)) {
+            const char *eq = strchr(a, '=');
+            const char *val = eq ? eq + 1 : NULL;
+            if (!val && v && (!strcmp(v, "0") || !strcmp(v, "1"))) {
+                val = v;
+                i++;
+            }
+            if (val && strcmp(val, "0") && strcmp(val, "1")) {
+                fprintf(stderr, "--ebpf-acct 取值只能是 0 或 1: %s\n", val);
+                return -1;
+            }
+#ifndef APPDFI_LITE
+            g_ebpf_acct = (!val || !strcmp(val, "1")) ? 1 : 0;
+#endif
+            continue;
+        }
         int needs_value = !strcmp(a, "--iface") || !strcmp(a, "--pcap") ||
                           !strcmp(a, "--dump") ||
                           !strcmp(a, "--rules") || !strcmp(a, "--rulepack") ||
@@ -842,6 +913,40 @@ static int cfg_emit_line(struct cfg_args *out, char *line,
                         "（不支持嵌套配置）\n", path, lineno);
         free(norm);
         return -1;
+    }
+
+    /* medium-consensus 与 ebpf-acct 默认开启，因此关闭（0）也必须展开成
+     * 显式参数；通用无值布尔项的策略是「关掉就跳过」，在这里不适用。
+     * 统一展开成带等号的 --key=0/1，保证后续行与命令行可覆盖。 */
+    if (!strcmp(norm, "--medium-consensus") || !strcmp(norm, "--ebpf-acct")) {
+        int on = 1;
+
+        if (val && *val) {
+            if (cfg_streq_ci(val, "1") || cfg_streq_ci(val, "true") ||
+                cfg_streq_ci(val, "yes") || cfg_streq_ci(val, "on")) {
+                on = 1;
+            } else if (cfg_streq_ci(val, "0") ||
+                       cfg_streq_ci(val, "false") ||
+                       cfg_streq_ci(val, "no") ||
+                       cfg_streq_ci(val, "off")) {
+                on = 0;
+            } else {
+                fprintf(stderr,
+                        "配置文件 %s 第 %d 行布尔项 %s 的取值无法识别: %s\n",
+                        path, lineno, norm, val);
+                free(norm);
+                return -1;
+            }
+        }
+        char buf[40];
+        snprintf(buf, sizeof(buf), "%s=%d", norm, on);
+        if (cfg_args_push(out, buf) != 0) {
+            fprintf(stderr, "内存不足，无法展开配置文件 %s\n", path);
+            free(norm);
+            return -1;
+        }
+        free(norm);
+        return 0;
     }
 
     if (cfg_is_bool_opt(norm)) {
@@ -2096,15 +2201,18 @@ static void sec_open(FILE *f, const char *name, int doc, int *first);
 static void sec_close(FILE *f, uint32_t count, int doc);
 
 static void emit_traffic_groups(FILE *f, const struct peer_row *pr, uint32_t n,
-                                int isp, int *first, int doc)
+                                int isp, int *first, int doc,
+                                struct report_fp_opts *opt)
 {
     struct grp_row *g = NULL;
     uint32_t ng = grp_build(pr, n, isp, &g);
     qsort(g, ng, sizeof(*g), cmp_grp_last);
-    if (isp)
-        g_tc_isps = ng;
-    else
-        g_tc_regions = ng;
+    if (opt) {
+        if (isp)
+            opt->tc_isps = ng;
+        else
+            opt->tc_regions = ng;
+    }
     sec_open(f, isp ? "traffic_isps" : "traffic_regions", doc, first);
     uint32_t lim = (uint32_t)g_total_max < ng ? (uint32_t)g_total_max : ng;
     for (uint32_t i = 0; i < lim; i++) {
@@ -2232,6 +2340,7 @@ struct report_ctx {
     int topn;
     int json;
     const char *out_path;   /* 非空时按整份文档写文件，而不是逐行打到 stdout */
+    int pcap_mode;          /* 1=离线 --pcap 回放：--out 仍落盘；0=在线：只发布给 ctl.sock */
     struct series *series;  /* 非空时把历史点落盘 */
     struct collector *coll;
 };
@@ -2242,6 +2351,7 @@ struct doc_meta {
     const char *pcap_file;
     const char *rulepack;
     const char *rule_version;   /* 规则包 [meta] source_version */
+    const char *acct_mode;      /* 采集模式："pcap" 或 "ebpf" */
     unsigned rules;
     int64_t start_ms;
     uint64_t flow_evict;   /* 流表满时淘汰的旧流，每次出快照前刷新 */
@@ -2282,7 +2392,10 @@ static unsigned long self_rss_kb(void)
     return resident * (unsigned long)page / 1024UL;
 }
 
-static struct doc_meta g_meta;
+static struct doc_meta g_meta = {
+    /* 默认走 libpcap；阶段 4.2 在完整版挂载 eBPF 旁路成功后改为 "ebpf"。 */
+    .acct_mode = "pcap",
+};
 
 /* 控制面线程（--async-ctl 打开时才存在）。采集线程只发布快照、入队执行
  * 请求；报告写出与执行下发在控制线程里跑。NULL 表示走老路径。 */
@@ -2317,6 +2430,18 @@ static void report(struct stats *st, const char *what, int topn, int json);
 
 
 static int report_doc_write(const char *path, struct stats *st, int topn);
+/* 统一文档渲染：报告路径写 status.json 与 ctl.sock 的按需快照共用。
+ * 参数由调用方显式传入；include_devices_ips=1 时额外内联 devices/ips。 */
+static int report_doc_write_to_fp(FILE *f, struct stats *st, int topn,
+                                  uint64_t seq, int include_devices_ips);
+static int report_meta_write_to_fp(FILE *f, struct stats *st, uint64_t seq,
+                                   int64_t now_mono);
+
+/* 事实查询服务（定义在文件后半段）。报告路径只在这里发布快照，不渲染。 */
+struct fact_qsrv;
+static struct fact_qsrv *g_factq;
+static void fact_q_update(struct fact_qsrv *s, struct stats *st);
+static int fact_q_publish_snap(struct fact_qsrv *s, struct stats *st, int topn);
 
 /* 状态文档要报执行层状态（mark_mode / offload_risk），而执行层的全局句柄在
  * 后面才定义——先声明，定义仍只有一处 */
@@ -3149,6 +3274,10 @@ static void report_tick(void *ud)
     int64_t flow_count;
     if (!rc)
         return;
+    /* 旁路计量的增量在报告前补进 flow：live_recount/series 看到的是最新
+     * 字节与包数。必须在采集线程里做（acct_map 系统调用 + 遍历流表）。 */
+    collector_acct_sync(rc->coll);
+    g_meta.acct_mode = collector_acct_mode(rc->coll);
     if (g_ctl) {
         /* 异步：采集线程只发布快照。系列点、日志快照、文件清理都跟着
          * 文档一起搬到控制线程（见 ctl_report_job） */
@@ -3207,6 +3336,9 @@ static void report_publish(struct report_ctx *rc)
     struct collect_counters cc;
     struct report_publish_meta m;
 
+    /* 异步路径同样在采集线程里先同步旁路增量，再发布快照 */
+    collector_acct_sync(rc->coll);
+    g_meta.acct_mode = collector_acct_mode(rc->coll);
     /* 取一次计数并把 max_gap 峰值清零：这个动作必须在采集线程做，
      * 控制线程读到的是一份快照。清零单独调一次，不塞进 collector_counters
      * ——那个函数还被 series_sample 之类的只读采样路径共用。 */
@@ -3290,6 +3422,16 @@ static int report_emit(struct report_ctx *rc, struct stats *st,
         g_meta.max_gap_us = cc->max_gap_us;
         if (cc == &cc0)
             g_report_now_ms = collector_last_ts(rc->coll);
+        if (!rc->pcap_mode) {
+            /* 在线模式不再定时落盘三份 JSON，也不预先序列化：只把最新统计
+             * 与事实集发布到 ctl.sock 服务端，等客户端查询时再渲染。 */
+            if (g_factq) {
+                fact_q_update(g_factq, st);
+                (void)fact_q_publish_snap(g_factq, st, rc->topn);
+            }
+            return 0;
+        }
+        /* 离线 --pcap 回放保持原样：收尾仍写 status/devices/ips 三份文件。 */
         return report_doc_write(rc->out_path, st, rc->topn) == 0 ? 0 : -1;
     }
     report(st, rc->what, rc->topn, rc->json);
@@ -3322,26 +3464,9 @@ static void sec_close(FILE *f, uint32_t count, int doc)
         fprintf(f, "],\"count\":%u}\n", count);
 }
 
-/* 设备段是否写进当前这份文档。
- *   status.json      不写：设备段单独成文（devices.json），见
- *                    docs/architecture.md
- *   --json / 逐行输出 照旧写：CLI 的消费方按旧口径读，不跟着拆
- * 两份文件在同一次报告里写，meta.seq 相同，面板据此判断是不是同一快照。 */
-static int g_emit_devices = 1;
-/* 设备段是否全量。devices.json 要"全部设备"（面板的设备详情口径），
- * 逐行输出仍按行数截断。 */
-static int g_devices_full;
-/* 写 devices.json 时额外输出一份按地址的明细（ips 段）。设备详情页是以
- * 单个 IP 为单位打开的：速率、时延、MSS、重传、在线时长都必须是这个地址
- * 自己的，而 devices 段是按 MAC 合并后的值。 */
-static int g_emit_ips;
-/* 非空时 ips 段写进这个文件（report_doc_write_ips 用），不写进设备段。
- * 拆出去的原因写在上面那段注释里。 */
-static FILE *g_ips_fp;
-/* 这次报告是否真的写出了 ips 数组（空数组也要补一对括号） */
-static int g_ips_written;
-/* 本次合并后的设备行数，写进 devices.json 的 devices_total */
-static uint32_t g_dev_rows_total;
+/* status.json / devices.json / ips.json 的“写哪一段、写到哪”开关现在由
+ * struct report_fp_opts 在每次渲染时显式传入，不再有跨线程改写的全局标志。
+ * 离线回放仍是收尾单线程调用；在线模式只有 fact_q_thread 按需渲染。 */
 
 /* ---- 域名库（url 段）：按 name 汇总 ----
  *
@@ -3735,7 +3860,7 @@ done:
 }
 
 static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
-                      int doc, int *first)
+                      int doc, int *first, struct report_fp_opts *opt)
 {
     hostinfo_refresh_throttled();
     /* 逐行输出为 JSON Lines：每行一个独立对象，整份输出可被逐行解析；
@@ -3743,7 +3868,7 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
     /* "ips" 是只算设备行、只输出按地址明细的模式：ips.json 靠它写，
      * 设备段本身不落这份文件。 */
     const int only_ips = (what && !strcmp(what, "ips"));
-    if (only_ips || (g_emit_devices &&
+    if (only_ips || (opt->emit_devices &&
         (!what || !strcmp(what, "all") || !strcmp(what, "devices")))) {
         if (!only_ips)
             sec_open(f, "devices", doc, first);
@@ -3783,7 +3908,7 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
             /* 合并会把同一台机器的多个地址并成一行，那些行里的速率与时延
              * 也随之混在一起。设备详情是按地址打开的，所以合并前先留一份
              * 副本（只留在用的地址），等 devices 段写完再作为 ips 段输出。 */
-            if (g_emit_ips && n) {
+            if (opt->emit_ips && n) {
                 iprows = malloc((size_t)n * sizeof(*iprows));
                 if (iprows) {
                     for (uint32_t i = 0; i < n; i++) {
@@ -3852,10 +3977,10 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                         g_devrows[w++] = g_devrows[i];
                 n = w;
             }
-            g_dev_rows_total = n;
+            opt->dev_rows_total = n;
             /* 设备段本来
              * 就要全量，面板的"最多 N 名"只管各节排行。 */
-            uint32_t lim = (g_devices_full || topn <= 0)
+            uint32_t lim = (opt->devices_full || topn <= 0)
                                ? n
                                : ((uint32_t)topn < n ? (uint32_t)topn : n);
             for (uint32_t i = 0; !only_ips && i < lim; i++) {
@@ -3983,19 +4108,25 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
             free(g_devrows);
             g_devrows = NULL;
         }
-        if (!only_ips)
+        if (!only_ips) {
             sec_close(f, ndev_seen, doc);
+            if (opt->emit_devices_total)
+                fprintf(f, ",\"devices_total\":%u",
+                        (unsigned)opt->dev_rows_total);
+        }
 
         /* 按地址的明细：只给设备详情页用，字段与 devices 段同名同义，
-         * 但范围是单个地址。没有在用地址时整段省略（旧面板会退回设备行）。 */
-        if (iprows) {
-            /* g_ips_fp 非空：这段写进 ips.json。开头的 `,"ips":` 由调用方头部补上，
+         * 但范围是单个地址。ips.json 模式下没有在用地址时整段省略（由调用方
+         * 补空数组）；内联进统一文档时始终输出顶层 `ips` 数组，空也写 []，
+         * 消费方不用区分“字段缺失”和“没有地址”。 */
+        if (opt->emit_ips && doc) {
+            /* ips_fp 非空：这段写进 ips.json。开头的 `,"ips":` 由调用方头部补上，
              * 这里只补方括号。 */
-            FILE *of = g_ips_fp ? g_ips_fp : f;
-            if (niprows && doc) {
-                fputs(g_ips_fp ? "[" : ",\"ips\":[", of);
-                if (g_ips_fp)
-                    g_ips_written = 1;
+            FILE *of = opt->ips_fp ? opt->ips_fp : f;
+            if (opt->ips_fp ? (niprows > 0) : 1) {
+                fputs(opt->ips_fp ? "[" : ",\"ips\":[", of);
+                if (opt->ips_fp)
+                    opt->ips_written = 1;
                 for (uint32_t i = 0; i < niprows; i++) {
                     const struct dev_row *r = &iprows[i];
                     /* 与设备行同一口径：不写 in_h/out_h，显示交给面板。
@@ -4032,8 +4163,8 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                 }
                 fputc(']', of);
             }
-            free(iprows);
         }
+        free(iprows);
     }
 
     if (!what || !strcmp(what, "all") || !strcmp(what, "apps")) {
@@ -4065,7 +4196,8 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
             qsort(g_darows, nd, sizeof(*g_darows), cmp_dev_app);
             sec_open(f, "traffic_dev_apps", doc, first);
             for (uint32_t i = 0; i < nd; i++) {
-                const struct app *ap = app_lookup(g_appdb, g_darows[i].app_id);
+                const struct app *ap =
+                    g_appdb ? app_lookup(g_appdb, g_darows[i].app_id) : NULL;
                 const char *nm = NULL;
                 if (ap)
                     nm = ap->name_zh[0] ? ap->name_zh
@@ -4102,12 +4234,13 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                     stats_foreach_dev_app(st, count_dev_app_cb, &cc);
                 if (domc)
                     stats_foreach_domain(st, count_dom_app_cb, &cc);
-                g_tc_apps = n_approws;
+                opt->tc_apps = n_approws;
                 sec_open(f, "traffic_apps", doc, first);
                 uint32_t lim = (uint32_t)g_total_max < n_approws
                     ? (uint32_t)g_total_max : n_approws;
                 for (uint32_t i = 0; i < lim; i++) {
-                    const struct app *ap = app_lookup(g_appdb, sorted[i].app_id);
+                    const struct app *ap =
+                        g_appdb ? app_lookup(g_appdb, sorted[i].app_id) : NULL;
                     const char *nm = NULL;
                     if (ap)
                         nm = ap->name_zh[0] ? ap->name_zh
@@ -4153,7 +4286,7 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                 if (sorted) {
                     memcpy(sorted, g_domrows, n * sizeof(*sorted));
                     qsort(sorted, n, sizeof(*sorted), cmp_dom_last);
-                    g_tc_domains = n;
+                    opt->tc_domains = n;
                     sec_open(f, "traffic_domains", doc, first);
                     uint32_t lim = (uint32_t)g_total_max < n
                         ? (uint32_t)g_total_max : n;
@@ -4221,7 +4354,7 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
             if (sorted) {
                 memcpy(sorted, pr, n * sizeof(*sorted));
                 qsort(sorted, n, sizeof(*sorted), cmp_peer_last);
-                g_tc_peers = n;
+                opt->tc_peers = n;
                 sec_open(f, "traffic_peers", doc, first);
                 uint32_t lim = (uint32_t)g_total_max < n
                     ? (uint32_t)g_total_max : n;
@@ -4247,8 +4380,8 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                 sec_close(f, n, doc);
                 free(sorted);
             }
-            emit_traffic_groups(f, pr, n, 0, first, doc);
-            emit_traffic_groups(f, pr, n, 1, first, doc);
+            emit_traffic_groups(f, pr, n, 0, first, doc, opt);
+            emit_traffic_groups(f, pr, n, 1, first, doc, opt);
             free(pr);
         }
     }
@@ -4309,12 +4442,13 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                 nport++;
             }
             qsort(rows, nport, sizeof(*rows), cmp_port_last);
-            g_tc_ports = nport;
+            opt->tc_ports = nport;
             sec_open(f, "traffic_ports", doc, first);
             uint32_t lim = (uint32_t)g_total_max < nport
                 ? (uint32_t)g_total_max : nport;
             for (uint32_t i = 0; i < lim; i++) {
-                const struct app *ap = app_lookup(g_appdb, rows[i].top_app);
+                const struct app *ap =
+                    g_appdb ? app_lookup(g_appdb, rows[i].top_app) : NULL;
                 const char *nm = NULL;
                 if (ap)
                     nm = ap->name_zh[0] ? ap->name_zh
@@ -4402,8 +4536,12 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
 
 static void report(struct stats *st, const char *what, int topn, int json)
 {
+    struct report_fp_opts opt;
+
     (void)json;   /* 逐行输出只有一种外壳，两种模式共用同一套字段渲染 */
-    report_fp(stdout, st, what, topn, 0, NULL);
+    memset(&opt, 0, sizeof(opt));
+    opt.emit_devices = 1;
+    report_fp(stdout, st, what, topn, 0, NULL, &opt);
 }
 
 /* 输出 JSON 字符串（含引号）。路径里可能出现反斜杠或引号，不转义会写出坏 JSON。 */
@@ -4444,15 +4582,17 @@ static int report_doc_write_devices(const char *path, struct stats *st,
             (long long)time(NULL), APPDFI_BUILD_ID);
 
     int first = 0;
-    int old_full = g_devices_full;
-    g_devices_full = 1;
-    /* ips 段已经搬到 ips.json（见 g_ips_fp 的注释）：600 台设备带地址时
-     * 两份合在一起 265 KB，超过 ubus 的单文件上限。 */
-    report_fp(f, st, "devices", topn, 1, &first);
-    g_devices_full = old_full;
+    struct report_fp_opts opt;
+
+    memset(&opt, 0, sizeof(opt));
+    opt.emit_devices = 1;
+    opt.devices_full = 1;
+    /* ips 段已经搬到 ips.json：600 台设备带地址时两份合在一起 265 KB，
+     * 超过 ubus 的单文件上限。 */
+    report_fp(f, st, "devices", topn, 1, &first, &opt);
 
     /* 合并后的行数：面板要拿它判断"是不是全量" */
-    fprintf(f, ",\"devices_total\":%u}\n", (unsigned)g_dev_rows_total);
+    fprintf(f, ",\"devices_total\":%u}\n", (unsigned)opt.dev_rows_total);
 
     if (fclose(f) != 0) {
         LOGE("写入 %s 失败: %s", tmp, strerror(errno));
@@ -4494,17 +4634,16 @@ static int report_doc_write_ips(const char *path, struct stats *st,
             (long long)time(NULL), APPDFI_BUILD_ID);
 
     int first = 0;
-    int old_ips = g_emit_ips;
-    g_emit_ips = 1;
-    g_ips_fp = f;
-    g_ips_written = 0;
-    report_fp(f, st, "ips", topn, 1, &first);
-    g_ips_fp = NULL;
-    g_emit_ips = old_ips;
+    struct report_fp_opts opt;
+
+    memset(&opt, 0, sizeof(opt));
+    opt.emit_ips = 1;
+    opt.ips_fp = f;
+    report_fp(f, st, "ips", topn, 1, &first, &opt);
 
     /* 一个在用地址都没有时 report_fp 不会写方括号（整段省略），这里补一对
      * 空数组，读端拿到的永远是合法 JSON。 */
-    if (!g_ips_written)
+    if (!opt.ips_written)
         fputs("[]", f);
     fputc('}', f);
 
@@ -4682,6 +4821,7 @@ struct fact_q_hit {
 
 struct fact_qsrv {
     int listen_fd;
+    int wake_fd;            /* eventfd：唤醒 poll 立即退出 */
     char path[512];
     pthread_t th;
     pthread_mutex_t lock;
@@ -4690,6 +4830,18 @@ struct fact_qsrv {
     uint32_t n;
     struct fact_q_hit *hits;
     struct fact_snap_row *out;
+    /* 最新一份完整统计快照：由报告线程发布，查询线程按需渲染。
+     * snap_st 复用的是同一块 stats 内存（clear + clone），不随每次报告重新
+     * 分配；snap_seq 只在发布成功后递增，渲染用的 seq 就是它。 */
+    struct stats *snap_st;
+    int snap_topn;
+    int64_t snap_mono_ms;
+    uint64_t snap_seq;
+    /* 完整文档的 JSON 缓存。只有 fact_q_thread 会替换/释放它；报告线程只
+     * 递增 snap_seq，不碰缓存，所以查询线程可以解锁后继续把缓存写给客户端。 */
+    char *snap_json;
+    size_t snap_json_len;
+    uint64_t snap_json_seq;
     atomic_int stop;
     atomic_int client_fd;
 };
@@ -4722,8 +4874,6 @@ struct fact_q_update_ctx {
     struct fact_qsrv *srv;
     struct stats *st;
 };
-
-static struct fact_qsrv *g_factq;
 
 static int fact_q_parse_ip(const char *s, int *ver, uint8_t out[16])
 {
@@ -5103,6 +5253,125 @@ static int fact_q_read_line(int fd, char *buf, size_t cap)
     return (int)used;
 }
 
+/* 把一段缓冲完整写到 fd（处理 EINTR 与短写）。服务端与 CLI 共用；
+ * 服务端线程已屏蔽 SIGPIPE，客户端发送请求仍用 send(MSG_NOSIGNAL)。 */
+static int fd_write_all(int fd, const char *buf, size_t len)
+{
+    while (len > 0) {
+        ssize_t n = write(fd, buf, len);
+
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        if (n == 0)
+            return -1;
+        buf += n;
+        len -= (size_t)n;
+    }
+    return 0;
+}
+
+/* 只认 `SNAPSHOT`、`SNAPSHOT section=meta` 与 `SNAPSHOT section=all`。
+ * line 会被 strtok_r 改写；调用方之后不再使用它。 */
+static int fact_q_parse_snapshot(char *line, int *meta_only)
+{
+    char *save = NULL;
+    char *tok = strtok_r(line, " \t\r\n", &save);
+
+    *meta_only = 0;
+    if (!tok || strcmp(tok, "SNAPSHOT") != 0)
+        return -1;
+    while ((tok = strtok_r(NULL, " \t\r\n", &save)) != NULL) {
+        if (!strncmp(tok, "section=", 8)) {
+            const char *v = tok + 8;
+
+            if (!strcmp(v, "meta"))
+                *meta_only = 1;
+            else if (!strcmp(v, "all"))
+                *meta_only = 0;
+            else
+                return -1;
+        } else {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* 按需渲染/回放快照。快照 = 报告线程发布的最新 stats 拷贝 + 当前 meta；
+ * 同一 snap_seq 的完整文档只序列化一次，后续查询直接复用缓存。 */
+static void fact_q_snapshot_reply(struct fact_qsrv *s, int fd, char *line)
+{
+    static const char empty[] = "{}\n";
+    int meta_only = 0;
+    const char *out = NULL;
+    size_t out_len = 0;
+    char *own = NULL;
+
+    if (fact_q_parse_snapshot(line, &meta_only) != 0) {
+        (void)fd_write_all(fd, empty, sizeof(empty) - 1u);
+        return;
+    }
+
+    pthread_mutex_lock(&s->lock);
+    if (!s->snap_st) {
+        pthread_mutex_unlock(&s->lock);
+        (void)fd_write_all(fd, empty, sizeof(empty) - 1u);
+        return;
+    }
+
+    /* 缓存命中：不重新序列化，直接写缓存。缓存只由本线程替换/释放，
+     * 发布方只递增 snap_seq，所以解锁后继续读这块内存是安全的。 */
+    if (!meta_only && s->snap_json && s->snap_json_len > 0 &&
+        s->snap_json_seq == s->snap_seq) {
+        out = s->snap_json;
+        out_len = s->snap_json_len;
+        pthread_mutex_unlock(&s->lock);
+        (void)fd_write_all(fd, out, out_len);
+        return;
+    }
+
+    FILE *mf = open_memstream(&own, &out_len);
+
+    if (!mf) {
+        pthread_mutex_unlock(&s->lock);
+        (void)fd_write_all(fd, empty, sizeof(empty) - 1u);
+        return;
+    }
+    int rc = meta_only
+                 ? report_meta_write_to_fp(mf, s->snap_st, s->snap_seq,
+                                           s->snap_mono_ms)
+                 : report_doc_write_to_fp(mf, s->snap_st, s->snap_topn,
+                                          s->snap_seq, 1);
+    if (fclose(mf) != 0)
+        rc = -1;
+    if (rc != 0 || !own || out_len == 0) {
+        free(own);
+        own = NULL;
+        pthread_mutex_unlock(&s->lock);
+        (void)fd_write_all(fd, empty, sizeof(empty) - 1u);
+        return;
+    }
+    if (meta_only) {
+        /* meta 段很小，每次现渲染即可，不占完整文档的缓存。 */
+        out = own;
+    } else {
+        /* 完整文档换入缓存。旧缓存可能正被上一次查询的写操作引用吗？
+         * 不会：本线程串行处理连接，上一次查询在进入这里之前已经写完。 */
+        free(s->snap_json);
+        s->snap_json = own;
+        s->snap_json_len = out_len;
+        s->snap_json_seq = s->snap_seq;
+        out = s->snap_json;
+        own = NULL;
+    }
+    pthread_mutex_unlock(&s->lock);
+    (void)fd_write_all(fd, out, out_len);
+    free(own);
+}
+
 static void fact_q_handle(struct fact_qsrv *s, int fd)
 {
     struct timeval tv;
@@ -5117,6 +5386,12 @@ static void fact_q_handle(struct fact_qsrv *s, int fd)
 
     if (fact_q_read_line(fd, line, sizeof(line)) <= 0)
         goto done;
+    /* 原有 FACTS 查询逐行协议保持不变；SNAPSHOT 走按需状态快照。 */
+    if (strncmp(line, "SNAPSHOT", 8) == 0 &&
+        (line[8] == '\0' || line[8] == ' ' || line[8] == '\t')) {
+        fact_q_snapshot_reply(s, fd, line);
+        goto done;
+    }
     if (fact_q_parse_line(line, &q) != 0 || q.invalid)
         goto done;
 
@@ -5171,11 +5446,15 @@ static void *fact_q_thread(void *arg)
     pthread_sigmask(SIG_BLOCK, &pipe_set, NULL);
 
     while (!atomic_load_explicit(&s->stop, memory_order_acquire)) {
-        struct pollfd pfd;
-        pfd.fd = s->listen_fd;
-        pfd.events = POLLIN;
-        pfd.revents = 0;
-        int r = poll(&pfd, 1, 200);
+        struct pollfd pfd[2];
+        pfd[0].fd = s->listen_fd;
+        pfd[0].events = POLLIN;
+        pfd[0].revents = 0;
+        pfd[1].fd = s->wake_fd;
+        pfd[1].events = POLLIN;
+        pfd[1].revents = 0;
+        /* 无限阻塞：空闲时零唤醒，只有新连接或停线程的 eventfd 能叫醒 */
+        int r = poll(pfd, 2, -1);
         if (r < 0) {
             if (errno == EINTR)
                 continue;
@@ -5183,9 +5462,13 @@ static void *fact_q_thread(void *arg)
         }
         if (r == 0)
             continue;
-        if (pfd.revents & (POLLERR | POLLNVAL))
+        if (pfd[1].revents & POLLIN) {
+            uint64_t v;
+            (void)read(s->wake_fd, &v, sizeof(v));
+        }
+        if (pfd[0].revents & (POLLERR | POLLNVAL))
             break;
-        if (!(pfd.revents & POLLIN))
+        if (!(pfd[0].revents & POLLIN))
             continue;
         int fd = accept4(s->listen_fd, NULL, NULL, SOCK_CLOEXEC);
         if (fd < 0) {
@@ -5218,6 +5501,7 @@ static struct fact_qsrv *fact_q_start(const char *out_path, uint32_t cap)
     if (!s)
         return NULL;
     s->listen_fd = -1;
+    s->wake_fd = -1;
     s->cap = cap;
     atomic_init(&s->stop, 0);
     atomic_init(&s->client_fd, -1);
@@ -5263,6 +5547,14 @@ static struct fact_qsrv *fact_q_start(const char *out_path, uint32_t cap)
         goto fail;
     }
     s->listen_fd = fd;
+    s->wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (s->wake_fd < 0) {
+        LOGE("创建查询唤醒 eventfd 失败: %s", strerror(errno));
+        close(fd);
+        s->listen_fd = -1;
+        unlink(path);
+        goto fail;
+    }
     snprintf(s->path, sizeof(s->path), "%s", path);
     if (pthread_create(&s->th, NULL, fact_q_thread, s) != 0) {
         LOGE("创建查询线程失败");
@@ -5275,6 +5567,8 @@ static struct fact_qsrv *fact_q_start(const char *out_path, uint32_t cap)
     return s;
 
 fail:
+    if (s->wake_fd >= 0)
+        close(s->wake_fd);
     free(s->rows);
     free(s->hits);
     free(s->out);
@@ -5288,14 +5582,22 @@ static void fact_q_stop(struct fact_qsrv *s)
     if (!s)
         return;
     atomic_store_explicit(&s->stop, 1, memory_order_release);
+    if (s->wake_fd >= 0) {
+        uint64_t one = 1;
+        (void)write(s->wake_fd, &one, sizeof(one));
+    }
     int cfd = atomic_load(&s->client_fd);
     if (cfd >= 0)
         shutdown(cfd, SHUT_RDWR);
     pthread_join(s->th, NULL);
     if (s->listen_fd >= 0)
         close(s->listen_fd);
+    if (s->wake_fd >= 0)
+        close(s->wake_fd);
     unlink(s->path);
     pthread_mutex_destroy(&s->lock);
+    stats_free(s->snap_st);
+    free(s->snap_json);
     free(s->rows);
     free(s->hits);
     free(s->out);
@@ -5332,6 +5634,37 @@ static void fact_q_update(struct fact_qsrv *s, struct stats *st)
     pthread_mutex_unlock(&s->lock);
 }
 
+/* 报告线程发布最新统计快照：只做内存拷贝（复用已有的 snap_st，不重新
+ * 分配，也不序列化 JSON、不写文件）。snap_seq 递增后，查询线程会发现
+ * 旧 JSON 缓存失效，并在下一次 SNAPSHOT 请求时按需重渲染。 */
+static int fact_q_publish_snap(struct fact_qsrv *s, struct stats *st, int topn)
+{
+    int rc = 0;
+
+    if (!s || !st)
+        return -1;
+
+    pthread_mutex_lock(&s->lock);
+    if (!s->snap_st) {
+        s->snap_st = stats_new(stats_dev_cap(st));
+        if (!s->snap_st) {
+            pthread_mutex_unlock(&s->lock);
+            return -1;
+        }
+        /* stats_clone_live 不复制 local_fn/local_ud；快照侧若不自带本网
+         * 判据，全局 IPv6 地址会在需要判本网的输出节里被当成外网。 */
+        stats_set_local_fn(s->snap_st, main_is_local, g_hi);
+    }
+    stats_clear_live(s->snap_st);
+    if (stats_clone_live(s->snap_st, st) != 0)
+        rc = -1;   /* 历史深拷贝等分配失败：已拷入的统计仍然有效，照常发布 */
+    s->snap_topn = topn;
+    s->snap_mono_ms = appdpi_mono_ms();
+    s->snap_seq++;
+    pthread_mutex_unlock(&s->lock);
+    return rc;
+}
+
 /* 写整份状态文档。
  *
  * 插件要的是"一次读到完整、可解析的状态"，所以这里是单个对象：
@@ -5349,65 +5682,21 @@ static void fact_q_update(struct fact_qsrv *s, struct stats *st)
  * 把它与后面的定义合并成同一个对象，不会多出一个指针。 */
 static struct pol_store *g_pol;
 
-static int report_doc_write(const char *path, struct stats *st, int topn)
+/* meta 对象（含 `"meta":{...}` 本身，不含最外层文档花括号）。抽出来是为了
+ * 让完整文档与 `snapshot --section meta` 共用同一套字段渲染。 */
+static void report_meta_object(FILE *f, struct stats *st, uint64_t seq,
+                               int64_t now_mono)
 {
-    if (!path || !*path || !st)
-        return -1;
-
-    /* 报告路径负责把完整事实集发布给查询线程；采集热路径不碰这把锁。 */
-    fact_q_update(g_factq, st);
-
-    /* 临时文件名不带 pid：带上之后每次重启都是新名字，被 SIGKILL 打断的
-     * 残留就永远留在那里，一次一个地攒。固定名字最多只留一个，而且下次
-     * 写入用 "w" 打开会直接截断它，残留自愈。
-     *
-     * 前提是同一个 --out 只有一个引擎实例在写——procd 保证这一点。 */
-    char tmp[512];
-    int n = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-    if (n < 0 || (size_t)n >= sizeof(tmp)) {
-        LOGE("输出路径过长: %s", path);
-        return -1;
-    }
-
-    /* 两份文件共用同一个 seq：读端靠它判断读到的是不是同一次报告。 */
-    uint64_t seq = ++g_meta.seq;
-
-    /* 设备段先写：status.json 里的带设备维度行要带 MAC，而 MAC
-     * 是在设备段（collect_dev）里解析并记进记忆的。先写设备段，同一份报告内
-     * 的这三段就能用上刚解析出来的值，不用等下一次。 */
-    {
-        char dpath[512];
-        if (devices_path_next_to(path, dpath, sizeof(dpath)) != 0) {
-            LOGE("设备段输出路径过长: %s", path);
-            return -1;
-        }
-        if (report_doc_write_devices(dpath, st, topn, seq) != 0)
-            return -1;
-    }
-    {
-        char ipath[512];
-        if (ips_path_next_to(path, ipath, sizeof(ipath)) != 0) {
-            LOGE("按地址明细输出路径过长: %s", path);
-            return -1;
-        }
-        if (report_doc_write_ips(ipath, st, topn, seq) != 0)
-            return -1;
-    }
-
-    FILE *f = fopen(tmp, "w");
-    if (!f) {
-        LOGE("无法写入 %s: %s", tmp, strerror(errno));
-        return -1;
-    }
-
-    int64_t now = appdpi_mono_ms();
-    fprintf(f, "{\"meta\":{\"version\":%d,\"seq\":%llu,\"ts\":%lld,"
+    int64_t now = now_mono;
+    fprintf(f, "\"meta\":{\"version\":%d,\"seq\":%llu,\"ts\":%lld,"
                "\"uptime_ms\":%lld,\"iface\":",
             APPDFI_DOC_VERSION, (unsigned long long)seq, (long long)time(NULL),
             (long long)(g_meta.start_ms ? now - g_meta.start_ms : 0));
     jsonq_puts(f, g_meta.iface);
     fprintf(f, ",\"rulepack\":");
     jsonq_puts(f, g_meta.rulepack);
+    fprintf(f, ",\"acct_mode\":");
+    jsonq_puts(f, g_meta.acct_mode ? g_meta.acct_mode : "pcap");
     if (g_meta.rule_version) {
         fprintf(f, ",\"rule_version\":");
         jsonq_puts(f, g_meta.rule_version);
@@ -5575,6 +5864,25 @@ static int report_doc_write(const char *path, struct stats *st, int topn)
         jsonq_puts(f, g_filter_str);
     }
     fprintf(f, "}");
+}
+
+/* 把整份状态渲染到 f（单个 JSON 对象，末尾换行）。
+ *
+ * include_devices_ips=0 时输出 status.json 的字段口径（meta + 各 traffic_*）；
+ * =1 时把 devices 与 ips 也作为顶层字段内联进来，供 ctl.sock 的按需快照使用。
+ * 两种模式共用 report_fp，字段不会出现第二套实现，也不再有三个文件各自
+ * 递增 seq 的撕裂问题。
+ *
+ * 渲染开关全在调用方栈上的 report_fp_opts 里，渲染函数不改任何跨线程全局，
+ * 因此在线模式由 fact_q_thread 单独渲染、离线模式收尾单线程渲染都成立。 */
+static int report_doc_write_to_fp(FILE *f, struct stats *st, int topn,
+                                  uint64_t seq, int include_devices_ips)
+{
+    if (!f || !st)
+        return -1;
+
+    fputc('{', f);
+    report_meta_object(f, st, seq, appdpi_mono_ms());
 
     /* 日志外发自身的运行状况：队列/入 spool/送达/失败。不写进 meta 是为了
      * 不扩大既有 meta 契约；面板/排障可以按需读 log 这一节。 */
@@ -5605,22 +5913,97 @@ static int report_doc_write(const char *path, struct stats *st, int topn)
                    CHN_USAGE_SAMPLE_MS);
 #endif
 
-    int first = 0;   /* meta 已占第一位，后面各节自己补逗号 */
-    g_tc_apps = g_tc_domains = g_tc_peers = g_tc_ports = 0;
-    g_tc_regions = g_tc_isps = 0;
-    /* 设备段不进 status.json：它单独写 devices.json，见 report_doc_write_devices */
-    g_emit_devices = 0;
-    report_fp(f, st, "all", topn, 1, &first);
-    g_emit_devices = 1;
+    struct report_fp_opts opt;
+
+    memset(&opt, 0, sizeof(opt));
+    opt.emit_devices = include_devices_ips ? 1 : 0;
+    opt.devices_full = include_devices_ips ? 1 : 0;
+    opt.emit_ips = include_devices_ips ? 1 : 0;
+    opt.emit_devices_total = include_devices_ips ? 1 : 0;
+
+    int first = 0;   /* meta/log/channels 已占位，后面各节自己补逗号 */
+    report_fp(f, st, "all", topn, 1, &first, &opt);
     fprintf(f, ",\"traffic_counts\":{\"apps\":%u,\"domains\":%u,"
                "\"peers\":%u,\"ports\":%u,\"regions\":%u,\"isps\":%u}",
-            g_tc_apps, g_tc_domains, g_tc_peers, g_tc_ports,
-            g_tc_regions, g_tc_isps);
+            opt.tc_apps, opt.tc_domains, opt.tc_peers, opt.tc_ports,
+            opt.tc_regions, opt.tc_isps);
 
     /* 趋势点不写进状态文档：面板的趋势图直接读 --persist 目录下的历史点，
      * 和趋势页同一个来源。早先在这里再带一份内存里的点是第二个来源，设置页
      * 清空历史之后它还活着，两页对不上（见 docs/configuration.md）。 */
-    fprintf(f, "}\n");
+    fputs("}\n", f);
+
+    return ferror(f) ? -1 : 0;
+}
+
+static int report_meta_write_to_fp(FILE *f, struct stats *st, uint64_t seq,
+                                   int64_t now_mono)
+{
+    if (!f || !st)
+        return -1;
+    fputc('{', f);
+    report_meta_object(f, st, seq, now_mono);
+    fputs("}\n", f);
+    return ferror(f) ? -1 : 0;
+}
+
+static int report_doc_write(const char *path, struct stats *st, int topn)
+{
+    if (!path || !*path || !st)
+        return -1;
+
+    /* 报告路径负责把完整事实集发布给查询线程；采集热路径不碰这把锁。 */
+    fact_q_update(g_factq, st);
+
+    /* 临时文件名不带 pid：带上之后每次重启都是新名字，被 SIGKILL 打断的
+     * 残留就永远留在那里，一次一个地攒。固定名字最多只留一个，而且下次
+     * 写入用 "w" 打开会直接截断它，残留自愈。
+     *
+     * 前提是同一个 --out 只有一个引擎实例在写——procd 保证这一点。 */
+    char tmp[512];
+    int n = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    if (n < 0 || (size_t)n >= sizeof(tmp)) {
+        LOGE("输出路径过长: %s", path);
+        return -1;
+    }
+
+    /* 两份文件共用同一个 seq：读端靠它判断读到的是不是同一次报告。 */
+    uint64_t seq = ++g_meta.seq;
+
+    /* 设备段先写：status.json 里的带设备维度行要带 MAC，而 MAC
+     * 是在设备段（collect_dev）里解析并记进记忆的。先写设备段，同一份报告内
+     * 的这三段就能用上刚解析出来的值，不用等下一次。 */
+    {
+        char dpath[512];
+        if (devices_path_next_to(path, dpath, sizeof(dpath)) != 0) {
+            LOGE("设备段输出路径过长: %s", path);
+            return -1;
+        }
+        if (report_doc_write_devices(dpath, st, topn, seq) != 0)
+            return -1;
+    }
+    {
+        char ipath[512];
+        if (ips_path_next_to(path, ipath, sizeof(ipath)) != 0) {
+            LOGE("按地址明细输出路径过长: %s", path);
+            return -1;
+        }
+        if (report_doc_write_ips(ipath, st, topn, seq) != 0)
+            return -1;
+    }
+
+    FILE *f = fopen(tmp, "w");
+    if (!f) {
+        LOGE("无法写入 %s: %s", tmp, strerror(errno));
+        return -1;
+    }
+
+    if (report_doc_write_to_fp(f, st, topn, seq, 0) != 0) {
+        LOGE("写入 %s 失败: %s", tmp, strerror(errno));
+        fclose(f);
+        unlink(tmp);
+        return -1;
+    }
 
     if (fclose(f) != 0) {
         LOGE("写入 %s 失败: %s", tmp, strerror(errno));
@@ -6160,6 +6543,7 @@ static int cmd_geoip(int argc, char **argv)
             const struct geoip_db *db = geoip_set_at(set, i);
             uint32_t created = geoip_created_at(db);
             char when[32] = "-";
+            char ver[GEOIP_FIELD_MAX];
 
             if (created) {
                 time_t t = (time_t)created;
@@ -6178,6 +6562,8 @@ static int cmd_geoip(int argc, char **argv)
             else
                 printf("段数      %u\n", geoip_segments(db));
             printf("构建时间  %s (UTC)\n", when);
+            if (geoip_db_version(db, ver, sizeof(ver)) == 0 && ver[0])
+                printf("  version: %s\n", ver);
         }
     }
 
@@ -6277,6 +6663,93 @@ static void facts_query_usage(const char *prog)
             "  --limit <N>        最多返回多少条（默认 %u，上限 %u）\n",
             prog, FACTS_QUERY_DEFAULT_OUT,
             FACT_QUERY_DEF_LIMIT, FACT_QUERY_MAX_LIMIT);
+}
+
+/* 向状态文件同目录的 ctl.sock 发一行请求，把响应原样写到 stdout。
+ * 查询与快照共用同一套连接/超时/错误口径；what 用于错误前缀。 */
+static int ctl_sock_request_to_stdout(const char *output, const char *line,
+                                      size_t len, const char *what)
+{
+    char sock[512];
+    struct sockaddr_un sa;
+    struct timeval tv;
+
+    if (ctl_sock_path_next_to(output, sock, sizeof(sock)) != 0) {
+        fprintf(stderr, "状态文件路径过长: %s\n", output);
+        return 2;
+    }
+    if (strlen(sock) >= sizeof(sa.sun_path)) {
+        fprintf(stderr, "查询套接字路径过长: %s\n", sock);
+        return 2;
+    }
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        fprintf(stderr, "创建查询套接字失败: %s\n", strerror(errno));
+        return 1;
+    }
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", sock);
+    tv.tv_sec = FACT_QUERY_TIMEOUT_S;
+    tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+        fprintf(stderr, "无法连接%s服务 %s: %s\n", what, sock,
+                strerror(errno));
+        close(fd);
+        return 1;
+    }
+
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t w = send(fd, line + sent, len - sent, MSG_NOSIGNAL);
+        if (w < 0) {
+            if (errno == EINTR)
+                continue;
+            fprintf(stderr, "发送%s请求失败: %s\n", what, strerror(errno));
+            close(fd);
+            return 1;
+        }
+        if (w == 0) {
+            fprintf(stderr, "发送%s请求失败: 连接已关闭\n", what);
+            close(fd);
+            return 1;
+        }
+        sent += (size_t)w;
+    }
+
+    char buf[8192];
+    int rc = 0;
+    for (;;) {
+        ssize_t r = read(fd, buf, sizeof(buf));
+        if (r < 0) {
+            if (errno == EINTR)
+                continue;
+            fprintf(stderr, "读取%s结果失败: %s\n", what, strerror(errno));
+            rc = 1;
+            break;
+        }
+        if (r == 0)
+            break;
+        size_t wrote = 0;
+        while (wrote < (size_t)r) {
+            ssize_t w = write(STDOUT_FILENO, buf + wrote, (size_t)r - wrote);
+            if (w < 0) {
+                if (errno == EINTR)
+                    continue;
+                fprintf(stderr, "写出%s结果失败: %s\n", what,
+                        strerror(errno));
+                rc = 1;
+                break;
+            }
+            wrote += (size_t)w;
+        }
+        if (rc)
+            break;
+    }
+    close(fd);
+    return rc;
 }
 
 static int cmd_facts(int argc, char **argv)
@@ -6463,84 +6936,69 @@ static int cmd_facts(int argc, char **argv)
     line[off] = '\0';
 #undef FACTS_APPEND
 
-    char sock[512];
-    struct sockaddr_un sa;
-    if (ctl_sock_path_next_to(output, sock, sizeof(sock)) != 0) {
-        fprintf(stderr, "状态文件路径过长: %s\n", output);
-        return 2;
-    }
-    if (strlen(sock) >= sizeof(sa.sun_path)) {
-        fprintf(stderr, "查询套接字路径过长: %s\n", sock);
-        return 2;
-    }
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) {
-        fprintf(stderr, "创建查询套接字失败: %s\n", strerror(errno));
-        return 1;
-    }
-    memset(&sa, 0, sizeof(sa));
-    sa.sun_family = AF_UNIX;
-    snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", sock);
-    struct timeval tv;
-    tv.tv_sec = FACT_QUERY_TIMEOUT_S;
-    tv.tv_usec = 0;
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
-        fprintf(stderr, "无法连接查询服务 %s: %s\n", sock, strerror(errno));
-        close(fd);
-        return 1;
-    }
+    return ctl_sock_request_to_stdout(output, line, (size_t)off, "查询");
+}
 
-    size_t sent = 0;
-    size_t len = (size_t)off;
-    while (sent < len) {
-        ssize_t w = send(fd, line + sent, len - sent, MSG_NOSIGNAL);
-        if (w < 0) {
-            if (errno == EINTR)
-                continue;
-            fprintf(stderr, "发送查询请求失败: %s\n", strerror(errno));
-            close(fd);
-            return 1;
-        }
-        if (w == 0) {
-            fprintf(stderr, "发送查询请求失败: 连接已关闭\n");
-            close(fd);
-            return 1;
-        }
-        sent += (size_t)w;
-    }
+static void snapshot_usage(const char *prog)
+{
+    fprintf(stderr,
+            "用法:\n"
+            "  %s snapshot [选项]\n"
+            "\n选项:\n"
+            "  --output <文件>    与引擎 --out 相同的状态文件路径\n"
+            "                     （默认 %s）\n"
+            "  --section <节>     all=整份状态文档（默认），meta=只读元信息\n",
+            prog, FACTS_QUERY_DEFAULT_OUT);
+}
 
-    char buf[8192];
-    int rc = 0;
-    for (;;) {
-        ssize_t r = read(fd, buf, sizeof(buf));
-        if (r < 0) {
-            if (errno == EINTR)
-                continue;
-            fprintf(stderr, "读取查询结果失败: %s\n", strerror(errno));
-            rc = 1;
-            break;
+static int cmd_snapshot(int argc, char **argv)
+{
+    const char *output = FACTS_QUERY_DEFAULT_OUT;
+    const char *section = "all";
+
+    for (int i = 2; i < argc; i++) {
+        const char *a = argv[i];
+
+        if (!strcmp(a, "-h") || !strcmp(a, "--help")) {
+            snapshot_usage(argv[0]);
+            return 0;
         }
-        if (r == 0)
-            break;
-        size_t wrote = 0;
-        while (wrote < (size_t)r) {
-            ssize_t w = write(STDOUT_FILENO, buf + wrote, (size_t)r - wrote);
-            if (w < 0) {
-                if (errno == EINTR)
-                    continue;
-                fprintf(stderr, "写出查询结果失败: %s\n", strerror(errno));
-                rc = 1;
-                break;
+        if (!strcmp(a, "--output") || !strcmp(a, "--out")) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "参数 %s 缺少取值\n", a);
+                return 2;
             }
-            wrote += (size_t)w;
+            output = argv[++i];
+            if (!output[0]) {
+                fprintf(stderr, "%s 不能为空\n", a);
+                return 2;
+            }
+        } else if (!strcmp(a, "--section")) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "参数 %s 缺少取值\n", a);
+                return 2;
+            }
+            section = argv[++i];
+            if (strcmp(section, "all") != 0 && strcmp(section, "meta") != 0) {
+                fprintf(stderr, "--section 只能是 all 或 meta\n");
+                return 2;
+            }
+        } else if (!strcmp(a, "--meta")) {
+            section = "meta";
+        } else {
+            fprintf(stderr, "未知参数: %s\n", a);
+            snapshot_usage(argv[0]);
+            return 2;
         }
-        if (rc)
-            break;
     }
-    close(fd);
-    return rc;
+
+    char line[64];
+    int n = snprintf(line, sizeof(line), "SNAPSHOT section=%s\n", section);
+    if (n < 0 || (size_t)n >= sizeof(line)) {
+        fprintf(stderr, "快照请求过长\n");
+        return 2;
+    }
+    return ctl_sock_request_to_stdout(output, line, (size_t)n, "快照");
 }
 
 static int cmd_rate(int argc, char **argv)
@@ -11880,6 +12338,8 @@ int main(int argc, char **argv)
         return cmd_urlpack(argc, argv);
     if (!strcmp(argv[1], "facts"))
         return cmd_facts(argc, argv);
+    if (!strcmp(argv[1], "snapshot"))
+        return cmd_snapshot(argc, argv);
     if (!strcmp(argv[1], "series"))
         return cmd_series(argc, argv);
     if (!strcmp(argv[1], "storage"))
@@ -12002,6 +12462,7 @@ int main(int argc, char **argv)
                    &log_peer_s, &log_dns, &log_syslog, &log_dir,
                    &log_keep) != 0)
         return 2;
+    matcher_set_medium_consensus(g_medium_consensus);
 #ifdef APPDFI_LITE
     /* lite 版不加载执行层：无论配置/命令行怎么写，都按只判定不丢包处理。 */
     block_mode = "none";
@@ -12133,6 +12594,11 @@ int main(int argc, char **argv)
     o.duration_s = duration;   /* 必须在 collector_new 之前赋值（按值复制） */
     o.geoip = g_geoip;         /* 日志的 flow/dns/peer 地理字段 */
     o.oui = g_oui;             /* 日志的 flow 厂商字段 */
+#ifdef APPDFI_LITE
+    o.ebpf_acct = 0;           /* Lite 不含 eBPF 统计旁路，恒走 libpcap */
+#else
+    o.ebpf_acct = g_ebpf_acct;
+#endif
 
     /* 历史采样靠每秒的回调驱动，所以开了 --persist 就必须有 report 节拍。
      * 用户没指定 --report 时补成 1 秒，指定的更小也抬到 1 秒。 */
@@ -12387,7 +12853,8 @@ int main(int argc, char **argv)
     /* 在线抓包时按 --report 指定的间隔输出统计快照，供面板轮询 */
     struct report_ctx rctx = {
         .st = st, .what = show, .topn = topn, .json = json,
-        .out_path = out_path, .series = ser, .coll = c,
+        .out_path = out_path, .pcap_mode = o.pcap_file != NULL,
+        .series = ser, .coll = c,
     };
     if (o.report_s > 0 && !o.pcap_file)
         collector_set_report_cb(c, report_tick, &rctx);
@@ -12600,6 +13067,9 @@ int main(int argc, char **argv)
      * killall appdpi 这些按进程名找人的脚本当场全部失效。只给采集与
      * 控制两个子线程起名，进程名保持 appdpi。 */
     int rc = collector_run(c);
+    /* 收尾快照也带上采集模式，并补一次旁路同步（离线为无操作） */
+    collector_acct_sync(c);
+    g_meta.acct_mode = collector_acct_mode(c);
 
     /* 在线模式：控制线程必须在收尾快照之前停掉——它和下面那段都会写
      * g_meta.seq 与同一批文件，两个写者会做出 seq 倒退的文档。
@@ -12723,8 +13193,10 @@ int main(int argc, char **argv)
             LOGI("状态已由控制线程写入 %s", out_path);
     }
 
-    /* --out 写整份文档；否则维持 JSON Lines 打到 stdout */
-    if (out_path && !wrote_by_ctl) {
+    /* 离线 --pcap 回放：--out 写整份文档；否则维持 JSON Lines 打到 stdout。
+     * 在线模式的周期报告已经由控制线程写过，退出时不再写收尾快照，避免把
+     * 停机瞬间的残留数据覆盖进 status.json/devices.json/ips.json。 */
+    if (o.pcap_file && out_path && !wrote_by_ctl) {
         g_meta.flow_evict = cc.flow_evict;
         g_meta.flow_full = cc.flow_full;
         g_meta.pkts = cc.pkts;

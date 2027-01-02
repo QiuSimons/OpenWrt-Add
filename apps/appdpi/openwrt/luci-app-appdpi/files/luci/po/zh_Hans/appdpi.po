@@ -2535,6 +2535,12 @@ msgstr "加载规则包中的中置信特征。默认关闭：只加载高置信
 msgid "Medium-confidence signature"
 msgstr "中置信特征"
 
+msgid "Multi-Flow Consensus Guard"
+msgstr "多流共识防误判"
+
+msgid "Require multiple flows to the same peer and port within 120 s to match the same medium-confidence signature before attributing traffic, reducing false positives."
+msgstr "同一对端与端口在 120 秒内需由多条流命中同一中置信特征后才归因流量，以降低误判。"
+
 msgid "Content magic"
 msgstr "内容魔数"
 
@@ -2571,3 +2577,137 @@ msgstr "历史采样点建议存放在持久存储目录；放到 /tmp 这类基
 
 msgid "The capture process is not running because the service is disabled, so nothing is identified or counted. Statistics start over once it is enabled again."
 msgstr "服务已停用，采集进程没有在跑：不识别、不统计。重新启用后统计从零开始。"
+
+msgid "Filter..."
+msgstr "筛选..."
+
+# ---- 设备自定义备注名 ----
+
+msgid "Set Alias"
+msgstr "设置备注名"
+
+msgid "Device Alias"
+msgstr "设备备注名"
+
+msgid "Alias"
+msgstr "备注名"
+
+msgid "Bind to"
+msgstr "绑定对象"
+
+msgid "Leave empty to clear the custom alias."
+msgstr "留空保存即清除备注名。"
+
+msgid "Alias saved."
+msgstr "备注名已保存。"
+
+msgid "Original hostname"
+msgstr "原始主机名"
+
+msgid "Cannot set an alias: this page has neither a MAC nor an IP address."
+msgstr "无法设置备注名：当前页面既没有 MAC 也没有 IP 地址。"
+
+# ---- 自定义应用导入导出（规则库页） ----
+
+msgid "Export"
+msgstr "导出"
+
+msgid "Import"
+msgstr "导入"
+
+msgid "Import Custom Applications"
+msgstr "导入自定义应用"
+
+msgid "Choose a .json file, or paste the exported JSON below."
+msgstr "选择 .json 文件，或在下方粘贴导出的 JSON。"
+
+msgid "Select file"
+msgstr "选择文件"
+
+msgid "JSON content"
+msgstr "JSON 内容"
+
+msgid "Overwrite applications with the same name"
+msgstr "覆盖同名应用"
+
+msgid "Leave unchecked to skip applications whose name already exists."
+msgstr "不勾选则跳过已存在的同名应用。"
+
+msgid "No custom applications to export."
+msgstr "没有可导出的自定义应用。"
+
+msgid "This browser cannot download files."
+msgstr "当前浏览器无法下载文件。"
+
+msgid "Exported %d custom applications."
+msgstr "已导出 %d 个自定义应用。"
+
+msgid "Import failed: the content is not valid JSON."
+msgstr "导入失败：内容不是有效的 JSON。"
+
+msgid "Import failed: the JSON does not contain an apps array."
+msgstr "导入失败：JSON 里没有 apps 数组。"
+
+msgid "Import failed: the format is not appdpi-custom-v1."
+msgstr "导入失败：格式不是 appdpi-custom-v1。"
+
+msgid "Import failed: no applications in the JSON."
+msgstr "导入失败：JSON 里没有应用。"
+
+msgid "Import failed: more than %d applications."
+msgstr "导入失败：应用超过 %d 个。"
+
+msgid "Not an application object."
+msgstr "不是应用对象。"
+
+msgid "The category name cannot contain spaces."
+msgstr "分类名不能包含空格。"
+
+msgid "The application has no matching features."
+msgstr "这个应用没有任何匹配特征。"
+
+msgid "The matching feature is not an object."
+msgstr "匹配特征不是对象。"
+
+msgid "The matching feature has no pattern."
+msgstr "匹配特征缺少内容。"
+
+msgid "The domain feature is missing its match mode."
+msgstr "域名特征缺少匹配方式。"
+
+msgid "The port feature is missing its protocol."
+msgstr "端口特征缺少协议。"
+
+msgid "Unsupported matching feature type:"
+msgstr "不支持的匹配特征类型："
+
+msgid "Import finished: %d succeeded, %d skipped, %d failed"
+msgstr "导入完成：成功 %d 条，跳过 %d 条，失败 %d 条"
+
+msgid "First failure:"
+msgstr "首个失败："
+
+msgid "Failed to read the selected file:"
+msgstr "读取所选文件失败："
+
+msgid "This browser cannot read local files."
+msgstr "当前浏览器无法读取本地文件。"
+
+msgid "Could not read the custom application list, so nothing was imported."
+msgstr "读取不到自定义应用列表，未导入任何内容。"
+
+msgid "The same name appears more than once in the file."
+msgstr "文件里出现了重复的应用名。"
+
+
+msgid "Capture Mode"
+msgstr "采集模式"
+
+msgid "eBPF Bypass"
+msgstr "eBPF 旁路"
+
+msgid "eBPF Accounting Bypass"
+msgstr "eBPF 旁路统计"
+
+msgid "Use read-only TCX eBPF accounting bypass for classified flows to reduce CPU usage at high throughput. Automatically falls back to libpcap if unsupported; turn off to force libpcap."
+msgstr "对已分类的流使用只读 TCX eBPF 旁路统计，降低高吞吐时的 CPU 占用。不支持时自动回退到 libpcap；关闭则强制使用 libpcap。"

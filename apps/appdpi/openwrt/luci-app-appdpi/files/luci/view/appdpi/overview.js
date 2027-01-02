@@ -375,9 +375,11 @@ return view.extend({
 		/* 数据时间用引擎写入快照的时刻（meta.ts），不是文件的 mtime：
 		 * 读文件这个动作本身会刷新 mtime，那不代表数据是哪一刻的 */
 		add(_('Data time'), meta.ts ? aui.fmtStamp(meta.ts) : '');
-		/* 规则数是 0 也要画：那说明规则库没加载，0 本身就是要看的信息 */
-		add(_('Rules'), (meta.rules === undefined || meta.rules === null)
-			? '' : String(meta.rules));
+		/* 采集模式：完整版挂上 eBPF 旁路后显示「eBPF 旁路」，其余情况
+		 * （含 Lite 版与自动回退）显示 libpcap。规则数不再在这栏显示，
+		 * 规则库没加载的告警仍在设置页摘要里。 */
+		add(_('Capture Mode'), meta.acct_mode === 'ebpf'
+			? _('eBPF Bypass') : 'libpcap');
 		/* 构建标识：排查「设备上跑的是哪一版」时只有它说了算，版本号与文件
 		 * 时间戳都不可靠。字段缺失时写「未知」，不留空格子 */
 		add(_('Build'), meta.build ? String(meta.build) : _('Unknown'));
@@ -491,13 +493,19 @@ return view.extend({
 			});
 
 			/* 主机名与 MAC 是设备身份的两条独立线：有主机名就把 MAC 放下面，
-			 * 没有就只显示 MAC。都不编造。名字优先取 DHCP 租约——引擎自己
-			 * 那份来自 DNS 反查，内网设备多数没有 PTR，常年是空的。 */
-			const host = aui.dhcpHostByMac(d.mac) || d.hostname;
-			if (host)
-				ident.appendChild(E('div', { 'class': 'cbi-section-descr' }, [
+			 * 没有就只显示 MAC。都不编造。名字优先级与设备页一致：自定义
+			 * 备注名 → DHCP 租约 → 引擎主机名；备注名覆盖原名时把原名放进
+			 * title，避免原始信息被一个别名彻底盖掉。 */
+			const host = aui.devAlias(d) || aui.devRawHost(d);
+			if (host) {
+				const attrs = { 'class': 'cbi-section-descr' };
+				const tip = aui.devLabelTip(d);
+				if (tip)
+					attrs.title = tip;
+				ident.appendChild(E('div', attrs, [
 					host + ' · ' + (d.mac || '-')
 				]));
+			}
 			else if (d.mac)
 				ident.appendChild(E('div', { 'class': 'cbi-section-descr' }, [ d.mac ]));
 

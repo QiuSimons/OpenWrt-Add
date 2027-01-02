@@ -167,6 +167,74 @@ function loadDeviceFacts(doc, ip, mac, fam) {
 	}).catch(function () { return []; });
 }
 
+/* 备注名编辑弹窗：绑定键优先用当前设备的 MAC，没有有效 MAC 时退回
+ * 页面打开时的 IP；输入框预填已生效的备注名，留空保存就删除。保存只
+ * commit UCI，不重启引擎，成功后交给调用方重画当前页。 */
+function openAliasModal(view, dev, onSaved) {
+	const rawMac = (dev && dev.mac) || (view && view.mac) || '';
+	const mac = String(rawMac).trim();
+	const hasMac = !!mac && mac !== '-';
+	const ip = String((view && view.ip) || (dev && dev.ip) || '').trim();
+	const bindKey = hasMac ? mac : ip;
+	if (!bindKey) {
+		aui.toast(E('p', {}, [
+			_('Cannot set an alias: this page has neither a MAC nor an IP address.')
+		]), 'warning');
+		return;
+	}
+	const bindType = hasMac ? 'MAC' : 'IP';
+	const current = aui.getAlias(hasMac ? mac : '', ip || bindKey);
+
+	const input = E('input', {
+		'type': 'text',
+		'class': 'cbi-input-text',
+		'value': current,
+		'placeholder': _('Leave empty to clear the custom alias.'),
+		'style': 'width:100%'
+	});
+	const saveBtn = E('button', {
+		'class': 'btn cbi-button cbi-button-action',
+		'click': function (ev) {
+			if (ev && ev.preventDefault)
+				ev.preventDefault();
+			const val = String(input.value || '').trim();
+			saveBtn.disabled = true;
+			return aui.saveAlias(bindKey, val).then(function () {
+				ui.hideModal();
+				aui.toast(E('p', {}, [ _('Alias saved.') ]));
+				if (typeof onSaved === 'function')
+					return onSaved();
+			}).catch(function (e) {
+				saveBtn.disabled = false;
+				aui.toast(E('p', {}, [
+					_('Save failed:') + ' ' + (e && e.message ? e.message : e)
+				]), 'error');
+			});
+		}
+	}, [ _('Save') ]);
+
+	ui.showModal(_('Device Alias'), [
+		E('p', { 'class': 'cbi-section-descr' }, [
+			_('Bind to') + '：' + bindType + ' ' + bindKey
+		]),
+		E('div', { 'class': 'cbi-value' }, [
+			E('label', { 'class': 'cbi-value-title' }, [ _('Alias') ]),
+			E('div', { 'class': 'cbi-value-field' }, [
+				input,
+				E('div', { 'class': 'cbi-value-description' }, [
+					_('Leave empty to clear the custom alias.')
+				])
+			])
+		]),
+		E('div', { 'class': 'right' }, [
+			E('button', { 'class': 'btn', 'click': function () { ui.hideModal(); } },
+				[ _('Cancel') ]),
+			' ',
+			saveBtn
+		])
+	], 'appdpi-modal');
+}
+
 return view.extend({
 	load() {
 		/* 入口参数：mac + fam 是主路径（一台设备的 v4 与 v6 是两个地址，
@@ -392,7 +460,7 @@ return view.extend({
 		return E('div', { 'class': 'cbi-section' }, [
 			E('h3', {}, [ _('Traffic Overview') ]),
 			E('div', { 'class': 'ifacebox-grid' }, ipTiles.concat([
-				box(_('Hostname'), aui.devLabel(dev)),
+				box(_('Hostname'), aui.devLabel(dev), aui.devLabelTip(dev) || undefined),
 				box(_('MAC'), dev.mac || '-'),
 				showMfgTile
 					? box(_('Manufacturer'), dev.mfg,
@@ -1098,6 +1166,14 @@ return view.extend({
 			'style': 'margin-left:.45em',
 			'click': ui.createHandlerFn(this, refresh)
 		}, [ _('Refresh') ]));
+
+		/* 备注名入口放同一个控制条：完整版与 Lite 版都有设备页，也都该能
+		 * 改名；改了只刷新页面数据，不重启引擎。 */
+		ctl.el.appendChild(E('button', {
+			'class': 'btn',
+			'style': 'margin-left:.45em',
+			'click': function () { openAliasModal(view, null, refresh); }
+		}, [ _('Set Alias') ]));
 
 		const timer = aui.poll(refresh, root);
 

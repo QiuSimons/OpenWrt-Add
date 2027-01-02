@@ -23,6 +23,14 @@ OpenWrt 自带的包管理器发现并安装/升级 appdpi；包下载地址始�
 APK 的包路径统一为 `<name>-<version>-<arch>.apk`，通用包使用 `noarch`，例如
 `appdpi-rulepack-20261211.210508-r1-noarch.apk`。
 
+## 完整版与精简版
+
+`appdpi` 与 `appdpi-lite` 互斥，`luci-app-appdpi` 与 `luci-app-appdpi-lite` 互斥，
+面板需与引擎版本对应；`luci-i18n-appdpi-zh-cn` 为两版面板共用。
+
+`appdpi-oui`、`appdpi-cdn` 与 4 个 `appdpi-geoip-*` 共 6 个可选数据包已移除对
+`appdpi` 的运行时强依赖，完整版与 `appdpi-lite` 均可直接安装。
+
 ## OpenWrt 24.10（opkg）
 
 以下命令在路由器上以 root 执行。先导入公钥，再添加源并更新索引：
@@ -38,12 +46,23 @@ grep -qxF 'src/gz appdpi https://github.com/appdpi/appdpi/releases/latest/downlo
     >> /etc/opkg/customfeeds.conf
 
 opkg update
+# 完整版
 opkg install appdpi
+# 精简版（与 appdpi 互斥，二选一）
+opkg install appdpi-lite
+
+# 面板与中文翻译（与引擎版本对应，二选一；翻译两版共用）
+opkg install luci-app-appdpi luci-i18n-appdpi-zh-cn
+# 或
+opkg install luci-app-appdpi-lite luci-i18n-appdpi-zh-cn
+
+# 可选数据包
+opkg install appdpi-oui
 ```
 
-`opkg-key add` 会把公钥写进 `/etc/opkg/keys/`。如果设备上已有 appdpi 包，可用
-`opkg update && opkg upgrade appdpi` 或 LuCI 的软件包页面触发升级；软件源本身
-不会在后台自动升级。
+`opkg-key add` 会把公钥写进 `/etc/opkg/keys/`。如果设备上已有 `appdpi` 或
+`appdpi-lite` 包，可用 `opkg update && opkg upgrade appdpi`（精简版换成
+`appdpi-lite`）或 LuCI 的软件包页面触发升级；软件源本身不会在后台自动升级。
 
 > 24.10 使用一个合并索引，里面包含各架构的 `appdpi`。`opkg` 在读取索引时会对
 > 非本机架构的条目打印 `has no valid architecture, ignoring`，这是预期行为；只要
@@ -63,11 +82,22 @@ echo "https://github.com/appdpi/appdpi/releases/latest/download/packages-$(cat /
   > /etc/apk/repositories.d/appdpi.list
 
 apk update
+# 完整版
 apk add appdpi
+# 精简版（与 appdpi 互斥，二选一）
+apk add appdpi-lite
+
+# 面板与中文翻译（与引擎版本对应，二选一；翻译两版共用）
+apk add luci-app-appdpi luci-i18n-appdpi-zh-cn
+# 或
+apk add luci-app-appdpi-lite luci-i18n-appdpi-zh-cn
+
+# 可选数据包
+apk add appdpi-oui
 ```
 
-如果已安装，可用 `apk update && apk upgrade appdpi` 或 LuCI 的软件包页面触发
-升级。这里的 `<arch>` 必须与设备的 `/etc/apk/arch` 一致；例如 `x86_64` 设备会
+如果已安装，可用 `apk update && apk upgrade appdpi`（精简版换成 `appdpi-lite`）
+或 LuCI 的软件包页面触发升级。这里的 `<arch>` 必须与设备的 `/etc/apk/arch` 一致；例如 `x86_64` 设备会
 使用 `packages-x86_64.adb`，不会把其他架构的包当成自己的包。
 
 ## sysupgrade 后保留配置

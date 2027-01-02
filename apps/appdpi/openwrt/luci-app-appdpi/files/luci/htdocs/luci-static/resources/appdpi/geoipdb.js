@@ -17,17 +17,19 @@
  * 单独放模块而不是继续做一页：设置项散在好几个页面里，用户找不到也就改不了。
  */
 
-const UPD = '/usr/lib/appdpi/update-geoip.sh';
-
-/* 一律用 /bin/sh 包裹脚本，不要直接 exec 脚本文件。
- *
- * rpcd 直接执行带 shebang 的脚本要比显式 sh 慢近 4 秒（实测 update-geoip.sh
- * 的 -s/-l 为 3.8s vs 0.00s），期间 rpcd 的工作线程一直被这个子进程占着，
- * 其它页面的 ubus 调用全部排队——表现是整个 LuCI 切换菜单要等一两秒。
- * ELF 没有这个问题，所以 /usr/bin/appdpi 仍然直呼。 */
-function runUpd(args) {
-	return fs.exec('/bin/sh', [ UPD ].concat(args));
-}
+/* 库清单直接内置在模块里，打开设置页不再 fork update-geoip.sh -l。
+ * 字段与脚本里的 db_file()/db_size()/db_what() 一一对应，
+ * 脚本里加库时要同步改这里。 */
+const BUILTIN_DBS = [
+	{ key: 'ip2region_v4', size: '约 11MB',
+	  desc: '全球 IPv4，中英混合，Apache-2.0' },
+	{ key: 'ip2region_v6', size: '约 37MB',
+	  desc: '全球 IPv6，中英混合，Apache-2.0' },
+	{ key: 'qqwry', size: '约 27MB',
+	  desc: '国内 IPv4 更细，GBK，免费' },
+	{ key: 'zxipv6wry', size: '约 2.6MB',
+	  desc: 'ZX IPv6 库，IPv6 归属最细' }
+];
 
 /* 库名 → 文件名。与 update-geoip.sh 的 db_file() 一一对应，
  * 脚本里加库时要同步改这里，否则清单里那行显示不出路径。 */
@@ -39,75 +41,37 @@ const DB_FILES = {
 };
 const DB_DIR = '/etc/appdpi/geoip';
 
-/* 解析 `update-geoip.sh -l` 的输出。
- *
- * 脚本用 **TAB** 分列，不是空格对齐。早先按「两段以上空白」切列，碰上体积栏
- * 里有空格就切错：zxipv6wry 的体积是「约 2.6MB（下载 570KB）」，带一个空格，
- * 按空白切会把这一栏拆成两截，体积列变空、说明列吃掉前半段。宽度对齐本身也
- * 不可靠——printf 的 %-10s 按字符补位，汉字和括号一多就对不上。
- *
- * 老脚本（空格对齐那批）留一条兜底分支，免得升级面板后不升脚本就看不到库。
- *
- * 空行之后是「默认只装 ip2region_v4…」这类说明，不是库；表头也过不了
- * 「小写标识符」这一关。 */
-function parseDbList(stdout) {
-	const out = [];
-	const lines = (stdout || '').split('\n');
-	for (let i = 0; i < lines.length; i++) {
-		const raw = lines[i];
-		if (!raw.trim())
-			break;
-		const f = raw.split('\t');
-		let key, size, desc;
-		if (f.length >= 3) {
-			key = f[0].trim();
-			size = f[1].trim();
-			desc = f[2].trim();
-		} else {
-			const m = /^(\S+)\s{2,}(.+?)\s{2,}(.+)$/.exec(raw);
-			if (!m)
-				continue;
-			key = m[1];
-			size = m[2].trim();
-			desc = m[3].trim();
-		}
-		/* 库名是脚本里的小写标识符；表头与说明行都过不了这一关 */
-		if (!/^[a-z][a-z0-9_]*$/.test(key))
-			continue;
-		out.push({ key: key, size: size, desc: desc });
-	}
-	return out;
-}
-
 function load() {
-	/* 清单要跑一次脚本、再逐个 stat 库文件。任何一步在个别固件上卡住都
-	 * 不该把整个设置页拖死——2.5 秒拿不到就按"没有地理库"渲染 */
-	return Promise.race([load_( ), new Promise(function (res) {
-		setTimeout(function () { res({ dbs: [] }); }, 2500);
-	})]);
-}
-
-function load_() {
-	return Promise.all([
-		L.resolveDefault(uci.load('appdpi'), null),
-		L.resolveDefault(runUpd([ '-l' ]), null)
-	]).then(function (r) {
-		const dbs = parseDbList(r[1] && r[1].stdout);
-		/* 逐个查文件在不在：清单只说明有哪些库可下载，
-		 * 装没装得看盘上。 */
-		return Promise.all(dbs.map(function (d) {
-			const file = DB_FILES[d.key] || (d.key + '.xdb');
-			d.path = DB_DIR + '/' + file;
-			return L.resolveDefault(fs.stat(d.path), null)
-				.then(function (st) {
-					d.installed = !!st;
-					d.bytes = st ? st.size : 0;
-					return d;
-				});
-		})).then(function () {
-			return { uci: r[0], dbs: dbs };
-		});
+	/* 4 个库文件并发 stat：装没装得看盘上；2.5 秒内没回来就不拖死设置页 */
+	const dbs = BUILTIN_DBS.map(function (b) {
+		return {
+			key: b.key,
+			size: b.size,
+			desc: b.desc,
+			path: DB_DIR + '/' + (DB_FILES[b.key] || (b.key + '.xdb')),
+			installed: false,
+			bytes: 0
+		};
 	});
+
+	return Promise.race([
+		Promise.all([
+			L.resolveDefault(uci.load('appdpi'), null),
+			Promise.all(dbs.map(function (d) {
+				return L.resolveDefault(fs.stat(d.path), null)
+					.then(function (st) {
+						d.installed = !!st;
+						d.bytes = st ? st.size : 0;
+						return d;
+					});
+			}))
+		]).then(function (r) {
+			return { uci: r[0], dbs: dbs };
+		}),
+		new Promise(function (res) {
+			setTimeout(function () { res({ dbs: [], uci: null }); }, 2500);
+		})
+	]);
 }
 
 function get(name, dflt) {
@@ -264,15 +228,17 @@ function render(data) {
 			}, [ '▼' ])
 		]);
 
+		const status = d.installed
+			? _('Installed') + (d.bytes
+				? '（' + aui.fmtBytes(d.bytes) + '）' : '')
+			: _('Not installed');
+
 		return E('tr', { 'class': 'tr' }, [
 			E('td', { 'class': 'td' }, [ d.key ]),
 			/* 路径的字号与不换行交给样式表；字体跟着正文，不再单独用等宽 */
 			E('td', { 'class': 'td appdpi-path' }, [ d.path ]),
 			E('td', { 'class': 'td', 'style': 'white-space:nowrap' }, [
-				d.installed
-					? _('Installed') + (d.bytes
-						? '（' + aui.fmtBytes(d.bytes) + '）' : '')
-					: _('Not installed')
+				status
 			]),
 			E('td', { 'class': 'td', 'style': 'white-space:nowrap' }, [ d.size ]),
 			E('td', { 'class': 'td' }, [ d.desc ]),

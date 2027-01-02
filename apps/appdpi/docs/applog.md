@@ -82,13 +82,14 @@ grep '^APPLOG_INGEST_TOKEN=' .env
 - 建议将 `Spool 队列目录` 放在持久目录 `/etc/appdpi/state/log-spool`；留空时会退到 `/tmp/appdpi-log-spool`，设备重启后可能丢失尚未发送的队列。
 - `Bearer 令牌` 以密码输入框保存，请勿在截图或公开终端中展示；不要将令牌粘贴到公开日志中。
 - appdpi 自动为记录添加 `sender` 标识：优先使用 `/etc/appdpi/device-id`，否则使用硬件序列号或生成随机 ID。applog 按该标识区分采集端；多台设备应保持各自 ID 唯一，重刷固件前可备份此文件。
+- 安装 `appdpi-oui` 且 MAC 非随机并命中 OUI 厂商库时，设备相关外发记录会附带 `manufacturer` 字段（OUI 厂商名称）；未安装或未命中时不输出。
 
 ## 4. 验证与排查
 
 保存并应用后，在 LuCI 的「日志外发」页面查看各类别状态；也可以读取状态快照：
 
 ```sh
-jsonfilter -e '@.log.http' /var/run/appdpi/status.json
+appdpi snapshot | jsonfilter -e '@.log.http'
 ```
 
 `log.http` 中的 `sent` 表示已收到 2xx 确认的批次数，`failed` 表示失败次数，`spool_files` 表示尚未发送的队列文件数。

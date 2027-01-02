@@ -9,7 +9,8 @@
  *
  * 数据全部来自系统已有的表，不在抓包热路径上多做任何事：
  *   MAC      /proc/net/arp（内核邻居缓存）
- *   主机名   DHCP 租约文件（dnsmasq /tmp/dhcp.leases，odhcpd /tmp/odhcpd.leases）
+ *   主机名   DHCP 租约文件（dnsmasq /tmp/dhcp.leases，odhcpd /tmp/odhcpd.leases
+ *            与 /tmp/hosts/odhcpd）
  *
  * 两项都可能查不到，查不到就返回 NULL，调用方输出空串。缺数据不能影响
  * 其余统计——把可用性绑在一起会让"没有租约文件"变成"整页没数据"。
@@ -25,7 +26,7 @@ void hostinfo_refresh(struct hostinfo *h, const char *arp_path,
                       const char *lease_path);
 
 /* 与 hostinfo_refresh 相同，但显式指定 odhcpd 租约路径（测试与非常规
- * 部署用）。NULL 表示 /tmp/odhcpd.leases。 */
+ * 部署用）。NULL 表示同时读 /tmp/odhcpd.leases 与 /tmp/hosts/odhcpd。 */
 void hostinfo_refresh_ex(struct hostinfo *h, const char *arp_path,
                          const char *lease_path, const char *odhcpd_path);
 

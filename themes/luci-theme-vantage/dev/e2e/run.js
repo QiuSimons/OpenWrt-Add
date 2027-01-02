@@ -187,7 +187,8 @@ async function launchCdpChromium(bin) {
 		async close() {
 			browserCdp.close();
 			proc.kill('SIGTERM');
-			await new Promise(r => proc.once('exit', r));
+			/* not 'exit': Chromium's helper processes still write to the profile just after it */
+			await new Promise(r => proc.once('close', r));
 			fs.rmSync(profile, { recursive: true, force: true });
 		}
 	};
@@ -1217,7 +1218,8 @@ async function runSuite(driver, baseUrl) {
 			assert.equal(initial.cards[0].dotOk, true);
 			assert.match(initial.cards[0].tip, /70% of new IPv4 connections · 100% of new IPv6 connections, reported by Linkpool \(lpool\)/);
 			assert.equal(initial.cards[1].tag, 'IPv4 weight 1', 'kernel IPv4 weight tag preserved on secondary WAN');
-			assert.equal(initial.cards[1].prov, 'Overflow · 30%');
+			assert.equal(initial.cards[1].prov, 'Overflow · 30% IPv4', 'a share for IPv4 alone names its family');
+			assert.match(initial.cards[1].tip, /^30% of new IPv4 connections, reported by Linkpool \(lpool\)$/);
 			assert.equal(initial.cards[1].dotWarn, true);
 			assert.match(initial.drawerText, /Load balancing/);
 			assert.match(initial.drawerText, /70% of new IPv4 connections/);
@@ -1361,6 +1363,75 @@ async function runSuite(driver, baseUrl) {
 				assert.deepEqual(page.pageErrors, []);
 			} finally { await page.close(); }
 		}
+	});
+
+	await run('paired AP: Wired count stays at 2 when a Wi-Fi client leaves an AP before FDB ages out (#406)', async () => {
+		const page = await driver.newPage({ viewport: { width: 1280, height: 860 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=router');
+			await waitReady(page);
+			const res = await page.evaluate(async () => {
+				const v = window.__vantageView;
+				const AP_ID = '0123456789abcdef', AP_MAC = '00:00:5e:00:53:10', PRINTER = '00:00:5e:00:53:32', PHONE = '00:00:5e:00:53:31';
+				const base = v.lastRaw;
+				const start = Date.now() - 40000;
+				const devs = Object.assign({}, base.devs, {
+					'br-lan': { devtype: 'bridge', up: true, 'bridge-members': [ 'lan1' ] },
+					lan1: { devtype: 'ethernet', up: true, carrier: true, speed: 1000, statistics: { rx_bytes: 5000, tx_bytes: 5000 } }
+				});
+				const hints = Object.assign({}, base.hints, {
+					[AP_MAC]: { name: 'ap-hall', ipaddrs: [ '192.0.2.10' ], ip6addrs: [] },
+					[PRINTER]: { name: 'printer', ipaddrs: [ '192.0.2.32' ], ip6addrs: [] },
+					[PHONE]: { name: 'phone', ipaddrs: [ '192.0.2.31' ], ip6addrs: [] }
+				});
+				const apObj = (stations) => ({
+					id: AP_ID, name: 'ap-hall', addr: '192.0.2.10', state: 'ok', age: 2,
+					report: {
+						mac: AP_MAC,
+						ssids: [ { ifname: 'phy1-ap0', ssid: 'Home', bssid: '02:00:5e:00:53:11', freq: 5180, channel: 36, band: '5g' } ],
+						stations, wired: []
+					}
+				});
+				const fdbWith = (phoneSeen) => [
+					{ mac: AP_MAC, port: 'lan1', bridge: 'br-lan', seen: 1 },
+					{ mac: PRINTER, port: 'lan1', bridge: 'br-lan', seen: 12 },
+					...(phoneSeen != null ? [ { mac: PHONE, port: 'lan1', bridge: 'br-lan', seen: phoneSeen } ] : [])
+				];
+				const step = async (ms, stations, phoneSeen) => {
+					const t = start + ms;
+					v.ingest(Object.assign({}, base, {
+						at: t, started: t, devs, hints, wifi: {}, assoc: {}, fdb: fdbWith(phoneSeen), neigh: [],
+						collector: { aps: [ apObj(stations) ] }, collectorAt: t, collectorAsked: t
+					}));
+					v.paint();
+					await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+					const wiredBtn = Array.from(document.querySelectorAll('.vt-node-radio')).find(el => {
+						const t = el.querySelector('.vt-node-title');
+						return t && t.textContent.trim() === 'Wired';
+					});
+					const wiredSub = wiredBtn ? wiredBtn.querySelector('.vt-node-sub') : null;
+					return {
+						hosts: v.m.wiredHosts.map(h => h.mac),
+						wiredLabel: wiredSub ? wiredSub.textContent.trim() : null
+					};
+				};
+				const p1 = await step(0, [ { mac: PHONE, ifname: 'phy1-ap0', signal: -58, rxRate: 72200, txRate: 144400, connected: 30 } ], 85);
+				const p2 = await step(10000, [], 95);
+				const p3 = await step(20000, [], null);
+				const p4 = await step(30000, [], 2);
+				return { p1, p2, p3, p4 };
+			});
+			assert.deepEqual(res.p1.hosts, [ '00:00:5e:00:53:10', '00:00:5e:00:53:32' ]);
+			assert.equal(res.p1.wiredLabel, '2 devices');
+			assert.deepEqual(res.p2.hosts, [ '00:00:5e:00:53:10', '00:00:5e:00:53:32' ]);
+			assert.equal(res.p2.wiredLabel, '2 devices', 'stale FDB entry does not bump Wired to 3');
+			assert.deepEqual(res.p3.hosts, [ '00:00:5e:00:53:10', '00:00:5e:00:53:32' ]);
+			assert.equal(res.p3.wiredLabel, '2 devices');
+			assert.deepEqual(res.p4.hosts, [ '00:00:5e:00:53:10', '00:00:5e:00:53:32', '00:00:5e:00:53:31' ]);
+			assert.equal(res.p4.wiredLabel, '3 devices', 'fresh Ethernet appearance raises Wired to 3');
+			assert.deepEqual(page.consoleErrors, []);
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
 	});
 
 	await run('Network path keeps both address families and one global connection count, including on phones (#344)', async () => {

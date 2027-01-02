@@ -10,7 +10,7 @@
  * 引擎设置。
  *
  * 这一页补的是 /etc/config/appdpi 里那些原本只能 ssh 上去改的项：抓包网卡、
- * 规则库、流表容量、截断长度、阻断生效方式、状态目录、CDN 库。之前这些
+ * 规则库、流表容量、截断长度、阻断生效方式、CDN 库。之前这些
  * 只写在配置文件注释里，面板上没有任何入口——系统状态页却写着「改配置请到
  * 策略与通道」，而策略与通道管的是策略、时段与带宽通道，两回事。
  *
@@ -24,7 +24,6 @@
  */
 
 const NS = 'appdpi';
-const STATUS_PATH = '/var/run/appdpi/status.json';
 /* 域名库是可选数据包：文件不在时「启用域名库」这一项整项不渲染——
  * 禁用一个不存在的库没有任何意义。 */
 const URLPACK_PATH = '/etc/appdpi/appdpi.urlpack';
@@ -80,6 +79,11 @@ const ENGINE = [
 	 * 波及正常流量，部分原本计入 PCDN 行为检测的流量也会被命名而移出
 	 * 该统计。保存/重载（服务重启）后生效。 */
 	[ 'main', 'medium_hookers', '0', _('Enable medium-confidence signatures from the rule pack. Off by default: only high-confidence signatures are loaded. When on, more applications can be recognized, but these signatures were extracted with lower confidence and may attribute traffic to the wrong application. If you use per-application blocking or rate limiting, such a misattribution can affect normal traffic. Some traffic currently counted under PCDN behaviour detection may also be named and drop out of that statistic. Takes effect after saving/reloading.'), false, null, 'bool' ],
+	/* 中置信特征多流共识门控：只在中置信特征开启时有意义，因此默认隐藏，
+	 * 由下方绑定 medium_hookers 的 change 事件实时显隐（完整版与 lite 版一致）。 */
+	[ 'main', 'medium_consensus', '1', _('Require multiple flows to the same peer and port within 120 s to match the same medium-confidence signature before attributing traffic, reducing false positives.'), false, null, 'bool' ],
+	/* eBPF 旁路计量：完整版专属，Lite 版在下方 engineSpec 里过滤掉。 */
+	[ 'main', 'ebpf_acct', '1', _('Use read-only TCX eBPF accounting bypass for classified flows to reduce CPU usage at high throughput. Automatically falls back to libpcap if unsupported; turn off to force libpcap.'), false, null, 'bool' ],
 	/* 域名库补判：只在库文件存在时才出现（渲染前按 fs.stat 过滤）。
 	 * 默认开着——装了域名库就是想用它补判，关掉是例外而不是常态。 */
 	[ 'main', 'url_lib', '1', _('When on, the domain library supplements the signature library when no application is identified, raising the recognition rate. Matching is by main-domain suffix, so accuracy is limited and traffic may be attributed incorrectly.'), false, null, 'bool' ],
@@ -126,41 +130,35 @@ const STORE = [
 	[ 'persist', 'traffic_dir', '', _('Default: traffic under the configuration directory. Where rule hits and blocking records are stored. Move it to /tmp if the logs do not need to survive a reboot: they are cleared on reboot. Existing files are moved when it is changed.'), false ],
 	[ 'persist', 'traffic_keep', '7', _('Default: 7. How many days of traffic log to keep. Older files are deleted.'), true ],
 	[ 'persist', 'traffic_max', '20000', _('Default: 20000. Maximum number of traffic log records across all days; the oldest are deleted first. 0 means unlimited. Applies after the capture process restarts.'), true ],
-	[ 'persist', 'traffic_panel_lines', '500', _('Default: 500. How many records the traffic log page loads at once for online viewing (100-5000). Lower it on slow devices; it does not change what is kept on disk. Takes effect on the next page load.'), true ],
-	[ 'main', 'output', '/var/run/appdpi/status.json', _('Default: /var/run/appdpi. Directory of the statistics snapshot read by the panel. The default is on a memory-backed filesystem, so it is cleared on reboot. After a change the panel reads from the new location without a page refresh.'), false ]
+	[ 'persist', 'traffic_panel_lines', '500', _('Default: 500. How many records the traffic log page loads at once for online viewing (100-5000). Lower it on slow devices; it does not change what is kept on disk. Takes effect on the next page load.'), true ]
 ];
 
-/* lite 版引擎在状态文档的 meta 里标记 lite:true。设置页拿到的是状态原文，
- * 先解析出这个标记；状态文档还没就绪时按完整版渲染。 */
-function isLiteStatus(raw) {
+/* 状态文档可能是原始 JSON 文本，也可能是 ui.js 刚解析出来的对象
+ * （`snapshot --section meta` 返回 { meta: ... }）。两种都认。 */
+function parseStatusDoc(raw) {
 	if (!raw)
-		return false;
-	let doc = raw;
-	if (typeof raw === 'string') {
-		try {
-			doc = JSON.parse(raw);
-		}
-		catch (e) {
-			return false;
-		}
+		return null;
+	if (typeof raw === 'object')
+		return raw;
+	try {
+		return JSON.parse(raw);
 	}
+	catch (e) {
+		return null;
+	}
+}
+
+/* lite 版引擎在状态文档的 meta 里标记 lite:true。设置页拿到的是 meta
+ * 对象或状态原文，先解析出这个标记；状态文档还没就绪时按完整版渲染。 */
+function isLiteStatus(raw) {
+	const doc = parseStatusDoc(raw);
 	return Boolean(doc && doc.meta && doc.meta.lite);
 }
 
 /* 状态文档能否解析出 meta。服务停用或从未启动时没有快照，此时靠
  * `appdpi version` 的输出区分 lite 与完整版。 */
 function hasStatusMeta(raw) {
-	if (!raw)
-		return false;
-	let doc = raw;
-	if (typeof raw === 'string') {
-		try {
-			doc = JSON.parse(raw);
-		}
-		catch (e) {
-			return false;
-		}
-	}
+	const doc = parseStatusDoc(raw);
 	return Boolean(doc && doc.meta);
 }
 
@@ -353,7 +351,7 @@ return view.extend({
 			/* 快照读不到就当没有：LuCI 的 rpc 在个别固件上会一直挂着，
 			 * 跟着等会让整页打不开，连告警都看不到 */
 			Promise.race([
-				aui.readText(STATUS_PATH, { fs: fs }),
+				aui.loadMeta(fs),
 				new Promise(function (r) { setTimeout(function () { r(null); }, 2500); })
 			]),
 			/* 域名库在不在决定「启用域名库」这一项渲不渲染。用 stat 判存在，
@@ -425,13 +423,7 @@ return view.extend({
 		 * 七块磁贴放在一起才对路；两页各写一份迟早一处改一处漏。
 		 * 下面四条告警是这里真正要看的，正常时一个字都不显示。 */
 		const sum = [];
-		const doc = (function () {
-			try {
-				return data && data.raw ? JSON.parse(data.raw) : {};
-			} catch (e) {
-				return {};
-			}
-		})();
+		const doc = parseStatusDoc(data && data.raw) || {};
 		const meta = doc.meta || {};
 		if (!data || !data.raw) {
 			sum.push(E('p', {}, [ _('Cannot read the status snapshot yet. The capture process may not be running.') ]));
@@ -471,10 +463,6 @@ return view.extend({
 			spec.forEach(function (it) {
 				let cur = String(self.get(it[0], it[1], it[2]));
 				const pdirNow = uci.get(NS, 'persist', 'dir') || '/etc/appdpi/state';
-				/* 状态快照的界面单位是"目录"：三个文件必须同目录，让用户
-				 * 填一个文件路径既反直觉，也会把 devices.json 写到别处去 */
-				if (it[1] === 'output')
-					cur = cur.replace(/\/status\.json$/, '');
 				/* 趋势/流量目录留空表示跟随配置目录，占位符显示解析出来的
 				 * 实际路径，用户能看出"不填会落在哪" */
 				const phDefault = it[1] === 'series_dir' ? pdirNow + '/series'
@@ -549,10 +537,11 @@ return view.extend({
 					: it[1] === 'fact_cap' ? _('Historical Detail Retention Limit')
 					: it[1] === 'memory_max' ? _('Memory Limit (MB)')
 					: it[1] === 'report' ? _('Statistics Update Interval (seconds)')
-					: it[1] === 'output' ? _('Status Snapshot Directory')
 					: it[1] === 'rulepack' ? _('Rulepack Path')
 					: it[1] === 'linklocal' ? _('Show fe80:: Addresses')
 					: it[1] === 'medium_hookers' ? _('Enable Medium-Confidence Signatures')
+					: it[1] === 'medium_consensus' ? _('Multi-Flow Consensus Guard')
+					: it[1] === 'ebpf_acct' ? _('eBPF Accounting Bypass')
 					: it[1] === 'url_lib' ? _('Enable Domain Library')
 					: it[1] === 'iface' ? _('Capture Interface')
 					: it[1] === 'timeout' ? _('Block Timeout (seconds)')
@@ -588,9 +577,29 @@ return view.extend({
 		const engineSpec = ENGINE.filter(function (it) {
 			if (it[1] === 'max_flows' || it[1] === 'idle')
 				return false;
+			/* eBPF 旁路只有完整版有，Lite 版不渲染这一项。 */
+			if (lite && it[1] === 'ebpf_acct')
+				return false;
 			return it[1] !== 'url_lib' || !!(data && data.urlLib);
 		});
 		const engSection = build(_('Engine'), null, engineSpec);
+
+		/* 中置信特征未开启时「多流共识门控」整行没有意义：默认隐藏，勾选
+		 * medium_hookers 立即显示，取消勾选立即隐藏。绑定 change 事件，
+		 * 不依赖保存/重载；完整版与 lite 版走同一段渲染逻辑。 */
+		{
+			const mhEl = inputs.find(function (it) {
+				return it.sect === 'main' && it.name === 'medium_hookers';
+			});
+			const mcRow = engSection.byName.medium_consensus;
+			if (mhEl && mcRow) {
+				const syncMediumConsensus = function () {
+					mcRow.style.display = mhEl.el.checked ? '' : 'none';
+				};
+				mhEl.el.addEventListener('change', syncMediumConsensus);
+				syncMediumConsensus();
+			}
+		}
 
 		/* 地理库整块来自 appdpi.geoipdb：库清单里每一行有自己的启用与更新
 		 * 动作，改完立即落盘并重启采集进程，与通用保存按钮不共用一条路径。 */
@@ -710,7 +719,7 @@ return view.extend({
 					}
 					continue;
 				}
-				const isPath = (it.name === 'output' || it.name === 'dir' ||
+				const isPath = (it.name === 'dir' ||
 				                it.name === 'file' || it.name === 'rulepack' ||
 				                it.name === 'series_dir' || it.name === 'traffic_dir');
 				if (isPath && v && v.charAt(0) !== '/') {
@@ -766,11 +775,6 @@ return view.extend({
 						jobs.push(traffic);
 				}
 
-				/* 状态快照目录只检查可写：它本来就重启即清空，没有历史可搬 */
-				const snap = val('output') || '/var/run/appdpi';
-				jobs.push({ kind: 'snapshot', need: 0, from: null, to: snap,
-				            label: _('Status Snapshot Directory') });
-
 				let chain = Promise.resolve();
 				jobs.forEach(function (j) {
 					chain = chain.then(function () { return oneMove(j); });
@@ -794,8 +798,6 @@ return view.extend({
 						throw new Error(j.label + '：' +
 							_('a memory-backed directory such as /tmp loses the configuration on reboot; choose a persistent path'));
 					}
-					if (j.kind === 'snapshot')
-						return null;
 					if (ck.tmpfs) {
 						aui.toast(E('p', {}, [
 							j.label + '：' + _('memory-backed, cleared on reboot')
@@ -855,12 +857,6 @@ return view.extend({
 					if (n > 1000000)
 						n = 1000000;
 					v = String(n);
-				}
-				/* 界面上填的是目录，存进 UCI 的是 <目录>/status.json */
-				if (it.name === 'output') {
-					v = v.replace(/\/+$/, '');
-					if (!/\/status\.json$/.test(v))
-						v = (v || '/var/run/appdpi') + '/status.json';
 				}
 				uci.set(NS, it.sect, it.name, v);
 			}

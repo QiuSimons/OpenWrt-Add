@@ -1839,6 +1839,13 @@ percent smaller than the text around it so it looks the same size.
   NL80211 survey dump (`ucode-mod-nl80211`, NL80211_CMD_GET_SURVEY), and
   only for an interface that cfg80211 drives (`/sys/class/net/<if>/phy80211`);
   any other device gets no channels without the kernel being asked.
+  `thermal` reads `/sys/class/thermal/thermal_zone*/{temp,type}` and,
+  for chips not already covered by a thermal zone (such as `ath10k` /
+  `mt76` Wi-Fi radios and x86/I2C sensors, #409), `/sys/class/hwmon/hwmon*/{name,temp*_input,temp*_label}`
+  up to 16 sensors in all, with bounded reads and strict name/value
+  rules; nothing else under sysfs is read. Beside the CPU load the
+  dashboard shows the hottest thermal zone or CPU chip (`coretemp`,
+  `k10temp`, …), and another sensor only where there is neither.
   `stations({device, macs})` returns the byte and packet counters of
   the stations `macs` names on one interface of a Qualcomm
   `qcawificfg80211` radio (QSDK firmware such as QWRT): `{ mac: {
@@ -2221,7 +2228,8 @@ dashboard package itself stays read-only.
   60 s, at most every 10 s per access point. The collector starts up to
   five fetches per two-second tick and shares the live interface list
   only among checks in that tick. Each fetch is killed after 15 s
-  and its output capped by the shell (`ulimit -f`, just above the 256 KiB
+  (asked to end, and made to 2 s later if it has not) and its output
+  capped by the shell (`ulimit -f`, just above the 256 KiB
   a report may have: the files are in RAM). A router running 1.1.0 or
   1.1.1 requires both a report within 131,072 bytes and the smaller
   structural limits below. The wire test uses the report command's
@@ -2958,14 +2966,14 @@ measured on few devices so far.
   without a swconfig switch or `swconfig`, nothing is started. Its read group
   grants the call and no other group of a Vantage package names it;
   `luci.vantage` starts nothing. `test_acl_policy.js` pins all of it.
-- Apart from that, `luci-app-vantage-aps` (optional) is the only Vantage
-  package that runs programs, and the only one that writes outside its own
-  config: its pairing plugin runs
+- `luci-app-vantage-aps` (optional) runs programs and writes outside its
+  own config: its pairing plugin runs
   `dropbearkey` once and the collector's init script with fixed words,
-  writes `/etc/vantage/aps.json` and its own lines of
+  writes the key and `aps.json` in `/etc/vantage` and its own lines of
   `/etc/dropbear/authorized_keys`, each limited to the report command;
-  its collector runs `dbclient` with the pinned host key and nothing
-  else. Its ACL group for pairing (`luci-app-vantage-aps`) is for
+  its collector runs `dbclient` with the pinned host key, through a shell
+  that caps the output, and `kill` on a fetch that takes too long; its
+  report runs nothing. Its ACL group for pairing (`luci-app-vantage-aps`) is for
   administrators only. Seeing the access points is a group of its own,
   `luci-app-vantage-aps-view` (read `vantage.collector report`): a call
   makes the router log in to every paired access point and shows their
@@ -3004,9 +3012,27 @@ measured on few devices so far.
   the cached package list before upgrading. It succeeds only if the
   package manager exits successfully and every target reaches at least
   its checked version. If any target advances, even on a partial failure,
-  the worker unlinks only regular files under `/tmp/luci-indexcache*` and
-  `/tmp/luci-modulecache` (never following symlinks). `test_acl_policy.js`
+  the worker unlinks regular files named `luci-indexcache*` in `/tmp`
+  itself, and enters no directory there. `test_acl_policy.js`
   pins its ACL, menu, view, module, plugin, worker and `postrm`.
+  - **Time and output.** Each command runs in a session of its own
+    (`setsid`) with a limit, for one that hangs: 5 minutes for a
+    check's, 15 for an upgrade's, since one stopped halfway does harm.
+    Past it the whole session is ended, downloads and
+    scripts included. On a normal exit nothing is ended, so a service a
+    package script started lives on. Of its output the log keeps the
+    first 512 KiB, and the rest is read and dropped, so that it neither
+    fills the RAM nor stops the package manager. A query whose answer
+    is longer counts as failed, never as a shorter list. The page shows
+    the log's last 64 KiB. The job lock is not passed on to what the
+    worker starts.
+  - **Complete or nothing.** The package database is read up to 4 MiB.
+    One that is longer or cannot be read gives no confirmation and no
+    upgrade (`inventory`), in `status` and
+    the worker alike. An upgrade does not start when its state cannot be
+    saved. One that ended without a saved result, or whose result cannot
+    be read back, is `unconfirmed`: the page asks to look at the
+    installed versions and check again, and never offers it once more.
 - Built-package verification (`security-tests/verify_built_apk.js`, run by
   `dev/build/sdk-build.sh` before anything reaches `dist/`) and a
   reproducible release manifest (`dist/<release>/BUILDINFO`: commit, SDK
@@ -3016,6 +3042,23 @@ measured on few devices so far.
   in a CI job on a machine of its own, on its standard input. It indexes
   exactly the verified files and checks the signed index against the
   committed public key before handing it out.
+
+### What each package runs and writes
+
+One list for all of them. `test_acl_policy.js` pins each entry, and a
+change to one changes this table with it. "Runs" is programs a package
+starts on the router; the package manager also runs the install and
+removal scripts (`uci-defaults`, `postinst`, `postrm`). Files in
+`/var/run` are in RAM, root's alone (`0700`, files `0600`).
+
+| Package | Groups, and what they may change | Runs | Writes | Removal |
+|---|---|---|---|---|
+| `luci-theme-vantage` | `luci-theme-vantage`: `uci` `set`, `commit` and `revert` on `vantage_theme` | nothing. On Status → Firewall its script asks LuCI for `/usr/sbin/nft --terse --json list ruleset`, the read LuCI's own page makes, by LuCI's grant for that page (`luci-mod-status`); refused or empty, the page stays LuCI's | `/etc/config/vantage_theme`; at install its entry in LuCI's theme list, and the choice of theme on a fresh install | takes its entries in `/etc/config/luci` back; a changed `/etc/config/vantage_theme` stays |
+| `luci-app-vantage` | `luci-app-vantage` and `luci-app-vantage-rdns`: nothing; `luci-app-vantage-names`: the plugin's `set_alias`, `set_port` and `set_quiet` | `/usr/sbin/ethtool -S <DSA port>` or `/sbin/swconfig dev <switch> port <number> get mib`, through `/bin/sh` | `/etc/config/vantage` (names of stations and ports, stations not warned about); an empty lock in `/var/run/vantage-ports` | a changed `/etc/config/vantage` stays, the lock until a reboot |
+| `luci-app-vantage-aps` | `luci-app-vantage-aps`: the pairing plugin's calls; `luci-app-vantage-aps-view`: nothing | `/usr/bin/dropbearkey` (the router's key), `/etc/init.d/vantage-collector` with `enable`, `start`, `stop` or `disable`, `/usr/bin/dbclient` through `/bin/sh`, `/bin/kill` on its own fetches | `/etc/vantage` (`id_ed25519`, `aps.json`); its own lines of `/etc/dropbear/authorized_keys`; the service's boot links; `/var/run/vantage-collector` (a fetch's output, `known_hosts`); on an access point an empty lock in `/var/run/vantage-report` | stops the service and deletes both directories in `/var/run`; `/etc/vantage` and the lines in `authorized_keys` stay until they are revoked |
+| `luci-app-vantage-traffic` | `luci-app-vantage-traffic`: nothing | nothing | its counters in `/var/run/vantage-traffic` | deletes them |
+| `luci-app-vantage-tailscale` | `vantage-tile-tailnet`: nothing | nothing (a service, which sends tailscaled one read request) | nothing | stops the service |
+| `luci-app-vantage-updater` | `luci-app-vantage-updater`: `check` and `upgrade` | its worker, which runs `/usr/bin/apk` or `/bin/opkg` through `/usr/bin/setsid` and `/bin/sh` (with BusyBox's `mkfifo`, `dd`, `cat`, `rm`, `kill` and `sleep`, for the limits above) | its state, log and lock in `/var/run/vantage-updater`; deletes `luci-indexcache*` files in `/tmp`; what the package manager installs | deletes its state |
 
 ## 7. Development workflow
 

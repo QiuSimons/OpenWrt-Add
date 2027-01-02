@@ -1344,6 +1344,51 @@ html[data-darkmode="true"] .appdpi-tip {
 	}
 }
 
+/* 事实表弹窗的标题行：标题居左，筛选框与导出按钮居右，窄屏允许换行。 */
+.appdpi-modal .appdpi-fact-head {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	gap: .6em;
+	flex-wrap: wrap;
+	margin: .8em 0 .35em;
+}
+.appdpi-modal .appdpi-fact-head h4 {
+	margin: 0;
+}
+
+/* 事实表弹窗的筛选框与导出按钮：Bootstrap / Argon / Material 主题给输入框
+ * 和按钮的 min-height、padding 普遍偏大，这里统一压到约原来的 2/3。
+ * 只作用于我们自己的弹窗与这两个控件，不动 LuCI 全局样式。 */
+.appdpi-modal .appdpi-fact-toolbar {
+	display: flex;
+	justify-content: flex-end;
+	align-items: center;
+	gap: .35em;
+}
+.appdpi-modal .appdpi-fact-toolbar input.appdpi-fact-filter {
+	width: 12em;
+	min-width: 0;
+	height: 28px;
+	min-height: 28px;
+	line-height: 26px;
+	padding: 2px 8px;
+	font-size: 13px;
+	box-sizing: border-box;
+	margin: 0;
+}
+.appdpi-modal .appdpi-fact-toolbar button.appdpi-fact-csv {
+	height: 28px;
+	min-height: 28px;
+	line-height: 26px;
+	padding: 0 10px;
+	min-width: 0;
+	width: auto;
+	font-size: 13px;
+	box-sizing: border-box;
+	margin: 0;
+}
+
 /* 流量日志的时间范围行：整行从卡片左边缘起排，标签、日期框与按钮同一行。
  * 不用 cbi-value 的「标签列 + 右对齐字段」布局——按钮会被推到右侧，
  * 与下面同样靠左的说明行接不上。 */

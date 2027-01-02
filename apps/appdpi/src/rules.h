@@ -88,6 +88,9 @@ struct hooker {
      * 没有这道门，TCP 通道的首字节会在 UDP 载荷上参与匹配（实测把
      * 全零 UDP 载荷误归给用同一首字节的 TCP 应用）。 */
     uint8_t  proto;
+    /* 来自规则包 [hookers_medium] 段：低置信候选。匹配本身照常执行，是否
+     * 采纳由 matcher 的多流共识门控决定（见 matcher.c）。 */
+    uint8_t  is_medium;
     uint16_t len_eq;        /* 载荷长度必须等于此值，0 表示不限 */
     uint16_t len_gt;        /* 载荷长度必须大于此值，0 表示不限 */
     uint16_t len_lt;        /* 载荷长度必须小于此值，0 表示不限。不能表达「<0」，
@@ -409,6 +412,12 @@ uint16_t rules_match_hooker_full(const struct rule_set *rs, const uint8_t *p,
                                  size_t len, uint16_t sport, uint16_t dport,
                                  uint32_t pkt_index, int to_server,
                                  uint8_t proto);
+/* 与 rules_match_hooker_full 相同，但额外通过 is_medium 返回命中结果是否
+ * 来自 [hookers_medium]；高置信命中优先于中置信命中。is_medium 可为 NULL。 */
+uint16_t rules_match_hooker_full_ex(const struct rule_set *rs, const uint8_t *p,
+                                    size_t len, uint16_t sport, uint16_t dport,
+                                    uint32_t pkt_index, int to_server,
+                                    uint8_t proto, uint8_t *is_medium);
 
 /* 统计信息 */
 struct rules_stats {

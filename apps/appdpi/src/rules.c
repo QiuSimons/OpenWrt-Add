@@ -2969,6 +2969,10 @@ int rules_load_rulepack_opts(struct rule_set *rs, const char *path, unsigned fla
                     v3_h = hooker_alloc(rs);
                     if (!v3_h)
                         break;
+                    /* [hookers_medium] 段的条目带中置信标记，供 matcher 的
+                     * 多流共识门控区分；branch 复制 meta 时也会一并继承。 */
+                    if (seg == 13)
+                        v3_h->is_medium = 1;
                     need_header = 0;   /* 块行不是列名行 */
                     continue;
                 }
@@ -3990,13 +3994,19 @@ static int proto_ok(const struct hooker *h, uint8_t proto)
     return h->proto == proto;
 }
 
-uint16_t rules_match_hooker_full(const struct rule_set *rs, const uint8_t *p,
-                                 size_t len, uint16_t sport, uint16_t dport,
-                                 uint32_t pkt_index, int to_server,
-                                 uint8_t proto)
+uint16_t rules_match_hooker_full_ex(const struct rule_set *rs, const uint8_t *p,
+                                    size_t len, uint16_t sport, uint16_t dport,
+                                    uint32_t pkt_index, int to_server,
+                                    uint8_t proto, uint8_t *is_medium)
 {
+    if (is_medium)
+        *is_medium = 0;
     if (!rs || !p || len == 0)
         return 0;
+    /* 中置信条目与高置信条目在同一张表里。先扫完全部候选再返回高置信命中，
+     * 避免一个先出现的中置信条目把更可信的结果挡住；只有没有高置信命中时
+     * 才回退到第一条中置信结果。 */
+    uint16_t medium_id = 0;
     uint8_t b0 = p[0];
     const uint32_t *cand = rs->hook_first[b0];
     if (cand) {
@@ -4005,8 +4015,15 @@ uint16_t rules_match_hooker_full(const struct rule_set *rs, const uint8_t *p,
             if (pkt_ok(h, pkt_index) && dir_ok(h, to_server) &&
                 proto_ok(h, proto)) {
                 uint16_t r = hooker_try(h, p, len);
-                if (r)
-                    return r;
+                if (r) {
+                    if (!h->is_medium) {
+                        if (is_medium)
+                            *is_medium = 0;
+                        return r;
+                    }
+                    if (!medium_id)
+                        medium_id = r;
+                }
             }
         }
     }
@@ -4015,8 +4032,15 @@ uint16_t rules_match_hooker_full(const struct rule_set *rs, const uint8_t *p,
         if (pkt_ok(h, pkt_index) && dir_ok(h, to_server) &&
             proto_ok(h, proto)) {
             uint16_t r = hooker_try(h, p, len);
-            if (r)
-                return r;
+            if (r) {
+                if (!h->is_medium) {
+                    if (is_medium)
+                        *is_medium = 0;
+                    return r;
+                }
+                if (!medium_id)
+                    medium_id = r;
+            }
         }
     }
     for (uint32_t k = 0; k < rs->n_hook_port; k++) {
@@ -4026,11 +4050,32 @@ uint16_t rules_match_hooker_full(const struct rule_set *rs, const uint8_t *p,
         if (hit && pkt_ok(h, pkt_index) && dir_ok(h, to_server) &&
             proto_ok(h, proto)) {
             uint16_t r = hooker_try(h, p, len);
-            if (r)
-                return r;
+            if (r) {
+                if (!h->is_medium) {
+                    if (is_medium)
+                        *is_medium = 0;
+                    return r;
+                }
+                if (!medium_id)
+                    medium_id = r;
+            }
         }
     }
+    if (medium_id) {
+        if (is_medium)
+            *is_medium = 1;
+        return medium_id;
+    }
     return 0;
+}
+
+uint16_t rules_match_hooker_full(const struct rule_set *rs, const uint8_t *p,
+                                 size_t len, uint16_t sport, uint16_t dport,
+                                 uint32_t pkt_index, int to_server,
+                                 uint8_t proto)
+{
+    return rules_match_hooker_full_ex(rs, p, len, sport, dport, pkt_index,
+                                      to_server, proto, NULL);
 }
 
 uint16_t rules_match_hooker_port(const struct rule_set *rs, const uint8_t *p,

@@ -27,6 +27,10 @@ Please include:
 
 ## Scope
 
+What each package runs, writes and may change is one table in
+[docs/SPEC.md](docs/SPEC.md#what-each-package-runs-and-writes). Anything
+beyond it is in scope.
+
 In scope:
 
 - the theme's templates (`header.ut`, `footer.ut`, `sysauth.ut`), for
@@ -40,14 +44,16 @@ In scope:
   starting anything but `/usr/sbin/ethtool -S` with the name of one of
   the device's own DSA ports, or `/sbin/swconfig dev <switch> port
   <number> get mib` for the WAN port of a switch `/etc/board.json` names (through
-  `popen`, which hands that line to `/bin/sh -c`), or anything a caller
-  sends reaching either command line
+  `popen`, which hands that line to `/bin/sh -c`), anything a caller
+  sends reaching either command line, or its writing more than an empty
+  lock in `/var/run/vantage-ports`
 - the optional access point add-on (`luci-app-vantage-aps`): a router's
   key doing more on an access point than fetching its report, a router
   accepting another device's report as a paired access point's, pairing
   without the add-on's permission, or its writes going beyond
   `/etc/vantage`, its own lines of `/etc/dropbear/authorized_keys`, its
-  service's boot links and `/var/run/vantage-collector`
+  service's boot links, `/var/run/vantage-collector` and, on an access
+  point, the report's empty lock in `/var/run/vantage-report`
 - the optional per-device traffic add-on (`luci-app-vantage-traffic`):
   its answer giving away more than a MAC and byte counts per device (an
   address of either end), the call answered without its permission, its
@@ -62,10 +68,12 @@ In scope:
   writing anything on the device
 - the optional updater add-on (`luci-app-vantage-updater`): running
   anything other than `apk`/`opkg` on already-installed allowlisted
-  Vantage packages, bypassing signature checks, a caller's input
-  reaching a command line, clearing files outside LuCI's `/tmp` caches
-  or following symlinks, running without its permission, or its state in
-  `/var/run/vantage-updater` readable by another account
+  Vantage packages (and the shell that limits their time and output),
+  bypassing signature checks, a caller's input reaching a command line,
+  offering or making an upgrade from an incomplete list of packages,
+  deleting anything but LuCI's index cache files in `/tmp`, running
+  without its permission, or its state in `/var/run/vantage-updater`
+  readable by another account
 - packaging: the install and removal scripts, file permissions
 - the dev tooling that handles recorded device data (`dev/replay/`),
   for example real identifiers leaking into demo output or the

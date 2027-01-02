@@ -104,6 +104,12 @@ uint32_t geoip_created_at(const struct geoip_db *db);
 uint32_t geoip_segments(const struct geoip_db *db);
 int      geoip_ip_version(const struct geoip_db *db);
 
+/* 数据源内嵌的版本串（如纯真库末条记录里的发布日期）。
+ * 成功写入 out 并返回 0；该格式没有内嵌版本或取不到时把 out 置空并返回 -1。
+ * 纯真库的版本记录挂在 255.255.255.255 下，geoip_lookup 会按语义过滤该地址，
+ * 这里直接读索引末条，不受查询侧的过滤影响。 */
+int geoip_db_version(const struct geoip_db *db, char *out, size_t cap);
+
 /* 源的格式名："xdb" 或 "text"，用于日志与 --info 输出。 */
 const char *geoip_format_name(const struct geoip_db *db);
 

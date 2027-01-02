@@ -1984,10 +1984,16 @@ function selfTest() {
 	return ok;
 }
 
+// the htdocs of every package in the repository, a new one's too
+function packageRoots() {
+	const top = path.join(__dirname, '..');
+	return fs.readdirSync(top).filter((n) => /^luci-(theme|app)-/.test(n)).sort()
+		.map((pkg) => path.join(top, pkg, 'htdocs')).filter((p) => fs.existsSync(p));
+}
+
 function main(argv) {
 	if (argv[0] === '--self-test') return selfTest() ? 0 : 1;
-	const roots = argv.length ? argv : [ 'luci-theme-vantage', 'luci-app-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-traffic', 'luci-app-vantage-tailscale', 'luci-app-vantage-updater' ]
-		.map((pkg) => path.join(__dirname, '..', pkg, 'htdocs')).filter((p) => fs.existsSync(p));
+	const roots = argv.length ? argv : packageRoots();
 	const files = [];
 	for (const r of roots) collect(r, files);
 	if (!files.length) { console.log('ERROR no JavaScript files found'); return 2; }
@@ -1999,5 +2005,5 @@ function main(argv) {
 	return res.errors.length ? 2 : v ? 1 : 0;
 }
 
-module.exports = { tokenize };
+module.exports = { tokenize, packageRoots };
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

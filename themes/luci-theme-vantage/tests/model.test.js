@@ -910,6 +910,21 @@ test('temps: hottest first, millidegrees to degrees, implausible readings left o
 	assert.deepEqual(model.temps(null), []);
 });
 
+test('temps: a Wi-Fi chip or disk hotter than the CPU does not stand for it', () => {
+	const insight = load('vantage.insight');
+	const shown = zones => insight.cpuTemp(model.temps(zones));
+	const cpu = { zone: 'thermal_zone0', type: 'cpu-thermal', temp: 46858 };
+	const wifi = { zone: 'hwmon1/temp1', type: 'mt7915_phy0', temp: 57000 };
+	const core = { zone: 'hwmon2/temp1', type: 'coretemp Package id 0', temp: 51000 };
+	assert.deepEqual(model.temps([ cpu, wifi ]).map(t => t.name), [ 'mt7915_phy0', 'cpu-thermal' ], 'the list keeps every sensor, the hottest first');
+	assert.equal(shown([ cpu, wifi ]).name, 'cpu-thermal');
+	assert.equal(shown([ cpu, wifi, core ]).name, 'coretemp Package id 0');
+	assert.equal(shown([ wifi ]).name, 'mt7915_phy0', 'the only sensor there is');
+	assert.equal(shown([]), null);
+	const check = insight.health({ device: { load: [ 1 ] }, uplinks: [], wired: true }, { cpu: { pct: 7, cores: [ 1 ] }, temps: model.temps([ cpu, wifi ]) }).filter(c => c.id === 'cpu')[0];
+	assert.match(check.reason, /47\u00a0°C$/);
+});
+
 test('buildDate: a plausible number of seconds since 1970, as text or number; anything else is no date', () => {
 	/* procd hands over OPENWRT_BUILD_DATE as text */
 	assert.equal(model.buildDate('1790000000'), 1790000000);
@@ -2447,6 +2462,98 @@ test('build: a wired host heard on an access point\'s port that it reports as it
 	/* a DHCP name, without an alias */
 	const d = model.build(router({ aps: [ ap(AP1, 'ap-hall', report({ stations: [ roam('00:00:5e:00:53:31', -58) ] })) ] }));
 	assert.deepEqual([ d.clients.filter(x => x.mac === '00:00:5e:00:53:31')[0].name, d.clients.filter(x => x.mac === '00:00:5e:00:53:31')[0].nameSource ], [ 'printer', 'dhcp' ]);
+});
+
+test('build: lingering bridge FDB entry after a Wi-Fi client leaves a paired AP does not spike Wired (#406)', () => {
+	const PHONE = '00:00:5e:00:53:31', PRINTER = '00:00:5e:00:53:33';
+	const sharedFdb = (phoneSeen, port) => [
+		{ mac: HALL_MAC, port: 'lan1', bridge: 'br-lan', seen: 1 },
+		{ mac: PRINTER, port: 'lan1', bridge: 'br-lan', seen: 12 },
+		...(phoneSeen != null ? [ { mac: PHONE, port: port || 'lan1', bridge: 'br-lan', seen: phoneSeen } ] : [])
+	];
+	const base = (at, collector, fdb, extra) => model.build(router(collector, Object.assign({
+		at, fdb,
+		hints: Object.assign({}, router(null).hints, { [PRINTER]: { name: 'switch-printer', ipaddrs: [ '192.0.2.133' ], ip6addrs: [] } })
+	}, extra)));
+	const T0 = 1_700_000_000_000;
+	const sampleAt = (at, age) => ({ [AP1]: { time: at - age * 1000, chart: at - age * 1000 } });
+
+	/* Poll 1: AP, printer, and phone share lan1; phone is on AP Wi-Fi -> Wired shows AP + printer (2) */
+	const m1 = base(T0, { aps: [ ap(AP1, 'ap-hall', report({ stations: [ roam(PHONE, -58) ], wired: [] }), { age: 2 }) ] },
+		sharedFdb(85), { apSamples: sampleAt(T0, 2) });
+	assert.deepEqual(m1.wiredHosts.map(h => h.mac), [ HALL_MAC, PRINTER ]);
+	assert.deepEqual(m1.wiredHosts.map(h => [ h.peers, h.shared ]), [ [ 2, true ], [ 2, true ] ]);
+	assert.ok(m1.clients.some(c => c.mac === PHONE && c.ap && c.ap.id === AP1));
+
+	/* Poll 2: fresh, complete AP report without phone; stale FDB entry (seen: 95) remains on lan1 -> Wired stays at 2 */
+	const m2 = base(T0 + 10_000, { aps: [ ap(AP1, 'ap-hall', report({ stations: [], wired: [] }), { age: 2 }) ] },
+		sharedFdb(95), { apWifi: m1.apWifi, apSamples: sampleAt(T0 + 10_000, 2) });
+	assert.deepEqual(m2.wiredHosts.map(h => h.mac), [ HALL_MAC, PRINTER ], 'stale FDB entry suppressed while printer stays visible');
+	assert.deepEqual(m2.wiredHosts.map(h => [ h.peers, h.shared ]), [ [ 2, true ], [ 2, true ] ]);
+	assert.ok(!m2.clients.some(c => c.mac === PHONE));
+	assert.equal(m2.apWifi[PHONE].departedAt, T0 + 8_000, 'confirmed departure timestamp recorded');
+
+	/* Poll 3: phone FDB entry ages out -> Wired stays at 2 and tracker prunes the phone */
+	const m3 = base(T0 + 20_000, { aps: [ ap(AP1, 'ap-hall', report({ stations: [], wired: [] }), { age: 2 }) ] },
+		sharedFdb(null), { apWifi: m2.apWifi, apSamples: sampleAt(T0 + 20_000, 2) });
+	assert.deepEqual(m3.wiredHosts.map(h => h.mac), [ HALL_MAC, PRINTER ]);
+	assert.equal(m3.apWifi[PHONE], undefined, 'pruned once FDB entry ages out');
+
+	/* Poll 4 after FDB disappeared: phone later connects on Ethernet -> immediately shown in Wired */
+	const m4 = base(T0 + 30_000, { aps: [ ap(AP1, 'ap-hall', report({ stations: [], wired: [] }), { age: 2 }) ] },
+		sharedFdb(3), { apWifi: m3.apWifi, apSamples: sampleAt(T0 + 30_000, 2) });
+	assert.deepEqual(m4.wiredHosts.map(h => h.mac), [ HALL_MAC, PRINTER, PHONE ]);
+
+	/* Stale, incomplete, offline, or missing AP report never marks departure or spikes Wired */
+	for (const [ label, col, samp ] of [
+		[ 'stale', { aps: [ ap(AP1, 'ap-hall', report({ stations: [], wired: [] }), { age: 40 }) ] }, sampleAt(T0 + 10_000, 40) ],
+		[ 'incomplete', { aps: [ ap(AP1, 'ap-hall', report({ stations: [], wired: [], incomplete: true }), { age: 2 }) ] }, sampleAt(T0 + 10_000, 2) ],
+		[ 'offline', { aps: [ ap(AP1, 'ap-hall', null, { state: 'offline', error: 'timeout', age: 60 }) ] }, {} ],
+		[ 'missing collector', null, {} ]
+	]) {
+		const ms = base(T0 + 10_000, col, sharedFdb(95), { apWifi: m1.apWifi, apSamples: samp });
+		assert.deepEqual(ms.wiredHosts.map(h => h.mac), [ HALL_MAC, PRINTER ], label + ': Wired stays at 2');
+		assert.equal(ms.apWifi[PHONE].departedAt, null, label + ': does not treat report as confirmed departure');
+	}
+
+	/* Fresh evidence of a real move to Ethernet supersedes old Wi-Fi association:
+	   1) FDB entry refreshed after confirmed departure on the same switch */
+	const movedRefresh = base(T0 + 20_000, { aps: [ ap(AP1, 'ap-hall', report({ stations: [], wired: [] }), { age: 2 }) ] },
+		sharedFdb(2), { apWifi: m2.apWifi, apSamples: sampleAt(T0 + 20_000, 2) });
+	assert.deepEqual(movedRefresh.wiredHosts.map(h => h.mac), [ HALL_MAC, PRINTER, PHONE ], 'fresh post-departure Ethernet traffic restores Wired');
+	assert.equal(movedRefresh.apWifi[PHONE], undefined);
+
+	/* 2) Frame heard after AP departure report on the departure poll itself (a.age: 5, h.seen: 1) */
+	const movedSamePoll = base(T0 + 10_000, { aps: [ ap(AP1, 'ap-hall', report({ stations: [], wired: [] }), { age: 5 }) ] },
+		sharedFdb(1), { apWifi: m1.apWifi, apSamples: sampleAt(T0 + 10_000, 5) });
+	assert.deepEqual(movedSamePoll.wiredHosts.map(h => h.mac), [ HALL_MAC, PRINTER, PHONE ], 'Ethernet traffic after AP report supersedes Wi-Fi immediately');
+
+	/* 3) MAC moves to a different router port (lan2) */
+	const movedPort = base(T0 + 10_000, { aps: [ ap(AP1, 'ap-hall', report({ stations: [], wired: [] }), { age: 2 }) ] },
+		sharedFdb(95, 'lan2'), { apWifi: m1.apWifi, apSamples: sampleAt(T0 + 10_000, 2) });
+	assert.deepEqual(movedPort.wiredHosts.map(h => h.mac), [ HALL_MAC, PRINTER, PHONE ], 'different router port is never suppressed');
+
+	/* 4) AP itself now reports the MAC as wired behind it */
+	const movedBehindAp = base(T0 + 10_000, { aps: [ ap(AP1, 'ap-hall', report({ stations: [], wired: [ { mac: PHONE, port: 'lan2', speed: 1000 } ] }), { age: 2 }) ] },
+		sharedFdb(95), { apWifi: m1.apWifi, apSamples: sampleAt(T0 + 10_000, 2) });
+	assert.deepEqual(movedBehindAp.wiredHosts.map(h => h.mac), [ HALL_MAC, PRINTER, PHONE ], 'AP-reported wired host supersedes old Wi-Fi association');
+	assert.equal(movedBehindAp.wiredHosts.find(h => h.mac === PHONE).behind.id, AP1);
+
+	/* 5) AP unpaired or hold window expired (> 6 min): no permanent suppression */
+	const unpaired = base(T0 + 10_000, { aps: [] }, sharedFdb(95), { apWifi: m1.apWifi, apSamples: {} });
+	assert.deepEqual(unpaired.wiredHosts.map(h => h.mac), [ HALL_MAC, PRINTER, PHONE ], 'unpaired AP stops suppressing');
+	const expired = base(T0 + 7 * 60 * 1000, { aps: [ ap(AP1, 'ap-hall', report({ stations: [], wired: [] }), { age: 2 }) ] },
+		sharedFdb(400), { apWifi: m2.apWifi, apSamples: sampleAt(T0 + 7 * 60 * 1000, 2) });
+	assert.deepEqual(expired.wiredHosts.map(h => h.mac), [ HALL_MAC, PRINTER, PHONE ], 'hold window cap prevents permanent suppression');
+
+	/* 6) When AP is alone on port (no printer), AP entry keeps mixed === false while phone FDB lingers */
+	const alone1 = base(T0, { aps: [ ap(AP1, 'ap-hall', report({ stations: [ roam(PHONE, -58) ], wired: [] }), { age: 2 }) ] },
+		[ { mac: HALL_MAC, port: 'lan1', bridge: 'br-lan', seen: 1 }, { mac: PHONE, port: 'lan1', bridge: 'br-lan', seen: 85 } ],
+		{ apSamples: sampleAt(T0, 2) });
+	const alone2 = base(T0 + 10_000, { aps: [ ap(AP1, 'ap-hall', report({ stations: [], wired: [] }), { age: 2 }) ] },
+		[ { mac: HALL_MAC, port: 'lan1', bridge: 'br-lan', seen: 1 }, { mac: PHONE, port: 'lan1', bridge: 'br-lan', seen: 95 } ],
+		{ apWifi: alone1.apWifi, apSamples: sampleAt(T0 + 10_000, 2) });
+	assert.deepEqual(alone2.wiredHosts.map(h => [ h.mac, h.peers, h.shared, h.mixed ]), [ [ HALL_MAC, 1, false, false ] ]);
 });
 
 test('build: no move on another port, through an access point not reporting or with a MAC not its own alone, for the gateway, this device or a local station', () => {

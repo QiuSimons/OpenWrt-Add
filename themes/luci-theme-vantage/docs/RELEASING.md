@@ -20,7 +20,8 @@ follow the [contribution guide](../CONTRIBUTING.md).
    `dist/24.10.8/SHA256SUMS` in `.release-manifests/v<version>.sha256`.
    Commit and push the manifest, then push the `v<version>` tag on that commit.
 4. **Verify and sign.** CI rebuilds the tag without a key and stops on
-   any mismatch with the manifest. Review both builds before approving
+   any mismatch with the manifest. Signing waits for both builds and for
+   the browser checks. Review both builds before approving
    **Sign the package index**. On a separate runner the job checks the
    hashes again, signs the index in an offline SDK container and checks
    the signature against the public keys in `keys/`. GitHub Releases uses

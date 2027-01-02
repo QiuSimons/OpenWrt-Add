@@ -55,6 +55,7 @@ const ICONS = [ 'phone', 'laptop', 'tablet', 'desktop', 'tv', 'speaker', 'printe
 	'nas', 'vacuum', 'humidifier', 'printer3d', 'mediaserver', 'homeassistant', 'fridge', 'oven',
 	'netswitch', 'server', 'sbc', 'dish', 'cctv', 'doorbell', 'plug', 'thermostat', 'aircon', 'washer', 'solar', 'car', 'headphones', 'ereader' ];
 const THERMAL = '/sys/class/thermal';
+const HWMON = '/sys/class/hwmon';
 const MAX_ZONES = 16;
 const PSTORE = '/sys/fs/pstore';
 const PSTORE_MAX = 131072;
@@ -539,13 +540,34 @@ function stations(dev, macs, sections, exists, wireless, station) {
 function thermal(fixtures) {
 	const text = (p, limit) => { const b = fixtures.read(p); return b ? b.subarray(0, limit).toString('utf8') : ''; };
 	const zones = ((fixtures && fixtures.list(THERMAL)) || []).map(e => e.name).filter(n => /^thermal_zone[0-9]{1,3}$/.test(n));
-	const out = [];
+	const out = [], seen = Object.create(null);
 	for (const n of zones.sort((a, b) => a.slice(12) - b.slice(12))) {
 		if (out.length >= MAX_ZONES) break;
 		const temp = text(THERMAL + '/' + n + '/temp', 16).trim();
 		if (!/^-?[0-9]{1,7}$/.test(temp)) continue;
-		const kind = text(THERMAL + '/' + n + '/type', 64).trim();
-		out.push({ zone: n, type: /^[A-Za-z0-9_.-]{1,40}$/.test(kind) ? kind : '', temp: parseInt(temp, 10) });
+		const raw = text(THERMAL + '/' + n + '/type', 64).trim();
+		const kind = /^[A-Za-z0-9_.-]{1,40}$/.test(raw) ? raw : '';
+		if (kind) seen[kind.toLowerCase().replace(/-/g, '_')] = true;
+		out.push({ zone: n, type: kind, temp: parseInt(temp, 10) });
+	}
+	if (out.length >= MAX_ZONES) return out;
+	const hwmons = ((fixtures && fixtures.list(HWMON)) || []).map(e => e.name).filter(h => /^hwmon[0-9]{1,3}$/.test(h));
+	for (const h of hwmons.sort((a, b) => a.slice(5) - b.slice(5))) {
+		if (out.length >= MAX_ZONES) break;
+		const rawChip = text(HWMON + '/' + h + '/name', 64).trim();
+		const chip = /^[A-Za-z0-9_.-]{1,40}$/.test(rawChip) ? rawChip : '';
+		if (chip && seen[chip.toLowerCase().replace(/-/g, '_')]) continue;
+		const inputs = ((fixtures && fixtures.list(HWMON + '/' + h)) || []).map(e => e.name).filter(f => /^temp([0-9]{1,2})_input$/.test(f));
+		for (const f of inputs.sort((a, b) => parseInt(a.slice(4, -6), 10) - parseInt(b.slice(4, -6), 10))) {
+			if (out.length >= MAX_ZONES) break;
+			const m = /^temp([0-9]{1,2})_input$/.exec(f);
+			const temp = text(HWMON + '/' + h + '/' + f, 16).trim();
+			if (!/^-?[0-9]{1,7}$/.test(temp)) continue;
+			const rawLabel = text(HWMON + '/' + h + '/temp' + m[1] + '_label', 64).trim();
+			const label = /^[A-Za-z0-9 _.:\/-]{1,40}$/.test(rawLabel) ? rawLabel : '';
+			const kind = chip && label ? ((chip.length + 1 + label.length <= 40) ? chip + ' ' + label : label) : (label || chip);
+			out.push({ zone: h + '/temp' + m[1], type: kind, temp: parseInt(temp, 10) });
+		}
 	}
 	return out;
 }

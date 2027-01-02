@@ -32,13 +32,15 @@
  *         on the line) outside the allowlist below;
  *   mirror identifiers  (when the private data mirror is available) the
  *         hostnames, SSIDs, DNS/mDNS names, search domains, WPS device
- *         names, client names from DHCP logs and global IPv4 addresses
- *         recorded from the real device, including names with spaces or
- *         quotes. They are read at run time and never written anywhere;
- *         findings show them masked. A name matches as a whole word, with
- *         any run of whitespace for a space, and also in its JSON-escaped,
- *         HTML-entity and URL-encoded forms. Names of 4+ characters match
- *         in any case; 2-3 character names only in their recorded case.
+ *         names, client names from DHCP logs, names of WireGuard peers,
+ *         access points, their routers and tailnet devices, base64 keys
+ *         and global IPv4 addresses recorded from the real device,
+ *         including names with spaces or quotes. They are read at run
+ *         time and never written anywhere; findings show them masked. A
+ *         name matches as a whole word, with any run of whitespace for a
+ *         space, and also in its JSON-escaped, HTML-entity and URL-encoded
+ *         forms. Names of 4+ characters match in any case; 2-3 character
+ *         names only in their recorded case.
  *         False positives (a recorded name that is also an ordinary word
  *         in the tree) go in <mirror>/identifier-allowlist.txt, one per
  *         line.
@@ -253,6 +255,27 @@ function logHostnames(text) {
 	return names;
 }
 
+/* keys in base64: 32 bytes (WireGuard's), or an SSH public key */
+const KEY_B64 = /(?<![A-Za-z0-9+\/=])(?:AAAA[A-Za-z0-9+\/]{60,}={0,2}|[A-Za-z0-9+\/]{43}=)(?![A-Za-z0-9+\/=])/g;
+/* the access points add-on's pairing codes, whose last field is a name */
+const PAIRING_CODE = /\b(vantage-(?:router 1 ssh-ed25519 \S+|ap 1 ssh-ed25519 \S+ \S+ \d+ \S+) )([A-Za-z0-9][\w.-]*)/g;
+const SSH_COMMENT = /(?<!vantage-(?:router|ap) 1 )\b(?:ssh|ecdsa|sk)-[\w@.-]+ AAAA[A-Za-z0-9+\/]+=*[ \t]+([^\s"][^\r\n"]*)/g;
+/* a device's name as the Tailscale tile writes it (its other cells are addresses) */
+const DEVICE_LABEL = /^(?=.*[A-Za-z])[A-Za-z0-9][A-Za-z0-9-]*$/;
+/* replies whose "name" is a device's, as its owner calls it */
+const NAME_REPLIES = /^(luci-rpc (getHostHints|getDHCPLeases)|dhcp ipv[46]leases|uci get dhcp|vantage\.collector report|luci\.vantage\.pair status)$/;
+/* names that come with a key: in a pairing code, or an SSH key's comment (vantage-router@<name>+<key id>: that name) */
+function keyNames(text) {
+	if (typeof text !== 'string' || !text.includes(' AAAA')) return [];
+	return [ ...text.matchAll(PAIRING_CODE) ].map(m => m[2])
+		.concat([ ...text.matchAll(SSH_COMMENT) ].map(m => (/^vantage-router@(.+)\+[0-9a-f]{16}$/.exec(m[1].trim()) || [ null, m[1] ])[1]));
+}
+/* the host name of a WireGuard endpoint (<host>:<port>), null for an address or none */
+function endpointHost(text) {
+	const m = /^([A-Za-z0-9._-]+):\d{1,5}$/.exec(text);
+	return m && /[A-Za-z]/.test(m[1]) ? m[1] : null;
+}
+
 /* Map value -> kind. Values keep their recorded case (short names match
    case-sensitively); 4+ character names are kept once per spelling. */
 function mirrorIdentifiers(dir) {
@@ -284,13 +307,21 @@ function mirrorIdentifiers(dir) {
 		if (x && typeof x === 'object') {
 			for (const [ k, v ] of Object.entries(x)) {
 				if (ctx === 'umdns hosts' && v && typeof v === 'object') add(k, 'mDNS name');
+				/* peers' names; the instance's own is its interface's */
+				if (ctx === 'luci.wireguard getWgInstances' && k === 'peers' && Array.isArray(v))
+					for (const p of v) { add(p && p.name, 'hostname'); add(p && endpointHost(p.endpoint), 'hostname'); }
 				walk(v, k, ctx);
 			}
 			return;
 		}
 		if (typeof x !== 'string') return;
 		if (NAME_KEYS.has(key)) add(x, key === 'ssid' || key === 'mesh_id' ? 'SSID' : key.endsWith('device_name') ? 'WPS device name' : 'hostname');
-		if (key === 'name' && /^(luci-rpc (getHostHints|getDHCPLeases)|dhcp ipv[46]leases|uci get dhcp)$/.test(ctx)) add(x, 'hostname');
+		if (key === 'name' && NAME_REPLIES.test(ctx)) add(x, 'hostname');
+		if (key === 'rows' && ctx === 'vantage.tile.tailnet status' && DEVICE_LABEL.test(x)) add(x, 'hostname');
+		if (x.length <= 65536) {
+			for (const n of keyNames(x)) add(n, 'hostname');
+			for (const m of x.matchAll(KEY_B64)) add(m[0], 'key');
+		}
 		if (key === 'signature') { const m = /(?:^|[|,:])wps:([^|,]{1,64})/.exec(x); if (m) { add(m[1], 'WPS device name'); add(m[1].replace(/_/g, ' '), 'WPS device name'); } }
 		if (ctx === 'network.rrdns lookup') add(x, 'reverse DNS name');
 		for (const n of logHostnames(x)) add(n, 'hostname from a DHCP log');
@@ -402,6 +433,6 @@ function main(argv) {
 
 /* importable: dev/replay/demo.js reuses the detectors and the mirror
    identifier list for its pseudonymiser and its test */
-module.exports = { findings, mirrorIdentifiers, logHostnames, views, mask, v4finding, v6finding, v6groups, IPV4, IPV6, MAC_SEP, MAC_DOT, MAC_BARE, MAC_CONTEXT, MAC_ALLOWED, GENERIC, NAME_KEYS, PUBLIC_EXEMPT_V4, inV4, v4int };
+module.exports = { findings, mirrorIdentifiers, logHostnames, views, mask, v4finding, v6finding, v6groups, IPV4, IPV6, MAC_SEP, MAC_DOT, MAC_BARE, MAC_CONTEXT, MAC_ALLOWED, KEY_B64, PAIRING_CODE, DEVICE_LABEL, keyNames, endpointHost, GENERIC, NAME_KEYS, PUBLIC_EXEMPT_V4, inV4, v4int };
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

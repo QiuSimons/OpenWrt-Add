@@ -548,6 +548,38 @@ test('pair: a router code is made once, from the key dropbearkey writes', { skip
 	assert.equal(host.results[0].reply.code, routerCode(key(9), 'My-Router'));
 });
 
+test('pair: an empty key file, left by a full flash or a power cut, does not keep a router from ever getting its code', { skip: NO_UCODE }, () => {
+	const key0 = before => runPlugin({ before: sb => { fs.mkdirSync(sb.p('etc/vantage'), { recursive: true, mode: 0o700 }); before(sb.p('etc/vantage/id_ed25519')); } }, [ { method: 'router_code' } ]);
+	const empty = key0(f => fs.writeFileSync(f, '', { mode: 0o600 }));
+	assert.deepEqual(empty.results[0].reply, { code: routerCode(key(9), 'gw') });
+	/* one that holds something is not this plugin's to remove */
+	const other = key0(f => fs.writeFileSync(f, 'not a key', { mode: 0o600 }));
+	assert.deepEqual(other.results[0].reply, { error: 'failed' });
+	assert.equal(read(other.sb, 'etc/vantage/id_ed25519'), 'not a key');
+});
+
+/* what is written beside authorized_keys on the way to replacing it (the mode it is made with is pinned in
+   security-tests/test_acl_policy.js: what follows is over before a test could look) */
+test('pair: a new authorized_keys is a file of its own, never one left there or a link, and does not stay when it fails', { skip: NO_UCODE }, () => {
+	const own = 'ssh-ed25519 ' + K3 + ' admin@laptop\n', call = [ { method: 'allow_router', args: { code: routerCode(K1, 'gw') } } ];
+	const TMP = 'etc/dropbear/authorized_keys.vantage', AUTH = 'etc/dropbear/authorized_keys';
+	/* left by an interrupted write, readable by all: a name opened anew would keep that mode, and its other names */
+	const old = runPlugin({ auth: own, before: sb => { fs.writeFileSync(sb.p(TMP), 'left', { mode: 0o644 }); fs.chmodSync(sb.p(TMP), 0o644); fs.linkSync(sb.p(TMP), sb.p('etc/dropbear/other')); } }, call);
+	assert.ok(old.results[0].reply.reply);
+	assert.equal(read(old.sb, AUTH), own + LINE(K1, 'gw') + '\n');
+	assert.equal(mode(old.sb, AUTH), 0o600);
+	assert.equal(read(old.sb, 'etc/dropbear/other'), 'left', 'not written through');
+	/* a link there is not followed */
+	const link = runPlugin({ auth: own, before: sb => { fs.writeFileSync(sb.p('etc/victim'), 'kept'); fs.symlinkSync(sb.p('etc/victim'), sb.p(TMP)); } }, call);
+	assert.equal(read(link.sb, 'etc/victim'), 'kept');
+	assert.equal(fs.lstatSync(link.sb.p(AUTH)).isFile(), true);
+	/* written, and then not moved (no such directory): told, with nothing left behind to fill a flash */
+	const o = { before: sb => { o.paths = { AUTH: sb.p('etc/dropbear/none/authorized_keys') }; } };
+	const failed = runPlugin(o, call);
+	assert.deepEqual(failed.results[0].reply, { error: 'failed' });
+	assert.deepEqual(fs.readdirSync(failed.sb.p('etc/dropbear')), [ 'dropbear_ed25519_host_key' ]);
+});
+
 test('pair: allow_router adds one restricted line and keeps every other byte', { skip: NO_UCODE }, () => {
 	const own = '# my keys\r\nssh-ed25519 ' + K3 + ' admin@laptop\r\n\r\nno-pty ssh-rsa AAAAB3Nza admin2\n';
 	const { results, sb, ubus } = runPlugin({ auth: own }, [
@@ -1536,12 +1568,14 @@ const apReport = (n, bytes, extra) => JSON.stringify(Object.assign({ v: 1, name:
 /* the collector in a sandbox, under the uloop double's clock: a fake
    dbclient that logs how it was called and answers as hosts/<addr>/ says
    (out, err, code; no directory: connection refused; a file `hang`: never
-   ends), a fake kill, its own paired list, neighbour table and leases.
+   ends), a fake kill (o.deaf: no dbclient ends for a mere request), its
+   own paired list, neighbour table and leases.
    Returns { results: one per step, log: dbclient's calls, sb } */
 function runCollector(o, steps) {
 	const dir = mkTmp('vantage-collector-');
 	const p = rel => path.join(dir, rel);
-	for (const d of [ 'etc/vantage', 'run', 'hosts', 'bin' ]) fs.mkdirSync(p(d), { recursive: true });
+	for (const d of [ 'etc/vantage', 'hosts', 'bin' ]) fs.mkdirSync(p(d), { recursive: true });
+	if (o.run) o.run(p('run'));
 	fs.writeFileSync(p('etc/vantage/aps.json'), JSON.stringify(o.aps ?? [ AP1 ]));
 	fs.writeFileSync(p('etc/vantage/id_ed25519'), keyFile(9), { mode: 0o600 });
 	fs.writeFileSync(p('arp'), o.arp ?? '');
@@ -1556,13 +1590,15 @@ function runCollector(o, steps) {
 		'{ echo "argv: $*"; echo "home: $HOME"; echo "known_hosts: $(cat "$HOME/.ssh/known_hosts")"; } >> "$S/dbclient.log"', 'd="$S/hosts/$addr"',
 		'[ -d "$d" ] || { echo "dbclient: Connection to root@$addr exited: Connect failed: Connection refused" >&2; exit 1; }',
 		'[ -f "$d/err" ] && cat "$d/err" >&2', '[ -f "$d/out" ] && cat "$d/out"', 'exit "$(cat "$d/code" 2>/dev/null || echo 0)"', '' ].join('\n'), { mode: 0o755 });
-	fs.writeFileSync(p('bin/kill'), '#!/bin/sh\n: > "' + dir + '/killed.$1"\n', { mode: 0o755 });
+	fs.writeFileSync(p('bin/kill'), '#!/bin/sh\necho "$1" >> "' + dir + '/kill.log"\n' + (o.deaf ? '[ "$1" = -9 ] || exit 0\n' : '') + ': > "' + dir + '/killed.$2"\n', { mode: 0o755 });
 	let src = fs.readFileSync(COLLECTOR, 'utf8');
 	for (const [ name, rel ] of Object.entries({ KEY: 'etc/vantage/id_ed25519', APS: 'etc/vantage/aps.json', RUN: 'run', ARP: 'arp', LEASES: 'leases', DBCLIENT: 'bin/dbclient', KILL: 'bin/kill' })) {
 		const re = new RegExp('^const ' + name + ' = .*$', 'm');
 		assert.match(src, re, name);
 		src = src.replace(re, () => 'const ' + name + ' = ' + JSON.stringify(p(rel)) + ';');
 	}
+	assert.ok(src.includes('run.uid !== 0'), 'the owner check');
+	src = src.replace('run.uid !== 0', () => 'run.uid !== ' + process.getuid());
 	/* the double's clock for the kernel's */
 	assert.ok(src.includes('\treturn clock(true)?.[0] ?? 0;\n'), 'now()');
 	src = src.replace('\treturn clock(true)?.[0] ?? 0;\n', '\treturn int(global.LOOP.now / 1000);\n');
@@ -1572,6 +1608,7 @@ function runCollector(o, steps) {
 	fs.writeFileSync(stub, JSON.stringify({ ubus: { 'network.interface dump': o.dump ?? DUMP } }));
 	const r = spawnSync(UCODE, ucodeArgs().concat([ '-D', 'CASES=' + file, '-D', 'SANDBOX=' + dir, '-D', 'STUBFILE=' + stub,
 		'-D', 'CALLSFILE=' + p('calls.log'), script ]), { encoding: 'utf8', timeout: 60000 });
+	if (o.refused) return { status: r.status, p };
 	assert.equal(r.status, 0, r.error ? 'the collector did not end: ' + r.error.message : r.stderr);
 	const log = fs.existsSync(p('dbclient.log')) ? fs.readFileSync(p('dbclient.log'), 'utf8').trim().split('\n') : [];
 	return { results: JSON.parse(r.stdout), log, calls: log.filter(l => l.startsWith('argv: ')), sb: { dir, p } };
@@ -1679,6 +1716,30 @@ test('collector: why a fetch failed, and what the dashboard is told', { skip: NO
 		if (error === 'timeout') assert.ok(fs.readdirSync(sb.dir).some(f => /^killed\.\d+$/.test(f)), 'the hung dbclient is killed after 15 s');
 		/* what it printed is never left behind, and never more than the size limit allows */
 		for (const f of [ 'out', 'err' ]) assert.equal(fs.existsSync(sb.p('run/' + AP1.id + '/' + f)), false, f + ' removed');
+	}
+});
+
+test('collector: a dbclient that does not end when asked is ended, and its access point read again', { skip: NO_UCODE }, () => {
+	const signals = o => {
+		const { results, sb } = runCollector({ hosts: { '192.0.2.10': { hang: '' } }, ...o }, [ ASK, wait(20), ASK, wait(20), ASK ]);
+		assert.equal(results.at(-1).aps[0].error, 'timeout');
+		return read(sb, 'kill.log').trim().split('\n');
+	};
+	assert.deepEqual(signals({}), [ '-15', '-15' ], 'asked, which is enough, at the first fetch and the next');
+	assert.deepEqual(signals({ deaf: true }), [ '-15', '-9', '-15', '-9' ], 'there is a next one');
+});
+
+test('collector: it keeps what dbclient trusts only in a directory of its own account alone', { skip: NO_UCODE }, () => {
+	const hosts = { '192.0.2.10': { out: apReport(1, 1000) } };
+	assert.equal(fs.statSync(runCollector({ hosts }, [ ASK ]).sb.p('run')).mode & 0o777, 0o700, 'made so');
+	for (const [ what, run ] of [
+		[ 'open to others', d => { fs.mkdirSync(d); fs.chmodSync(d, 0o755); } ],
+		[ 'a link', d => { fs.mkdirSync(d + '.real', { mode: 0o700 }); fs.symlinkSync(d + '.real', d); } ],
+		[ 'a file', d => fs.writeFileSync(d, '', { mode: 0o600 }) ]
+	]) {
+		const { status, p } = runCollector({ hosts, run, refused: true }, [ ASK, wait(2), ASK ]);
+		assert.equal(status, 1, what);
+		assert.equal(fs.existsSync(p('dbclient.log')), false, what + ': no login');
 	}
 });
 
@@ -2374,4 +2435,39 @@ test('collector: recent moves infer AP-to-AP roams, ignore delayed stale overlap
 		printf('%J\\n', { tracked, capped, expired });
 	` ]), { encoding: 'utf8' }).stdout);
 	assert.deepEqual(bounds, { tracked: 1024, capped: 64, expired: 0 });
+});
+
+test('aps: a client no paired AP listed for more than five minutes joins anew, without a move (#310)', { skip: NO_UCODE }, () => {
+	/* steps: [ time, AP, connected (null: undated, undefined: not listed) ]; answers [ from, to, at ] per move */
+	const run = steps => {
+		const r = spawnSync(UCODE, ucodeArgs().concat([ '-e', `
+			import * as vaps from 'vantage.aps';
+			let trk = vaps.move_state();
+			for (let s in json('${JSON.stringify(steps.map(([ t, ap, c ]) => ({ t, ap: ap.id, listed: c !== undefined, c: c ?? null })))}')) {
+				let sta = { mac: '02:00:5e:99:00:01', ifname: 'phy0-ap0' };
+				if (s.c != null)
+					sta.connected = s.c;
+				vaps.move_report(trk, s.ap, vaps.normalize({ v: 1, ssids: [ { ifname: 'phy0-ap0', freq: 5180, channel: 36 } ], stations: s.listed ? [ sta ] : [] }), null, s.t);
+			}
+			printf('%J\\n', map(trk.ring, (m) => [ m.from, m.to, m.at ]));
+		` ]), { encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr);
+		return JSON.parse(r.stdout);
+	};
+	const A = AP1, B = AP2;
+
+	for (const c of [ 0, null ]) {
+		const kind = c === null ? 'undated' : 'dated';
+		assert.deepEqual(run([ [ 1000, A, c ], [ 1010, A ], [ 1300, B, c ] ]), [ [ A.id, B.id, 1300 ] ], kind + ': five minutes is still a move');
+		assert.deepEqual(run([ [ 1000, A, c ], [ 1010, A ], [ 1301, B, c ] ]), [], kind + ': longer is a new join');
+		assert.deepEqual(run([ [ 1000, A, c ], [ 1010, A ], [ 30000, B, c ], [ 30010, B ], [ 30020, A, c ] ]), [ [ B.id, A.id, 30020 ] ],
+			kind + ': the next move starts from the AP it came back on');
+	}
+
+	/* B answers late, but its association began ten seconds after A last listed the client */
+	assert.deepEqual(run([ [ 1000, A, 100 ], [ 1010, A ], [ 1600, B, 590 ] ]), [ [ A.id, B.id, 1010 ] ], 'a late report keeps its move');
+
+	/* A's older entry lingers after the move to B: the client is listed throughout */
+	assert.deepEqual(run([ [ 1000, A, 100 ], [ 1010, B, 5 ], [ 1020, B ], [ 1300, A, 400 ], [ 1310, A ], [ 1400, { id: '00000000000000a3' }, 1 ] ]),
+		[ [ A.id, B.id, 1005 ], [ B.id, '00000000000000a3', 1399 ] ], 'a listing on any paired AP counts');
 });

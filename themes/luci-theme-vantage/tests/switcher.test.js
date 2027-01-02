@@ -1015,3 +1015,20 @@ test('sidebar icons: core OpenWrt/ImmortalWrt pages and popular plugins use spec
 	}
 	assert.equal(pathSig(quick.querySelector('[data-pin-row="system/custom_unknown"]').querySelector('a').querySelector('svg')), pageSig, 'unmapped page falls back to page icon');
 });
+
+test('sidebar icons: Advanced Reboot uses the reboot icon under both of its page names (#407)', () => {
+	/* luci-app-advanced-reboot is advanced_reboot up to 24.10 and advanced-reboot from 25.12 */
+	const routes = [ 'system/advanced_reboot', 'system/advanced-reboot' ];
+	const { shell, document } = setup([ 'admin', 'status', 'overview' ], null, {
+		storage: new Map([ [ 'vantage.nav.pins', JSON.stringify(routes) ] ]),
+		extra: { system: { reboot: 'Reboot', advanced_reboot: 'Advanced Reboot', 'advanced-reboot': 'Advanced Reboot' } }
+	});
+	const paths = el => el.querySelector('svg').querySelectorAll('path').map(n => n.getAttribute('d')).join('|');
+	const pages = shell.pageList(shell.cats.find(c => c.name === 'system'), true);
+	const reboot = paths(pages.querySelector('[data-route="system/reboot"]'));
+	const quick = document.getElementById('vt-rail-list').querySelector('.vt-quick');
+	for (const route of routes) {
+		assert.equal(paths(pages.querySelector(`[data-route="${route}"]`)), reboot, `${route} in the sidebar`);
+		assert.equal(paths(quick.querySelector(`[data-pin-row="${route}"]`).querySelector('a')), reboot, `${route} when pinned`);
+	}
+});

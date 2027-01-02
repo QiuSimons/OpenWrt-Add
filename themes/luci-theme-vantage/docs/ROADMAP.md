@@ -6,7 +6,16 @@ An idea here can change as we learn more about the problem.
 
 ## Next
 
-What 1.1 and 1.2 shipped and left open.
+What earlier releases shipped and left open.
+
+### Shared WAN and LAN port rates
+
+Since 1.5.2 the dashboard checks download and upload separately when an
+untagged WAN shares a port with a LAN VLAN, and shows **Unavailable**
+for a direction that flow offloading makes unreliable
+([#166](https://github.com/anothaDev/luci-theme-vantage/issues/166)).
+Still open: a check on a physical router with offloading on; a rate for
+those directions (see "Optional WAN accounting" below).
 
 ### Other access points
 
@@ -37,7 +46,10 @@ Since 1.1, from LuCI's own `luci.wireguard getWgInstances`
 ([#129](https://github.com/anothaDev/luci-theme-vantage/issues/129);
 see the spec, "WireGuard tile"). Still open: what the call costs a
 router with many peers, or with peers configured by host name, which
-LuCI's plugin looks up on every call.
+LuCI's plugin looks up on every call. Since 1.5.2 the network path also
+knows AmneziaWG tunnels; a tile for them belongs in a provider package of
+its own until OpenWrt's feeds carry AmneziaWG
+([#346](https://github.com/anothaDev/luci-theme-vantage/issues/346)).
 
 ### Search on other pages
 
@@ -53,11 +65,19 @@ for authors [`docs/TILES.md`](TILES.md), see also the spec, "Provider
 tiles"). Tailscale is the project's first provider. The contract is
 experimental and may change in any release. Measure the cost of the
 session ACL read on routers with many LuCI apps and see whether it can
-replace the dashboard's four group probes. Customize picks which three
+replace the dashboard's group probes. Customize picks which three
 show ([#308](https://github.com/anothaDev/luci-theme-vantage/issues/308)).
 Showing more than three
 provider tiles at once or longer IDs would require widening the stored
 layout format in both the theme script and template.
+
+### Uplink providers (experimental)
+
+Since 1.5.2 another package can add its load balancer's state to the WAN
+cards and the uplink's details
+([#312](https://github.com/anothaDev/luci-theme-vantage/issues/312) by
+@Vikk20; for authors [`docs/TILES.md`](TILES.md#uplink-providers-experimental)).
+Still open: a first provider tested on a router with more than one line.
 
 ## Possible features
 
@@ -76,6 +96,11 @@ login's data and permissions.
 
 ## Later
 
+- **Optional WAN accounting.** Explore `luci-app-vantage-accounting` for
+  shared ports without a dedicated WAN counter. Count untagged WAN
+  traffic separately from VLAN traffic and give the dashboard read-only
+  access to the totals. Validate both directions on physical routers and
+  measure CPU cost, throughput and latency before shipping.
 - **One-click actions (v2):** restart a radio, disconnect or block a
   client, enable or disable an SSID. Each action gets its own narrow ACL
   group and a confirmation; the read-only dashboard stays the default.
@@ -84,11 +109,13 @@ login's data and permissions.
   send. This is the only automatic name source that works on an access
   point that is not the DHCP server.
 - **History and alerts:** an optional rpcd plugin that keeps a small ring
-  buffer (signal, throughput, client counts) so charts survive a page
-  reload, plus simple alerts (uplink down, client with weak signal for
+  buffer (signal, throughput, client counts) so charts also cover the time
+  when no dashboard was open (today they survive a reload of the same
+  tab), plus simple alerts (uplink down, client with weak signal for
   minutes).
-- **Topology view:** gateway, access points and switches from LLDP and
-  neighbour tables, not just the local path.
+- **Topology view:** switches and access points that are not paired, from
+  LLDP and neighbour tables, beside the local path and the paired access
+  points it shows today.
 - **luci-app-statistics integration:** show collectd history in the
   dashboard when it is installed.
 - **OpenWrt 24.10 Wi-Fi pages:** 1.0.8 ships signed 24.10 packages,

@@ -466,8 +466,9 @@ test('plugin: no swconfig, no board file, no switch in it, or DSA ports as well:
 	const none = { v: 1, state: 'none', more: false, ports: {}, calls: [], swcalls: [] };
 	for (const o of [ { board: BOARD, swconfig: false }, { board: BOARD, swconfig: 'plain' }, {}, { board: {} }, { board: { switch: {} } }, { board: 'null' }, { board: { switch: 'x' } },
 		{ board: { switch: { switch0: { ports: [ { num: 0, device: 'eth0' } ] } } } },
-		/* an empty board file, one cut short, one over the bytes read of it: never handed to json(), which would end the call */
-		{ board: '' }, { board: '{"switch": {"switch0": {"ports": [ {"num": 1, "role": "wan"' }, { board: JSON.stringify(Object.assign({ pad: 'x'.repeat(70000) }, BOARD)) }, { board: CUT },
+		/* an empty board file, one cut short, one over the bytes read of it, and one with its ends alone in order: no
+		   board, and the call answers all the same */
+		{ board: '' }, { board: '{"switch": {"switch0": {"ports": [ {"num": 1, "role": "wan"' }, { board: JSON.stringify(Object.assign({ pad: 'x'.repeat(70000) }, BOARD)) }, { board: CUT }, { board: '{"switch": nonsense}' },
 		/* a switch without a WAN port (the WAN is a device of its own there) */
 		{ board: { switch: { switch0: { ports: [ { num: 0, device: 'eth0' }, { num: 1, role: 'lan', index: 1 }, { num: 2, role: 'lan', index: 2 } ] } } } } ])
 		assert.deepEqual(without(counters(Object.assign({ mib: { 'switch0.1': AR8(1, 2) } }, o)), 'took', 'ats', 'finished'), none, JSON.stringify(o).slice(0, 60));

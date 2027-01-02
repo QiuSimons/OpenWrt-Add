@@ -1,6 +1,7 @@
 'use strict';
 'require baseclass';
 'require fs';
+'require rpc';
 'require uci';
 'require ui';
 
@@ -19,6 +20,11 @@ const LS_MS = 'appdpi.refresh.ms';
 const DEFAULT_MS = 5000;
 const MIN_MS = 1000;
 const MAX_MS = 300000;
+
+/* 静态资源版本号：打包安装时由 openwrt/luci-app-appdpi/Makefile 按
+ * $(PKG_VERSION)-$(PKG_RELEASE) 改写。改用"发版即换 URL"而不是每次
+ * 加载换时间戳：同一版本内静态文件不变，浏览器可以正常复用缓存。 */
+const ASSET_VER = '20270101';
 
 /* ---------- 快照读取 ---------- */
 
@@ -211,6 +217,113 @@ function paths() {
 	});
 }
 
+/* ---------- 设备自定义备注名 ---------- */
+
+/* 备注名存在 UCI 的 alias 段：option key 是绑定的 MAC 或 IP（小写），
+ * option name 是显示名。页面里只保留一份内存映射，loadUci 后同步一次、
+ * 编辑后立即改缓存，不必为了一个名字重跑整页的 RPC。 */
+const _aliases = {};
+
+/* LuCI 的 uci 模块只封装了 save()/apply()，没有单独的 commit。这里只提交
+ * appdpi 一个配置文件，绝不能走 apply：apply 会触发各服务的 reload 触发器，
+ * 改个备注名把采集进程重启、统计清零，代价完全不成比例。 */
+const callUciCommit = rpc.declare({
+	object: 'uci',
+	method: 'commit',
+	params: [ 'config' ],
+	expect: { }
+});
+
+function aliasKey(v) {
+	return String(v == null ? '' : v).trim().toLowerCase();
+}
+
+function aliasText(v) {
+	return String(v == null ? '' : v).trim();
+}
+
+/* 把 uci.sections('appdpi', 'alias') 同步进内存表。先清空再填，删掉的
+ * 备注名不会因为旧缓存还在而继续显示。 */
+function syncAliases() {
+	Object.keys(_aliases).forEach(function (k) { delete _aliases[k]; });
+	let secs = [];
+	try {
+		secs = uci.sections(NS, 'alias') || [];
+	}
+	catch (e) {
+		secs = [];
+	}
+	secs.forEach(function (s) {
+		if (!s)
+			return;
+		const key = aliasKey(s.key);
+		const name = aliasText(s.name);
+		if (key && name)
+			_aliases[key] = name;
+	});
+}
+
+/* 备注名优先按 MAC 找，MAC 不在（或没有 MAC）时再用 IP 兜底。key 与
+ * 写入时一致都取小写，MAC 大小写不同也能命中同一条。 */
+function getAlias(mac, ip) {
+	const mk = aliasKey(mac);
+	if (mk && _aliases[mk])
+		return _aliases[mk];
+	const ik = aliasKey(ip);
+	if (ik && _aliases[ik])
+		return _aliases[ik];
+	return '';
+}
+
+function setAliasCache(key, name) {
+	const k = aliasKey(key);
+	if (!k)
+		return;
+	const n = aliasText(name);
+	if (n)
+		_aliases[k] = n;
+	else
+		delete _aliases[k];
+}
+
+/* 保存备注名：name 非空时更新已有 alias 段或新建一个，留空则删除匹配的
+ * 段；只 save + commit 当前配置文件，不重启引擎。search 到的段按 key 严格
+ * 比较（trim + 小写），同一 key 若有多条历史残留也一并收敛。 */
+function saveAlias(key, name) {
+	const k = aliasKey(key);
+	const n = aliasText(name);
+	if (!k)
+		return Promise.reject(new Error('missing alias key'));
+
+	return uci.load(NS).then(function () {
+		const hits = (uci.sections(NS, 'alias') || []).filter(function (s) {
+			return s && aliasKey(s.key) === k;
+		});
+		if (n) {
+			if (hits.length) {
+				hits.forEach(function (s) {
+					uci.set(NS, s['.name'], 'key', k);
+					uci.set(NS, s['.name'], 'name', n);
+				});
+			}
+			else {
+				const sid = uci.add(NS, 'alias');
+				uci.set(NS, sid, 'key', k);
+				uci.set(NS, sid, 'name', n);
+			}
+		}
+		else {
+			hits.forEach(function (s) { uci.remove(NS, s['.name']); });
+		}
+		return uci.save();
+	}).then(function () {
+		return callUciCommit(NS);
+	}).then(function () {
+		setAliasCache(k, n);
+		return true;
+	});
+}
+
 /* 读 UCI，但最多等 1.5 秒。
  *
  * 正常情况下 uci.load 几十毫秒就回来了；可在 ACL 与 LuCI 版本不匹配的固件
@@ -218,8 +331,13 @@ function paths() {
  * 「正在载入视图」。超时后按"读不到配置"继续走：页面用默认值渲染出来，
  * 至少能看到哪里不对，而不是一片空白。 */
 function loadUci() {
+	const loaded = L.resolveDefault(uci.load(NS), null).then(function (r) {
+		if (r != null)
+			syncAliases();
+		return r;
+	});
 	return Promise.race([
-		L.resolveDefault(uci.load(NS), null),
+		loaded,
 		new Promise(function (res) { setTimeout(res, 1500); })
 	]);
 }
@@ -227,26 +345,6 @@ function loadUci() {
 /* 改完设置页之后路径就变了，下一片页面要重新读 */
 function invalidatePaths() {
 	pathCache = null;
-}
-
-const STATUS_PATH = DEF_STATUS;
-const DEVICES_PATH = '/var/run/appdpi/devices.json';
-/* 按地址的明细单独一份：设备详情页按单个 IP 打开时用它。600 台设备
- * 带地址时这份约 97 KB，与 devices.json 分开才都留在 ubus 的单文件
- * 上限（262144 字节）内。 */
-const IPS_PATH = '/var/run/appdpi/ips.json';
-
-function parseDoc(raw) {
-	if (raw && typeof raw === 'object')
-		return raw;
-	if (!raw)
-		return null;
-	try {
-		return JSON.parse(raw);
-	}
-	catch (e) {
-		return null;
-	}
 }
 
 /* 读一份快照，最多等 2.5 秒。
@@ -268,46 +366,49 @@ function readDoc(io, path) {
 	]);
 }
 
-/* 一次读齐两份快照。
+/* 一次读齐整份快照。
  *
- * 引擎把设备段单独写成 devices.json：设备全量 + 各节 200 行放同一份文档会
- * 撞上 rpcd file.read 的 262144 字节上限（docs/architecture.md）。
- * 这里把 devices 注回 status 文档，消费方仍然只认 doc.devices 一个字段；
- * 旧引擎没有 devices.json 时回退读 status.json 自带的 devices。
+ * 状态文档改由 `appdpi snapshot` 按需从引擎内存（经 ctl.sock）生成：面板
+ * 不再读 status.json / devices.json / ips.json 三个文件，也不会读到跨一次
+ * 报告的半套数据。默认路径由引擎自己决定，只有 UCI 把输出改到别处时才
+ * 显式把 --output 传过去。
  *
- * devices_meta 是设备那份的 meta（seq/ts）。两份 seq 不一致说明读到的是跨
- * 一次报告的组合——判定留给调用方，这里只把两个事实都交出去。 */
+ * 失败（命令报错、超时、解析不出对象、服务未运行导致引擎回空对象）一律
+ * 返回 null，调用方按「没有数据」处理。 */
 function loadSnapshot(fsmod) {
 	/* 读哪一份文件系统由调用方给：视图各自注入 fs（测试里是桩），ui.js 里
 	 * 的模块级 fs 在测试环境里读不到任何东西。生产环境两者是同一个模块。 */
 	const io = fsmod || fs;
 	return paths().then(function (p) {
-		return Promise.all([
-			readDoc(io, p.status),
-			readDoc(io, p.devices),
-			readDoc(io, p.ips)
-		]);
-	}).then(function (r) {
-		const doc = parseDoc(r[0]) || {};
-		const dev = parseDoc(r[1]);
-		if (dev && Array.isArray(dev.devices))
-			doc.devices = dev.devices;
-		else if (!Array.isArray(doc.devices))
+		const argv = [ '/usr/bin/appdpi', 'snapshot' ];
+		if (p.status !== DEF_STATUS)
+			argv.push('--output', p.status);
+		return execJson(argv, { fs: io });
+	}).then(function (doc) {
+		if (!doc || typeof doc !== 'object' || Array.isArray(doc) ||
+		    !Object.keys(doc).length)
+			return null;
+		if (!Array.isArray(doc.devices))
 			doc.devices = [];
-		doc.devices_meta = (dev && dev.meta) || null;
-		/* ips 段现在单独成文；旧引擎把它写在 devices.json 里，两种都认，
-		 * 免得升级过程中页面短暂读不到按地址的明细。 */
-		const ips = parseDoc(r[2]);
-		if (ips && Array.isArray(ips.ips)) {
-			doc.ips = ips.ips;
-			doc.ips_meta = ips.meta || null;
-		} else if (dev && Array.isArray(dev.ips)) {
-			doc.ips = dev.ips;
-			doc.ips_meta = dev.meta || null;
-		} else if (!Array.isArray(doc.ips)) {
+		if (!Array.isArray(doc.ips))
 			doc.ips = [];
-			doc.ips_meta = null;
-		}
+		return doc;
+	});
+}
+
+/* 只取 meta 段，给只关心引擎状态（lite/规则库/域名库版本等）的页面用。
+ * 返回已解析的 `{ meta: ... }` 对象；失败或空对象返回 null。 */
+function loadMeta(fsmod) {
+	const io = fsmod || fs;
+	return paths().then(function (p) {
+		const argv = [ '/usr/bin/appdpi', 'snapshot', '--section', 'meta' ];
+		if (p.status !== DEF_STATUS)
+			argv.push('--output', p.status);
+		return execJson(argv, { fs: io });
+	}).then(function (doc) {
+		if (!doc || typeof doc !== 'object' || Array.isArray(doc) ||
+		    !Object.keys(doc).length)
+			return null;
 		return doc;
 	});
 }
@@ -485,9 +586,19 @@ function factDeviceHeaders(doc) {
 }
 
 function factDeviceCells(doc, u) {
+	/* 弹窗里只有地址（有些行还带 MAC），先反查设备行拿到真实身份，再套
+	 * 与列表页完全一致的「备注名 > 主机名」优先级；查不到设备行时仍按
+	 * MAC/IP 直接查备注名，再退回原来的主机名解析。 */
+	const d = findDevice(doc, u.dev, u.mac);
+	const alias = (d ? devAlias(d) : '') || getAlias(u.mac, u.dev);
+	const raw = (d ? devRawHost(d) : '') || factHost(doc, u.dev);
+	const host = alias || raw;
+	const attrs = { 'class': 'appdpi-ellipsis' };
+	if (alias && raw && alias !== raw)
+		attrs.title = _('Original hostname') + '：' + raw;
 	const row = [
 		deviceLink(u.dev),
-		E('span', { 'class': 'appdpi-ellipsis' }, [ factHost(doc, u.dev) || '-' ])
+		E('span', attrs, [ host || '-' ])
 	];
 	if (ouiLoaded(doc))
 		row.push(mfgNode(findDevice(doc, u.dev, u.mac)));
@@ -499,26 +610,129 @@ function factDeviceCells(doc, u) {
 	return row;
 }
 
+/* CSV 字段转义：一律加双引号，内部双引号翻倍，逗号与换行就不会截断列。
+ * 表头也走同一套，避免标题里带逗号时列数对不上。 */
+function csvCell(v) {
+	return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+}
+
+/* 浏览器里生成 CSV 并触发下载。文件头加 UTF-8 BOM，否则 Excel 会把
+ * 中文按本地编码打开，显示成乱码。非浏览器环境（离线测试）直接跳过。 */
+function csvDownload(filename, rows) {
+	if (typeof document === 'undefined' || !document ||
+	    typeof Blob === 'undefined' || typeof URL === 'undefined' ||
+	    typeof URL.createObjectURL !== 'function')
+		return;
+	const text = '\uFEFF' + rows.map(function(r) {
+		return r.map(csvCell).join(',');
+	}).join('\r\n') + '\r\n';
+	const blob = new Blob([ text ], { type: 'text/csv;charset=utf-8' });
+	const url = URL.createObjectURL(blob);
+	const a = document.createElement('a');
+	a.href = url;
+	a.download = filename;
+	a.style.display = 'none';
+	if (document.body && document.body.appendChild)
+		document.body.appendChild(a);
+	if (typeof a.click === 'function')
+		a.click();
+	if (a.parentNode && a.parentNode.removeChild)
+		a.parentNode.removeChild(a);
+	setTimeout(function () {
+		if (typeof URL.revokeObjectURL === 'function')
+			URL.revokeObjectURL(url);
+	}, 0);
+}
+
+/* 导出文件名保留弹窗标题便于区分，只去掉文件系统不接受或 URL 敏感的字符。 */
+function csvFilename(label) {
+	const base = String(label || 'table')
+		.replace(/[\\/:*?"<>|]+/g, '_')
+		.replace(/\s+/g, '_');
+	return 'appdpi-' + base + '.csv';
+}
+
 function factTable(doc, label, headers, list, cells, limit) {
 	const total = list.length;
 	const shown = list.slice(0, limit);
-	const out = [ E('h4', {}, [ label ]) ];
-	if (total > shown.length) {
-		out.push(E('p', { 'class': 'cbi-section-descr' }, [
-			_('Showing the newest') + ' ' + String(shown.length) + ' / ' + String(total) + ' ' + _('rows')
-		]));
-	}
-	/* miniTable 只负责画表头/排序；每个单元格必须自己变成 <td>，
-	 * 直接把字符串数组塞进 <tr> 会让浏览器把整行文字挤进第一列。
-	 * 已经由 num() 等做成 <td> 的单元格原样保留：再包一层会丢掉
-	 * dataset.sort 与 appdpi-num 类，排序又退回按显示文本比较。 */
-	out.push(miniTable(headers, shown.map(function(row) {
+	/* 每个单元格必须自己变成 <td>，直接把字符串数组塞进 <tr> 会让浏览器
+	 * 把整行文字挤进第一列。已经由 num() 等做成 <td> 的单元格原样保留：
+	 * 再包一层会丢掉 dataset.sort 与 appdpi-num 类，排序又退回按显示文本比较。 */
+	const rows = shown.map(function(row) {
 		return (cells(row) || []).map(function(c) {
 			if (c && c.nodeName === 'TD')
 				return c;
 			return E('td', { 'class': 'td' }, [ c ]);
 		});
-	}), _('No data')));
+	});
+	/* 没有数据时保持原来的说明行：搜索与导出都没有对象，不挂工具栏。 */
+	if (!rows.length) {
+		return [ E('h4', {}, [ label ]), E('p', {}, [ _('No data') ]) ];
+	}
+
+	/* miniTable 那层包装拆开写：过滤与导出的按钮要能拿到实时表格与当前
+	 * 行集合。表头行必须直接挂在 <table> 下——fillTable 只认这一层的
+	 * .table-titles，套进 thead 会被当成普通行整行删掉。 */
+	const table = E('table', { 'class': 'table' }, [
+		E('tr', { 'class': 'tr table-titles' },
+			headers.map(function (h) { return E('th', { 'class': 'th' }, [ h ]); }))
+	]);
+	let visible = rows;
+	const redraw = function() {
+		fillTable(table, visible, E('em', {}, [ _('No data') ]));
+	};
+	redraw();
+
+	/* 输入即过滤：按所有单元格的纯文本做大小写不敏感的子串匹配。
+	 * 过滤后的行仍然交给 fillTable，排序与分页沿用原有实现；排序重画
+	 * 用的是传入的 visible，因此不会把过滤结果冲掉。 */
+	const filterIn = E('input', {
+		'type': 'search',
+		'class': 'cbi-input-text appdpi-fact-filter',
+		'placeholder': _('Filter...'),
+		'input': function() {
+			const q = String(filterIn.value || '').trim().toLowerCase();
+			visible = q ? rows.filter(function(r) {
+				return r.some(function(td) {
+					return String(td.textContent || '').toLowerCase().indexOf(q) >= 0;
+				});
+			}) : rows;
+			/* 过滤后回到第一页：停在旧页码时结果可能落在页外，看起来像
+			 * 过滤没生效。页码按表头文字记，与 fillTable 同一套。 */
+			PAGE_STATE[tableKey(table)] = 1;
+			redraw();
+		}
+	});
+	const toolbar = E('div', {
+		'class': 'right appdpi-fact-toolbar'
+	}, [
+		filterIn,
+		E('button', {
+			'class': 'btn appdpi-fact-csv',
+			'click': function() {
+				/* 导出当前过滤结果，按表头当前排序状态排列且跨分页取全量，
+				 * 与用户看到的表格（只是分成多页）保持一致。 */
+				const ordered = applySort(table, visible);
+				const data = [ headers.map(function(h) { return String(h == null ? '' : h); }) ]
+					.concat(ordered.map(function(r) {
+						return r.map(function(td) { return String(td.textContent || ''); });
+					}));
+				csvDownload(csvFilename(label), data);
+			}
+		}, [ _('Export CSV') ])
+	]);
+	const out = [
+		E('div', { 'class': 'appdpi-fact-head' }, [
+			E('h4', {}, [ label ]),
+			toolbar
+		])
+	];
+	if (total > shown.length) {
+		out.push(E('p', { 'class': 'cbi-section-descr' }, [
+			_('Showing the newest') + ' ' + String(shown.length) + ' / ' + String(total) + ' ' + _('rows')
+		]));
+	}
+	out.push(scrollX(table));
 	return out;
 }
 
@@ -1885,6 +2099,56 @@ function poll(fn, root) {
 	let timer = null;
 	let busy = false;
 	let stopped = false;
+	let listening = false;
+
+	/* 标签页切到后台时定时器照跑没有意义：既耗设备的 CPU/IO，切回来
+	 * 还得先看一堆刚刷过的旧数据。隐藏时停表，回到前台立即刷新一次
+	 * 再恢复节奏；停止或 root 脱离 DOM 时连同 visibilitychange 监听
+	 * 一起解除，避免页面走了还留着订阅。 */
+	const hasDoc = (typeof document !== 'undefined' && document &&
+		typeof document.addEventListener === 'function');
+	const isHidden = function() {
+		return hasDoc && document.visibilityState === 'hidden';
+	};
+	const clearTimer = function() {
+		if (timer) { clearTimeout(timer); timer = null; }
+	};
+	const detach = function() {
+		if (!hasDoc || !listening) return;
+		if (typeof document.removeEventListener === 'function')
+			document.removeEventListener('visibilitychange', onVis);
+		listening = false;
+	};
+	function onVis() {
+		/* 已停止，或页面挂载过又被摘掉：解除订阅，不再恢复轮询 */
+		if (stopped || (mounted && root && root.isConnected === false)) {
+			clearTimer();
+			detach();
+			return;
+		}
+		if (isHidden()) {
+			clearTimer();
+			return;
+		}
+		if (!refreshEnabled())
+			return;
+		clearTimer();
+		/* 还没插入 DOM 时不能直接 tick（fn 会把数据画进未挂载的节点），
+		 * 交给 schedule 继续原来的短间隔挂载重试 */
+		if (root && root.isConnected === false) {
+			schedule();
+			return;
+		}
+		/* 刷新进行中：它完成后会自己 schedule，不叠并发请求 */
+		if (busy)
+			return;
+		tick();
+	}
+	const attach = function() {
+		if (!hasDoc || listening) return;
+		document.addEventListener('visibilitychange', onVis);
+		listening = true;
+	};
 
 	/* root 在 poll() 被调用时还没插进 DOM——页面是先建好节点、最后由
 	 * aui.page() 组装的。原来的写法在未连接时直接 return，定时器再也
@@ -1893,23 +2157,33 @@ function poll(fn, root) {
 	 * 那时才真的停。 */
 	let mounted = false;
 	const schedule = function() {
-		if (stopped || !refreshEnabled()) return;
+		if (stopped || !refreshEnabled() || isHidden()) return;
 		if (root) {
 			if (root.isConnected === false) {
-				if (mounted) return;
+				if (mounted) {
+					detach();
+					return;
+				}
 				timer = setTimeout(schedule, 100);
 				return;
 			}
 			mounted = true;
 		}
+		clearTimer();
 		timer = setTimeout(tick, refreshInterval());
 	};
 
 	const tick = function() {
 		timer = null;
 		if (stopped) return;
-		/* 页面已卸载：不重启定时器 */
-		if (root && root.isConnected === false) return;
+		/* 标签页在定时器到点前切到后台：不要再发这次请求 */
+		if (isHidden()) return;
+		/* 页面已卸载：不重启定时器，并解除订阅 */
+		if (root && root.isConnected === false) {
+			if (mounted)
+				detach();
+			return;
+		}
 		if (busy) { schedule(); return; }
 		/* 下拉框展开时先不刷：重建表格会把正在选的分页下拉合上 */
 		if (refreshDeferred(root)) { schedule(); return; }
@@ -1931,18 +2205,21 @@ function poll(fn, root) {
 		});
 	};
 
+	attach();
 	schedule();
 
 	return {
 		/* 设置变了：停掉当前定时，按新设置重新排 */
 		restart: function() {
-			if (timer) { clearTimeout(timer); timer = null; }
+			clearTimer();
 			stopped = false;
+			attach();
 			schedule();
 		},
 		stop: function() {
 			stopped = true;
-			if (timer) { clearTimeout(timer); timer = null; }
+			clearTimer();
+			detach();
 		}
 	};
 }
@@ -2139,12 +2416,46 @@ function findDevice(doc, ip, mac) {
 	return byIp;
 }
 
-/* 设备在表格里显示的名字：租约里的主机名 → 引擎给的主机名 → MAC。
- * 三档回落保证这一列永远不会空着——空列等于没有这一列。 */
+/* 原始主机名：租约里的名字优先，其次引擎给的主机名。备注名是覆盖层，
+ * 这条链始终保留设备的真实名字，弹窗的 title 里还要用它。 */
+function devRawHost(dev) {
+	if (!dev)
+		return '';
+	return dhcpHostByMac(dev.mac) || String(dev.hostname || '').trim();
+}
+
+/* 设备自己的备注名：绑定键 MAC 优先、IP 兜底；设备有多个地址时主地址
+ * 没命中再按 addrs 找，避免同一个名字在详情页与列表页显示不一致。 */
+function devAlias(dev) {
+	if (!dev)
+		return '';
+	let alias = getAlias(dev.mac, dev.ip);
+	if (!alias && Array.isArray(dev.addrs)) {
+		for (let i = 0; i < dev.addrs.length; i++) {
+			alias = getAlias(dev.mac, dev.addrs[i]);
+			if (alias)
+				break;
+		}
+	}
+	return alias;
+}
+
+/* 备注名覆盖了原始主机名时，title 里留一份原标题；两者相同或没有原名
+ * 时不显示，空 tooltip 只会闪一下。 */
+function devLabelTip(dev) {
+	const alias = devAlias(dev);
+	const raw = devRawHost(dev);
+	if (!alias || !raw || alias === raw)
+		return '';
+	return _('Original hostname') + '：' + raw;
+}
+
+/* 设备在表格里显示的名字：自定义备注名 → 租约里的主机名 → 引擎给的主机名
+ * → MAC。最后一档保证这一列永远不会空着——空列等于没有这一列。 */
 function devLabel(dev) {
 	if (!dev)
 		return '-';
-	const h = dhcpHostByMac(dev.mac) || String(dev.hostname || '').trim();
+	const h = devAlias(dev) || devRawHost(dev);
 	if (h)
 		return h;
 	return dev.mac || '-';
@@ -2152,13 +2463,21 @@ function devLabel(dev) {
 
 /* 表格里那一列「主机名 / MAC」：有名字就把名字放上面、MAC 放下面，
  * 没名字就只写 MAC。MAC 是设备的硬身份，随时要能抄下来；主机名是可读的
- * 那一层，两者并排会挤成两列，上下两行才都看得清。 */
+ * 那一层，两者并排会挤成两列，上下两行才都看得清。备注名覆盖原名时
+ * 原名留在 title 里，鼠标悬停仍能查到这台设备本来叫什么。 */
 function devLabelCell(dev) {
 	if (!dev)
 		return '-';
-	const host = dhcpHostByMac(dev.mac) || String(dev.hostname || '').trim();
+	const alias = devAlias(dev);
+	const raw = devRawHost(dev);
+	const host = alias || raw;
 	const mac = dev.mac || '';
-	const bits = [ host, mac ? E('div', { 'class': 'appdpi-addr-v6' }, [ mac ]) : null ]
+	const hostNode = host
+		? (alias && raw && alias !== raw
+			? E('span', { 'title': _('Original hostname') + '：' + raw }, [ host ])
+			: host)
+		: null;
+	const bits = [ hostNode, mac ? E('div', { 'class': 'appdpi-addr-v6' }, [ mac ]) : null ]
 		.filter(function (x) { return x !== null; });
 	if (!bits.length)
 		return '-';
@@ -2923,9 +3242,10 @@ function styleLink() {
 	/* 带版本参数。LuCI 的静态资源没有内容哈希，uhttpd 只发 ETag，
 	 * 浏览器会按启发式缓存直接用旧的 CSS——样式改完、包也重装了、文件
 	 * mtime 也更新了，页面还是老样子，排查时极容易误判成选择器写错。
-	 * 每次整页加载换一个戳，代价是 6 KB 的重复下载，换来"改了就见效"。 */
+	 * 用发版时注入的 ASSET_VER：升级包后 URL 变化，浏览器立刻取新样式，
+	 * 同一版本内又能命中缓存，不必每次整页加载都重复下载。 */
 	if (!window.__appdpiCssHref)
-		window.__appdpiCssHref = L.resource('appdpi/appdpi.css') + '?v=' + Date.now();
+		window.__appdpiCssHref = L.resource('appdpi/appdpi.css') + '?v=' + ASSET_VER;
 	return E('link', {
 		'rel': 'stylesheet',
 		'href': window.__appdpiCssHref
@@ -4056,22 +4376,6 @@ function urlNameModal(doc, entry, opts) {
 		});
 }
 
-function miniTable(headers, rows, emptyText) {
-	if (!rows.length)
-		return E('p', {}, [ emptyText ]);
-	/* 表头必须是 table 的直接子元素：fillTable 只认这一层的
-	 * .table-titles 行，套进 thead 会被当成普通行整行删掉，弹窗里就没有
-	 * 列名了。 */
-	const t = E('table', { 'class': 'table' }, [
-		E('tr', { 'class': 'tr table-titles' },
-			headers.map(function (h) { return E('th', { 'class': 'th' }, [ h ]); }))
-	]);
-	fillTable(t, rows, E('em', {}, [ emptyText ]));
-	/* fillTable 内部已挂排序并维护箭头状态；再套 sortableTable 会挂
-	 * 第二套排序事件，重排后还会丢掉原始顺序。 */
-	return scrollX(t);
-}
-
 function head(title, ctlEl) {
 	const kids = [ E('h2', {}, [ title ]) ];
 	if (ctlEl)
@@ -4223,6 +4527,12 @@ return baseclass.extend({
 	mfgTooltip: mfgTooltip,
 	mfgNode: mfgNode,
 	mfgCell: mfgCell,
+	getAlias: getAlias,
+	setAliasCache: setAliasCache,
+	saveAlias: saveAlias,
+	devAlias: devAlias,
+	devRawHost: devRawHost,
+	devLabelTip: devLabelTip,
 	devLabel: devLabel,
 	devLabelCell: devLabelCell,
 	niceMax: niceMax,
@@ -4264,6 +4574,7 @@ return baseclass.extend({
 	ago: ago,
 	num: num,
 	loadSnapshot: loadSnapshot,
+	loadMeta: loadMeta,
 	/* 两个判据要跨页面共用：设备选择表靠 hasAddr 丢掉没有身份的行，
 	 * 在线用户/概览靠 isOnline 决定谁算在线 */
 	isOnline: isOnline,

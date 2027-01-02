@@ -303,6 +303,13 @@ test('tailscale tile: a name is one DNS label or none, an address only an addres
 		{ TailscaleIPs: 'x', DNSName: '' },                             /* no name, no address: no row, but counted */
 		{ TailscaleIPs: [ 7, null, {} ], DNSName: 'smew.ts.net.' }
 	].map(peer);
+	/* a NUL, which ends a string for match() and for nobody else: no name and no region with more behind it */
+	const [ nul ] = tiles([ { status: status(s => {
+		s.Peer = { k: peer({ DNSName: 'knot\0<b>.ts.net.', HostName: 'knot\0<b>' }, 0) };
+		s.Self = { DNSName: 'dunlin.ts.net.', Relay: 'ams\0<b>', TailscaleIPs: [ '198.51.100.1' ] };
+	}) } ]);
+	assert.deepEqual(item(nul, 'Devices online').rows, [ [ 'dunlin', '198.51.100.1' ], [ '198.51.100.20' ] ]);
+	assert.doesNotMatch(JSON.stringify(nul), /knot|ams|<b>/);
 	const [ t ] = tiles([ { status: status(s => {
 		s.Peer = Object.fromEntries(odd.map((p, i) => [ 'k' + i, p ]).concat([ [ 'not a peer', 'x' ], [ 'nor this', [ 1 ] ] ]));
 		s.Self = { DNSName: '', HostName: '', TailscaleIPs: [ '2001:db8:7a::1', '198.51.100.1' ] };

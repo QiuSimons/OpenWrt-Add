@@ -10,6 +10,128 @@ static struct dpi_matcher *g_head, *g_tail;
 static int g_inited;
 static int g_count;
 
+/* ---- 中置信特征多流共识门控 -------------------------------------------
+ *
+ * [hookers_medium] 的判据本身置信度较低，单条流偶然撞上字节模式不代表
+ * 真实应用。这里用一张 256 槽定长表（静态存储，不分配堆内存）按
+ * 「对端 IP + 服务端端口 + 协议 + 候选 app_id」记录最近一次命中的
+ * flow_id 与时间：仅当 120 秒内有另一条 flow_id 不同的流命中过同一候选
+ * 时才采纳中置信结果；否则先记录本次并跳过，避免单次偶发碰撞造成误判。 */
+#define MEDIUM_CONSENSUS_SLOTS      256u
+#define MEDIUM_CONSENSUS_WINDOW_MS  120000LL
+
+int medium_consensus = 1;
+
+struct medium_consensus_slot {
+    uint8_t  used;
+    uint8_t  ipver;
+    uint8_t  proto;
+    uint8_t  pad;
+    uint16_t dport;
+    uint16_t app_id;
+    uint8_t  peer[16];
+    uint64_t flow_id;
+    int64_t  last_ms;
+};
+
+static struct medium_consensus_slot g_medium_slots[MEDIUM_CONSENSUS_SLOTS];
+
+void matcher_set_medium_consensus(int on)
+{
+    medium_consensus = on ? 1 : 0;
+}
+
+void matcher_reset_medium_consensus(void)
+{
+    memset(g_medium_slots, 0, sizeof(g_medium_slots));
+}
+
+static uint32_t medium_hash_mix(uint32_t h, uint8_t b)
+{
+    return (h ^ b) * 16777619u;
+}
+
+static uint32_t medium_slot_hash(const uint8_t *peer, size_t peer_len,
+                                 uint8_t ipver, uint16_t dport, uint8_t proto,
+                                 uint16_t app_id)
+{
+    uint32_t h = 2166136261u;
+
+    h = medium_hash_mix(h, ipver);
+    for (size_t i = 0; i < peer_len; i++)
+        h = medium_hash_mix(h, peer[i]);
+    h = medium_hash_mix(h, (uint8_t)(dport & 0xff));
+    h = medium_hash_mix(h, (uint8_t)(dport >> 8));
+    h = medium_hash_mix(h, proto);
+    h = medium_hash_mix(h, (uint8_t)(app_id & 0xff));
+    h = medium_hash_mix(h, (uint8_t)(app_id >> 8));
+    return h;
+}
+
+static int medium_slot_same(const struct medium_consensus_slot *s,
+                            const uint8_t *peer, size_t peer_len,
+                            uint8_t ipver, uint16_t dport, uint8_t proto,
+                            uint16_t app_id)
+{
+    return s->ipver == ipver && s->proto == proto && s->dport == dport &&
+           s->app_id == app_id && memcmp(s->peer, peer, peer_len) == 0;
+}
+
+/* 返回 1 表示本次中置信命中已有另一条流在 120 秒内确认，可以采纳；
+ * 0 表示记录当前流并跳过本次。 */
+static int medium_consensus_allow(const struct dpi_ctx *ctx, uint16_t app_id)
+{
+    const uint8_t *peer = ctx->to_server ? ctx->dst : ctx->src;
+    size_t peer_len = ctx->ipver == 4 ? 4 : 16;
+    uint32_t start = medium_slot_hash(peer, peer_len, ctx->ipver, ctx->dport,
+                                      ctx->proto, app_id) &
+                     (MEDIUM_CONSENSUS_SLOTS - 1);
+    struct medium_consensus_slot *slot = NULL;
+    int found = 0;
+
+    for (uint32_t i = 0; i < MEDIUM_CONSENSUS_SLOTS; i++) {
+        struct medium_consensus_slot *s =
+            &g_medium_slots[(start + i) & (MEDIUM_CONSENSUS_SLOTS - 1)];
+        if (!s->used) {
+            slot = s;
+            break;
+        }
+        if (medium_slot_same(s, peer, peer_len, ctx->ipver, ctx->dport,
+                             ctx->proto, app_id)) {
+            slot = s;
+            found = 1;
+            break;
+        }
+    }
+    if (!slot) {
+        /* 256 槽全满且没有同键条目：覆盖哈希起点，保持定长无堆分配。
+         * 代价只是极少数无关条目提前失效，不会造成误放行。 */
+        slot = &g_medium_slots[start];
+        found = 0;
+    }
+    if (!found) {
+        memset(slot, 0, sizeof(*slot));
+        slot->used = 1;
+        slot->ipver = ctx->ipver;
+        slot->proto = ctx->proto;
+        slot->dport = ctx->dport;
+        slot->app_id = app_id;
+        memcpy(slot->peer, peer, peer_len);
+        slot->flow_id = ctx->flow_id;
+        slot->last_ms = ctx->now_ms;
+        return 0;
+    }
+    int64_t dt = ctx->now_ms - slot->last_ms;
+    if (dt < 0)
+        dt = -dt;
+    int allow = (slot->flow_id != ctx->flow_id) &&
+                dt <= MEDIUM_CONSENSUS_WINDOW_MS;
+    /* 每次命中都刷新最近流与时间：连续命中的同一组流形成滑动窗口。 */
+    slot->flow_id = ctx->flow_id;
+    slot->last_ms = ctx->now_ms;
+    return allow;
+}
+
 void matcher_register(struct dpi_matcher *m)
 {
     if (!m)
@@ -1087,11 +1209,15 @@ static int m_hooker(struct dpi_ctx *ctx, struct dpi_matcher *self)
         uint16_t std = match_std_proto(ctx);
         return std ? hit(ctx, std, IDENT_PAYLOAD) : 0;
     }
-    uint16_t id = rules_match_hooker_full(ctx->rules, ctx->payload,
-                                          ctx->payload_len, ctx->sport,
-                                          ctx->dport, ctx->pkt_index,
-                                          ctx->to_server ? 1 : 0,
-                                          ctx->proto);
+    uint8_t is_medium = 0;
+    uint16_t id = rules_match_hooker_full_ex(ctx->rules, ctx->payload,
+                                             ctx->payload_len, ctx->sport,
+                                             ctx->dport, ctx->pkt_index,
+                                             ctx->to_server ? 1 : 0,
+                                             ctx->proto, &is_medium);
+    if (id && is_medium && medium_consensus &&
+        !medium_consensus_allow(ctx, id))
+        id = 0;   /* 单次中置信碰撞：跳过，继续尝试其它判据 */
     if (id)
         return hit(ctx, id, IDENT_PAYLOAD);
     /* 高特异性的新标准协议先于 PCDN 的宽泛首包形态判定，避免例如

@@ -8696,3 +8696,102 @@ test('shared WAN and LAN port UI (#166): Unavailable with explanation, measured 
 	assert.deepEqual(reloaded.st.hist.net['up:wan'], self.st.hist.net['up:wan']);
 	assert.ok(heroTile);
 }));
+
+test('paired access points: Wired count stays stable when a Wi-Fi client leaves an AP before its bridge FDB entry ages out (#406)', () => withFakeDom(() => {
+	const AP_MAC = '00:00:5e:00:53:10', PRINTER = '00:00:5e:00:53:32', PHONE = '00:00:5e:00:53:31';
+	const start = 1_700_000_000_000;
+	let tick = start;
+	const oldNow = Date.now, savedL = global.L;
+	Date.now = () => tick;
+	global.L = { url: (...a) => '/' + a.join('/'), resolveDefault: p => p };
+	const apReport = (age, stations, extra, repExtra) => Object.assign({
+		id: AP_ID, name: 'ap-hall', addr: '192.0.2.10', state: 'ok', age,
+		report: Object.assign({
+			mac: AP_MAC,
+			ssids: [ { ifname: 'phy1-ap0', ssid: 'Home', bssid: '02:00:5e:00:53:11', freq: 5180, channel: 36, band: '5g' } ],
+			stations, wired: []
+		}, repExtra)
+	}, extra);
+	const baseDevs = {
+		wan: { devtype: 'ethernet', up: true, carrier: true, speed: 1000, statistics: { rx_bytes: 1000, tx_bytes: 1000 } },
+		'br-lan': { devtype: 'bridge', up: true, 'bridge-members': [ 'lan1' ] },
+		lan1: { devtype: 'ethernet', up: true, carrier: true, speed: 1000, statistics: { rx_bytes: 5000, tx_bytes: 5000 } }
+	};
+	const baseIfaces = [
+		{ interface: 'wan', up: true, proto: 'dhcp', l3_device: 'wan', device: 'wan', 'ipv4-address': [ { address: '203.0.113.2', mask: 24 } ], route: [ { target: '0.0.0.0', mask: 0, nexthop: '203.0.113.1', metric: 0 } ] },
+		{ interface: 'lan', up: true, proto: 'static', l3_device: 'br-lan', device: 'br-lan', 'ipv4-address': [ { address: '192.0.2.1', mask: 24 } ], route: [] }
+	];
+	const baseHints = {
+		[AP_MAC]: { name: 'ap-hall', ipaddrs: [ '192.0.2.10' ], ip6addrs: [] },
+		[PRINTER]: { name: 'printer', ipaddrs: [ '192.0.2.32' ], ip6addrs: [] },
+		[PHONE]: { name: 'phone', ipaddrs: [ '192.0.2.31' ], ip6addrs: [] }
+	};
+	try {
+		const self = Object.assign(Object.create(dview), {
+			resolveMore() {}, saveStore() {}, paint() {}, el: {},
+			aliases: { [PHONE]: { name: 'My Phone', sid: 'c1' } }
+		});
+		self.initState({ raw: {} });
+		const poll = (ms, ap, fdb) => {
+			tick = start + ms;
+			return self.ingest({
+				at: tick, started: tick,
+				info: { uptime: 1000 + ms / 1000, localtime: Math.floor(tick / 1000) },
+				ifaces: baseIfaces, devs: baseDevs, wifi: {}, assoc: {}, hints: baseHints,
+				fdb, neigh: [], routes: [ { family: 4, dev: 'wan', metric: 0 } ],
+				collector: ap === null ? null : { aps: [ ap ] }, collectorAt: tick, collectorAsked: tick
+			});
+		};
+		const fdbWith = phoneSeen => [
+			{ mac: AP_MAC, port: 'lan1', bridge: 'br-lan', seen: 1 },
+			{ mac: PRINTER, port: 'lan1', bridge: 'br-lan', seen: 12 },
+			...(phoneSeen != null ? [ { mac: PHONE, port: 'lan1', bridge: 'br-lan', seen: phoneSeen } ] : [])
+		];
+
+		/* Poll 1: AP + printer + phone on lan1; phone associated with AP -> 2 wired hosts */
+		const m1 = poll(0, apReport(2, [ { mac: PHONE, ifname: 'phy1-ap0', signal: -58, rxRate: 72200, txRate: 144400, connected: 30 } ]), fdbWith(85));
+		assert.deepEqual(m1.wiredHosts.map(h => h.mac), [ AP_MAC, PRINTER ]);
+		assert.equal(m1.offline.length, 0);
+
+		/* Poll 2a: incomplete AP report without phone -> still 2 wired hosts, and NOT falsely offline */
+		const mInc = poll(10_000, apReport(2, [], null, { incomplete: true }), fdbWith(90));
+		assert.deepEqual(mInc.wiredHosts.map(h => h.mac), [ AP_MAC, PRINTER ]);
+		assert.equal(mInc.offline.length, 0, 'incomplete AP report does not declare named phone offline');
+		assert.equal(mInc.clientsPartial, true);
+
+		/* Poll 2b: fresh, complete AP report without phone; lingering FDB (seen: 95) -> still 2 wired hosts, named phone cleanly offline */
+		const m2 = poll(20_000, apReport(2, []), fdbWith(95));
+		assert.deepEqual(m2.wiredHosts.map(h => h.mac), [ AP_MAC, PRINTER ], 'Wired stays at 2 (AP + printer)');
+		assert.deepEqual(m2.offline.map(c => c.mac), [ PHONE ], 'named phone moves cleanly to Offline instead of Wired');
+		assert.equal(m2.clientsPartial, false);
+
+		/* rerender() on Poll 2 stays idempotent */
+		self.rerender();
+		assert.deepEqual(self.m.wiredHosts.map(h => h.mac), [ AP_MAC, PRINTER ], 'rerender preserves suppression');
+
+		/* Poll 3: phone FDB entry ages out -> Wired stays at 2 */
+		const m3 = poll(30_000, apReport(2, []), fdbWith(null));
+		assert.deepEqual(m3.wiredHosts.map(h => h.mac), [ AP_MAC, PRINTER ]);
+
+		/* Poll 4: phone later plugs into Ethernet on the same switch -> Wired rises to 3 */
+		const m4 = poll(40_000, apReport(2, []), fdbWith(2));
+		assert.deepEqual(m4.wiredHosts.map(h => h.mac), [ AP_MAC, PRINTER, PHONE ]);
+
+		/* Also verify fresh Ethernet traffic BEFORE FDB ages out supersedes suppression immediately */
+		const self2 = Object.assign(Object.create(dview), { resolveMore() {}, saveStore() {}, paint() {}, el: {}, aliases: {} });
+		self2.initState({ raw: {} });
+		const poll2 = (ms, ap, fdb) => {
+			tick = start + 100_000 + ms;
+			return self2.ingest({
+				at: tick, started: tick,
+				info: { uptime: 1100 + ms / 1000, localtime: Math.floor(tick / 1000) },
+				ifaces: baseIfaces, devs: baseDevs, wifi: {}, assoc: {}, hints: baseHints,
+				fdb, neigh: [], routes: [ { family: 4, dev: 'wan', metric: 0 } ],
+				collector: { aps: [ ap ] }, collectorAt: tick, collectorAsked: tick
+			});
+		};
+		assert.deepEqual(poll2(0, apReport(2, [ { mac: PHONE, ifname: 'phy1-ap0', signal: -58, rxRate: 72200, txRate: 144400, connected: 30 } ]), fdbWith(85)).wiredHosts.map(h => h.mac), [ AP_MAC, PRINTER ]);
+		assert.deepEqual(poll2(10_000, apReport(2, []), fdbWith(95)).wiredHosts.map(h => h.mac), [ AP_MAC, PRINTER ]);
+		assert.deepEqual(poll2(20_000, apReport(2, []), fdbWith(2)).wiredHosts.map(h => h.mac), [ AP_MAC, PRINTER, PHONE ], 'fresh Ethernet activity after departure shows immediately');
+	} finally { Date.now = oldNow; global.L = savedL; }
+}));

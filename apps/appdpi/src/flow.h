@@ -88,6 +88,10 @@ struct flow {
      * 2 已经拦下（不必再判）。见 main.c 的 on_new_flow 注释 */
     uint8_t  pol_done;
     uint8_t  close_reason;  /* enum flow_close_reason，收尾时用 */
+    /* 1 = 该流的正反向 5-tuple 已在 eBPF acct_map 登记，后续流量由 TCX
+     * 内核旁路累计，用户态按差值同步，见 collect.c 的 collector_acct_sync。
+     * 与其它单字节标志放在一起，避免在 struct flow 里多出对齐空洞。 */
+    uint8_t  acct_offloaded;
 
     uint16_t app_id;
     uint16_t user_id;
@@ -108,6 +112,12 @@ struct flow {
 
     uint64_t bytes_c2s, bytes_s2c;
     uint64_t pkts_c2s, pkts_s2c;
+    /* eBPF acct_map 已同步到流的累计快照（上次 acct_sync_flow 时的值）。
+     * 旁路开启后流自己的 bytes/pkts 只在同步/结算时按差值补进来。 */
+    uint64_t acct_c2s_bytes;
+    uint64_t acct_c2s_pkts;
+    uint64_t acct_s2c_bytes;
+    uint64_t acct_s2c_pkts;
 
     int64_t  first_seen;    /* 单调毫秒 */
     int64_t  last_seen;

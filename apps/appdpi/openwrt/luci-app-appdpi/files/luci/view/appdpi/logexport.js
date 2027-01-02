@@ -253,7 +253,8 @@ return view.extend({
 		});
 
 		/* HTTP 送达统计：每个类型显示 成功/总请求 与上次成功时间。
-		 * 只读 status.json 的 log 段，不重画表单；关闭自动刷新时仍显示首屏值。 */
+		 * 从 `appdpi snapshot` 按需取回整份状态文档，只取其中的 log 段，
+		 * 不重画表单；关闭自动刷新时仍显示首屏值。 */
 		const parseStatus = function (raw) {
 			if (!raw) return null;
 			if (typeof raw === 'object') return raw;
@@ -283,21 +284,7 @@ return view.extend({
 			});
 		};
 		const refreshStats = function () {
-			return aui.paths().then(function (p) {
-				/* 用视图注入的 fs，而不是全局 readFile：测试和真机都能
-				 * 读同一份快照，也不会把 devices/ips 一起读进来。
-				 * cgi-download 被 ACL 拒时退回 ubus 的 fs.read。 */
-				const viaUbus = function () {
-					return Promise.resolve(fs.read(p.status)).catch(function () {
-						return null;
-					});
-				};
-				const r = (typeof fs.read_direct === 'function')
-					? Promise.resolve(fs.read_direct(p.status, 'text'))
-						.catch(viaUbus)
-					: viaUbus();
-				return Promise.resolve(r).catch(function () { return null; });
-			}).then(function (raw) {
+			return aui.loadSnapshot(fs).then(function (raw) {
 				applyStats(parseStatus(raw));
 			}).catch(function () {
 				applyStats(null);

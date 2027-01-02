@@ -1450,10 +1450,14 @@ test('ucode plugin: an encryption with a slash before its ciphers is passed on w
 
 test('ucode plugin: thermal reads the same file system alike', { skip: NO_UCODE }, () => {
 	const { dir, sys } = fakeThermal();
+	const hwmon = path.join(dir, 'root/sys/class/hwmon');
 	const src = fs.readFileSync(PLUGIN, 'utf8');
 	assert.match(src, /^const THERMAL = '\/sys\/class\/thermal';$/m);
+	assert.match(src, /^const HWMON = '\/sys\/class\/hwmon';$/m);
 	const copy = path.join(dir, 'luci.vantage');
-	fs.writeFileSync(copy, src.replace(/^const THERMAL = .*$/m, () => 'const THERMAL = ' + JSON.stringify(sys) + ';'));
+	fs.writeFileSync(copy, src
+		.replace(/^const THERMAL = .*$/m, () => 'const THERMAL = ' + JSON.stringify(sys) + ';')
+		.replace(/^const HWMON = .*$/m, () => 'const HWMON = ' + JSON.stringify(hwmon) + ';'));
 	const args = [ '-L', path.join(__dirname, 'ucode/stubs') ];
 	const lib = path.join(path.dirname(UCODE), '../lib/ucode');
 	if (fs.existsSync(lib)) args.push('-L', lib);
@@ -1461,6 +1465,82 @@ test('ucode plugin: thermal reads the same file system alike', { skip: NO_UCODE 
 	const r = spawnSync(UCODE, args, { encoding: 'utf8' });
 	assert.equal(r.status, 0, r.stderr);
 	assert.deepEqual(JSON.parse(r.stdout), { zones: ZONES_OUT });
+});
+
+test('thermal: reads /sys/class/hwmon sensors (e.g. ath10k, mt76, coretemp), skips thermal_zone duplicates, and keeps replay parity (#409)', () => {
+	const { Fixtures } = require('../dev/replay/fixtures');
+	const dir = mkTmp('vantage-hwmon-');
+	const thermalDir = path.join(dir, 'root/sys/class/thermal');
+	const hwmonDir = path.join(dir, 'root/sys/class/hwmon');
+	const mk = (base, rel, files) => {
+		const p = path.join(base, rel);
+		fs.mkdirSync(p, { recursive: true });
+		for (const [ k, v ] of Object.entries(files)) fs.writeFileSync(path.join(p, k), v);
+	};
+	/* thermal_zone0 (cpu-thermal) + matching thermal_hwmon duplicate hwmon0 (cpu_thermal) */
+	mk(thermalDir, 'thermal_zone0', { type: 'cpu-thermal\n', temp: '48200\n' });
+	mk(hwmonDir, 'hwmon0', { name: 'cpu_thermal\n', temp1_input: '48200\n' });
+	/* Standalone Wi-Fi chip hwmon sensor (no label, as ath10k / mt76 expose) */
+	mk(hwmonDir, 'hwmon1', { name: 'ath10k_thermal\n', temp1_input: '58000\n' });
+	/* Multi-channel CPU sensor with labels, numeric channel ordering (2 before 10), and unreadable/bad channels */
+	mk(hwmonDir, 'hwmon2', {
+		name: 'coretemp\n',
+		temp1_input: '51000\n', temp1_label: 'Package id 0\n',
+		temp2_input: '49000\n', temp2_label: 'Core 0\n',
+		temp10_input: '47000\n', temp10_label: 'Core 9\n',
+		temp3_input: 'N/A\n',
+		temp4_input: '50000\n', temp4_label: 'bad\u0007label\n',
+		fan1_input: '1800\n'
+	});
+	/* hwmon10 sorts numerically after hwmon2; non-matching dirs are ignored */
+	mk(hwmonDir, 'hwmon10', { name: 'mt7915_phy0\n', temp1_input: '62000\n' });
+	mk(hwmonDir, 'not_hwmon', { name: 'evil\n', temp1_input: '99000\n' });
+
+	const expected = [
+		{ zone: 'thermal_zone0', type: 'cpu-thermal', temp: 48200 },
+		{ zone: 'hwmon1/temp1', type: 'ath10k_thermal', temp: 58000 },
+		{ zone: 'hwmon2/temp1', type: 'coretemp Package id 0', temp: 51000 },
+		{ zone: 'hwmon2/temp2', type: 'coretemp Core 0', temp: 49000 },
+		{ zone: 'hwmon2/temp4', type: 'coretemp', temp: 50000 },
+		{ zone: 'hwmon2/temp10', type: 'coretemp Core 9', temp: 47000 },
+		{ zone: 'hwmon10/temp1', type: 'mt7915_phy0', temp: 62000 }
+	];
+	const shimReply = shim.call({ fixtures: new Fixtures([ dir ]) }, 'thermal', {});
+	assert.deepEqual(shimReply, { result: [ 0, { zones: expected } ] });
+	/* model.temps() sorts hottest first and keeps clean sensor labels */
+	assert.deepEqual(load('vantage.model').temps(expected).slice(0, 3), [
+		{ name: 'mt7915_phy0', celsius: 62, other: true },
+		{ name: 'ath10k_thermal', celsius: 58, other: true },
+		{ name: 'coretemp Package id 0', celsius: 51 }
+	]);
+
+	/* Also verify hwmon-only device (no /sys/class/thermal zones at all, e.g. RBR50v1 / x86) */
+	const dirOnly = mkTmp('vantage-hwmon-only-');
+	const hwOnly = path.join(dirOnly, 'root/sys/class/hwmon');
+	mk(hwOnly, 'hwmon0', { name: 'ath10k_thermal\n', temp1_input: '56000\n' });
+	const onlyExpected = [ { zone: 'hwmon0/temp1', type: 'ath10k_thermal', temp: 56000 } ];
+	assert.deepEqual(shim.call({ fixtures: new Fixtures([ dirOnly ]) }, 'thermal', {}), { result: [ 0, { zones: onlyExpected } ] });
+
+	if (UCODE) {
+		const src = fs.readFileSync(PLUGIN, 'utf8');
+		const runOne = (tDir, hDir) => {
+			const copy = path.join(tDir, '..', 'luci.vantage');
+			fs.writeFileSync(copy, src
+				.replace(/^const THERMAL = .*$/m, () => 'const THERMAL = ' + JSON.stringify(tDir) + ';')
+				.replace(/^const HWMON = .*$/m, () => 'const HWMON = ' + JSON.stringify(hDir) + ';'));
+			const args = [ '-L', path.join(__dirname, 'ucode/stubs') ];
+			const lib = path.join(path.dirname(UCODE), '../lib/ucode');
+			if (fs.existsSync(lib)) args.push('-L', lib);
+			args.push('-e', "printf('%J', loadfile(" + JSON.stringify(copy) + ", { raw_mode: true })()['luci.vantage'].thermal.call())");
+			const r = spawnSync(UCODE, args, { encoding: 'utf8' });
+			assert.equal(r.status, 0, r.stderr);
+			return JSON.parse(r.stdout);
+		};
+		assert.deepEqual(runOne(thermalDir, hwmonDir), { zones: expected });
+		assert.deepEqual(runOne(path.join(dirOnly, 'root/sys/class/thermal'), hwOnly), { zones: onlyExpected });
+	}
+	fs.rmSync(dir, { recursive: true, force: true });
+	fs.rmSync(dirOnly, { recursive: true, force: true });
 });
 
 /* a fake /sys/fs/pstore under a fixtures root: { name: [ mtime, text ] }
@@ -1774,8 +1854,9 @@ test('stand-in: set_quiet keeps one quiet section per MAC, beside the names; off
    and libuci reads it for every config it loads by name, whatever save
    directory a cursor is given.
    Needs a ucode with its uci module, in the binary's own lib directory or
-   in UCODE_UCI=<the directory of a uci.so>; skipped otherwise (CI builds
-   ucode without it). The plugin runs as a copy whose paths are the
+   in UCODE_UCI=<the directory of a uci.so> (dev/ci/build-ucode.sh builds
+   both); skipped otherwise, but never in CI, which sets
+   VANTAGE_REQUIRE_LIBUCI. The plugin runs as a copy whose paths are the
    test's: CONF for /etc/config, SHARED for /tmp/.uci, and a file of its
    own for the config's override in /var/run/uci; the other person works
    on the same two directories, with no override directory at all (the
@@ -1792,6 +1873,10 @@ const NO_LIBUCI = NO_UCODE || (spawnSync(UCODE, libuciArgs().concat([ '-e', "imp
 	? 'ucode without its uci module (set UCODE_UCI=<the directory of a uci.so built from libuci>)'
 	: fs.existsSync('/tmp/.uci/vantage') ? 'this machine has staged changes of a config vantage of its own' : false);
 const NOT_AS_ROOT = NO_LIBUCI || (process.getuid && process.getuid() === 0 ? 'root writes a file whatever its mode' : false);
+
+test('libuci: its tests run where VANTAGE_REQUIRE_LIBUCI asks for them', { skip: !process.env.VANTAGE_REQUIRE_LIBUCI && 'VANTAGE_REQUIRE_LIBUCI is not set' }, () => {
+	assert.equal(NOT_AS_ROOT, false);
+});
 
 /* steps, in order: { call, args }: the dashboard's call, its reply;
    { stage: [ [ section, option, value ] | [ section, type ] | [ section ] ] }:
@@ -1865,13 +1950,19 @@ function libuciBed() {
 	fs.writeFileSync(file, NAMES_FILE, { mode: 0o600 });
 	/* the doubles of everything but uci, which is libuci's here */
 	for (const m of [ 'rtnl.uc', 'nl80211.uc', 'ubus.uc' ]) fs.copyFileSync(path.join(__dirname, 'ucode/stubs', m), path.join(mods, m));
-	const made = 'let uci = names_cursor();', paths = { CONFIG_FILE: file, CONFIG_OVERRIDE: override };
+	const made = 'let uci = names_cursor();', paths = {
+		CONFIG_FILE: file, CONFIG_OVERRIDE: override,
+		INIT_DIR: path.join(dir, 'init.d'), PROC_DIR: path.join(dir, 'proc'),
+		PROXY_TMP: path.join(dir, 'tmp_etc'), PROXY_VAR: path.join(dir, 'var_etc')
+	};
 	let src = fs.readFileSync(PLUGIN, 'utf8').split('let uci = cursor();').join(made);
 	assert.equal(src.split(made).length - 1, 2, 'the two cursors of the names are on the test\'s directories');
-	for (const [ name, to ] of Object.entries(paths)) {
+	/* Pass the fixture's paths as data. They can themselves be under /tmp.
+	   Keep checking the copy for any literal host path we missed. */
+	for (const name of Object.keys(paths)) {
 		const line = new RegExp('^const ' + name + " = '/.*$", 'm');
 		assert.match(src, line, name);
-		src = src.replace(line, () => 'const ' + name + ' = ' + JSON.stringify(to) + ';');
+		src = src.replace(line, () => 'const ' + name + ' = TEST_PATHS.' + name + ';');
 	}
 	assert.doesNotMatch(src, /['"]\/(etc\/config|var\/run|tmp)\b/, 'and no string of the copy is a path in the machine\'s own /etc/config, /var/run or /tmp');
 	fs.writeFileSync(plugin, src);
@@ -1880,7 +1971,10 @@ function libuciBed() {
 		run(steps) {
 			const stepsFile = path.join(dir, 'steps.json');
 			fs.writeFileSync(stepsFile, JSON.stringify(steps));
-			const r = spawnSync(UCODE, [ '-L', mods ].concat(libuciArgs(), [ '-D', 'PLUGIN=' + plugin, '-D', 'STEPS=' + stepsFile, '-D', 'CONF=' + conf, '-D', 'SHARED=' + shared, '-e', LIBUCI_STEPS ]), { encoding: 'utf8' });
+			const r = spawnSync(UCODE, [ '-L', mods ].concat(libuciArgs(), [
+				'-D', 'PLUGIN=' + plugin, '-D', 'STEPS=' + stepsFile, '-D', 'TEST_PATHS=' + JSON.stringify(paths),
+				'-D', 'CONF=' + conf, '-D', 'SHARED=' + shared, '-e', LIBUCI_STEPS
+			]), { encoding: 'utf8' });
 			assert.equal(r.status, 0, r.stderr);
 			return JSON.parse(r.stdout);
 		},
@@ -2013,6 +2107,16 @@ test('libuci: while the config has an override, nothing is written underneath it
 	assert.equal(b.text(), NAMES_FILE, 'the file underneath is as it was');
 	fs.unlinkSync(b.override);
 	assert.deepEqual(b.run(NAMING.slice(1, 2)), [ { ok: true, op: 'set', mac: MAC } ], 'written again once the override is gone');
+});
+
+test('libuci: a config far larger than the names can make it is refused, not read whole into rpcd; one that only holds them all is not', { skip: NO_LIBUCI }, () => {
+	const b = libuciBed(), calls = [ { call: 'set_alias', args: { mac: MAC, name: 'TV 2' } }, { call: 'set_quiet', args: { mac: '00:00:5e:00:53:22', quiet: true } } ];
+	const fill = size => NAMES_FILE + '# '.padEnd(size - NAMES_FILE.length - 1, 'x') + '\n';
+	fs.writeFileSync(b.file, fill(524289));
+	assert.deepEqual(b.run(calls), [ { ok: false, error: 'failed' }, { ok: false, error: 'failed' } ]);
+	assert.equal(b.text(), fill(524289), 'left as it is');
+	fs.writeFileSync(b.file, fill(524288));
+	assert.deepEqual(b.run(calls).map(r => r.ok), [ true, true ]);
 });
 
 test('libuci: a name saved as it is stored is not written again: the file stays the one it was, comments and all', { skip: NO_LIBUCI }, () => {
@@ -2190,11 +2294,15 @@ test('proxies: non-procd PassWall and PassWall 2 fallback via init script and bo
 		fs.mkdirSync(tmpEtc, { recursive: true });
 		fs.mkdirSync(varEtc, { recursive: true });
 		setupFs({ initDir, procDir, tmpEtc, varEtc });
+		/* Scale the fixture copy's CMDLINE_MAX when $TMPDIR makes tmpEtc/varEtc
+		   longer than the real 8-byte /tmp/etc prefix (real router stays 64). */
+		const cmdMax = Math.max(64, Math.max(tmpEtc.length, varEtc.length) + 32);
 		const patched = src
 			.replace(/^const INIT_DIR = .*$/m, () => 'const INIT_DIR = ' + JSON.stringify(initDir) + ';')
 			.replace(/^const PROC_DIR = .*$/m, () => 'const PROC_DIR = ' + JSON.stringify(procDir) + ';')
 			.replace(/^const PROXY_TMP = .*$/m, () => 'const PROXY_TMP = ' + JSON.stringify(tmpEtc) + ';')
-			.replace(/^const PROXY_VAR = .*$/m, () => 'const PROXY_VAR = ' + JSON.stringify(varEtc) + ';');
+			.replace(/^const PROXY_VAR = .*$/m, () => 'const PROXY_VAR = ' + JSON.stringify(varEtc) + ';')
+			.replace(/^const CMDLINE_MAX = 64;.*$/m, () => 'const CMDLINE_MAX = ' + cmdMax + ';');
 		fs.writeFileSync(copy, patched);
 		fs.writeFileSync(casesFile, JSON.stringify([ { method: 'proxies', ubus: { 'service list': serviceList } } ]));
 		const args = [ '-L', path.join(__dirname, 'ucode/stubs') ];

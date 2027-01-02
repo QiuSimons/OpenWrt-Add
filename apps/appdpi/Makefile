@@ -38,7 +38,8 @@ SRCS    := src/main.c src/collect.c src/stats.c src/facts.c src/netseg.c src/pkt
            src/rate.c src/ipmap.c src/matcher.c src/geoip.c src/gbk_table.c \
            src/hostinfo.c src/series.c src/objects.c src/policy.c src/trafficlog.c src/exec.c \
            src/channel.c src/logx.c src/cdn.c src/jsonq.c src/bpf_load.c src/ac.c \
-           src/devrow.c src/storage.c src/urlpack.c src/ctl.c src/oui.c
+           src/devrow.c src/storage.c src/urlpack.c src/ctl.c src/oui.c \
+           src/bpf_acct.c
 OBJS    := $(SRCS:.c=$(OBJ_SUFFIX).o)
 DEPS    := $(OBJS:.o=.d)
 

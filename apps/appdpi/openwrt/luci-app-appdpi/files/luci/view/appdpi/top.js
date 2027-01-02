@@ -46,12 +46,19 @@ function devCell(ip) {
 	}, [ aui.addrEl(ip) ]);
 }
 
-/* 「主机名」列：租约优先、其次设备行上的主机名（dhcpHostByIp 里已经
- * 兜过设备行），都没有就显示 '-'。长名字用省略号截断，title 里仍能看全。 */
+/* 「主机名」列：自定义备注名优先，其次租约、再其次设备行上的主机名
+ * （dhcpHostByIp 里已经兜过设备行），都没有就显示 '-'。备注名覆盖原名时
+ * 原名放进 title；长名字用省略号截断，title 里仍能看全。 */
 function hostCell(doc, ip) {
-	const host = aui.dhcpHostByIp(doc, ip);
+	const d = aui.findDevice(doc, ip);
+	const alias = (d ? aui.devAlias(d) : '') || aui.getAlias('', ip);
+	const raw = (d ? aui.devRawHost(d) : '') || aui.dhcpHostByIp(doc, ip);
+	const host = alias || raw;
+	const attrs = { 'class': 'appdpi-ellipsis' };
+	if (alias && raw && alias !== raw)
+		attrs.title = _('Original hostname') + '：' + raw;
 	return E('td', { 'class': 'td' }, [
-		E('span', { 'class': 'appdpi-ellipsis' }, [ host || '-' ])
+		E('span', attrs, [ host || '-' ])
 	]);
 }
 
@@ -85,9 +92,11 @@ function portCell(doc, port) {
 
 return view.extend({
 	load: function() {
-		/* 租约一起读：对端/连接表的「主机名」列首屏就要有名字 */
+		/* 租约与 UCI 一起读：对端/连接表的「主机名」列首屏就要有名字，
+		 * 自定义备注名也靠 UCI 的 alias 段加载进内存 */
 		return Promise.all([
 			aui.loadSnapshot(fs),
+			aui.loadUci(),
 			aui.loadDhcp()
 		]).then(function(r) { return r[0]; });
 	},

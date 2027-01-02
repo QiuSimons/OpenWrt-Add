@@ -355,7 +355,8 @@ test('add-on: it ships exactly these files, the ones the device runs executable'
 	assert.equal(mk.minDepends, 'luci-app-vantage');
 	assert.deepEqual(V.expectedDepends(mk, false), [ 'libc', 'luci-app-vantage>=' + mk.version, 'rpcd-mod-ucode', 'ucode-mod-fs', 'ucode-mod-ubus', 'ucode-mod-uci', 'ucode-mod-uloop' ]);
 	assert.deepEqual(V.expectedDepends(mk, true), [ 'luci-app-vantage (>=' + mk.version + ')', 'libc', 'luci-app-vantage', 'rpcd-mod-ucode', 'ucode-mod-fs', 'ucode-mod-ubus', 'ucode-mod-uci', 'ucode-mod-uloop' ]);
-	assert.deepEqual(Object.keys(mk.script).filter(k => mk.script[k] != null), [], 'no install or removal scripts of its own');
+	/* the removal script: the test after the traffic add-on's */
+	assert.deepEqual(Object.keys(mk.script).filter(k => mk.script[k] != null), [ 'postrm' ], 'no install script of its own');
 });
 
 test('dashboard: it ships exactly these root files, two of them run on the device: the install\'s cleanup and rpcd\'s plugin for the switch counters', () => {
@@ -443,6 +444,32 @@ test('traffic postrm: removes its state directory, that and nothing else, and ha
 	assert.deepEqual(run([ 'upgrade', '1.1.3-r1' ]), { state: false, beside: 'kept', hup: null }, 'an upgrade: the state goes, rpcd is left alone');
 	assert.deepEqual(run([ '1.1.2-r1' ], { PKG_UPGRADE: '1' }), { state: false, beside: 'kept', hup: null });
 	/* building an image: nothing */
+	assert.deepEqual(run([ 'remove' ], { IPKG_INSTROOT: '/build/root' }), { state: true, beside: 'kept', hup: null });
+});
+
+/* the same for the access points add-on, whose collector clears up after itself when it is stopped */
+test('access points postrm: on a removal alone, removes the report\'s lock directory, that and nothing else, and has rpcd let go of the plugin', () => {
+	const mk = V.parseMakefile(fs.readFileSync(path.join(APS, 'Makefile'), 'utf8'), 'aps');
+	const POSTRM = mk.script.postrm;
+	assert.equal((POSTRM.match(/\brm\b/g) || []).length, 1, 'the one removal');
+	assert.ok(POSTRM.includes('\n\trm -rf /var/run/vantage-report\n'), 'a literal path, the report\'s DIR');
+	assert.match(fs.readFileSync(path.join(APS, 'root/usr/libexec/vantage/report'), 'utf8'), /^const DIR = '\/var\/run\/vantage-report';$/m);
+	const run = (args, env) => {
+		const dir = tmp(), state = path.join(dir, 'run', 'vantage-report'), log = path.join(dir, 'killall.log');
+		fs.mkdirSync(path.join(dir, 'bin'));
+		fs.mkdirSync(state, { recursive: true });
+		fs.writeFileSync(path.join(state, 'lock'), '');
+		fs.writeFileSync(path.join(dir, 'run', 'beside'), 'kept');
+		fs.writeFileSync(path.join(dir, 'bin', 'killall'), '#!/bin/sh\necho "$*" >> "$KILLALL_LOG"\n', { mode: 0o755 });
+		fs.writeFileSync(path.join(dir, 'postrm'), POSTRM.replace('/var/run/vantage-report', state) + '\n', { mode: 0o755 });
+		const r = spawnSync('sh', [ path.join(dir, 'postrm'), ...args ], { env: Object.assign({ PATH: path.join(dir, 'bin') + ':' + process.env.PATH, KILLALL_LOG: log }, env), encoding: 'utf8' });
+		assert.equal(r.status, 0, r.stderr);
+		return { state: fs.existsSync(state), beside: fs.readFileSync(path.join(dir, 'run', 'beside'), 'utf8'), hup: fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim() : null };
+	};
+	assert.deepEqual(run([ 'remove' ]), { state: false, beside: 'kept', hup: '-HUP rpcd' });
+	assert.deepEqual(run([ '1.5.2-r1' ]), { state: false, beside: 'kept', hup: '-HUP rpcd' });
+	assert.deepEqual(run([ 'upgrade', '1.5.3-r1' ]), { state: true, beside: 'kept', hup: null });
+	assert.deepEqual(run([ '1.5.2-r1' ], { PKG_UPGRADE: '1' }), { state: true, beside: 'kept', hup: null });
 	assert.deepEqual(run([ 'remove' ], { IPKG_INSTROOT: '/build/root' }), { state: true, beside: 'kept', hup: null });
 });
 

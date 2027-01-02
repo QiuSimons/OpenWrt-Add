@@ -261,6 +261,92 @@ test('demo: a recorded UPnP status: addresses as everywhere, host hints as clien
 	assert.deepEqual(new Store(dir, { synthetic: false, plugins: false }).call('luci.upnp', 'get_status', {}).result[1].rules, rules);
 });
 
+/* answers of the optional packages a recording may hold: who the peers,
+   access points, routers and tailnet devices are, and their keys */
+test('demo: recorded WireGuard peers, access points, pairing and provider tiles: names, endpoints and keys are replaced', () => {
+	const { Store } = require('../dev/replay/store');
+	const crypto = require('crypto');
+	const dir = mkTmp('vantage-demo-addons-');
+	const run = path.join(dir, 'browser-2026-01-01T00-00-00-000Z');
+	fs.mkdirSync(run);
+	const bytes = label => crypto.createHash('sha256').update('demo test ' + label).digest();
+	const wgKey = label => bytes(label).toString('base64');
+	const sshKey = label => Buffer.concat([ Buffer.from('\0\0\0\x0bssh-ed25519\0\0\0\x20', 'latin1'), bytes(label) ]).toString('base64');
+	const KEYS = { tunnel: wgKey('tunnel'), lucia: wgKey('lucia'), site: wgKey('site'), router: sshKey('router'), other: sshKey('other'), host: sshKey('host') };
+	const ID = bytes('other').toString('hex', 0, 8), AP_MAC = mac(0x6e, 0x11, 0x22, 0x33, 0x44, 0x77);
+	const rpc = (object, method, data, args) => ({ at: 1, object, method, args: args || {}, result: [ 0, data ] });
+	const rows = [
+		rpc('luci.wireguard', 'getWgInstances', { wg0: { name: 'wg0', public_key: KEYS.tunnel, listen_port: '51820', fwmark: 'off', peers: [
+			{ name: 'lucia phone', public_key: KEYS.lucia, endpoint: ip(93, 184, 7, 9) + ':40321', allowed_ips: [ ip(10, 66, 0, 2) + '/32' ], latest_handshake: '1', transfer_rx: '5', transfer_tx: '6', persistent_keepalive: 'off' },
+			{ name: 'bo', public_key: KEYS.site, endpoint: 'vpn.rossi-corp.example:51820', allowed_ips: [], latest_handshake: '0', transfer_rx: '0', transfer_tx: '0', persistent_keepalive: '25' }
+		] } }),
+		rpc('vantage.collector', 'report', { aps: [ { id: '0123456789abcdef', name: 'attic-rossi', addr: LAN(9), state: 'ok', error: null, age: 3,
+			report: { name: 'mansarda-ap', model: 'Example AX3000', uptime: 5, mac: AP_MAC, ssids: [], stations: [], wired: [] } } ], moves: [] }),
+		rpc('luci.vantage.pair', 'status', {
+			router: { code: `vantage-router 1 ssh-ed25519 ${KEYS.router} casa-gateway`, aps: [ { id: '0123456789abcdef', name: 'attic-rossi', addr: LAN(9), port: 22, net: 'lan' } ], unread: false },
+			ap: { ssh: 'ok', routers: [ { name: 'nonna-router', key: KEYS.other } ], unread: false, forced: false,
+				reply: `vantage-ap 1 ssh-ed25519 ${KEYS.host} ${LAN(2)} 22 ${LOC} cantina-box` } }),
+		rpc('vantage.tile.tailnet', 'status', { v: 1, title: 'Tailscale', icon: 'lock', every: 30, state: 'ok', note: 'Offered as an exit node', items: [
+			{ label: 'Peers online', value: 2, max: 3 }, { label: 'DERP region', text: 'fra' }, { label: 'Subnet routes', text: LAN(0) + '/24' }, { label: 'Exit node', text: 'giulia-nas' },
+			{ label: 'Devices online', rows: [ [ 'giulia-nas', ip(100, 101, 7, 8) ], [ 'papa-laptop', ip(100, 101, 7, 9) ] ], total: 2 } ] }),
+		rpc('vantage.tile.modem', 'status', { v: 1, title: 'Modem', state: 'ok', items: [ { label: 'Operator', text: 'Zio Mobile' }, { label: 'State', text: '12' }, { label: 'Line', rows: [ [ 'Nonno SIM', 'on' ] ] } ] }),
+		rpc('file', 'read', { data: `command="/usr/libexec/vantage/report",no-pty ssh-ed25519 ${KEYS.other} vantage-router@nonna-router+${ID}\nssh-ed25519 ${KEYS.host} zia@fienile\n` }, { path: '/etc/dropbear/authorized_keys' })
+	];
+	fs.writeFileSync(path.join(run, 'rpc.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+
+	const store = new Store(dir, { synthetic: false, demo: true, plugins: false });
+	const text = crawl(store);
+	const canaries = [ 'lucia', 'rossi', 'mansarda', 'casa-gateway', 'nonna', 'nonno', 'cantina', 'giulia', 'papa', 'zio', 'zia@', 'fienile', LAN(9), LOC, AP_MAC, ID ].concat(Object.values(KEYS));
+	assert.deepEqual(canaries.filter(c => text.toLowerCase().includes(c.toLowerCase())).map(c => checker.mask(c)), [], 'canaries left in the demo output');
+	assert.deepEqual(leaks(text, store.demo), []);
+	assert.deepEqual(checker.findings(text, null).map(f => f[1]), []);
+
+	/* still answers the dashboard and the pairing page can read */
+	const get = (object, method) => store.call(object, method, {}).result[1];
+	const wg = get('luci.wireguard', 'getWgInstances'), peers = wg.wg0.peers;
+	assert.equal(wg.wg0.name, 'wg0');
+	assert.match(peers[1].endpoint, /^host\d+\.example\.net:51820$/);
+	assert.equal(peers[1].name, 'device', 'a name too short to map');
+	const shown = require('./luci-stub').load('vantage.model').wireguard(wg, 100);
+	assert.deepEqual([ shown.length, shown[0].peers.length, shown[0].peers.every(x => x.endpoint) ], [ 1, 2, true ]);
+	const ap = get('vantage.collector', 'report').aps[0], pair = get('luci.vantage.pair', 'status');
+	assert.equal(pair.router.aps[0].name, ap.name, 'one access point, one name');
+	assert.deepEqual([ ap.report.model, pair.router.aps[0].net ], [ 'Example AX3000', 'lan' ]);
+	const SSH = 'AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}', NAME = '[A-Za-z0-9][A-Za-z0-9._-]{0,62}';
+	assert.match(pair.router.code, new RegExp(`^vantage-router 1 ssh-ed25519 ${SSH} ${NAME}$`));
+	assert.match(pair.ap.reply, new RegExp(`^vantage-ap 1 ssh-ed25519 ${SSH} [0-9.]+ 22 [0-9a-fA-F:]{17} ${NAME}$`));
+	/* one key, one stand-in, wherever it shows up, and its id in the comment goes with it */
+	const auth = store.call('file', 'read', { path: '/etc/dropbear/authorized_keys' }).result[1].data;
+	const ours = /^command="\/usr\/libexec\/vantage\/report",no-pty ssh-ed25519 (\S+) vantage-router@(\S+)\+([0-9a-f]{16})$/m.exec(auth);
+	assert.ok(ours);
+	assert.deepEqual([ ours[1], ours[2] ], [ pair.ap.routers[0].key, pair.ap.routers[0].name ]);
+	assert.equal(ours[3], Buffer.from(ours[1], 'base64').toString('hex', 19, 27));
+	/* a tile: the provider's words and numbers as they are, its data replaced */
+	const tailnet = get('vantage.tile.tailnet', 'status'), devices = tailnet.items[4].rows;
+	assert.deepEqual([ tailnet.title, tailnet.note, tailnet.items[1].label, tailnet.items[0].value ], [ 'Tailscale', 'Offered as an exit node', 'DERP region', 2 ]);
+	assert.equal(tailnet.items[3].text, devices[0][0]);
+	assert.notEqual(devices[0][0], devices[1][0]);
+	assert.deepEqual(get('vantage.tile.modem', 'status').items.map(i => i.text || i.rows), [ 'text-2', '12', [ [ 'text-3', 'on' ] ] ], 'after the DERP region');
+	/* the repository check looks for the same names and keys */
+	const ids = checker.mirrorIdentifiers(dir);
+	for (const v of [ 'lucia phone', 'attic-rossi', 'mansarda-ap', 'casa-gateway', 'nonna-router', 'cantina-box', 'giulia-nas', 'papa-laptop', 'vpn.rossi-corp.example' ].concat(Object.values(KEYS)))
+		assert.ok(ids.has(v) || ids.has(v.toLowerCase()), 'the checker does not know ' + v);
+	assert.ok(!ids.has('wg0'), 'an interface name is no identifier');
+});
+
+test('demo: a call asked with other arguments gets the recorded answer as rewritten, free text included', () => {
+	const { Store } = require('../dev/replay/store');
+	const dir = mkTmp('vantage-demo-loose-');
+	const run = path.join(dir, 'browser-2026-01-01T00-00-00-000Z');
+	fs.mkdirSync(run);
+	const values = { cfg1: { '.anonymous': true, '.type': 'rule', '.name': 'cfg1', name: 'Zia', proto: 'tcp' } };
+	fs.writeFileSync(path.join(run, 'rpc.jsonl'), JSON.stringify({ at: 1, object: 'uci', method: 'get', args: { config: 'firewall' }, result: [ 0, { values } ] }) + '\n');
+	const store = new Store(dir, { synthetic: false, demo: true, plugins: false });
+	const key = 'uci\0get', exact = [ ...store.exact.values() ][0];
+	assert.equal(store.loose.get(key), exact);
+	assert.equal(exact.result[1].values.cfg1.name, 'name-1');
+});
+
 test('demo: a recorded RPC error keeps its code only, asked exactly or by its method alone', () => {
 	const { Store } = require('../dev/replay/store');
 	const { ERROR_TEXT } = require('../dev/replay/demo');

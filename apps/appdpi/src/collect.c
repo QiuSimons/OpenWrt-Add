@@ -3,6 +3,7 @@
 #include "ipmap.h"
 
 #include <arpa/inet.h>
+#include "bpf_acct.h"
 #include "classify.h"
 #include "matcher.h"
 #include "flow.h"
@@ -23,6 +24,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <errno.h>
+#include <limits.h>
+#include <poll.h>
+#include <sys/eventfd.h>
 
 #define DNS_PENDING_SLOTS 512
 #define DNS_TIMEOUT_MS 3000
@@ -62,6 +67,11 @@ struct collector {
     pcap_dumper_t *dump;
 #endif
     int dlt;
+    /* TCX 只读统计旁路。NULL = 未启用或打开失败（走 libpcap）。 */
+    struct bpf_acct *bpf_acct;
+    /* eBPF ringbuf 的 ts_ns 是单调时钟，转抓包时钟（epoch ms）用的偏移；
+     * 打开旁路时算一次，和 pcap 路径的 ts_ms 口径保持一致。 */
+    int64_t acct_ts_off_ms;
     volatile sig_atomic_t stop;
     int64_t last_sweep;
     int64_t last_report;   /* 上次周期报告的单调时钟时刻 */
@@ -124,13 +134,20 @@ void collector_set_logx(struct collector *c, struct logx *l)
         c->logx = l;
 }
 
+static void acct_sync_flow(struct collector *c, struct flow *f, int remove_after);
+
 /* 池满淘汰/显式删除不会走 settle_cb：把这条流还没结算的实时计数撤掉。
  * 正常老化会先结算，live_dims 已经是 0，这里什么也不做。 */
 static void live_evict_cb(struct flow *f, void *ud)
 {
     struct collector *c = ud;
 
-    if (!f || !c || !f->live_dims)
+    if (!f || !c)
+        return;
+    /* 被淘汰的流不会走 settle_cb，旁路登记过的 5-tuple 必须在这里删掉，
+     * 否则 acct_map 会随淘汰逐条泄漏，最后登记全部 EEXIST 失败。 */
+    acct_sync_flow(c, f, 1);
+    if (!f->live_dims)
         return;
     stats_live_flow_release(c->st, f);
     const void *cli = f->client_is_src ? (const void *)f->key.src.v4
@@ -179,6 +196,9 @@ struct collector *collector_new(const struct collector_opts *o, struct stats *st
         c->o.max_flows = (int)flow_auto_max();
     c->st = st;
     c->rf = rf;
+    /* 共识表是 matcher 里的进程级定长表；每个新采集器从空表开始，避免
+     * 同进程内的回放/测试之间互相影响。 */
+    matcher_reset_medium_consensus();
     c->flows = flow_table_new((uint32_t)c->o.max_flows);
     if (c->flows)
         flow_set_evict_cb(c->flows, live_evict_cb, c);
@@ -213,8 +233,130 @@ void collector_free(struct collector *c)
     if (c->pcap)
         pcap_close(c->pcap);
 #endif
+    bpf_acct_close(c->bpf_acct);
+    c->bpf_acct = NULL;
     flow_table_free(c->flows);
     free(c);
+}
+
+/* 从规范化后的 flow 五元组构造两个方向的 acct_map 键。
+ * appdpi_acct_key 的端口是网络字节序，而 struct tuple 存主机序；地址槽
+ * 必须整段清零后再拷（IPv4 只占前 4 字节，后 12 字节恒 0）。c2s 恒为
+ * 客户端→服务端，与 struct flow 的 bytes_c2s/pkts_c2s 口径一致；规范化
+ * 可能把客户端放在 key.dst，所以方向要按 client_is_src 调整。 */
+static void make_acct_keys(const struct flow *f, struct appdpi_acct_key *k_c2s,
+                           struct appdpi_acct_key *k_s2c)
+{
+    struct appdpi_acct_key a, b;
+    size_t alen = f->key.ipver == 4 ? 4 : 16;
+
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    a.ipver = b.ipver = f->key.ipver;
+    a.proto = b.proto = f->key.proto;
+    a.sport = htons(f->key.sport);
+    a.dport = htons(f->key.dport);
+    b.sport = htons(f->key.dport);
+    b.dport = htons(f->key.sport);
+    memcpy(a.src, f->key.src.v4, alen);
+    memcpy(a.dst, f->key.dst.v4, alen);
+    memcpy(b.src, f->key.dst.v4, alen);
+    memcpy(b.dst, f->key.src.v4, alen);
+    if (f->client_is_src) {
+        *k_c2s = a;
+        *k_s2c = b;
+    } else {
+        *k_c2s = b;
+        *k_s2c = a;
+    }
+}
+
+/* 把一条已旁路流的 acct_map 增量并进 flow。remove_after 用于流结束：
+ * 结算前最后取一次并删掉正反向表项，避免 map 泄漏。 */
+static void acct_sync_flow(struct collector *c, struct flow *f, int remove_after)
+{
+    if (!c || !c->bpf_acct || !f || !f->acct_offloaded)
+        return;
+
+    struct appdpi_acct_key k_c2s, k_s2c;
+    struct appdpi_acct_val val;
+
+    make_acct_keys(f, &k_c2s, &k_s2c);
+    if (bpf_acct_lookup(c->bpf_acct, &k_c2s, &val) == 0) {
+        uint64_t db = val.bytes >= f->acct_c2s_bytes
+                          ? val.bytes - f->acct_c2s_bytes : 0;
+        uint64_t dp = val.pkts >= f->acct_c2s_pkts
+                          ? val.pkts - f->acct_c2s_pkts : 0;
+
+        f->acct_c2s_bytes = val.bytes;
+        f->acct_c2s_pkts = val.pkts;
+        f->bytes_c2s += db;
+        f->pkts_c2s += dp;
+    }
+    if (bpf_acct_lookup(c->bpf_acct, &k_s2c, &val) == 0) {
+        uint64_t db = val.bytes >= f->acct_s2c_bytes
+                          ? val.bytes - f->acct_s2c_bytes : 0;
+        uint64_t dp = val.pkts >= f->acct_s2c_pkts
+                          ? val.pkts - f->acct_s2c_pkts : 0;
+
+        f->acct_s2c_bytes = val.bytes;
+        f->acct_s2c_pkts = val.pkts;
+        f->bytes_s2c += db;
+        f->pkts_s2c += dp;
+    }
+    if (remove_after) {
+        bpf_acct_delete(c->bpf_acct, &k_c2s);
+        bpf_acct_delete(c->bpf_acct, &k_s2c);
+        f->acct_offloaded = 0;
+    }
+}
+
+void collector_acct_sync(struct collector *c)
+{
+    if (!c || !c->bpf_acct || !c->flows)
+        return;
+    for (uint32_t i = 0; i < c->flows->pool_hi; i++) {
+        struct flow *f = &c->flows->pool[i];
+
+        /* hash==0 是 free 槽（含还没碰过的零页），不能拿它拼键去查 map */
+        if (f->hash && f->acct_offloaded)
+            acct_sync_flow(c, f, 0);
+    }
+}
+
+const char *collector_acct_mode(const struct collector *c)
+{
+    return (c && c->bpf_acct) ? "ebpf" : "pcap";
+}
+
+/* 分类完成后尝试把流放进 TCX 统计旁路：只在已识别应用、TCP/UDP 且本流
+ * 已经有足够包量之后做，避免给短命流白跑两个 map 注册。注册失败就继续
+ * 走用户态逐包计数，不影响识别与统计的正确性。 */
+static void acct_maybe_offload(struct collector *c, struct flow *f)
+{
+    if (!c || !c->bpf_acct || !f || f->acct_offloaded)
+        return;
+    if (f->app_id == 0)
+        return;
+    if (f->key.proto != 6 && f->key.proto != 17)
+        return;
+    if (f->pkts_c2s + f->pkts_s2c < 6)
+        return;
+
+    struct appdpi_acct_key k_c2s, k_s2c;
+
+    make_acct_keys(f, &k_c2s, &k_s2c);
+    /* 自连（同地址同端口）两个方向是同一个键，旁路无法区分方向增量，
+     * 这类流保持逐包计数。 */
+    if (memcmp(&k_c2s, &k_s2c, sizeof(k_c2s)) == 0)
+        return;
+    if (bpf_acct_register(c->bpf_acct, &k_c2s) != 0)
+        return;
+    if (bpf_acct_register(c->bpf_acct, &k_s2c) != 0) {
+        bpf_acct_delete(c->bpf_acct, &k_c2s);
+        return;
+    }
+    f->acct_offloaded = 1;
 }
 
 int64_t collector_span_ms(struct collector *c)
@@ -1093,6 +1235,9 @@ static void flow_emit_settle(struct collector *c, const struct flow *f,
 static void settle_cb(struct flow *f, void *arg)
 {
     struct collector *c = arg;
+    /* 结算前补齐 acct_map 里最后的增量并清理表项。必须在下面所有
+     * stats_*_settle 之前，否则最后一段字节会落不进聚合统计。 */
+    acct_sync_flow(c, f, 1);
     if (debug_on(&dbg_settle, "APPDFI_DEBUG_SETTLE"))
         fprintf(stderr, "settle app=%u bytes=%llu dom='%s'\n",
                 f->app_id, (unsigned long long)flow_bytes(f), f->domain);
@@ -1367,6 +1512,8 @@ static void try_identify(struct collector *c, struct flow *f, const struct pkt_i
             /* 本方向第几个有载荷的包（scan_n 已在上面自增）：与 匹配扫描
              * 的连接结构计数同口径，不含 SYN/纯 ACK。 */
             dctx.pkt_index = (uint32_t)f->scan_n[dir];
+            dctx.flow_id = f->flow_id;
+            dctx.now_ms = ts_ms;
             dctx.rules = c->rf;
             dctx.flow_has_domain = f->domain[0] ? 1 : 0;
             dctx.flow_ja3_known = f->ja3_known;
@@ -1728,12 +1875,17 @@ void collector_feed(struct collector *c, const uint8_t *buf, uint32_t caplen,
                            pi.payload_len, pi.tcp_mss, ts_ms);
     }
 
-    if (to_server) {
-        f->bytes_c2s += wirelen;
-        f->pkts_c2s++;
-    } else {
-        f->bytes_s2c += wirelen;
-        f->pkts_s2c++;
+    /* 已旁路流的普通包不进用户态；ringbuf 只送 TCP FIN/RST 这种收尾信号，
+     * 而这些包在 acct_map 里已经计过一次。这里对它们不再直接累加，等
+     * acct_sync_flow 按差值补，避免每个 TCP 流末尾多算一个包。 */
+    if (!(f->acct_offloaded && key.proto == 6 && (pi.tcp_flags & 0x05))) {
+        if (to_server) {
+            f->bytes_c2s += wirelen;
+            f->pkts_c2s++;
+        } else {
+            f->bytes_s2c += wirelen;
+            f->pkts_s2c++;
+        }
     }
     /* 更新 last_seen 并重挂时间轮（不能直接写 f->last_seen，否则滞留旧桶） */
     flow_touch(c->flows, f, ts_ms);
@@ -1822,6 +1974,10 @@ void collector_feed(struct collector *c, const uint8_t *buf, uint32_t caplen,
      * 本包末尾的 sync 把增量记到新子应用上。 */
     refine_tcp_direction(c, f);
 
+    /* 分类已完成且流已有足够包量：尝试挂到 TCX 只读统计旁路。放在
+     * live sync 之前，后续包就能由内核记账、用户态按差值同步。 */
+    acct_maybe_offload(c, f);
+
     /* 识别结果可能在本包才补齐：把新出现的 app/domain 维度补记到实时
      * 计数。已记过的位直接跳过，正常包只多几条分支。 */
     stats_live_flow_sync(c->st, f);
@@ -1838,6 +1994,16 @@ void collector_feed(struct collector *c, const uint8_t *buf, uint32_t caplen,
 }
 
 #ifndef APPDFI_NO_PCAP
+/* pcap 与 eBPF ringbuf 共用的单包入口：更新抓包时间跨度后喂给解析器。 */
+static void process_raw_pkt(struct collector *c, const uint8_t *data,
+                            uint32_t cap_len, uint32_t wire_len, int64_t ts_ms)
+{
+    if (c->first_ts == 0)
+        c->first_ts = ts_ms;
+    c->last_ts = ts_ms;
+    collector_feed(c, data, cap_len, wire_len, ts_ms, c->dlt);
+}
+
 /* pcap 回调 */
 static void pcap_cb(u_char *user, const struct pcap_pkthdr *h, const u_char *bytes)
 {
@@ -1849,14 +2015,30 @@ static void pcap_cb(u_char *user, const struct pcap_pkthdr *h, const u_char *byt
     if (c->dump)
         pcap_dump((u_char *)c->dump, h, bytes);
     int64_t ts = (int64_t)h->ts.tv_sec * 1000 + h->ts.tv_usec / 1000;
-    if (c->first_ts == 0)
-        c->first_ts = ts;
-    c->last_ts = ts;
-    collector_feed(c, bytes, h->caplen, h->len, ts, c->dlt);
+    process_raw_pkt(c, bytes, h->caplen, h->len, ts);
+}
+
+/* eBPF ringbuf 回调：记录里是完整以太网帧（TCX 挂在 br-lan）。方向由
+ * 报文本身决定，dir 只作诊断。ts_ns 来自 bpf_ktime_get_ns 的单调时钟，
+ * 加打开时算好的偏移还原成与 pcap 路径一致的 epoch 毫秒。 */
+static void acct_pkt_cb(const uint8_t *data, uint32_t cap_len,
+                        uint32_t wire_len, uint64_t ts_ns, uint32_t dir, void *ud)
+{
+    struct collector *c = ud;
+    (void)dir;
+    if (!c || c->stop || !data || cap_len == 0)
+        return;
+    int64_t ts_ms = c->acct_ts_off_ms + (int64_t)(ts_ns / 1000000ULL);
+    process_raw_pkt(c, data, cap_len, wire_len, ts_ms);
 }
 #endif
 
 static struct collector *g_cur;
+
+/* 信号唤醒用 eventfd：空闲时主循环阻塞在 poll() 上，只有靠它才能在
+ * 收到 SIGHUP/SIGINT/SIGTERM/SIGALRM 后立刻醒来。信号处理器里只做
+ * async-signal-safe 的 write，避免信号落在"检查标志"与"poll"之间的竞态。 */
+static int g_sig_efd = -1;
 
 /* SIGHUP 只置标志，真正的重载在主循环里做：信号处理器里不能分配内存，
  * 而重载策略要 malloc */
@@ -1864,6 +2046,10 @@ static volatile sig_atomic_t g_reload;
 
 static void on_signal(int sig)
 {
+    if (g_sig_efd >= 0) {
+        uint64_t v = 1;
+        (void)write(g_sig_efd, &v, sizeof(v));
+    }
     if (sig == SIGHUP) {
         g_reload = 1;
         return;
@@ -1911,6 +2097,39 @@ static int pkt_dlt_from_pcap(int dlt)
     }
 }
 
+/* 在线主循环下一次定时事件还要等多久（毫秒）。-1 = 没有定时事件，可以
+ * 一直阻塞到 fd 可读。tick 与 report 共用一次取时，避免一轮取两遍。 */
+static int online_wait_timeout_ms(const struct collector *c)
+{
+    int timeout_ms = -1;
+
+    if (c->tick_fn || (c->o.report_s > 0 && c->report_fn)) {
+        int64_t now = appdpi_mono_ms();
+        int64_t wait = INT64_MAX;
+
+        if (c->tick_fn) {
+            int64_t rem = c->last_tick + 200 - now;
+
+            if (rem < wait)
+                wait = rem;
+        }
+        if (c->o.report_s > 0 && c->report_fn) {
+            int64_t rem = c->last_report +
+                          (int64_t)c->o.report_s * 1000 - now;
+
+            if (rem < wait)
+                wait = rem;
+        }
+        if (wait <= 0)
+            timeout_ms = 0;
+        else if (wait > INT_MAX)
+            timeout_ms = INT_MAX;
+        else
+            timeout_ms = (int)wait;
+    }
+    return timeout_ms;
+}
+
 int collector_run(struct collector *c)
 {
     char errbuf[PCAP_ERRBUF_SIZE];
@@ -1927,28 +2146,52 @@ int collector_run(struct collector *c)
             LOGE("未指定网卡或 pcap 文件");
             return -1;
         }
-        c->pcap = pcap_create(c->o.iface, errbuf);
-        if (!c->pcap) {
-            LOGE("pcap_create 失败: %s", errbuf);
-            return -1;
+        /* 在线模式优先试 TCX 只读统计旁路。--dump 要用 libpcap 的 dumper
+         * 写链路类型/快照头，旁路路径没有 pcap 句柄，此时直接走 pcap。
+         * 打开失败（内核不支持、无权限、目标文件缺失）都只是回退，不致命。 */
+        if (c->o.ebpf_acct && !(c->o.dump_file && c->o.dump_file[0])) {
+            char err[256] = "";
+
+            c->bpf_acct = bpf_acct_open(c->o.iface, NULL, err, sizeof(err));
+            if (c->bpf_acct) {
+                c->dlt = PKT_DLT_ETHERNET;
+                struct timespec rt = { 0 }, mono = { 0 };
+
+                clock_gettime(CLOCK_REALTIME, &rt);
+                clock_gettime(CLOCK_MONOTONIC, &mono);
+                c->acct_ts_off_ms =
+                    (int64_t)rt.tv_sec * 1000 + rt.tv_nsec / 1000000 -
+                    ((int64_t)mono.tv_sec * 1000 + mono.tv_nsec / 1000000);
+                LOGI("eBPF 统计旁路已启用：%s（采集模式：ebpf）", c->o.iface);
+            } else {
+                LOGI("eBPF 统计旁路未启用（%s），自动回退 libpcap", err);
+            }
         }
-        /* 参数必须在 pcap_activate 之前设置，否则不生效。
-         * 不再开 immediate_mode：它强制逐包交付，CPU 占用高且无必要。 */
-        if (pcap_set_snaplen(c->pcap, c->o.snaplen) != 0 ||
-            pcap_set_promisc(c->pcap, c->o.promisc) != 0 ||
-            pcap_set_timeout(c->pcap, 100) != 0) {
-            LOGE("配置网卡参数失败: %s", pcap_geterr(c->pcap));
-            return -1;
-        }
-        /* 8MB 内核缓冲：批量化交付，降低唤醒频率；失败只告警，不致命 */
-        if (pcap_set_buffer_size(c->pcap, 8 * 1024 * 1024) != 0)
-            LOGW("设置抓包缓冲失败（继续用默认值）: %s", pcap_geterr(c->pcap));
-        if (pcap_activate(c->pcap) < 0) {
-            LOGE("激活网卡失败: %s", pcap_geterr(c->pcap));
-            return -1;
+        if (!c->bpf_acct) {
+            c->pcap = pcap_create(c->o.iface, errbuf);
+            if (!c->pcap) {
+                LOGE("pcap_create 失败: %s", errbuf);
+                return -1;
+            }
+            /* 参数必须在 pcap_activate 之前设置，否则不生效。
+             * 不再开 immediate_mode：它强制逐包交付，CPU 占用高且无必要。 */
+            if (pcap_set_snaplen(c->pcap, c->o.snaplen) != 0 ||
+                pcap_set_promisc(c->pcap, c->o.promisc) != 0 ||
+                pcap_set_timeout(c->pcap, 100) != 0) {
+                LOGE("配置网卡参数失败: %s", pcap_geterr(c->pcap));
+                return -1;
+            }
+            /* 8MB 内核缓冲：批量化交付，降低唤醒频率；失败只告警，不致命 */
+            if (pcap_set_buffer_size(c->pcap, 8 * 1024 * 1024) != 0)
+                LOGW("设置抓包缓冲失败（继续用默认值）: %s",
+                     pcap_geterr(c->pcap));
+            if (pcap_activate(c->pcap) < 0) {
+                LOGE("激活网卡失败: %s", pcap_geterr(c->pcap));
+                return -1;
+            }
         }
     }
-    {
+    if (c->pcap) {
         int pl = pcap_datalink(c->pcap);
         int idlt = pkt_dlt_from_pcap(pl);
         if (idlt < 0) {
@@ -1964,6 +2207,10 @@ int collector_run(struct collector *c)
     /* 留现场：把同样的包再写一份 pcap。放在链路层检查之后、主循环之前，
      * 这样写出的文件一定是我们认识的 DLT */
     if (c->o.dump_file && c->o.dump_file[0]) {
+        if (!c->pcap) {
+            LOGE("打开 dump 文件失败: 当前未启用 libpcap 抓包");
+            return -1;
+        }
         c->dump = pcap_dump_open(c->pcap, c->o.dump_file);
         if (!c->dump) {
             LOGE("打开 dump 文件失败: %s", pcap_geterr(c->pcap));
@@ -1983,86 +2230,196 @@ int collector_run(struct collector *c)
     if (c->o.duration_s > 0)
         alarm((unsigned)c->o.duration_s);
 
-    /* 离线 pcap 一次跑完，没有周期报告的必要；在线抓包用 pcap_dispatch
-     * 配合抓包超时，让循环能按时回到这里做周期报告。 */
+    /* 离线 pcap 一次跑完，没有周期报告的必要；在线抓包用事件驱动循环，
+     * 让重载、tick 与周期报告能按时插入。 */
     int rc = 0;
     if (c->o.pcap_file) {
         rc = pcap_loop(c->pcap, 0, pcap_cb, (u_char *)c);
         if (rc == PCAP_ERROR)
             LOGE("pcap_loop: %s", pcap_geterr(c->pcap));
     } else {
-        /* 非阻塞读 + 退避休眠。pcap_set_timeout 设的块超时在部分设备上
-         * 并不触发（loopback 上实测：完全空闲时 dispatch 一次都不返回），
-         * 后果是改完策略点保存要等到下一个包才重载、面板快照也停更。
-         * 非阻塞后空读一次就回到下面的重载与报告，休眠从 2ms 退避到
-         * 50ms——空闲时每秒只醒 20 次，有流量时一次都不睡。 */
-        {
-            char eb[PCAP_ERRBUF_SIZE];
-
-            eb[0] = '\0';
-            if (pcap_setnonblock(c->pcap, 1, eb) != 0)
-                LOGW("切非阻塞读失败，空闲时重载会延迟：%s", eb);
-        }
-        int idle_us = 2000;
+        g_sig_efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+        if (g_sig_efd < 0)
+            LOGW("创建信号唤醒 eventfd 失败，空闲等待退化为定时轮询: %s",
+                 strerror(errno));
         c->last_report = appdpi_mono_ms();
-        while (!c->stop) {
-            /* 每批最多 128 个包就返回一次，否则高流量下 pcap_dispatch(-1)
-             * 会一直读到超时才回来，周期报告和老化都得不到执行机会。
-             * 返回值 -2 是 pcap_breakloop 打断（SIGHUP/SIGTERM 路径），
-             * 不是错误，别当失败处理。 */
-            if (c->loop_fn)
-                c->loop_fn(c->loop_ud);
-            rc = pcap_dispatch(c->pcap, 128, pcap_cb, (u_char *)c);
-            if (rc == PCAP_ERROR) {
-                LOGE("pcap_dispatch: %s", pcap_geterr(c->pcap));
-                break;
-            }
-            if (rc > 0)
-                idle_us = 2000;
-            else if (rc == 0) {
-                usleep((useconds_t)idle_us);
-                if (idle_us < 50000)
-                    idle_us += 2000;
-            }
-            /* 从这里到下一次 dispatch 是采集线程"不在收包"的那一段：
-             * 重载、200 ms tick、周期报告全在里面。8 MB 环在 2.5G 上只能
-             * 吸收 26.8 ms，超过就会变成 meta.pcap_drop。记下峰值，
-             * 解耦前后用同一个数比较。
-             *
-             * 空闲时的 usleep 不算停采（没有包要收），所以计时从它之后
-             * 才开始。离线回放没有实时停采，不计。 */
-            int64_t gap_t0 = c->o.pcap_file ? 0 : appdpi_mono_us();
+        if (c->bpf_acct) {
+            /* TCX 统计旁路主循环：ringbuf 与信号各占一个可读 fd。
+             * ringbuf 每次最多取 512 条；空了就睡到下一个定时事件或信号。
+             * 周期报告前先把 acct_map 的增量补进 flow，报告看到的是最新值。 */
+            int acct_fd = bpf_acct_fd(c->bpf_acct);
 
-            /* 重载放在 dispatch 之间做：此刻不在 pcap_cb 里，替换策略
-             * 指针不会撞上正在判定的流 */
-            if (g_reload) {
-                g_reload = 0;
-                if (c->reload_fn)
-                    c->reload_fn(c->reload_ud);
-            }
-            /* tick 与 --report 解耦：执行层要靠它把阻断元素推到内核。
-             *
-             * 两个计时器共用一次取时：同一轮 dispatch 之后它们可能都要触发，
-             * 原来各取一次。取时走 vDSO 不算贵，但一轮取两遍没有任何意义，
-             * 而且两个回调看到的时间戳还会差几微秒。 */
-            if (c->tick_fn || (c->o.report_s > 0 && c->report_fn)) {
-                int64_t now = appdpi_mono_ms();
+            while (!c->stop) {
+                if (c->loop_fn)
+                    c->loop_fn(c->loop_ud);
+                int got = bpf_acct_drain(c->bpf_acct, 512, acct_pkt_cb, c);
 
-                if (c->tick_fn && now - c->last_tick >= 200) {
-                    c->last_tick = now;
-                    c->tick_fn(c->tick_ud);
+                if (got <= 0 && !c->stop && !g_reload) {
+                    int timeout_ms = online_wait_timeout_ms(c);
+
+                    if (g_sig_efd < 0 &&
+                        (timeout_ms < 0 || timeout_ms > 200))
+                        timeout_ms = 200;
+                    struct pollfd pfds[2];
+
+                    pfds[0].fd = acct_fd;
+                    pfds[0].events = POLLIN;
+                    pfds[0].revents = 0;
+                    pfds[1].fd = g_sig_efd;
+                    pfds[1].events = POLLIN;
+                    pfds[1].revents = 0;
+                    /* EINTR 说明有信号，直接回到循环顶部检查标志 */
+                    if (poll(pfds, 2, timeout_ms) > 0 &&
+                        g_sig_efd >= 0 && (pfds[1].revents & POLLIN)) {
+                        uint64_t v;
+
+                        (void)read(g_sig_efd, &v, sizeof(v));
+                    }
                 }
-                if (c->o.report_s > 0 && c->report_fn &&
-                    now - c->last_report >= (int64_t)c->o.report_s * 1000) {
-                    c->last_report = now;
-                    c->report_fn(c->report_ud);
+                /* 从这里到下一次 drain 是采集线程"不在收包"的那一段 */
+                int64_t gap_t0 = appdpi_mono_us();
+
+                if (g_reload) {
+                    g_reload = 0;
+                    if (c->reload_fn)
+                        c->reload_fn(c->reload_ud);
+                }
+                if (c->tick_fn || (c->o.report_s > 0 && c->report_fn)) {
+                    int64_t now = appdpi_mono_ms();
+
+                    if (c->tick_fn && now - c->last_tick >= 200) {
+                        c->last_tick = now;
+                        c->tick_fn(c->tick_ud);
+                    }
+                    if (c->o.report_s > 0 && c->report_fn &&
+                        now - c->last_report >=
+                            (int64_t)c->o.report_s * 1000) {
+                        c->last_report = now;
+                        collector_acct_sync(c);
+                        c->report_fn(c->report_ud);
+                    }
+                }
+                if (gap_t0) {
+                    int64_t gap = appdpi_mono_us() - gap_t0;
+
+                    if (gap > 0 && (uint64_t)gap > c->cnt.max_gap_us)
+                        c->cnt.max_gap_us = (uint64_t)gap;
                 }
             }
-            if (gap_t0) {
-                int64_t gap = appdpi_mono_us() - gap_t0;
-                if (gap > 0 && (uint64_t)gap > c->cnt.max_gap_us)
-                    c->cnt.max_gap_us = (uint64_t)gap;
+        } else {
+            /* 非阻塞读 + 事件驱动等待。pcap_set_timeout 设的块超时在部分设备上
+             * 并不触发（loopback 上实测：完全空闲时 dispatch 一次都不返回），
+             * 后果是改完策略点保存要等到下一个包才重载、面板快照也停更。
+             * 非阻塞后空读一次就回到下面的重载与报告；空闲时用 poll() 同时
+             * 等抓包 fd、信号 eventfd 与下一个定时事件，不再固定轮询。
+             * 信号 eventfd 让 SIGHUP/SIGINT 能立刻打断等待。 */
+            {
+                char eb[PCAP_ERRBUF_SIZE];
+
+                eb[0] = '\0';
+                if (pcap_setnonblock(c->pcap, 1, eb) != 0)
+                    LOGW("切非阻塞读失败，空闲时重载会延迟：%s", eb);
             }
+            /* 在线抓包的 selectable fd：poll 等它可读说明有包，醒来直接 dispatch */
+            int pfd_pcap = pcap_get_selectable_fd(c->pcap);
+            int idle_us = 2000;
+
+            while (!c->stop) {
+                /* 每批最多 512 个包就返回一次，减少高吞吐下的循环取时开销；
+                 * 否则 pcap_dispatch(-1) 会一直读到超时才回来，周期报告和老化
+                 * 都得不到执行机会。返回值 -2 是 pcap_breakloop 打断
+                 * （SIGHUP/SIGTERM 路径），不是错误，别当失败处理。 */
+                if (c->loop_fn)
+                    c->loop_fn(c->loop_ud);
+                rc = pcap_dispatch(c->pcap, 512, pcap_cb, (u_char *)c);
+                if (rc == PCAP_ERROR) {
+                    LOGE("pcap_dispatch: %s", pcap_geterr(c->pcap));
+                    break;
+                }
+                if (rc > 0) {
+                    idle_us = 2000;
+                } else if (rc == 0 && !c->stop && !g_reload) {
+                    if (pfd_pcap >= 0) {
+                        /* 距离下一个定时事件还有多少毫秒：两者皆无则一直等，
+                         * 到期或过期就不阻塞（0）。 */
+                        int timeout_ms = online_wait_timeout_ms(c);
+                        struct pollfd pfds[2];
+                        nfds_t nfds = 0;
+
+                        pfds[nfds].fd = pfd_pcap;
+                        pfds[nfds].events = POLLIN;
+                        pfds[nfds].revents = 0;
+                        nfds++;
+                        if (g_sig_efd >= 0) {
+                            pfds[nfds].fd = g_sig_efd;
+                            pfds[nfds].events = POLLIN;
+                            pfds[nfds].revents = 0;
+                            nfds++;
+                        } else if (timeout_ms < 0 || timeout_ms > 200) {
+                            /* 没有 eventfd 时信号唤不醒 poll，最多睡 200ms
+                             * 回来看一次标志，作为退化路径 */
+                            timeout_ms = 200;
+                        }
+                        /* EINTR 说明有信号，直接回到循环顶部检查标志 */
+                        if (poll(pfds, nfds, timeout_ms) > 0 && nfds > 1 &&
+                            (pfds[1].revents & POLLIN)) {
+                            uint64_t v;
+                            (void)read(g_sig_efd, &v, sizeof(v));
+                        }
+                    } else {
+                        /* 平台不提供 selectable fd，保留退避休眠兜底 */
+                        usleep((useconds_t)idle_us);
+                        if (idle_us < 50000)
+                            idle_us += 2000;
+                    }
+                }
+                /* 从这里到下一次 dispatch 是采集线程"不在收包"的那一段：
+                 * 重载、200 ms tick、周期报告全在里面。8 MB 环在 2.5G 上只能
+                 * 吸收 26.8 ms，超过就会变成 meta.pcap_drop。记下峰值，
+                 * 解耦前后用同一个数比较。
+                 *
+                 * 空闲时的 usleep 不算停采（没有包要收），所以计时从它之后
+                 * 才开始。离线回放没有实时停采，不计。 */
+                int64_t gap_t0 = appdpi_mono_us();
+
+                /* 重载放在 dispatch 之间做：此刻不在 pcap_cb 里，替换策略
+                 * 指针不会撞上正在判定的流 */
+                if (g_reload) {
+                    g_reload = 0;
+                    if (c->reload_fn)
+                        c->reload_fn(c->reload_ud);
+                }
+                /* tick 与 --report 解耦：执行层要靠它把阻断元素推到内核。
+                 *
+                 * 两个计时器共用一次取时：同一轮 dispatch 之后它们可能都要触发，
+                 * 原来各取一次。取时走 vDSO 不算贵，但一轮取两遍没有任何意义，
+                 * 而且两个回调看到的时间戳还会差几微秒。 */
+                if (c->tick_fn || (c->o.report_s > 0 && c->report_fn)) {
+                    int64_t now = appdpi_mono_ms();
+
+                    if (c->tick_fn && now - c->last_tick >= 200) {
+                        c->last_tick = now;
+                        c->tick_fn(c->tick_ud);
+                    }
+                    if (c->o.report_s > 0 && c->report_fn &&
+                        now - c->last_report >=
+                            (int64_t)c->o.report_s * 1000) {
+                        c->last_report = now;
+                        collector_acct_sync(c);
+                        c->report_fn(c->report_ud);
+                    }
+                }
+                if (gap_t0) {
+                    int64_t gap = appdpi_mono_us() - gap_t0;
+
+                    if (gap > 0 && (uint64_t)gap > c->cnt.max_gap_us)
+                        c->cnt.max_gap_us = (uint64_t)gap;
+                }
+            }
+        }
+        if (g_sig_efd >= 0) {
+            close(g_sig_efd);
+            g_sig_efd = -1;
         }
     }
 
@@ -2087,6 +2444,7 @@ int collector_run(struct collector *c)
                 n_exp, c->flows->pool_size, c->flows->count);
     return 0;
 }
+
 #endif
 
 void collector_set_flow_cb(struct collector *c, collect_flow_cb fn, void *ud)

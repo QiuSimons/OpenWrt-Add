@@ -42,7 +42,8 @@ test('ci: the signing keys are named in the signing job only, the one job in rel
 	assert.equal(count(CI, 'secrets.'), count(sign, 'secrets.'), 'no other job names a secret');
 	assert.match(sign, /\n {4}environment: release-signing\n/);
 	assert.equal(count(CI, 'environment: release-signing'), 1);
-	assert.ok(sign.includes('\n    needs: build\n    if: ' + TAG_PUSH + '\n'), 'after the build, on a pushed tag only');
+	assert.ok(sign.includes('\n    needs: [build, e2e]\n    if: ' + TAG_PUSH + '\n'), 'after the build and the browser checks, on a pushed tag only');
+	assert.doesNotMatch(job('e2e'), /\n {4}if:|continue-on-error/, 'the browser checks run on a tag too, and count');
 	/* the build: every event, no environment, no secret, and it uploads no index */
 	assert.doesNotMatch(build, /\n {4}(environment|if):|secrets\.|SIGN|packages\.adb|Packages/);
 	const list = steps(build);
@@ -51,6 +52,22 @@ test('ci: the signing keys are named in the signing job only, the one job in rel
 	assert.doesNotMatch(list[2], /\n {8}(if|env):/);
 	assert.match(list[2], /\n {10}dev\/build\/sdk-build\.sh "\$SDK_RELEASE" HEAD\n/);
 	assert.equal(count(build, 'sdk-build.sh'), 1);
+});
+
+/* a skipped test fails nothing: in CI the plugin's tests on the real libuci
+   must run, in a build that no cached older one stands in for */
+test('ci: the unit tests run with ucode on the real libuci, built from pinned revisions, and may not skip it', () => {
+	const checks = job('checks'), script = fs.readFileSync(path.join(__dirname, '..', 'dev', 'ci', 'build-ucode.sh'), 'utf8');
+	assert.match(checks, /\n {8}env:\n(?: {10}.*\n)* {10}VANTAGE_REQUIRE_LIBUCI: '1'\n(?: {10}.*\n)* {8}run: node --test tests\/\n/);
+	assert.ok(job('build').includes('\n    needs: checks\n'));
+	assert.match(script, /^build ucode [^\n]*\\\n(?:[^\n]*\\\n)*[^\n]*-DUCI_SUPPORT=ON /m);
+	/* three sources, each at a full commit that is checked after the fetch */
+	assert.deepEqual(script.match(/^[A-Z]+_REV=.*$/gm).map(l => l.replace(/=[0-9a-f]{40}$/, '')), [ 'LIBUBOX_REV', 'UCI_REV', 'UCODE_REV' ]);
+	assert.match(script, /\n\ttest "\$\(git -C "\$WORK\/\$name" rev-parse HEAD\)" = "\$rev"\n/);
+	/* the cache goes by the script, which holds every revision and option, and the workflow names none */
+	assert.equal(count(checks, "key: ucode-${{ runner.os }}-${{ hashFiles('dev/ci/build-ucode.sh') }}\n"), 1);
+	assert.equal(count(checks, 'dev/ci/build-ucode.sh "$RUNNER_TEMP/ucode" "$RUNNER_TEMP/ucode-src"\n'), 1);
+	assert.doesNotMatch(CI, /_SUPPORT=|UCODE_REV/);
 });
 
 /* The signing job (review finding 24, second round): a fresh machine with

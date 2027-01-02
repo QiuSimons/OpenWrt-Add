@@ -73,7 +73,7 @@ start_service() {
 	local log_ip log_flow log_syslog log_dir log_keep
 	local oui_file
 	local linklocal
-	local medium_hookers
+	local medium_hookers medium_consensus ebpf_acct
 	local log_app log_domain log_peer log_dns
 	local log_ip_enabled log_flow_enabled log_app_enabled
 	local log_domain_enabled log_peer_enabled log_dns_enabled
@@ -115,6 +115,12 @@ start_service() {
 	# 中置信 hooker（[hookers_medium] 段）。默认关：低置信判据可能归错
 	# 应用，按应用的阻断/限速会波及正常流量。保存/重载后生效。
 	config_get_bool medium_hookers main medium_hookers 0
+	# 中置信特征多流共识门控，默认开；只有中置信特征开启时才会写进引擎配置。
+	config_get_bool medium_consensus main medium_consensus 1
+	# eBPF 旁路计量（完整版默认开）。Lite 版没有旁路路径，不读也不写。
+	if [ "$lite" != "1" ]; then
+		config_get_bool ebpf_acct main ebpf_acct 1
+	fi
 	# 流表容量：0 交给引擎按可用内存自动定（见 flow_auto_max）。不在 shell 里
 	# 另算一遍——内存口径只该有一个来源，两份实现必然漂移。
 	config_get max_flows main max_flows '0'
@@ -284,6 +290,7 @@ start_service() {
 			printf 'series-interval = %s\n' "$series_interval"
 			printf 'async-ctl = %s\n' "$async_ctl"
 			if [ "$lite" != "1" ]; then
+				printf 'ebpf-acct = %s\n' "$ebpf_acct"
 				printf 'block-mode = %s\n' "$block_mode"
 				printf 'block-timeout = %s\n' "$block_to"
 				printf 'nft-table = %s\n' "$block_table"
@@ -294,6 +301,7 @@ start_service() {
 			fi
 			if [ "$medium_hookers" = "1" ]; then
 				printf 'medium-hookers = 1\n'
+				printf 'medium-consensus = %s\n' "$medium_consensus"
 			fi
 			# 地理库是可选的。配置开了但文件还没下载时，跳过而不是让服务
 			# 起不来。覆盖表排在前面：先给的源优先命中。db 里可以写多个

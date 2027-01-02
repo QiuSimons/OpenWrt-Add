@@ -250,6 +250,7 @@ V:1.3.9-r1
 EOF`;
 		fs.writeFileSync(apkPath, `#!/bin/sh
 echo "apk $*" >> ${JSON.stringify(callsLog)}
+[ ! -f "$0.$1.sh" ] || . "$0.$1.sh"
 ${delay}
 case "$1" in
 update)
@@ -283,6 +284,7 @@ exit 1
 		fs.writeFileSync(listFile, listOut);
 		fs.writeFileSync(opkgPath, `#!/bin/sh
 echo "opkg $*" >> ${JSON.stringify(callsLog)}
+[ ! -f "$0.$1.sh" ] || . "$0.$1.sh"
 case "$1" in
 update)
 	echo "Downloading https://anothadev.github.io/luci-theme-vantage/24.10/Packages.gz"
@@ -326,7 +328,7 @@ exit 1
 	const workerSrc = patchCommon(fs.readFileSync(WORKER, 'utf8'))
 		.replace(/^const APK_WORLD = .*$/m, 'const APK_WORLD = ' + JSON.stringify(apkWorld) + ';')
 		.replace(/^const LUCI_TMP = .*$/m, 'const LUCI_TMP = ' + JSON.stringify(tmpDir) + ';')
-		.replace(/^const LUCI_MODCACHE = .*$/m, 'const LUCI_MODCACHE = ' + JSON.stringify(modCache) + ';');
+		.replace(/^const CHECK_TIMEOUT_S = 300;$/m, 'const CHECK_TIMEOUT_S = ' + (opts.timeout ?? 300) + ';');
 	fs.writeFileSync(workerUc, workerSrc, { mode: 0o755 });
 
 	const libDir = UCODE && path.join(path.dirname(UCODE), '../lib/ucode');
@@ -337,6 +339,7 @@ exit 1
 	const pluginUc = path.join(dir, 'luci.vantage.updater.uc');
 	const pluginSrc = patchCommon(fs.readFileSync(PLUGIN, 'utf8'))
 		.replace(/^const WORKER = .*$/m, 'const WORKER = ' + JSON.stringify(workerWrapper) + ';')
+		.replace(/^const SH = .*$/m, 'const SH = ' + JSON.stringify(opts.pluginSh ?? '/bin/sh') + ';')
 		.replace(/^const APK_REPO_FILE = .*$/m, 'const APK_REPO_FILE = ' + JSON.stringify(path.join(etc, 'apk/repositories')) + ';')
 		.replace(/^const APK_REPO_DIR = .*$/m, 'const APK_REPO_DIR = ' + JSON.stringify(path.join(etc, 'apk/repositories.d')) + ';')
 		.replace(/^const OPKG_CONF_FILE = .*$/m, 'const OPKG_CONF_FILE = ' + JSON.stringify(path.join(etc, 'opkg.conf')) + ';')
@@ -360,8 +363,11 @@ exit 1
 		return call('call', 'status');
 	};
 
+	/* shell the fake package manager runs first when called with this command */
+	const on = (command, script) => fs.writeFileSync(path.join(bin, mgr + '.' + command + '.sh'), script + '\n');
+
 	return {
-		dir, tmpDir, modCache, stateDir, callsLog, call, waitDone,
+		dir, tmpDir, modCache, stateDir, callsLog, call, waitDone, on, db: mgr === 'apk' ? apkDb : opkgDb,
 		cleanup: () => fs.rmSync(dir, { recursive: true, force: true })
 	};
 }
@@ -564,9 +570,10 @@ test('updater e2e (apk / 25.12): list, read-only status, check, upgrade, cache c
 			'apk upgrade -- luci-theme-vantage luci-app-vantage'
 		]);
 
-		/* cache cleanup removed only regular LuCI cache files, never symlinks or unrelated files */
+		/* cache cleanup removed only regular files of LuCI's index cache in /tmp itself, never symlinks, unrelated
+		   files or anything inside a directory there */
 		assert.equal(fs.existsSync(path.join(sb.tmpDir, 'luci-indexcache.en.json')), false, 'indexcache removed');
-		assert.equal(fs.existsSync(path.join(sb.modCache, 'mod.bin')), false, 'modulecache file removed');
+		assert.equal(fs.existsSync(path.join(sb.modCache, 'mod.bin')), true, 'nothing below /tmp/luci-modulecache removed');
 		assert.equal(fs.existsSync(victim), true, 'symlink target untouched');
 		assert.equal(fs.lstatSync(path.join(sb.tmpDir, 'luci-indexcache.sym')).isSymbolicLink(), true, 'indexcache symlink untouched');
 		assert.equal(fs.lstatSync(path.join(sb.modCache, 'sym.bin')).isSymbolicLink(), true, 'modulecache symlink untouched');
@@ -650,7 +657,7 @@ test('updater e2e: exit zero with one unchanged target reports a partial upgrade
 		assert.equal(sb.call('call', 'check').ok, true);
 		const checked = await sb.waitDone();
 		assert.equal(checked.upgradable, 2);
-		const cache = path.join(sb.modCache, 'module');
+		const cache = path.join(sb.tmpDir, 'luci-indexcache.0000abcd.json');
 		fs.writeFileSync(cache, 'old');
 		assert.equal(sb.call('call', 'upgrade', { confirmation: checked.confirmation }).ok, true);
 		const st = await sb.waitDone();
@@ -884,6 +891,318 @@ test('updater e2e: update failure with empty index fails cleanly; busy lock and 
 	}
 });
 
+/* What a package manager leaves running, and how much it prints: real
+   processes, since this is about what the kernel keeps for them. */
+const sleepMs = ms => new Promise(r => setTimeout(r, ms));
+const alive = pid => {
+	try { process.kill(pid, 0); } catch (e) { return false; }
+	/* a killed orphan may wait for init to collect it */
+	try { return !/^State:\s+Z/m.test(fs.readFileSync('/proc/' + pid + '/status', 'utf8')); } catch (e) { return false; }
+};
+const pidIn = file => +fs.readFileSync(file, 'utf8');
+
+for (const mgr of [ 'apk', 'opkg' ]) {
+	test('updater ' + mgr + ': a stalled download ends with its package manager when the time is up, and the updater is free again', { skip: NO_UCODE }, async () => {
+		const sb = setupSandbox(mgr, { timeout: 1 });
+		const pidFile = path.join(sb.dir, 'download.pid');
+		try {
+			/* the download is a child of the package manager, with a child of its own */
+			sb.on('update', `echo "Downloading, slowly"
+sh -c 'sleep 300 & echo $! > ${pidFile}; wait' &
+wait`);
+			assert.equal(sb.call('call', 'check').ok, true);
+			const st = await sb.waitDone(8000);
+			assert.equal(st.busy, false, 'nothing holds the lock on');
+			assert.equal(st.status, 'failed', 'a refresh cut off halfway leaves lists nobody has checked');
+			assert.equal(st.error, 'update_failed');
+			assert.equal(st.confirmation, null);
+			assert.match(st.log, /Downloading, slowly\n/, 'what it said until then is kept');
+			assert.match(st.log, /update was stopped: not done after 1 seconds/);
+			for (let i = 0; i < 50 && alive(pidIn(pidFile)); i++) await sleepMs(20);
+			assert.equal(alive(pidIn(pidFile)), false, 'the download is gone too');
+			assert.deepEqual(fs.readdirSync(sb.stateDir).sort(), [ 'lock', 'log', 'state.json' ], 'no pipe or answer left behind');
+			fs.unlinkSync(path.join(sb.dir, 'bin', mgr + '.update.sh'));
+			assert.equal(sb.call('call', 'check').ok, true, 'the next check starts');
+			assert.equal((await sb.waitDone()).status, 'done');
+		} finally {
+			if (fs.existsSync(pidFile) && alive(pidIn(pidFile))) process.kill(pidIn(pidFile), 'SIGKILL');
+			sb.cleanup();
+		}
+	});
+
+	test('updater ' + mgr + ': a service started by an upgrade runs on, still able to write, and does not hold the updater', { skip: NO_UCODE }, async () => {
+		const sb = setupSandbox(mgr);
+		const pidFile = path.join(sb.dir, 'service.pid'), beat = path.join(sb.dir, 'service.beat');
+		try {
+			sb.on('upgrade', `sh -c 'while :; do echo "service output"; echo x >> ${beat}; sleep 0.1; done' & echo $! > ${pidFile}`);
+			assert.equal(sb.call('call', 'check').ok, true);
+			const { confirmation } = await sb.waitDone();
+			assert.equal(sb.call('call', 'upgrade', { confirmation }).ok, true);
+			const st = await sb.waitDone(8000);
+			assert.equal(st.busy, false);
+			assert.equal(st.status, 'done');
+			assert.match(st.log, /Upgrading /);
+			const before = fs.statSync(beat).size;
+			await sleepMs(1500);
+			assert.equal(alive(pidIn(pidFile)), true, 'not ended with the upgrade, nor by writing after it');
+			assert.ok(fs.statSync(beat).size > before, 'and not stuck');
+			assert.equal(sb.call('call', 'check').ok, true);
+			assert.equal((await sb.waitDone(8000)).status, 'done');
+		} finally {
+			if (fs.existsSync(pidFile)) process.kill(pidIn(pidFile), 'SIGKILL');
+			sb.cleanup();
+		}
+	});
+}
+
+/* 10 MiB on each of stdout and stderr, and the command ends well only if every write did */
+const FLOOD = "head -c 10485760 /dev/zero | tr '\\0' 'x' || exit 90\nhead -c 10485760 /dev/zero | tr '\\0' 'y' >&2 || exit 91\necho 'end of the flood'";
+const MAX_OUTPUT = 524288;
+async function biggestWhile(sb, run) {
+	const most = { log: 0, 'query.out': 0 };
+	let on = true;
+	const look = (async () => {
+		while (on) {
+			for (const f of Object.keys(most))
+				try { most[f] = Math.max(most[f], fs.statSync(path.join(sb.stateDir, f)).size); } catch (e) {}
+			await sleepMs(5);
+		}
+	})();
+	const res = await run();
+	on = false;
+	await look;
+	return { most, res };
+}
+
+for (const mgr of [ 'apk', 'opkg' ]) {
+	test('updater ' + mgr + ': output is bounded while it is written; a flooded check authorizes nothing, a flooded upgrade still completes', { skip: NO_UCODE }, async () => {
+		const sb = setupSandbox(mgr);
+		const job = async (action, request) => {
+			assert.equal(sb.call('call', action, request).ok, true);
+			return sb.waitDone(30000);
+		};
+		try {
+			sb.on('update', FLOOD);
+			let { most, res } = await biggestWhile(sb, () => job('check'));
+			assert.ok(most.log > MAX_OUTPUT && most.log < MAX_OUTPUT + 1024, 'the log: ' + most.log);
+			assert.equal(res.status, 'failed');
+			assert.equal(res.error, 'update_failed');
+			assert.equal(res.confirmation, null);
+			assert.match(res.log, /The log is full/);
+
+			/* the answer's first part names the packages: it must not pass for the whole */
+			fs.unlinkSync(path.join(sb.dir, 'bin', mgr + '.update.sh'));
+			const query = mgr === 'apk' ? 'query' : 'list';
+			sb.on(query, mgr === 'apk'
+				? "printf '%s' '[ { \"name\": \"luci-theme-vantage\", \"version\": \"1.3.9-r1\" } ]'\nhead -c 10485760 /dev/zero | tr '\\0' ' '; exit 0"
+				: "echo 'luci-theme-vantage - 1.3.9-r1 - Theme'\nhead -c 10485760 /dev/zero | tr '\\0' 'x'; exit 0");
+			({ most, res } = await biggestWhile(sb, () => job('check')));
+			assert.ok(most['query.out'] <= MAX_OUTPUT + 1, 'the answer: ' + most['query.out']);
+			assert.equal(res.status, 'failed');
+			assert.equal(res.error, 'query_failed');
+			assert.equal(res.confirmation, null);
+			assert.equal(fs.existsSync(path.join(sb.stateDir, 'query.out')), false);
+			fs.unlinkSync(path.join(sb.dir, 'bin', mgr + '.' + query + '.sh'));
+
+			const { confirmation } = await job('check');
+			assert.ok(confirmation);
+			sb.on('upgrade', FLOOD);
+			({ most, res } = await biggestWhile(sb, () => job('upgrade', { confirmation })));
+			assert.ok(most.log > MAX_OUTPUT && most.log < MAX_OUTPUT + 1024, 'the log: ' + most.log);
+			assert.equal(res.status, 'done', 'not ended by a closed pipe or a file limit');
+			assert.equal(res.exit_code, 0);
+			assert.equal(res.upgraded.length, 2);
+		} finally {
+			sb.cleanup();
+		}
+	});
+}
+
+test('updater e2e: the page gets the end of a long log, where the failure is told', { skip: NO_UCODE }, () => {
+	const sb = setupSandbox('opkg');
+	try {
+		fs.mkdirSync(sb.stateDir, { mode: 0o700 });
+		const log = path.join(sb.stateDir, 'log');
+		fs.writeFileSync(log, 'Downloading a list\n'.repeat(4312) + 'Signature check failed.\n', { mode: 0o600 });
+		assert.ok(fs.statSync(log).size > 80 * 1024);
+		const shown = sb.call('call', 'status').log;
+		assert.ok(shown.endsWith('Downloading a list\nSignature check failed.\n'));
+		assert.ok(shown.length <= 16384);
+		fs.writeFileSync(log, 'short\n');
+		assert.equal(sb.call('call', 'status').log, 'short\n', 'a log shorter than that whole');
+	} finally {
+		sb.cleanup();
+	}
+});
+
+for (const mgr of [ 'apk', 'opkg' ]) {
+	test('updater ' + mgr + ': the package database counts only when read to its end', { skip: NO_UCODE }, async () => {
+		const LIMIT = 4194304;
+		const sb = setupSandbox(mgr);
+		const small = fs.readFileSync(sb.db, 'utf8');
+		/* Vantage's packages first: a part of it would name them all the same */
+		const sized = n => small + (mgr === 'apk' ? 'P:filler\nV:1-r0\nF:' : 'Package: filler\nConffiles:').padEnd(n - small.length - 1, 'x') + '\n';
+		try {
+			fs.writeFileSync(sb.db, sized(LIMIT));
+			assert.equal(fs.statSync(sb.db).size, LIMIT);
+			assert.equal(sb.call('call', 'status').inventory, 'complete', 'exactly at the limit');
+			assert.equal(sb.call('call', 'check').ok, true);
+			const ok = await sb.waitDone();
+			assert.equal(ok.status, 'done');
+			assert.ok(ok.confirmation);
+			const calls = () => fs.readFileSync(sb.callsLog, 'utf8').trim().split('\n').length;
+			const before = calls();
+
+			const without = [ [ 'oversized', () => fs.writeFileSync(sb.db, sized(LIMIT + 1)) ], [ 'unreadable', () => fs.unlinkSync(sb.db) ] ];
+			for (const [ state, make ] of without) {
+				make();
+				const st = sb.call('call', 'status');
+				assert.equal(st.inventory, state);
+				assert.equal(st.confirmation, null, state);
+				assert.deepEqual(st.packages, [], state + ': no part of it is shown as the whole');
+				assert.deepEqual(sb.call('call', 'upgrade', { confirmation: ok.confirmation }), { ok: false, error: 'inventory' });
+			}
+			assert.equal(sb.call('call', 'check').ok, true);
+			const st = await sb.waitDone();
+			assert.equal(st.status, 'failed');
+			assert.equal(st.error, 'inventory');
+			assert.equal(st.confirmation, null);
+			assert.match(st.log, /package database is unreadable/);
+			fs.writeFileSync(sb.db, sized(LIMIT + 1));
+			assert.equal(sb.call('call', 'check').ok, true);
+			assert.match((await sb.waitDone()).log, /package database is oversized/);
+			assert.equal(calls(), before, 'the package manager is not even asked');
+		} finally {
+			sb.cleanup();
+		}
+	});
+}
+
+test('updater e2e: installed versions that cannot be read after an upgrade leave it unconfirmed, not failed or repeatable', { skip: NO_UCODE }, async () => {
+	const sb = setupSandbox('opkg');
+	try {
+		assert.equal(sb.call('call', 'check').ok, true);
+		const { confirmation } = await sb.waitDone();
+		sb.on('upgrade', `echo "Upgrading $*"; rm -f ${JSON.stringify(sb.db)}; exit 0`);
+		assert.equal(sb.call('call', 'upgrade', { confirmation }).ok, true);
+		const st = await sb.waitDone();
+		assert.equal(st.status, 'failed');
+		assert.equal(st.error, 'unconfirmed');
+		assert.equal(st.confirmation, null);
+	} finally {
+		sb.cleanup();
+	}
+});
+
+/* A directory where the new file would be written stands in for RAM that is
+   full: put() fails at the same place. */
+const blockState = sb => `mkdir -p ${JSON.stringify(path.join(sb.stateDir, 'state.json.new'))}`;
+
+test('updater e2e: an upgrade whose result cannot be saved reads as unconfirmed, with the new versions, and is not offered again', { skip: NO_UCODE }, async () => {
+	const sb = setupSandbox('opkg');
+	try {
+		assert.equal(sb.call('call', 'check').ok, true);
+		const { confirmation } = await sb.waitDone();
+		sb.on('upgrade', blockState(sb));
+		assert.equal(sb.call('call', 'upgrade', { confirmation }).ok, true);
+		for (let i = 0; i < 100 && !/1\.3\.9-r1[\s\S]*1\.3\.9-r1/.test(fs.readFileSync(sb.db, 'utf8')); i++) await sleepMs(20);
+		await sleepMs(300);
+		/* past the seconds a worker has to take the lock */
+		const file = path.join(sb.stateDir, 'state.json'), state = JSON.parse(fs.readFileSync(file, 'utf8'));
+		assert.equal(state.status, 'running', 'the result was not saved');
+		fs.writeFileSync(file, JSON.stringify({ ...state, started_at: state.started_at - 60 }));
+		const st = sb.call('call', 'status');
+		assert.equal(st.busy, false);
+		assert.equal(st.status, 'failed');
+		assert.equal(st.error, 'unconfirmed');
+		assert.deepEqual(st.packages.map(p => p.installed), [ '1.3.9-r1', '1.3.9-r1' ], 'what is installed now');
+		assert.equal(st.confirmation, null);
+		assert.equal(sb.call('call', 'upgrade', { confirmation }).ok, false);
+		fs.rmdirSync(path.join(sb.stateDir, 'state.json.new'));
+		assert.equal(sb.call('call', 'check').ok, true);
+		const next = await sb.waitDone();
+		assert.equal(next.status, 'done');
+		assert.equal(next.upgradable, 0);
+		assert.equal(fs.readFileSync(sb.callsLog, 'utf8').match(/opkg upgrade/g).length, 1, 'installed once');
+	} finally {
+		sb.cleanup();
+	}
+});
+
+test('updater e2e: no upgrade starts when its state cannot be saved', { skip: NO_UCODE }, async () => {
+	const sb = setupSandbox('opkg');
+	try {
+		assert.equal(sb.call('call', 'check').ok, true);
+		const { confirmation } = await sb.waitDone();
+		sb.on('list', blockState(sb));
+		assert.equal(sb.call('call', 'upgrade', { confirmation }).ok, true);
+		for (let i = 0; i < 100 && !fs.existsSync(path.join(sb.stateDir, 'state.json.new')); i++) await sleepMs(20);
+		await sleepMs(300);
+		assert.doesNotMatch(fs.readFileSync(sb.callsLog, 'utf8'), /opkg upgrade/);
+	} finally {
+		sb.cleanup();
+	}
+});
+
+test('updater e2e: a worker that could not be launched leaves no job behind', { skip: NO_UCODE }, () => {
+	const sb = setupSandbox('apk', { pluginSh: '/bin/false' });
+	try {
+		assert.deepEqual(sb.call('call', 'check'), { ok: false, error: 'launch_failed' });
+		const st = sb.call('call', 'status');
+		assert.equal(st.busy, false);
+		assert.equal(st.status, 'failed');
+		assert.equal(st.error, 'launch_failed');
+		assert.deepEqual(sb.call('call', 'check'), { ok: false, error: 'launch_failed' }, 'and not busy');
+	} finally {
+		sb.cleanup();
+	}
+});
+
+test('updater e2e: another page asking for the status is no job', { skip: NO_UCODE }, async () => {
+	const sb = setupSandbox('apk');
+	try {
+		assert.equal(sb.call('call', 'check').ok, true);
+		await sb.waitDone();
+		/* the lock as a status call holds it, read from the plugin itself */
+		const mode = /\bf\.lock\('(\w+)'\)/.exec(fs.readFileSync(PLUGIN, 'utf8'))[1];
+		const ready = path.join(sb.dir, 'probe.ready');
+		const other = spawn(UCODE, ucodeArgs().concat([ '-e',
+			`import { open, writefile } from 'fs'; let f = open(${JSON.stringify(path.join(sb.stateDir, 'lock'))}, 're'); if (f.lock('${mode}') === true) { writefile(${JSON.stringify(ready)}, '1'); sleep(5000); }`
+		]), { stdio: 'ignore' });
+		try {
+			for (let i = 0; i < 150 && !fs.existsSync(ready); i++) await sleepMs(20);
+			assert.ok(fs.existsSync(ready));
+			assert.equal(sb.call('call', 'status').busy, false);
+		} finally {
+			other.kill('SIGKILL');
+			await new Promise(r => other.on('exit', r));
+		}
+	} finally {
+		sb.cleanup();
+	}
+});
+
+test('updater e2e: a signature that cannot be fetched is named when it was the Vantage feed\'s, and only then', { skip: NO_UCODE }, async () => {
+	const lost = 'Signature file download failed.\nRemove wrong Signature file.\n';
+	for (const [ opts, status, error ] of [
+		[ { updateRc: 1, listOut: '' }, 'failed', 'signature_failed' ],
+		/* another feed's, one that is not signed: opkg drops that feed and says so at every update */
+		[ { updateRc: 1 }, 'done', null ]
+	]) {
+		const sb = setupSandbox('opkg', opts);
+		try {
+			fs.writeFileSync(path.join(sb.dir, 'bin/opkg.warning'), lost);
+			assert.equal(sb.call('call', 'check').ok, true);
+			const st = await sb.waitDone();
+			assert.equal(st.status, status);
+			assert.equal(st.error, error);
+			assert.equal(st.feed_warning, status === 'done');
+		} finally {
+			sb.cleanup();
+		}
+	}
+});
+
 /* ------------------------------------------- 3. View & stylesheet contract */
 
 test('updater.css: every theme token exists in vantage.css and has a fallback', () => {
@@ -1061,6 +1380,28 @@ test('updater.js view: renders table, two-step confirmation, polling, reload ban
 	assert.equal(m.inst.el.statePill.textContent, 'Failed');
 	assert.match(m.inst.el.banners.textContent, /Some packages did not reach the versions shown/);
 	assert.doesNotMatch(m.inst.el.banners.textContent, /Vantage packages were upgraded/);
+
+	/* how the upgrade ended is not known: no success, no "try again" */
+	m = await mount({
+		manager: 'apk', feed_configured: true, busy: false, status: 'failed', action: 'upgrade', inventory: 'complete',
+		error: 'unconfirmed', upgraded: [], confirmation: null,
+		packages: [ { name: 'luci-app-vantage', installed: '1.3.9-r1', available: '1.3.9-r1', upgradable: false } ]
+	});
+	assert.equal(m.inst.el.statePill.textContent, 'Failed');
+	assert.match(m.inst.el.banners.textContent, /ended without a saved result/);
+	assert.match(m.inst.el.tableBody.textContent, /1\.3\.9-r1/);
+	assert.equal(m.inst.el.upgradeBtn.disabled, true);
+
+	/* the package database not read whole: said once, and not as "no packages" */
+	for (const error of [ null, 'inventory' ]) {
+		m = await mount({
+			manager: 'apk', feed_configured: true, busy: false, status: error ? 'failed' : 'idle', action: null,
+			inventory: 'oversized', error, upgraded: [], confirmation: null, packages: []
+		});
+		assert.equal(m.inst.el.banners.textContent.split('could not be read in full').length - 1, 1);
+		assert.equal(m.inst.el.emptyNote.hidden, true);
+		assert.equal(m.inst.el.upgradeBtn.disabled, true);
+	}
 
 	m = await mount({
 		manager: 'opkg', feed_configured: true, busy: false, status: 'failed', action: 'check',

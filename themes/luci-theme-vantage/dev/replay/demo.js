@@ -59,6 +59,20 @@
                     "NAT-PMP <port> <proto>" miniupnpd writes itself is
                     kept); addresses as everywhere
     SSH key fingerprints (SHA256:/MD5: in logs) -> a fixed placeholder
+    keys            (base64: WireGuard's, SSH public keys, in any text)
+                    -> other bytes in the same form, per key; the comment
+                    of an SSH public key as a client name
+    WireGuard       (luci.wireguard getWgInstances) peer names as client
+                    names, an endpoint's host name -> host<n>.example.net;
+                    the interface's own name is kept, as elsewhere
+    access points   (vantage.collector report, luci.vantage.pair status)
+                    their names, the routers' and those in pairing codes
+                    as client names
+    provider tiles  (vantage.tile.<id> status) the Tailscale tile's
+                    devices as client names; any other text of an item's
+                    text and rows that does not look technical ->
+                    "text-<n>". Title, note and labels are the provider's
+                    own words (docs/TILES.md) and stay
     serial numbers (serial, serial_number, sn keys) are removed; "Serial :"
     lines, SerialNumber: and serial=/sn= pairs in text are zeroed
     uci free text   (default-deny) every string under an option that is not
@@ -77,6 +91,7 @@
    and board name (that is the product), interface names, firmware
    versions, counters, rates and signal values. */
 
+const crypto = require('crypto');
 const checker = require('../../security-tests/check_private_addresses');
 
 const REDACTED = '<redacted>';
@@ -84,6 +99,9 @@ const REDACTED = '<redacted>';
    itself for NAT-PMP and PCP maps: only its words and numbers */
 const UPNP_CTX = 'luci.upnp get_status';
 const UPNP_OWN_DESCR = /^(NAT-PMP|PCP) (\d{1,5} (tcp|udp)|(tcp|udp) \d{1,5})$/i;
+const WG_CTX = 'luci.wireguard getWgInstances', TAILNET_CTX = 'vantage.tile.tailnet status', TILE_CTX = /^vantage\.tile\.\S+ status$/;
+/* replies whose `name` fields are names people gave their devices */
+const NAMED_CTX = new Set([ WG_CTX, 'vantage.collector report', 'luci.vantage.pair status' ]);
 const AP_HOSTNAME = 'vantage-ap';
 const DEMO_COUNTRY = 'US';
 const DEMO_ZONENAME = 'UTC', DEMO_TIMEZONE = 'UTC0';
@@ -195,6 +213,9 @@ class Pseudonymiser {
 		this.freeform = new Map();       /* real free text (uci) -> placeholder */
 		this.freeCount = new Map();
 		this.upnpDescrs = new Map();     /* real UPnP map description -> placeholder */
+		this.tileTexts = new Map();      /* real text of a provider tile -> placeholder */
+		this.keys = new Map();           /* base64 key -> demo key */
+		this.demoKeys = new Set();
 	}
 
 	/* every value this pseudonymiser produces (kept as is when seen again) */
@@ -219,7 +240,7 @@ class Pseudonymiser {
 		for (const m of s.matchAll(EUI_BARE)) if (/^[0-9a-f]{6}fffe[0-9a-f]{6}$/i.test(m[1])) this.mac(euiToMac(m[1]));
 		if (/mac|bssid/i.test(s)) for (const line of s.split('\n')) for (const m of line.matchAll(checker.MAC_BARE))
 			if (checker.MAC_CONTEXT.test(line.slice(0, m.index))) this.mac(m[1]);
-		for (const n of checker.logHostnames(s)) this.name(n, 'host');
+		for (const n of checker.logHostnames(s).concat(checker.keyNames(s))) this.name(n, 'host');
 	}
 
 	name(real, kind) {
@@ -302,6 +323,7 @@ class Pseudonymiser {
 				this.learnText(k);
 				if (ctx === 'umdns hosts' && v && typeof v === 'object') this.name(k, 'host');
 				if (ctx === 'luci-rpc getDUIDHints') this.duid(k);
+				if (ctx === WG_CTX && v && Array.isArray(v.peers)) this.structNames.add(k);
 				this.learn(v, k, ctx);
 			}
 			return;
@@ -315,6 +337,9 @@ class Pseudonymiser {
 		else if (key === 'wps_device_name' || key === 'device_name') this.name(x, 'device');
 		else if (key === 'name' && /^(luci-rpc (getHostHints|getDHCPLeases)|dhcp ipv[46]leases|uci dhcp)$/.test(ctx)) this.name(x, 'host');
 		else if ((key === 'ifname' || key === 'device' || key === 'l3_device') && /^[A-Za-z0-9_.@-]{1,32}$/.test(x)) this.structNames.add(x);
+		else if (key === 'name' && NAMED_CTX.has(ctx)) { if (!this.structNames.has(x)) this.name(x, 'host'); }
+		else if (key === 'endpoint' && ctx === WG_CTX) { const h = checker.endpointHost(x); if (h) this.placeholder('endpoint', h); }
+		else if (key === 'rows' && ctx === TAILNET_CTX) { if (checker.DEVICE_LABEL.test(x)) this.name(x, 'host'); }
 		else if (ctx === 'network.rrdns lookup') this.name(x, 'fqdn');
 		else if (ctx === UPNP_CTX && key === 'host_hint') this.name(x, 'host');
 		else if (key === 'signature') {
@@ -336,6 +361,40 @@ class Pseudonymiser {
 		if (!v || UPNP_OWN_DESCR.test(v)) return real;
 		if (!this.upnpDescrs.has(v)) this.upnpDescrs.set(v, 'Port map ' + (this.upnpDescrs.size + 1));
 		return this.upnpDescrs.get(v);
+	}
+
+	/* a name from a field that holds nothing else: also one the mapping did
+	   not take (too short, a generic word) */
+	label(real) {
+		const v = real.trim();
+		return !v || this.structNames.has(real) ? real : this.names.get(v.replace(/\.$/, '').toLowerCase()) || 'device';
+	}
+
+	/* a provider tile's text or cell: shown as it came from whatever the
+	   provider reads, so replaced unless it looks technical (as uci free
+	   text, but only there: a cell may be a common word) */
+	tileText(real) {
+		const mapped = this.text(real);
+		if (this.technical(mapped) || !/[\p{L}\p{N}]/u.test(mapped)) return mapped;
+		if (!this.tileTexts.has(real)) this.tileTexts.set(real, 'text-' + (this.tileTexts.size + 1));
+		return this.tileTexts.get(real);
+	}
+
+	/* a key in base64: as long and of the same type, its bytes others (an
+	   SSH key keeps its header, which names the type) */
+	key(real) {
+		if (this.demoKeys.has(real)) return real;
+		if (!this.keys.has(real)) {
+			const b = Buffer.from(real, 'base64'), id = b.toString('hex', 19, 27), n = this.keys.size;
+			const head = !real.startsWith('AAAA') ? 0 : b.indexOf('ssh-ed25519') === 4 ? 19 : Math.min(4 + b.readUInt32BE(0), b.length);
+			for (let at = head, i = 0; at < b.length; at += 32, i++) crypto.createHash('sha256').update(`vantage-demo key ${n} ${i}`).digest().copy(b, at);
+			const demo = b.toString('base64').replace(/=+$/, '') + /=*$/.exec(real)[0];
+			this.keys.set(real, demo);
+			this.demoKeys.add(demo);
+			/* the first eight bytes, which the access points add-on puts in a key's comment */
+			if (head === 19) { this.names.set(id, b.toString('hex', 19, 27)); this.literalRe = null; }
+		}
+		return this.keys.get(real);
 	}
 
 	/* uci free text found by learnFreeform(): one placeholder per original,
@@ -361,7 +420,7 @@ class Pseudonymiser {
 	/* after the address/name mapping: does v look technical rather than
 	   like something a person typed? */
 	technical(v) {
-		if (v === '' || v === REDACTED || this.isDemo(v)) return true;
+		if (v === '' || v === REDACTED || this.isDemo(v) || this.demoKeys.has(v)) return true;
 		if (/^[-+]?\d+(\.\d+)?$|^0x[0-9a-f]+$/i.test(v)) return true;
 		if (/^(on|off|yes|no|true|false|enabled|disabled|auto|none|any|all|default|\*)$/i.test(v)) return true;
 		if (v.startsWith('/') && !/\s/.test(v)) return true;
@@ -549,6 +608,9 @@ class Pseudonymiser {
 	text(s) {
 		if (typeof s !== 'string' || !s) return s;
 		s = s.replace(/\b(SHA256:[A-Za-z0-9+/=]{16,}|MD5:(?:[0-9a-f]{2}:){15}[0-9a-f]{2})/gi, FINGERPRINT);
+		/* before the names: letters inside a key are none */
+		s = s.replace(checker.KEY_B64, m => this.key(m));
+		s = s.replace(checker.PAIRING_CODE, (m, head, name) => head + this.label(name));
 		/* serial numbers in text */
 		s = s.replace(/^([ \t]*Serial(?:[ \t]*Number)?[ \t]*:[ \t]*)\S.*$/gmi, '$10000000000000000');
 		s = s.replace(/\b(serial(?:_?(?:number|no))?|SerialNumber|iSerial|sn)([ \t]*[=:][ \t]*)("?)([^\s",;]+)\3/gi, (m, k, sep, q) => `${k}${sep}${q}0000000000${q}`);
@@ -609,6 +671,8 @@ class Pseudonymiser {
 		/* a host hint the mapping could not take as a name (too short, a
 		   generic word) is none */
 		if (ctx === UPNP_CTX && key === 'host_hint') return this.names.get(x.trim().replace(/\.$/, '').toLowerCase()) || null;
+		if (key === 'name' && NAMED_CTX.has(ctx)) return this.label(x);
+		if ((key === 'text' || key === 'rows') && TILE_CTX.test(ctx)) return this.tileText(x);
 		if (key === 'country' && this.countries.has(x)) return DEMO_COUNTRY;
 		if (key === 'zonename') return DEMO_ZONENAME;
 		if (key === 'timezone') return DEMO_TIMEZONE;
@@ -653,7 +717,7 @@ function pseudonymiseStore(store, mirror, argsKey) {
 	if (mirror) {
 		let ids = new Map();
 		try { ids = checker.mirrorIdentifiers(mirror); } catch (e) {}
-		for (const [ v, kind ] of ids) if (kind !== 'public IPv4') p.name(v, kind === 'SSID' ? 'ssid' : kind === 'WPS device name' ? 'device' : 'host');
+		for (const [ v, kind ] of ids) if (kind !== 'public IPv4' && kind !== 'key') p.name(v, kind === 'SSID' ? 'ssid' : kind === 'WPS device name' ? 'device' : 'host');
 	}
 	/* uci free text, once every name is known */
 	for (const [ key, reply ] of store.exact) {
@@ -680,16 +744,15 @@ function pseudonymiseStore(store, mirror, argsKey) {
 		return { result: [ r.result[0] ].concat(r.result.length > 1 ? [ p.uciReply(r.result[1], String(args.config || ''), args) ] : []) };
 	};
 
-	const exact = new Map();
-	for (const [ key, r ] of store.exact) exact.set(rekey(key), uciCtx(key) ? uciReply(r, key) : reply(r, ctxOf(key)));
-	store.exact = exact;
-	/* loose (same object/method) replies: the rewritten exact reply they came from */
-	const byOrig = new Map();
-	for (const [ key, r ] of store.exact) byOrig.set(r, key);
-	for (const [ lk, r ] of store.loose) {
-		const k = byOrig.get(r);
-		store.loose.set(lk, k ? exact.get(rekey(k)) : reply(r, lk.replace('\0', ' ')));
+	/* loose (same object/method) replies are exact ones, by reference:
+	   each the same one rewritten */
+	const exact = new Map(), rewritten = new Map();
+	for (const [ key, r ] of store.exact) {
+		rewritten.set(r, uciCtx(key) ? uciReply(r, key) : reply(r, ctxOf(key)));
+		exact.set(rekey(key), rewritten.get(r));
 	}
+	store.exact = exact;
+	for (const [ lk, r ] of store.loose) store.loose.set(lk, rewritten.get(r) || reply(r, lk.replace('\0', ' ')));
 	const series = new Map(), seriesLoose = new Map();
 	for (const [ key, rows ] of store.series) series.set(rekey(key), rows.map(r => p.value(r, undefined, ctxOf(key))));
 	for (const [ lk, key ] of store.seriesLoose) seriesLoose.set(lk, rekey(key));

@@ -397,10 +397,11 @@ with duplicate `interface` entries.
 ### Where it shows and how it is chosen
 
 - **WAN card:** keeps the kernel's IPv4 route weight tag where it is and
-  adds one line below the address: health dot, role and share (`"70% IPv4"`
-  when `share4` and `share6` differ, `"70% IPv6"` when only `share6` is
-  present). Hovering shows provenance (`"70% of new connections, reported
-  by Linkpool (lpool)"`).
+  adds one line below the address: health dot, role and share (`"70%"`
+  when `share4` and `share6` are equal, `"70% IPv4"` when they differ or
+  only `share4` is present, `"70% IPv6"` when only `share6` is). Hovering
+  shows provenance (`"70% of new connections, reported by Linkpool
+  (lpool)"`).
 - **Uplink drawer:** lists role, connection share (both address families
   when they differ), catalogue-translated `note` and `"Reported by
   Linkpool (lpool)"`, visible on phones without hovering.

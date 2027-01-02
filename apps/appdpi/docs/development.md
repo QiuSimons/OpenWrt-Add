@@ -24,7 +24,8 @@ private/            本地私有资料（已忽略，不提交）
 ## 本地构建与检查
 
 ```sh
-make
+make                    # 完整版
+make appdpi-lite        # 精简版
 sh scripts/build-bpf.sh --check
 sh -n scripts/*.sh
 python3 scripts/ci-matrix.py --mode core --arch all --sdk all
@@ -36,6 +37,9 @@ python3 scripts/ci-matrix.py --mode common --sdk all
 ```sh
 sh scripts/build-bpf.sh
 ```
+
+`scripts/build-bpf.sh` 会同时编译 `appdpi_tc.o` 与 `appdpi_acct.o` 两个对象（分别用于
+TC 分类器与统计旁路），`--check` 用于校验预编译对象是否与源码一致。
 
 ## 构建辅助工具
 
@@ -52,11 +56,13 @@ sh scripts/build-bpf.sh
 | `scripts/ci-matrix.py` | 生成 common / core 构建矩阵 |
 | `scripts/prepare-ci-data.sh` | 准备地理库与 CDN 数据 |
 | `scripts/gen-cdn-data.sh` | 生成 CDN 服务商库 |
+| `scripts/gen-oui-data.sh` | 生成 OUI MAC 厂商库数据 |
+| `scripts/sdk-setup.sh` | 准备 OpenWrt SDK 构建环境 |
 | `scripts/sdk-build.sh` | 在 OpenWrt SDK 中构建通用包或核心包 |
 | `scripts/build-feed.sh` | 从 Release 产物生成并校验 opkg / apk 签名软件源 |
 | `scripts/build-plugin.sh` | 本地 SDK 全量构建 |
 | `scripts/build-luci.sh` | 仅重建 LuCI 相关包 |
-| `scripts/build-bpf.sh` | 编译/校验 eBPF 分类器对象 |
+| `scripts/build-bpf.sh` | 编译/校验 eBPF 分类器与统计旁路对象 |
 | `scripts/data-update.sh`、`scripts/update-geoip.sh`、`scripts/pkg-install.sh` | 设备端数据包更新与安装辅助 |
 
 ## 数据与工作流

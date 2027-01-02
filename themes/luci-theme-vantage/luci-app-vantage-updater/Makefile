@@ -3,6 +3,8 @@
 # from within LuCI (System -> Vantage Updates). Runs apk (OpenWrt 25.12) or
 # opkg (OpenWrt 24.10) against the already-configured signed repository,
 # strictly limited to installed luci-(theme|app|i18n)-vantage* packages.
+# Its state, log and lock are in /var/run/vantage-updater (RAM); after an
+# upgrade it clears LuCI's index cache in /tmp.
 # Admin-only ACL group (luci-app-vantage-updater); zero changes to core
 # Vantage ACLs.
 #
@@ -13,7 +15,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-vantage-updater
-PKG_VERSION:=1.5.2
+PKG_VERSION:=1.5.3
 PKG_RELEASE:=1
 PKG_LICENSE:=GPL-3.0-or-later
 

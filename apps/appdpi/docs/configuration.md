@@ -8,7 +8,7 @@ OpenWrt 下引擎由 `/etc/config/appdpi` 配置，修改后执行：
 /etc/init.d/appdpi restart
 ```
 
-配置分为 `main`、`log`、`persist`、`block`、`geoip`、`cdn` 与 `qos` 等节。
+配置分为 `main`、`log`、`persist`、`block`、`geoip`、`cdn`、`qos`、`oui` 与 `alias` 等节。
 
 ### main
 
@@ -16,6 +16,7 @@ OpenWrt 下引擎由 `/etc/config/appdpi` 配置，修改后执行：
 |---|---|---|
 | `enabled` | `1` | 服务总开关 |
 | `iface` | `auto` | 采集网卡；`auto` 自动探测 LAN 接口 |
+| `ebpf_acct` | `1` | 仅完整版：启用 LAN 口 TCX 只读 eBPF 统计旁路；不支持自动回退 `libpcap`。设为 `0` 强制走 `libpcap`；`appdpi-lite` 忽略该选项 |
 | `rulepack` | `/etc/appdpi/appdpi.rulepack` | 规则库路径 |
 | `userpack` | `/etc/appdpi/user.rulepack` | 用户自定义应用包 |
 | `urlpack` | `/etc/appdpi/appdpi.urlpack` | 域名库路径 |
@@ -23,7 +24,7 @@ OpenWrt 下引擎由 `/etc/config/appdpi` 配置，修改后执行：
 | `traffic_max` | `20000` | 流量日志条数上限，`0` 不限 |
 | `async_ctl` | `1` | 控制面在独立线程执行报告与下发 |
 | `idle` | `0` | 流空闲老化秒数；`0` 按协议默认值（TCP 1200 / UDP 200） |
-| `output` | `/var/run/appdpi/status.json` | 状态快照路径 |
+| `output` | `/var/run/appdpi/status.json` | 在线模式仅用于推导 `ctl.sock` 所在运行目录（默认 `/var/run/appdpi/ctl.sock`），不再定时落盘 `status.json`/`devices.json`/`ips.json`；该项已从 LuCI 设置页移除 |
 | `fact_cap` | `4096` | 事实集容量，范围 256–65536；结算期按关系聚合，容量满时按应用公平淘汰（每个应用保底 2 条已结算关系）；影响关系明细弹窗与设备页域名库应用行可取的历史关系，不是显示上限。明细统一通过 `appdpi facts query` 按需查询 |
 | `total_max` | `200` | 流量详情每张总表最多显示行数，范围 1–1000 |
 | `memory_max` | `0` | 内存软上限（MB），0=关闭；用于自动流表容量，超限时回收 GeoIP 文件页缓存与闲置重组块，不丢活跃流或规则 |
@@ -35,6 +36,7 @@ OpenWrt 下引擎由 `/etc/config/appdpi` 配置，修改后执行：
 | `snaplen` | `2048` | 抓包截断长度（字节） |
 | `linklocal` | `0` | 是否显示 `fe80::` 链路本地地址 |
 | `medium_hookers` | `0` | 是否加载规则包 `[hookers_medium]` 段的中置信判据。开启后更多应用可被识别，但低置信判据可能把流量归到错误应用，按应用的阻断/限速可能波及正常流量；部分原本计入 PCDN 行为检测的流量会被命名而移出该统计。保存/重载后生效 |
+| `medium_consensus` | `1` | 启用中置信特征多流投票防误判：120 秒内同一对端、同一端口的多条流命中才采纳；LuCI 设置页仅在勾选 `medium_hookers` 时联动显示 |
 
 ### log
 
@@ -116,6 +118,32 @@ uci commit appdpi
 | `wan_iface` | 可选上行接口 |
 | `wan_mbps` | 上行接口带宽（Mbps） |
 
+### oui
+
+| 选项 | 默认值 | 说明 |
+|---|---|---|
+| `file` | `/etc/appdpi/oui.txt` | OUI 厂商库文件；配合 `appdpi-oui` 数据包展示设备制造商，未安装时不显示 |
+
+```sh
+config oui 'oui'
+    option file '/etc/appdpi/oui.txt'
+```
+
+### alias
+
+设备自定义备注名，可定义多个 `alias` 节。`key` 优先绑定 MAC，无 MAC 时回退 IP；`name` 为备注名；修改即时生效，无需重启引擎。
+
+| 选项 | 说明 |
+|---|---|
+| `key` | 设备标识：优先匹配 MAC，无 MAC 时回退 IP |
+| `name` | 设备备注名 |
+
+```sh
+config alias
+    option key 'aa:bb:cc:dd:ee:ff'
+    option name '客厅电视'
+```
+
 ## 命令行常用选项
 
 运行 `./appdpi` 或 `./appdpi capture` 可查看完整选项。常用参数：
@@ -127,7 +155,7 @@ uci commit appdpi
 --pcap <文件>          离线回放 pcap
 --iface <网卡>         在线抓包
 --persist <目录>       持久化目录
---out <文件>           输出状态快照 JSON
+--out <文件>           离线回放输出结果；在线模式仅用于推导 ctl.sock 目录
 --json                 输出 JSON Lines
 --geoip <文件>         地理库
 --cdn <文件>           CDN 服务商库
@@ -155,7 +183,7 @@ appdpi custom rm --id 3000
 
 ## 状态与持久化文件
 
-- `/var/run/appdpi/status.json`：引擎周期输出的状态快照，采用原子替换写入。
+- `/var/run/appdpi/`：在线模式仅包含 `appdpi.conf`（`0600`）与 `ctl.sock`（`0600`），不再产生 `status.json`/`devices.json`/`ips.json`。
 - `/etc/appdpi/state/`：策略、通道、对象组、时段与运行期日志。
 - `<persist>/series/`：按天存储的趋势采样点。
 - `<persist>/traffic/`：按天存储的流量日志 JSON Lines。

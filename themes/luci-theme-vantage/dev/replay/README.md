@@ -543,6 +543,10 @@ mirror and consistent within a run:
 | DUIDs in text (`DUID ...`, `duid=`, `client-id`) | `0004 00005e0053xx...` |
 | a recorded RPC error (its message and data are the device's own text) | the code is kept, the message is `Recorded error`, the data is dropped |
 | UPnP port maps (`luci.upnp get_status`): `host_hint`; `descr`, the text a client's software chose for its map | a client name, like other clients' (none where it is too short or a generic word to map); `Port map <n>`, one per original, in that reply only (miniupnpd's own `NAT-PMP <port> <proto>` is kept); internal addresses like all others |
+| WireGuard peers' names (`luci.wireguard getWgInstances`); names of access points and routers (`vantage.collector report`, `luci.vantage.pair status`, pairing codes); devices of the Tailscale tile; the comment of an SSH public key | client names, one per original (`device` where it is too short or a generic word to map) |
+| a WireGuard endpoint's host name | `host<n>.example.net` |
+| base64 keys in any text: WireGuard's and SSH public keys | other bytes in the same form, one per original; a key's id in an `authorized_keys` comment goes with it |
+| provider tiles (`vantage.tile.<id> status`): any other text in an item's `text` or `rows` that doesn't look technical | `text-<n>`; title, note and labels are kept (the provider's own words) |
 | `Serial :` lines, `SerialNumber:`, `serial=`/`sn=` in text | zeros |
 | uci free text (default-deny): any string under an option not known to be technical (`description`, `notes`, firewall rule `name`, uhttpd `commonname`/`location`/`organization`, NTP servers outside `*.pool.ntp.org`/`*.openwrt.org`, ...) unless it looks technical itself | `<option>-<n>` or `host<n>.example.net`, also where the same text appears elsewhere (nft comments, logs); fw4's default rule names and the `luci` config are kept |
 
@@ -551,7 +555,8 @@ firmware and kernel versions, counters, rates, signal and noise values.
 
 Names are found the way `security-tests/check_private_addresses.js` finds
 mirror identifiers (its list is merged in: names with spaces and quotes,
-WPS names from hostapd client signatures, names from DHCP log lines).
+WPS names from hostapd client signatures, names from DHCP log lines,
+WireGuard peers, access points and tailnet devices).
 `node --test tests/` asks every recorded call through a demo-mode store when
 the mirror is present and requires zero findings from the checker's
 detectors and zero recorded identifiers or replaced originals, in any

@@ -12,6 +12,7 @@ appdpi version
 | 子命令 | 用途 |
 |---|---|
 | `capture` | 实时抓包或回放 pcap，输出识别与统计结果 |
+| `snapshot` | 在线获取实时状态快照（JSON） |
 | `series` | 查询历史趋势数据 |
 | `cdn` | 查询 CDN 服务商库 |
 | `geoip` | 查询 IP 地理信息 |
@@ -27,6 +28,8 @@ appdpi version
 | `urlpack` | 查看域名库内容 |
 | `facts` | 通过本地 Unix 域套接字按需查询历史关系明细 |
 
+`appdpi-lite` 禁用以下控制面子命令：`policy`、`sched`、`channel`、`object`、`rate`、`trafficlog`、`flow`。
+
 ## 离线回放
 
 ```sh
@@ -36,7 +39,7 @@ appdpi version
     --json
 ```
 
-输出状态到文件：
+`--out` 在离线 `--pcap` 回放时写出完整结果文件：
 
 ```sh
 ./appdpi capture --pcap capture.pcap \
@@ -70,6 +73,20 @@ appdpi version
 - `--cdn <文件>`：附加 CDN 归属
 - `--block-mode nft|none`：阻断模式
 - `--log-dir <目录>`、`--log-http <地址>`、`--log-syslog <地址>`：日志外发目标
+- `--ebpf-acct[=0|1]`：仅完整版，启用 LAN 口 TCX 只读 eBPF 统计旁路（默认 `1`）；设为 `0` 强制走 `libpcap`，不支持自动回退；`appdpi-lite` 忽略
+- `--medium-consensus[=0|1]`：启用中置信特征多流投票防误判（默认 `1`）
+
+在线模式下 `--out` 仅用于推导 `ctl.sock` 所在目录（默认 `/var/run/appdpi/ctl.sock`），不会写出状态文件；离线 `--pcap` 回放时 `--out` 写出完整结果文件。
+
+## 实时状态快照
+
+```sh
+appdpi snapshot [--output /var/run/appdpi/status.json] [--section all|meta]
+```
+
+`appdpi snapshot` 是在线排障以及脚本/agent 获取实时状态的推荐接口：通过本地控制套接字在毫秒级返回统一 JSON，包含 `meta`、`devices`、`ips` 与所有 `traffic_*` 表。`--section meta` 只返回元信息。完整版与 `appdpi-lite` 均支持该命令。
+
+`--output` 默认 `/var/run/appdpi/status.json`，仅用于推导 `ctl.sock` 所在运行目录（默认 `/var/run/appdpi/ctl.sock`）。
 
 ## 配置文件
 
@@ -92,7 +109,7 @@ appdpi facts query --output /var/run/appdpi/status.json \
     --app 5 --domain example.com --limit 100
 ```
 
-`--output` 默认 `/var/run/appdpi/status.json`，并据此推导 `ctl.sock` 路径。`--app`、`--domain`、`--peer`、`--dev` 均可选，过滤条件为精确匹配；`--limit` 默认 `256`，上限 `2048`。命令把服务端返回的 JSONL 原样写到标准输出，与服务端通信超时为 2 秒，正常查询在 20 ms 内完成。没有周期报告（`--report 0`）或离线 `--pcap` 回放模式不启动套接字。
+`--output` 默认 `/var/run/appdpi/status.json`，并据此推导 `ctl.sock` 路径。支持的过滤参数包括 `--app`、`--domain`、`--peer`、`--dev`、`--port`、`--proto`、`--url`、`--region`、`--isp`，均可选，过滤条件为精确匹配；`--limit` 默认 `256`，上限 `2048`。命令把服务端返回的 JSONL 原样写到标准输出，与服务端通信超时为 2 秒，正常查询在 20 ms 内完成。没有周期报告（`--report 0`）或离线 `--pcap` 回放模式不启动套接字。
 
 ## 规则查询
 

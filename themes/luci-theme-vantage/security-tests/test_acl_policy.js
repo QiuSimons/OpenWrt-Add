@@ -651,6 +651,7 @@ function checkPluginSource(src) {
 	   kernel's crash records in pstore (luci.vantage crash): listed, each
 	   dmesg record read up to PSTORE_MAX and its mtime taken (stat) */
 	assert.match(src, /^const THERMAL = '\/sys\/class\/thermal';$/m);
+	assert.match(src, /^const HWMON = '\/sys\/class\/hwmon';$/m);
 	assert.match(src, /^const NET = '\/sys\/class\/net';$/m);
 	assert.match(src, /^const BOARD = '\/etc\/board\.json';$/m);
 	assert.match(src, /^const PSTORE = '\/sys\/fs\/pstore';$/m);
@@ -663,9 +664,12 @@ function checkPluginSource(src) {
 	assert.match(src, /^const PROC_SCAN_MAX = 2048; /m);
 	assert.match(src, /^const CMDLINE_MAX = 64; /m);
 	assert.match(src, /^const RE_PID = \/\^\[0-9\]\+\$\/;$/m);
+	assert.match(src, /^const RE_HWMON = \/\^hwmon\[0-9\]\{1,3\}\$\/;$/m);
+	assert.match(src, /^const RE_TEMP_INPUT = \/\^temp\(\[0-9\]\{1,2\}\)_input\$\/;$/m);
+	assert.match(src, /^const RE_HWMON_LABEL = \/\^\[A-Za-z0-9 _\.:\\\/-\]\{1,40\}\$\/;$/m);
 	const fsCalls = [ ...src.matchAll(/\b(lsdir|readfile|access|stat)\(([^,)]*)/g) ].map(m => m[1] + '(' + m[2]);
-	assert.ok(fsCalls.length >= 15, 'found the fs calls');
-	for (const c of fsCalls) assert.match(c, /^(lsdir\(THERMAL$|readfile\(THERMAL \+ '\/' \+ n \+ '\/(temp|type)'|lsdir\(NET$|readfile\(NET \+ '\/' \+ n \+ '\/brforward'|readfile\(BOARD|readfile\(OFFLOAD_REFCNT|readfile\(CONFIG_FILE|access\(CONFIG_OVERRIDE|access\(NET \+ '\/' \+ dev \+ '\/phy80211'|access\(NET \+ '\/' \+ d \+ '\/(brforward|phy80211)'|lsdir\(PSTORE$|readfile\(PSTORE \+ '\/' \+ n$|stat\(PSTORE \+ '\/' \+ n|access\(INIT_DIR \+ '\/' \+ id|access\(PROXY_TMP \+ '\/' \+ id \+ '\/bin'|access\(PROXY_VAR \+ '\/' \+ id \+ '\/bin'|lsdir\(PROC_DIR$|readfile\(PROC_DIR \+ '\/' \+ entry \+ '\/cmdline')$/, c);
+	assert.ok(fsCalls.length >= 20, 'found the fs calls');
+	for (const c of fsCalls) assert.match(c, /^(lsdir\(THERMAL$|readfile\(THERMAL \+ '\/' \+ n \+ '\/(temp|type)'|lsdir\(HWMON$|lsdir\(HWMON \+ '\/' \+ h$|readfile\(HWMON \+ '\/' \+ h \+ '\/name'|readfile\(HWMON \+ '\/' \+ h \+ '\/' \+ f$|readfile\(HWMON \+ '\/' \+ h \+ '\/temp' \+ m\[1\] \+ '_label'|lsdir\(NET$|readfile\(NET \+ '\/' \+ n \+ '\/brforward'|readfile\(BOARD|readfile\(OFFLOAD_REFCNT|readfile\(CONFIG_FILE|access\(CONFIG_OVERRIDE|access\(NET \+ '\/' \+ dev \+ '\/phy80211'|access\(NET \+ '\/' \+ d \+ '\/(brforward|phy80211)'|lsdir\(PSTORE$|readfile\(PSTORE \+ '\/' \+ n$|stat\(PSTORE \+ '\/' \+ n|access\(INIT_DIR \+ '\/' \+ id|access\(PROXY_TMP \+ '\/' \+ id \+ '\/bin'|access\(PROXY_VAR \+ '\/' \+ id \+ '\/bin'|lsdir\(PROC_DIR$|readfile\(PROC_DIR \+ '\/' \+ entry \+ '\/cmdline')$/, c);
 	/* pstore: only the dmesg records' names, at most MAX_RECORDS of them
 	   and PSTORE_MAX bytes each; stat only for the record's mtime */
 	assert.deepEqual([ ...src.matchAll(/^.*\b(PSTORE|stat)\b.*$/gm) ].map(m => m[0].trim()).filter(l => !l.startsWith('//')), [
@@ -724,10 +728,13 @@ function checkPluginSource(src) {
 	assert.ok(src.includes("\nfunction plain_dev(d) {\n\treturn !access(NET + '/' + d + '/brforward') && !access(NET + '/' + d + '/phy80211');\n}\n"), 'plain_dev() is its one line, whole');
 	/* each path constant only in its definition and those calls, so no
 	   `let BOARD = ...` can shadow one; board.json read up to BOARD_MAX */
-	for (const [ name, uses ] of [ [ 'THERMAL', 4 ], [ 'NET', 6 ], [ 'BOARD', 2 ], [ 'OFFLOAD_REFCNT', 2 ], [ 'INIT_DIR', 2 ], [ 'PROC_DIR', 3 ], [ 'PROXY_TMP', 3 ], [ 'PROXY_VAR', 3 ], [ 'PROXY_PROC_SERVICES', 2 ] ])
+	for (const [ name, uses ] of [ [ 'THERMAL', 4 ], [ 'HWMON', 6 ], [ 'NET', 6 ], [ 'BOARD', 2 ], [ 'OFFLOAD_REFCNT', 2 ], [ 'INIT_DIR', 2 ], [ 'PROC_DIR', 3 ], [ 'PROXY_TMP', 3 ], [ 'PROXY_VAR', 3 ], [ 'PROXY_PROC_SERVICES', 2 ] ])
 		assert.equal([ ...src.matchAll(new RegExp('\\b' + name + '\\b', 'g')) ].length, uses, `${name}: its definition and its ${uses - 1} fs calls${REWORD}`);
 	assert.match(src, /^const BOARD_MAX = 65536; /m);
 	assert.match(src, /\breadfile\(BOARD, BOARD_MAX\)/, 'board.json read with its bound');
+	assert.match(src, /\breadfile\(HWMON \+ '\/' \+ h \+ '\/name', 64\)/, 'hwmon name read with its bound');
+	assert.match(src, /\breadfile\(HWMON \+ '\/' \+ h \+ '\/' \+ f, 16\)/, 'hwmon temp read with its bound');
+	assert.match(src, /\breadfile\(HWMON \+ '\/' \+ h \+ '\/temp' \+ m\[1\] \+ '_label', 64\)/, 'hwmon label read with its bound');
 	assert.match(src, /\breadfile\(PROC_DIR \+ '\/' \+ entry \+ '\/cmdline', CMDLINE_MAX\)/, 'proc cmdline read with its bound');
 	assert.match(src, /\breadfile\(OFFLOAD_REFCNT, 16\)/, 'offload refcnt read with its bound');
 
@@ -752,10 +759,11 @@ function checkPluginSource(src) {
 	const body = src.replace(/^.*\bcursor\b.*$/gm, '').replace(OVERRIDE, '');
 	assert.match(src, /^const CONFIG = 'vantage';$/m);
 	assert.match(src, /^const CONFIG_FILE = '\/etc\/config\/vantage';$/m);
-	const once = [ 'let text = readfile(CONFIG_FILE);', 'if (!uci.load(CONFIG_FILE))', 'if (readfile(CONFIG_FILE) != text)' ];
+	const once = [ 'let text = readfile(CONFIG_FILE, CONFIG_BYTES + 1);', 'if (length(text) > CONFIG_BYTES || !uci.load(CONFIG_FILE))', 'if (readfile(CONFIG_FILE, CONFIG_BYTES + 1) != text)' ];
+	assert.match(src, /^const CONFIG_BYTES = 524288;/m, 'the names are read with a bound');
 	assert.deepEqual([ ...src.matchAll(/^.*\bCONFIG_FILE\b.*$/gm) ].map(m => m[0].trim()), [ "const CONFIG_FILE = '/etc/config/vantage';" ].concat(once, once),
 		`CONFIG_FILE: its definition, and twice its read, its load and its second read${REWORD}`);
-	assert.deepEqual([ ...src.matchAll(/^.*\btext\b.*$/gm) ].map(m => m[0].trim()).filter(l => !l.startsWith('//')), [ once[0], once[2], once[0], once[2] ], `"text" is the names' file as read, compared and nothing else${REWORD}`);
+	assert.deepEqual([ ...src.matchAll(/^.*\btext\b.*$/gm) ].map(m => m[0].trim()).filter(l => !l.startsWith('//')), [ ...once, ...once ], `"text" is the names' file as read, measured, compared and nothing else${REWORD}`);
 	const calls = [ ...body.matchAll(/\buci\b(?:\.(\w+)\(([^,)]*))?/g) ];
 	assert.ok(calls.length >= 5, 'found the uci calls');
 	for (const m of calls) assert.equal(m[2], (m[1] === 'load') ? 'CONFIG_FILE' : 'CONFIG', `"${m[0]}": "uci" may appear only as uci.load(CONFIG_FILE) and uci.<method>(CONFIG, ...)${REWORD}`);
@@ -888,16 +896,18 @@ test('the plugin source rules catch writes, other configs and calls, and names p
 		'third cursor': add('let w = cursor(); w.load(\'network\');'),
 		'write through wl': add('wl.set(WIRELESS, \'x\', \'encryption\', \'none\');'),
 		'wl by reference': add('let w2 = wl;'),
-		'uci by reference': plugin.replace('\tif (!uci.load(CONFIG_FILE))\n', '\tlet u = uci; u.set(\'wireless\', \'x\', \'encryption\', \'none\');\n\tif (!uci.load(CONFIG_FILE))\n'),
-		'uci on wireless': plugin.replace('\tif (!uci.load(CONFIG_FILE))\n', '\tif (!uci.load(WIRELESS))\n'),
-		'the names loaded by name, with what others staged': plugin.replace('\tif (!uci.load(CONFIG_FILE))\n', '\tif (!uci.load(CONFIG))\n'),
+		'uci by reference': plugin.replace('\tif (length(text) > CONFIG_BYTES || !uci.load(CONFIG_FILE))\n', '\tlet u = uci; u.set(\'wireless\', \'x\', \'encryption\', \'none\');\n\tif (!uci.load(CONFIG_FILE))\n'),
+		'uci on wireless': plugin.replace('\tif (length(text) > CONFIG_BYTES || !uci.load(CONFIG_FILE))\n', '\tif (!uci.load(WIRELESS))\n'),
+		'the names loaded by name, with what others staged': plugin.replace('\tif (length(text) > CONFIG_BYTES || !uci.load(CONFIG_FILE))\n', '\tif (!uci.load(CONFIG))\n'),
 		'another file loaded as the names': plugin.replace('const CONFIG_FILE = \'/etc/config/vantage\';', 'const CONFIG_FILE = \'/etc/config/wireless\';'),
-		'the names\' path given another value': plugin.replace('\tif (!uci.load(CONFIG_FILE))\n', '\tCONFIG_FILE = \'/etc/config/wireless\';\n\tif (!uci.load(CONFIG_FILE))\n'),
+		'the names\' path given another value': plugin.replace('\tif (length(text) > CONFIG_BYTES || !uci.load(CONFIG_FILE))\n', '\tCONFIG_FILE = \'/etc/config/wireless\';\n\tif (!uci.load(CONFIG_FILE))\n'),
 		'a revert, which drops what others staged': plugin.replace('\tif (!uci.commit(CONFIG))\n', '\tif (!uci.commit(CONFIG) && uci.revert(CONFIG))\n'),
 		'a section added under a made-up name': plugin.replace('ok = uci.set(CONFIG, sid, kind);', 'sid = uci.add(CONFIG, kind);'),
-		'another file read as the names\' text': plugin.replace('\tlet text = readfile(CONFIG_FILE);\n', '\tlet text = readfile(\'/etc/shadow\');\n'),
+		'another file read as the names\' text': plugin.replace('\tlet text = readfile(CONFIG_FILE, CONFIG_BYTES + 1);\n', '\tlet text = readfile(\'/etc/shadow\');\n'),
 		'the names\' text passed on': plugin.replace('\tif (!uci.commit(CONFIG))\n', '\tif (!uci.commit(CONFIG) && text)\n'),
-		'a commit without the second read': plugin.replace('\tif (readfile(CONFIG_FILE) != text)\n\t\treturn null;\n', ''),
+		'the names read without a bound': plugin.replace('let text = readfile(CONFIG_FILE, CONFIG_BYTES + 1);', 'let text = readfile(CONFIG_FILE);'),
+		'a file of the names cut short taken for the whole': plugin.replace('length(text) > CONFIG_BYTES || ', ''),
+		'a commit without the second read': plugin.replace('\tif (readfile(CONFIG_FILE, CONFIG_BYTES + 1) != text)\n\t\treturn null;\n', ''),
 		'the override looked for elsewhere': plugin.replace('const CONFIG_OVERRIDE = \'/var/run/uci/vantage\';', 'const CONFIG_OVERRIDE = \'/var/run/vantage\';'),
 		'the names written underneath an override': plugin.replace('\tif (access(CONFIG_OVERRIDE))\n', '\tif (false)\n'),
 		'nw on wireless': plugin.replace('nw.load(NETWORK)', 'nw.load(WIRELESS)'),
@@ -912,6 +922,9 @@ test('the plugin source rules catch writes, other configs and calls, and names p
 		'a whole defaults section passed on': plugin.replace('sw = true;', 'sw = s;'),
 		'unbounded refcnt read': plugin.replace('readfile(OFFLOAD_REFCNT, 16)', 'readfile(OFFLOAD_REFCNT)'),
 		'shadowed refcnt': plugin.replace('\tlet ref = trim(', '\tlet OFFLOAD_REFCNT = \'/etc/shadow\';\n\tlet ref = trim('),
+		'unbounded hwmon temp read': plugin.replace("readfile(HWMON + '/' + h + '/' + f, 16)", "readfile(HWMON + '/' + h + '/' + f)"),
+		'shadowed hwmon': plugin.replace('\tlet hwmons = filter(', "\tlet HWMON = '/etc';\n\tlet hwmons = filter("),
+		'hwmon reads arbitrary file': plugin.replace("readfile(HWMON + '/' + h + '/name', 64)", "readfile(HWMON + '/' + h + '/uevent', 64)"),
 		'other file': plugin.replace('readfile(BOARD, BOARD_MAX)', 'readfile(\'/etc/shadow\', BOARD_MAX)'),
 		'shadowed path': plugin.replace('\tlet board = null, known = {}', '\tlet BOARD = \'/etc/shadow\';\n\tlet board = null, known = {}'),
 		'unbounded board read': plugin.replace('readfile(BOARD, BOARD_MAX)', 'readfile(BOARD)'),
@@ -1617,7 +1630,7 @@ const PORTS_DIR = "function dir_ok() {\n\tlet st = lstat(DIR);\n\n\tif (!st) {\n
 const PORTS_COUNT = "function counters() {\n\tlet t0 = now_ms(), lock = dir_ok() ? open(DIR + '/lock', 'a', 0600) : null;\n\n\tif (!lock || lock.lock('xn') !== true)\n\t\treturn { v: 1, state: 'busy', took: now_ms() - t0, more: false, ports: {} };\n\n\tlet ports = {}, d = dsa_ports();\n\t// Rotate the first probe so a slow switch does not starve the\n\t// same ports every poll. Only the order uses the empty lock's age.\n\t// Time limits and sample stamps stay on the monotonic clock.\n\tlet age = time() - (lstat(DIR + '/lock')?.mtime ?? 0);\n\tlet turn = int((age < 0 ? -age : age) / 10);\n\n\tif (!length(d.found)) {\n\t\tlet swl = switch_ports(), switches = {};\n\n\t\tif (!length(swl.found) || !access(SWCONFIG, 'x'))\n\t\t\treturn { v: 1, state: 'none', took: now_ms() - t0, more: false, ports };\n\n\t\tlet i = turn % length(swl.found);\n\t\tswl.found = [ ...slice(swl.found, i), ...slice(swl.found, 0, i) ];\n\t\tfor (let swp in swl.found) {\n\t\t\tlet at = now_ms();\n\n\t\t\tswitches[swp.sw] ??= {};\n\t\t\tswitches[swp.sw][swp.num + ''] = (at - t0 < BUDGET_MS) ? { ...read_switch_port(swp.sw, swp.num), at } : { error: 'time', at };\n\t\t}\n\n\t\treturn { v: 1, state: 'ok', took: now_ms() - t0, more: swl.more, ports, switches };\n\t}\n\n\tif (!access(ETHTOOL, 'x'))\n\t\treturn { v: 1, state: 'no-ethtool', took: now_ms() - t0, more: d.more, ports };\n\n\tlet i = turn % length(d.found);\n\td.found = [ ...slice(d.found, i), ...slice(d.found, 0, i) ];\n\tfor (let name in d.found) {\n\t\tlet at = now_ms();\n\n\t\t// no link: its counters cannot have moved, and ethtool would hold\n\t\t// rtnl to read them\n\t\tif (readfile(NET + '/' + name + '/carrier', 2) === '0\\n')\n\t\t\tports[name] = { error: 'no-link', at };\n\t\telse\n\t\t\tports[name] = (at - t0 < BUDGET_MS) ? { ...read_port(name), at } : { error: 'time', at };\n\t}\n\n\treturn { v: 1, state: 'ok', took: now_ms() - t0, more: d.more, ports };\n}";
 /* a swconfig switch's WAN ports (#166), where the device has no DSA port: the switches of /etc/board.json by a name RE_PORT
    takes, their ports of the role wan (never a CPU port) by an integer from 0 to 63, MAX_PORTS at most */
-const PORTS_SWFIND = "function switch_ports() {\n\tlet text = readfile(BOARD, BOARD_MAX), found = [], more = false;\n\t// json() throws on what it cannot read and nothing here catches: only\n\t// a file read whole that is an object by its ends reaches it\n\tlet whole = type(text) == 'string' && length(text) < BOARD_MAX && substr(ltrim(text), 0, 1) == '{' && substr(rtrim(text), -1) == '}';\n\tlet board = whole ? json(text) : null;\n\tlet sws = (type(board?.switch) == 'object') ? board.switch : {};\n\n\tfor (let sw in sort(keys(sws))) {\n\t\tif (!match(sw, RE_PORT) || type(sws[sw]?.ports) != 'array')\n\t\t\tcontinue;\n\n\t\tfor (let swp in sws[sw].ports) {\n\t\t\tif (type(swp?.num) != 'int' || swp.num < 0 || swp.num > 63 || swp.device != null || swp.role !== 'wan')\n\t\t\t\tcontinue;\n\n\t\t\tif (length(found) >= MAX_PORTS) {\n\t\t\t\tmore = true;\n\t\t\t\tbreak;\n\t\t\t}\n\n\t\t\tpush(found, { sw, num: swp.num });\n\t\t}\n\t}\n\n\treturn { found, more };\n}";
+const PORTS_SWFIND = "function switch_ports() {\n\tlet text = readfile(BOARD, BOARD_MAX), found = [], more = false;\n\t// only a file read whole that is an object by its ends; json() throws\n\t// where it is none inside, and the switch is not read then\n\tlet whole = type(text) == 'string' && length(text) < BOARD_MAX && substr(ltrim(text), 0, 1) == '{' && substr(rtrim(text), -1) == '}';\n\tlet board = null;\n\n\ttry { board = whole ? json(text) : null; }\n\tcatch (e) { board = null; }\n\n\tlet sws = (type(board?.switch) == 'object') ? board.switch : {};\n\n\tfor (let sw in sort(keys(sws))) {\n\t\tif (!match(sw, RE_PORT) || type(sws[sw]?.ports) != 'array')\n\t\t\tcontinue;\n\n\t\tfor (let swp in sws[sw].ports) {\n\t\t\tif (type(swp?.num) != 'int' || swp.num < 0 || swp.num > 63 || swp.device != null || swp.role !== 'wan')\n\t\t\t\tcontinue;\n\n\t\t\tif (length(found) >= MAX_PORTS) {\n\t\t\t\tmore = true;\n\t\t\t\tbreak;\n\t\t\t}\n\n\t\t\tpush(found, { sw, num: swp.num });\n\t\t}\n\t}\n\n\treturn { found, more };\n}";
 /* the other program: SWCONFIG dev <switch> port <number> get mib, a read; MAX_OUT bytes of its output, its exit code checked
    (SW_REFUSED with nothing printed is the driver's own no: unknown, as a driver whose names are not known) */
 const PORTS_SWRUN = "function read_switch_port(sw, num) {\n\tlet p = popen(SWCONFIG + ' dev ' + sw + ' port ' + num + ' get mib', 'r');\n\n\tif (!p)\n\t\treturn { error: 'failed' };\n\n\tlet text = p.read(MAX_OUT + 1), rc = p.close();\n\n\t// the driver's own no, the same at every call; any other failure\n\t// (no answer from the chip in time, no such switch) is this call's\n\tif (rc === SW_REFUSED && text === '')\n\t\treturn { error: 'unknown' };\n\n\tif (rc !== 0 || type(text) != 'string' || length(text) > MAX_OUT)\n\t\treturn { error: 'failed' };\n\n\treturn parse_mib(text);\n}";
@@ -1632,7 +1645,7 @@ const PORTS_PINS = [
 		'for (let l in split(readfile(NET + \'/\' + n + \'/uevent\', MAX_UEVENT) ?? \'\', \'\\n\'))',
 		'let p = popen(ETHTOOL + \' -S \' + name, \'r\');',
 		'let text = readfile(BOARD, BOARD_MAX), found = [], more = false;',
-		'let board = whole ? json(text) : null;',
+		'try { board = whole ? json(text) : null; }',
 		'let p = popen(SWCONFIG + \' dev \' + sw + \' port \' + num + \' get mib\', \'r\');',
 		'if (!length(swl.found) || !access(SWCONFIG, \'x\'))',
 		'if (!access(ETHTOOL, \'x\'))',
@@ -1674,7 +1687,9 @@ const PORTS_PINS = [
 	[ '\\b(?:sw|num|switch_ports|read_switch_port|switches|board|sws|swp|swl)\\b', [
 		'const BOARD = \'/etc/board.json\';',
 		'function switch_ports() {',
-		'let board = whole ? json(text) : null;',
+		'let board = null;',
+		'try { board = whole ? json(text) : null; }',
+		'catch (e) { board = null; }',
 		'let sws = (type(board?.switch) == \'object\') ? board.switch : {};',
 		'for (let sw in sort(keys(sws))) {',
 		'if (!match(sw, RE_PORT) || type(sws[sw]?.ports) != \'array\')',
@@ -1760,7 +1775,8 @@ const PORTS_PINS = [
 /* Every name the plugin binds and every function it defines. At the
    top: its imports, its constants, its ten functions and rpcd's two
    calls; inside the functions: their parameters and locals. No other
-   function (none inside another, no arrow function), no try/catch, no
+   function (none inside another, no arrow function), one try/catch
+   (around json() in switch_ports(), pinned whole, its name e), no
    name assigned that is not one of these. So a builtin the pinned
    functions call (match, split, readfile, ...) cannot be replaced or
    shadowed, and no function of the plugin can be defined a second time */
@@ -1819,7 +1835,8 @@ function checkPortsSource(src) {
 	assert.deepEqual(portsTop(code), PORTS_TOP, 'the top-level statements, exactly');
 	assert.deepEqual(portsNames(code), PORTS_NAMES, 'every name the plugin binds, exactly');
 	assert.equal((code.match(/\bfunction\b/g) || []).length, 10, 'ten functions, at the top');
-	assert.doesNotMatch(code, /=>|\btry\b|\bcatch\b/, 'no arrow function, no try/catch');
+	assert.doesNotMatch(code, /=>/, 'no arrow function');
+	assert.deepEqual([ ...code.matchAll(/^.*\b(?:try|catch)\b.*$/gm) ].map(m => m[0]), [ '\ttry { board = whole ? json(text) : null; }', '\tcatch (e) { board = null; }' ], 'one try/catch, which binds e and nothing else');
 }
 
 test('switch counters: the plugin starts ethtool with -S and a DSA port\'s name of the device\'s own, or swconfig to read a switch port\'s counters, each at its one path; its method takes nothing', () => {
@@ -1888,6 +1905,8 @@ test('switch counters: the plugin rules catch each breach', () => {
 		'every port of the switch read': swap(' || swp.role !== \'wan\')', ')'),
 		'the exit code not looked at': swap('if (rc !== 0 || type(text)', 'if (type(text)'),
 		'the switches from elsewhere': swap('const BOARD = \'/etc/board.json\';', 'const BOARD = \'/tmp/board.json\';'),
+		'a second catch, which could take a builtin\'s name': add('try { now_ms(); } catch (match) { }'),
+		'the one catch taking a builtin\'s name': swap('catch (e) { board = null; }', 'catch (match) { board = null; }'),
 		'the board file read whole': swap('readfile(BOARD, BOARD_MAX), found', 'readfile(BOARD), found'),
 		'a board file cut short handed to json()': swap('length(text) < BOARD_MAX && ', ''),
 		'a larger board cap': swap('const BOARD_MAX = 65536;', 'const BOARD_MAX = 16777216;'),
@@ -2166,11 +2185,17 @@ const PAIR_PINS = [
 		'args: { code: \'code\' },',
 		'args: { key: \'key\' },'
 	] ],
-	[ '\\b(?:access|chmod|lstat|mkdir|readfile|rename|stat|writefile|put|whole|max)\\b', [
-		'import { access, chmod, lstat, mkdir, readfile, rename, stat, writefile } from \'fs\';',
+	/* a file is opened for writing in put() alone (pinned whole below), new and root's alone from the start; removed are
+	   put()'s own and a router key file that holds nothing */
+	[ '\\b(?:access|lstat|mkdir|open|readfile|rename|stat|unlink|write|put|whole|max)\\b', [
+		'import { access, lstat, mkdir, open, readfile, rename, stat, unlink } from \'fs\';',
 		'let b = readfile(file, 84);',
 		'function put(tmp, file, text) {',
-		'return writefile(tmp, text) != null && stat(tmp)?.size === length(text) && chmod(tmp, 0600) && rename(tmp, file) === true;',
+		'unlink(tmp);',
+		'let f = open(tmp, \'wxe\', 0600);',
+		'f?.write(text);',
+		'if (f && lstat(tmp)?.size === length(text) && rename(tmp, file) === true)',
+		'unlink(tmp);',
 		'return vaps.name_of(trim(readfile(HOSTNAME, 256) ?? \'\'), fallback);',
 		'function whole(file, max) {',
 		'let text = readfile(file, max + 1);',
@@ -2181,6 +2206,8 @@ const PAIR_PINS = [
 		'return put(APS_TMP, APS, sprintf(\'%J\', list));',
 		'let r = readfile(RANDOM, 8);',
 		'if (!access(DBCLIENT, \'x\'))',
+		'if (lstat(KEY)?.size === 0)',
+		'unlink(KEY);',
 		'if (!stat(KEY)) {',
 		'mkdir(DIR, 0700);',
 		'/* ----------------------------------------------------- access point */',
@@ -2354,6 +2381,8 @@ const PAIR_PINS = [
    place of the key line's report. The collector's service: its four words, and a result that is theirs. */
 const PAIR_FORCED = "function forced(svc) {\n\tlet uci = cursor(), yes = false;\n\n\tif (uci.load('dropbear'))\n\t\tuci.foreach('dropbear', 'dropbear', (s) => {\n" +
 	"\t\t\tif (index(OFF, s.enable) < 0 && index(OFF, s.RootLogin) < 0 && s.ForceCommand != null)\n\t\t\t\tyes = true;\n\t\t});\n\n\treturn yes || vaps.forced_listener(svc);\n}";
+const PAIR_PUT = "function put(tmp, file, text) {\n\tunlink(tmp);\n\n\tlet f = open(tmp, 'wxe', 0600);\n\n\tf?.write(text);\n\tf?.close();\n\n" +
+	"\tif (f && lstat(tmp)?.size === length(text) && rename(tmp, file) === true)\n\t\treturn true;\n\n\tunlink(tmp);\n\n\treturn false;\n}";
 const PAIR_RUNS = "function collector_runs() {\n\tlet inst = connect(null, 3)?.call('service', 'list', { name: 'vantage-collector' })?.['vantage-collector']?.instances;\n\n" +
 	"\tfor (let n, i in ((type(inst) == 'object') ? inst : {}))\n\t\tif (type(i) == 'object' && i.running === true)\n\t\t\treturn true;\n\n\treturn false;\n}";
 const PAIR_COLLECTOR = "function collector(on) {\n\tlet a = on ? system([ COLLECTOR, 'enable' ], 10000) : system([ COLLECTOR, 'stop' ], 10000);\n" +
@@ -2361,13 +2390,13 @@ const PAIR_COLLECTOR = "function collector(on) {\n\tlet a = on ? system([ COLLEC
 	"\tfor (let i = 0; !on && runs && i < STOP_TRIES; i++) {\n\t\tsleep(STOP_WAIT_MS);\n\t\truns = collector_runs();\n\t}\n\n\treturn a === 0 && b === 0 && runs === on;\n}";
 function checkPairSource(src) {
 	assert.deepEqual(linesWith(src, 'import'), [
-		'import { access, chmod, lstat, mkdir, readfile, rename, stat, writefile } from \'fs\';',
+		'import { access, lstat, mkdir, open, readfile, rename, stat, unlink } from \'fs\';',
 		'import { connect } from \'ubus\';',
 		'import { cursor } from \'uci\';',
 		'import * as vaps from \'vantage.aps\';'
 	]);
 	/* sleep: the one wait for a stopping collector, pinned to its line and to collector() whole */
-	const word = /\b(popen|exec|require|loadfile|loadstring|include|render|unlink|global|getenv|open|symlink|rmdir|signal|exit)\b/.exec(codeOf(src, 'the pairing plugin'));
+	const word = /\b(popen|exec|require|loadfile|loadstring|include|render|writefile|chmod|global|getenv|symlink|rmdir|signal|exit)\b/.exec(codeOf(src, 'the pairing plugin'));
 	assert.equal(word, null, word && `"${word[1]}" is banned in the pairing plugin`);
 	assert.equal((codeOf(src, 'the pairing plugin').match(/\bsleep\b/g) || []).length, 1, 'one sleep, in collector()');
 	/* the paths: each defined once, literally, never shadowed or assigned */
@@ -2376,7 +2405,7 @@ function checkPairSource(src) {
 		assert.equal([ ...src.matchAll(new RegExp('\\b' + name + '\\s*=(?!=)', 'g')) ].length, 1, name + ' is defined once and never assigned');
 	}
 	checkPins(src, 'the pairing plugin', PAIR_PINS);
-	for (const [ what, fn ] of [ [ 'forced', PAIR_FORCED ], [ 'collector_runs', PAIR_RUNS ], [ 'collector', PAIR_COLLECTOR ] ]) {
+	for (const [ what, fn ] of [ [ 'put', PAIR_PUT ], [ 'forced', PAIR_FORCED ], [ 'collector_runs', PAIR_RUNS ], [ 'collector', PAIR_COLLECTOR ] ]) {
 		const found = new RegExp('^function ' + what + '\\(.*\\) \\{\\n[\\s\\S]*?\\n\\}$', 'm').exec(src);
 		assert.equal(found && found[0], fn, what + '(), exactly');
 	}
@@ -2408,7 +2437,12 @@ test('add-on: the pairing plugin rules catch each breach', () => {
 		'program by reference': add('let s = system; s(\'reboot\');'),
 		'a space before the bracket': add('writefile (\'/etc/shadow\', \'\');'),
 		'a write under another name': add('let w = writefile; w(\'/etc/shadow\', \'\');'),
-		'popen': pairPlugin.replace('import { access, chmod, lstat, mkdir, readfile, rename, stat, writefile } from \'fs\';', 'import { access, chmod, lstat, mkdir, popen, readfile, rename, stat, writefile } from \'fs\';'),
+		'popen': pairPlugin.replace('import { access, lstat, mkdir, open, readfile, rename, stat, unlink } from \'fs\';', 'import { access, lstat, mkdir, open, popen, readfile, rename, stat, unlink } from \'fs\';'),
+		'another file opened': add('let f = open(\'/etc/shadow\', \'w\');'),
+		'another file removed': add('unlink(AUTH);'),
+		'a file others can read at first': pairPlugin.replace('open(tmp, \'wxe\', 0600)', 'open(tmp, \'we\')'),
+		'a file left behind': pairPlugin.replace('\t\treturn true;\n\n\tunlink(tmp);\n', '\t\treturn true;\n'),
+		'a key that holds something removed': pairPlugin.replace('if (lstat(KEY)?.size === 0)', 'if (!public_key(KEY))'),
 		'write elsewhere': add('writefile(\'/etc/shadow\', \'\');'),
 		'put elsewhere': add('put(AUTH_TMP, \'/etc/shadow\', \'\');'),
 		'shadowed path': add('let AUTH = \'/etc/passwd\';'),
@@ -2636,7 +2670,7 @@ const COLLECTOR_PINS = [
 		'let p = uloop.process(SH, [ \'-c\', RUN_SH, \'sh\', DBCLIENT, \'-T\',',
 		'\'-i\', KEY, \'-p\', \'\' + a.port, \'-I\', \'\' + TIMEOUT_S, \'root@\' + to, REPORT ],',
 		's.timer = uloop.timer(TIMEOUT_S * 1000, () => {',
-		'system([ KILL, \'\' + p.pid() ]);',
+		'system([ KILL, s.timedout ? \'-9\' : \'-15\', \'\' + p.pid() ]);',
 		'uloop.init();',
 		'ticker = uloop.timer(TICK_MS, tick);',
 		'uloop.run();'
@@ -2664,7 +2698,15 @@ const COLLECTOR_PINS = [
 		'mkdir(home, 0700);',
 		'mkdir(home + \'/.ssh\', 0700);',
 		'if (!writefile(home + \'/.ssh/known_hosts\', to + \' ssh-ed25519 \' + a.key + \'\\n\')) {',
-		'mkdir(RUN, 0700);'
+		'mkdir(RUN, 0700);',
+		'let run = lstat(RUN);'
+	] ],
+	/* its directory: root's alone, or nothing is fetched */
+	[ '\\brun\\b', [
+		'const RUN = \'/var/run/vantage-collector\';',
+		'let run = lstat(RUN);',
+		'if (run?.type != \'directory\' || run.uid !== 0 || (run.mode & 0077))',
+		'uloop.run();'
 	] ],
 	[ '\\b(?:connect|publish|call|ubus)\\b', [
 		'import { connect } from \'ubus\';',
@@ -2800,7 +2842,10 @@ test('add-on: the collector pins the host key and runs nothing but dbclient', ()
 		'no size limit': collectorSrc.replace('ulimit -f 544; ', ''),
 		'a report read past its limit': collectorSrc.replace('const MAX_OUT = 262144;', 'const MAX_OUT = 1048576;'),
 		'a file limit below the report\'s': collectorSrc.replace('ulimit -f 544; ', 'ulimit -f 256; '),
-		'another program': collectorSrc.replace('system([ KILL, \'\' + p.pid() ]);', 'system([ KILL, \'\' + p.pid() ]);\n\t\t\tsystem(\'reboot\');'),
+		'another program': collectorSrc.replace('\'\' + p.pid() ]);', '\'\' + p.pid() ]);\n\t\t\tsystem(\'reboot\');'),
+		'another process ended': collectorSrc.replace('\'\' + p.pid() ]);', '\'\' + (p.pid() + 1) ]);'),
+		'a directory of anyone\'s': collectorSrc.replace(' || run.uid !== 0 || (run.mode & 0077))', ')'),
+		'a link for its directory': collectorSrc.replace('let run = lstat(RUN);', 'let run = { type: \'directory\', uid: 0, mode: 0 };'),
 		'another publish': collectorSrc.replace('uloop.run();', 'ubus.publish(\'x\', {});\nuloop.run();'),
 		'an argument taken from the caller': collectorSrc.replace('args: { ubus_rpc_session: \'\' }', 'args: { ubus_rpc_session: \'\', addr: \'\' }'),
 		'the caller\'s session read': collectorSrc.replace('\t\t\tviewed = now();\n\t\t\tload();', '\t\t\tviewed = req.args.ubus_rpc_session ? now() : 0;\n\t\t\tload();'),
@@ -2887,6 +2932,21 @@ function checkModuleSource(src) {
 	assert.equal([ ...code.matchAll(/\bDROPBEAR_(?:VALUE|FLAG)\b/g) ].length, 4, 'the two tables: defined, and read in own_command() only');
 	assert.equal(new Set('bcdrDpPlGWKITA2' + 'aBeEFghijkmRstuvVwz').size, 34, 'no letter in both tables');
 }
+
+/* what a removal does: the report's lock directory, a path written out, and rpcd's hangup; nothing on an upgrade */
+test('add-on: its removal script, exactly', () => {
+	const rm = /^define Package\/luci-app-vantage-aps\/postrm\n([\s\S]*?)\nendef$/m.exec(apsFile('Makefile'));
+	assert.ok(rm, 'postrm present');
+	assert.deepEqual(rm[1].split('\n').map(l => l.trim()), [
+		'#!/bin/sh',
+		'[ -n "$${IPKG_INSTROOT}" ] || [ "$${1:-}" = upgrade ] || [ "$${PKG_UPGRADE:-}" = 1 ] || {',
+		'rm -rf /var/run/vantage-report',
+		'killall -HUP rpcd 2>/dev/null',
+		'}',
+		'exit 0'
+	]);
+	assert.ok(reportSrc.includes('\nconst DIR = \'/var/run/vantage-report\';\n'), 'the report\'s own');
+});
 
 test('add-on: the shared checks import nothing and call nothing outside themselves', () => {
 	checkModuleSource(apsModule);
@@ -3327,7 +3387,7 @@ const TAILNET_MODULE_PINS = [
 	] ],
 	[ '\\.(?:' + TAILNET_FIELDS.join('|') + ')\\b', [
 		'let d = (type(n.DNSName) == \'string\') ? split(n.DNSName, \'.\')[0] : null;',
-		'return (type(n.HostName) == \'string\' && match(n.HostName, RE_LABEL)) ? n.HostName : null;',
+		'return formed(n.HostName, RE_LABEL) ? n.HostName : null;',
 		'let a = addrs(n.TailscaleIPs), r = filter([ name(n), a[0], a[1] ], (x) => x != null);',
 		'if (st.BackendState !== \'Running\') {',
 		'let s = ((type(st.BackendState) == \'string\') ? STATES[st.BackendState] : null) ?? UNKNOWN;',
@@ -3339,21 +3399,29 @@ const TAILNET_MODULE_PINS = [
 		'if (p.Online !== true)',
 		'let pr = routes(p.PrimaryRoutes);',
 		'let warnings = (type(st.Health) == \'array\') ? length(st.Health) : 0;',
-		'let relay = (type(self.Relay) == \'string\' && match(self.Relay, RE_REGION)) ? self.Relay : null;',
+		'let relay = formed(self.Relay, RE_REGION) ? self.Relay : null;',
 		'let served = routes(self.PrimaryRoutes);',
 		'if (exit.Online !== true)',
 		'let out = { ...head, state: (warnings || (exit && exit.Online !== true)) ? \'warn\' : \'ok\', items };',
 		'if (exit && exit.Online !== true)',
 		'else if (self.ExitNodeOption === true)'
 	] ],
+	/* a form holds from end to end, past a NUL too, where match() stops */
+	[ '\\bformed\\b|\\bre\\b', [
+		'function formed(s, re) {',
+		'return type(s) == \'string\' && index(s, \'\\x00\') < 0 && !!match(s, re);',
+		'if (formed(d, RE_LABEL))',
+		'return formed(n.HostName, RE_LABEL) ? n.HostName : null;',
+		'let relay = formed(self.Relay, RE_REGION) ? self.Relay : null;'
+	] ],
 	[ '\\bRE_(?:LABEL|REGION|PREFIX)\\b', [
 		'const RE_LABEL = /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;',
 		'const RE_REGION = /^[a-z0-9-]{1,16}$/;',
 		'const RE_PREFIX = /^([0-9A-Fa-f.:]{2,45})\\/([0-9]{1,3})$/;',
-		'if (d && match(d, RE_LABEL))',
-		'return (type(n.HostName) == \'string\' && match(n.HostName, RE_LABEL)) ? n.HostName : null;',
+		'if (formed(d, RE_LABEL))',
+		'return formed(n.HostName, RE_LABEL) ? n.HostName : null;',
 		'let m = (type(r) == \'string\') ? match(r, RE_PREFIX) : null, b = m ? iptoarr(m[1]) : null, bits = m ? int(m[2]) : 0;',
-		'let relay = (type(self.Relay) == \'string\' && match(self.Relay, RE_REGION)) ? self.Relay : null;'
+		'let relay = formed(self.Relay, RE_REGION) ? self.Relay : null;'
 	] ]
 ];
 /* what the module reads of an object by a capitalised name (tailscaled's fields) or by a computed member, strings blanked */
@@ -3425,7 +3493,8 @@ test('tailscale: the service and module rules catch each breach', () => {
 		'a field by a computed name': modAdd('let link = st[\'Auth\' + \'URL\'];'),
 		'another field': modAdd('let ends = self.Addrs;'),
 		'the health text': mod('let warnings = (type(st.Health) == \'array\') ? length(st.Health) : 0;', 'let warnings = (type(st.Health) == \'array\') ? length(st.Health) : 0, why = st.Health;'),
-		'any host name': mod('return (type(n.HostName) == \'string\' && match(n.HostName, RE_LABEL)) ? n.HostName : null;', 'return n.HostName;'),
+		'any host name': mod('return formed(n.HostName, RE_LABEL) ? n.HostName : null;', 'return n.HostName;'),
+		'a name with more behind a NUL': mod('index(s, \'\\x00\') < 0 && ', ''),
 		'a looser label': mod('const RE_LABEL = /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;', 'const RE_LABEL = /^.+$/;'),
 		'a file read': modAdd('let x = readfile(\'/etc/tailscale/tailscaled.state\');'),
 		'an import': mod('import * as socket from \'socket\';', 'import * as socket from \'socket\';\nimport { readfile } from \'fs\';'),
@@ -3491,14 +3560,75 @@ function checkUpdaterModule(src) {
 	assert.ok(src.includes('return type(v) == \'string\' && index(v, "\\x00") < 0;\n'), 'NUL byte guard');
 }
 
+/* Runs a command in a session of its own, ends the whole session when its
+   time is up, and keeps no more output than it may (tests/updater.test.js runs it
+   with real processes). argv reaches it as
+   "$@" alone. */
+const UPDATER_RUN_SH = `const RUN_SH = 's=$1 log=$2 left=$3 lp=$4 out=$5 max=$6 op=$7; shift 7; ' +
+	'keep() { dd bs=1 count="$2" 2>/dev/null >>"$1"; cat >/dev/null; rm -f "$3"; }; ' +
+	'while kill -0 $$ 2>/dev/null; do [ $((s -= 1)) -ge 0 ] || kill -9 0; sleep 1; done </dev/null >/dev/null 2>&1 & ' +
+	'mkfifo -m 600 "$lp" 2>>"$log" || exit 125; keep "$log" "$left" "$lp" <"$lp" & ' +
+	'[ -n "$out" ] || exec "$@" >"$lp" 2>&1; ' +
+	'mkfifo -m 600 "$op" 2>>"$log" || exit 125; keep "$out" "$max" "$op" <"$op" & ' +
+	'exec "$@" >"$op" 2>"$lp"';
+`;
+/* Names of /tmp itself, and no directory entered. */
+const UPDATER_CLEAR = `function clear_luci_cache() {
+	for (let name in (lsdir(LUCI_TMP) ?? [])) {
+		let p = LUCI_TMP + '/' + name;
+		if (match(name, RE_INDEXCACHE) && lstat(p)?.type == 'file')
+			unlink(p);
+	}
+}
+`;
+/* Every file made, read or removed: a new one is root's alone from the
+   start ('x', 0600), and no descriptor passes to what is started ('e'),
+   the lock's least of all. */
+const UPDATER_FILES = {
+	plugin: {
+		open: [
+			"let f = open(tmp, 'wxe', 0600);",
+			"let f = open(DIR + '/log', 're');",
+			"let f = open(DIR + '/lock', 're');",
+			"let lock = open(DIR + '/lock', 'ae', 0600);",
+			"lock = open(DIR + '/lock', 'ae', 0600);"
+		],
+		unlink: [ 'unlink(tmp);', 'unlink(tmp);' ],
+		rename: [ 'if (f && lstat(tmp)?.size === length(text) && rename(tmp, file) === true)' ],
+		readfile: [
+			"return updater.inventory(mgr, readfile((mgr == 'apk') ? APK_DB : OPKG_DB, updater.MAX_DB_BYTES + 1));"
+		]
+	},
+	worker: {
+		open: [
+			"return open(DIR + '/' + name, 'wxe', 0600);",
+			"let f = open(DIR + '/log', 'ae', 0600);",
+			"let lock = open(DIR + '/lock', 'ae', 0600);"
+		],
+		unlink: [
+			"unlink(DIR + '/' + name);",
+			"unlink(DIR + '/' + tmp);",
+			"unlink(pipes + '.log');",
+			"unlink(pipes + '.out');",
+			'unlink(out);',
+			'unlink(p);',
+			"unlink(DIR + '/upgrading');"
+		],
+		rename: [ "if (f && lstat(DIR + '/' + tmp)?.size === length(text) && rename(DIR + '/' + tmp, DIR + '/' + name) === true)" ],
+		readfile: [
+			"return updater.inventory(mgr, readfile((mgr == 'apk') ? APK_DB : OPKG_DB, updater.MAX_DB_BYTES + 1));"
+		]
+	}
+};
+
 function checkUpdaterExec(src, kind) {
 	assert.ok(src.startsWith('#!/usr/bin/ucode\n'), kind + ': shebang');
 	assert.match(src, /^'use strict';$/m);
 	const code = codeOf(src.replace(/^#![^\n]*\n/, ''), 'the updater ' + kind);
 	assert.deepEqual(linesWith(code, 'import'), [
 		kind === 'plugin'
-			? "import { access, chmod, lsdir, lstat, mkdir, open, readfile, rename, stdin, unlink, writefile } from 'fs';"
-			: "import { access, chmod, lsdir, lstat, mkdir, open, readfile, rename, unlink, writefile } from 'fs';",
+			? "import { access, lsdir, lstat, mkdir, open, readfile, rename, stdin, unlink } from 'fs';"
+			: "import { access, lsdir, lstat, mkdir, open, readfile, rename, unlink } from 'fs';",
 		"import * as updater from 'vantage.updater';"
 	], kind + ': pinned imports');
 	const banned = /\b(popen|require|loadfile|loadstring|include|render|global|getenv|cursor|connect|socket|eval|wget|curl|uclient-fetch)\b/.exec(code);
@@ -3511,10 +3641,16 @@ function checkUpdaterExec(src, kind) {
 	const dirChecks = src.split("return st?.type == 'directory' && st.uid === 0 && !(st.mode & 0077);\n").length - 1;
 	assert.equal(dirChecks, kind === 'plugin' ? 2 : 1, kind + ': every dir check enforces root 0700');
 	assert.deepEqual(linesWith(code, 'stdin'), kind === 'plugin' ? [
-		"import { access, chmod, lsdir, lstat, mkdir, open, readfile, rename, stdin, unlink, writefile } from 'fs';",
+		"import { access, lsdir, lstat, mkdir, open, readfile, rename, stdin, unlink } from 'fs';",
 		'let text = stdin.read(513);'
 	] : [], 'only the plugin reads one bounded request');
+	for (const fn of [ 'open', 'unlink', 'rename' ])
+		assert.deepEqual(linesWith(code, fn).filter(l => !l.startsWith('import ')), UPDATER_FILES[kind][fn], kind + ': every ' + fn + '()');
+	for (const line of UPDATER_FILES[kind].readfile)
+		assert.ok(code.includes(line), kind + ': one byte over the limit tells a whole database from a part');
 	if (kind === 'plugin') {
+		assert.equal(code.split("if (inv.state != 'complete')").length - 1, 1, 'no upgrade from part of the package database');
+		assert.ok(code.includes("confirmation: (running || inv.state != 'complete') ? null : confirmation(st, mgr, diff, now),"), 'nor a confirmation');
 		assert.ok(src.includes("const WORKER = '/usr/libexec/vantage/updater-worker';\n"), 'fixed worker path');
 		assert.ok(src.includes("const LAUNCH_SH = '\"$1\" \"$2\" </dev/null >/dev/null 2>&1 &';\n"), 'pinned detached launcher');
 		assert.ok(src.includes("print('{ \"status\": {}, \"check\": {}, \"upgrade\": { \"confirmation\": \"string\" } }\\n');\n"), 'only the confirmation ID is declared');
@@ -3525,26 +3661,28 @@ function checkUpdaterExec(src, kind) {
 			'let rc = system([ SH, \'-c\', LAUNCH_SH, \'sh\', WORKER, action ], 5000);'
 		], 'plugin runs only the detached worker');
 	} else {
-		assert.ok(src.includes("const RUN_LOG_SH = 'log=$1; shift; exec \"$@\" >> \"$log\" 2>&1';\n"), 'pinned log shell wrapper');
-		assert.ok(src.includes("const RUN_OUT_SH = 'out=$1; log=$2; shift 2; exec \"$@\" > \"$out\" 2>> \"$log\"';\n"), 'pinned out shell wrapper');
+		assert.ok(src.includes(UPDATER_RUN_SH), 'pinned shell wrapper');
+		assert.ok(src.includes("const SETSID = '/usr/bin/setsid';\n"), 'fixed setsid path');
+		assert.ok(src.includes('const MAX_QUERY_BYTES = 524288;'), 'bound on what is kept of an output');
+		assert.ok(src.includes(UPDATER_CLEAR), 'cache clear');
+		assert.deepEqual(linesWith(code, 'lsdir').filter(l => !l.startsWith('import ')), [ 'for (let name in (lsdir(LUCI_TMP) ?? [])) {' ], 'the one directory listed');
+		assert.ok(src.includes("const LUCI_TMP = '/tmp';\n"), 'fixed cache directory');
 		assert.ok(src.includes("if (action != 'check' && action != 'upgrade')\n"), 'fixed action values');
 		assert.ok(code.includes('prev.plan === updater.snapshot(diff)'), 'worker checks installed versions');
 		assert.ok(code.includes('prev.plan === updater.snapshot(updater.diff_packages(installed, query.available))'), 'worker rechecks cached index');
 		assert.ok(code.includes('const MAX_TARGETS = 42;'), 'bounded to six packages and six translations of each');
 		assert.ok(code.includes('return length(names) <= MAX_TARGETS ? sort(names) : null;'), 'no partial package queries');
 		assert.equal(code.split('let names = checked_names(installed);').length - 1, 2, 'same bound on check and revalidation');
-		assert.ok(code.includes('if (names == null || !length(names))'), 'reject an oversized check');
-		assert.ok(code.includes('let valid = names != null && length(names) > 0 &&'), 'reject an oversized upgrade');
+		assert.ok(code.includes("if (inv.state != 'complete' || names == null || !length(names))"), 'reject an oversized check, or one from part of the package database');
+		assert.ok(code.includes("let valid = inv.state == 'complete' && names != null && length(names) > 0 &&"), 'reject the same upgrade');
 		assert.ok(src.includes("const APK_WORLD = '/etc/apk/world';\n"), 'fixed APK_WORLD path');
 		assert.ok(src.includes("let targets = slice(filter(diff.targets, n => updater.valid_pkg(n) && installed[n] != null), 0, MAX_TARGETS);\n"), 'upgrade targets checked against allowlist and installed');
 		assert.ok(src.includes("let pinned = updater.apk_pinned_pkgs(readfile(APK_WORLD, MAX_WORLD_BYTES), targets);\n"), 'pinned targets derived only from validated targets');
 		assert.ok(src.includes("let upgraded = filter(targets, n => after[n] != null && updater.cmp_ver(after[n], installed[n]) > 0);\n"), 'verifies installed versions advanced after upgrade');
 		assert.ok(src.includes("const RE_INDEXCACHE = /^luci-indexcache(\\.[A-Za-z0-9._-]+)?$/;\n"), 'cache clear pattern');
-		assert.equal(src.split("if (lstat(p)?.type == 'file')\n").length - 1, 2, 'both cache clear loops skip symlinks');
-		assert.deepEqual(linesWith(code, 'system'), [
-			'return system(cmd, timeout_ms);',
-			'let rc = system(cmd, timeout_ms);'
-		], 'worker calls system only in run_logged and run_capture');
+		assert.ok(code.includes(`let rc = system([ SETSID, SH, '-c', RUN_SH, 'sh', timeout_s, log, left > 0 ? left : 0, pipes + '.log',
+		out ?? '', MAX_QUERY_BYTES + 1, pipes + '.out', ...argv ], timeout_s * 1000 + 30000);`), 'the one command line');
+		assert.equal(linesWith(code, 'system').length, 1, 'worker calls system only in run()');
 	}
 }
 
@@ -3587,7 +3725,13 @@ test('updater: the source rules catch each breach', () => {
 		'unbound plan': updaterPlugin.replace('st.plan !== updater.snapshot(diff)', 'false'),
 		'extra system call': updaterPlugin.replace('let rc = system(', 'system([ "/bin/true" ]);\n\tlet rc = system('),
 		'non-root dir check': updaterPlugin.replace('st.uid === 0', 'st.uid >= 0'),
-		'popen in plugin': updaterPlugin.replace('readfile, rename', 'popen, readfile, rename')
+		'popen in plugin': updaterPlugin.replace('readfile, rename', 'popen, readfile, rename'),
+		'file others can read at first': updaterPlugin.replace("open(tmp, 'wxe', 0600)", "open(tmp, 'we')"),
+		'file left behind': updaterPlugin.replace("\t\treturn true;\n\tunlink(tmp);\n", "\t\treturn true;\n"),
+		'lock passed on': updaterPlugin.replace("open(DIR + '/lock', 'ae', 0600)", "open(DIR + '/lock', 'a', 0600)"),
+		'confirmation from part of the database': updaterPlugin.replace("(running || inv.state != 'complete') ? null", 'running ? null'),
+		'upgrade from part of the database': updaterPlugin.replace("if (inv.state != 'complete')", 'if (false)'),
+		'database cut silently': updaterPlugin.replace('updater.MAX_DB_BYTES + 1', 'updater.MAX_DB_BYTES')
 	};
 	for (const [ name, src ] of Object.entries(PLUG_MUTANTS)) {
 		assert.notEqual(src, updaterPlugin, name + ': applies');
@@ -3602,11 +3746,20 @@ test('updater: the source rules catch each breach', () => {
 		'worker input': updaterWorker + '\nstdin.read(32);\n',
 		'larger package limit': updaterWorker.replace('const MAX_TARGETS = 42;', 'const MAX_TARGETS = 4096;'),
 		'truncated package list': updaterWorker.replace('length(names) <= MAX_TARGETS ? sort(names) : null', 'slice(sort(names), 0, MAX_TARGETS)'),
-		'unbounded recheck': updaterWorker.replace('names != null && length(names) > 0 &&', 'true &&'),
+		'unbounded recheck': updaterWorker.replace("inv.state == 'complete' && names != null && length(names) > 0 &&", "inv.state == 'complete' &&"),
+		'recheck of part of the database': updaterWorker.replace("inv.state == 'complete' && names != null", 'names != null'),
+		'check of part of the database': updaterWorker.replace("if (inv.state != 'complete' || names == null", 'if (names == null'),
+		'database cut silently': updaterWorker.replace('updater.MAX_DB_BYTES + 1', 'updater.MAX_DB_BYTES'),
 		'unchecked targets': updaterWorker.replace("let targets = slice(filter(diff.targets, n => updater.valid_pkg(n) && installed[n] != null), 0, MAX_TARGETS);", 'let targets = diff.targets;'),
 		'unverified post-upgrade': updaterWorker.replace("let upgraded = filter(targets, n => after[n] != null && updater.cmp_ver(after[n], installed[n]) > 0);", 'let upgraded = targets;'),
-		'shell wrapper changed': updaterWorker.replace("const RUN_LOG_SH = 'log=$1; shift; exec \"$@\" >> \"$log\" 2>&1';", "const RUN_LOG_SH = 'eval \"$*\"';"),
-		'symlink unlink allowed': updaterWorker.replace("if (lstat(p)?.type == 'file')", 'if (lstat(p))')
+		'shell wrapper changed': updaterWorker.replace("'exec \"$@\" >\"$op\" 2>\"$lp\"'", "'eval \"$*\"'"),
+		'output not bounded': updaterWorker.replace('dd bs=1 count="$2" 2>/dev/null', 'cat'),
+		'only the package manager ended': updaterWorker.replace('kill -9 0', 'kill -9 $$'),
+		'no session of its own': updaterWorker.replace('system([ SETSID, SH,', 'system([ SH,'),
+		'second command': updaterWorker.replace('let late = ', "system([ SH, '-c', 'true' ]);\n\tlet late = "),
+		'lock passed on': updaterWorker.replace("open(DIR + '/lock', 'ae', 0600)", "open(DIR + '/lock', 'a', 0600)"),
+		'symlink unlink allowed': updaterWorker.replace("lstat(p)?.type == 'file'", 'lstat(p)'),
+		'directory of /tmp entered': updaterWorker.replace("unlink(p);\n\t}\n}", "unlink(p);\n\t}\n\tfor (let name in (lsdir('/tmp/luci-modulecache') ?? []))\n\t\tunlink('/tmp/luci-modulecache/' + name);\n}")
 	};
 	for (const [ name, src ] of Object.entries(WORK_MUTANTS)) {
 		assert.notEqual(src, updaterWorker, name + ': applies');

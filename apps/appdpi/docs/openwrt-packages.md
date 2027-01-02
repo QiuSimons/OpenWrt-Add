@@ -1,12 +1,18 @@
 # 软件包与依赖
 
-一次构建产出 3 个核心包：
+一次构建同时产出完整版与精简版：
 
-| 包 | 内容 | 依赖 |
+| 包 | 内容 | 依赖与互斥 |
 |---|---|---|
-| `appdpi` | 引擎 + 采集服务 + 命令行 | 见下 |
-| `luci-app-appdpi` | LuCI 面板（10 个页面） | `luci-base`、`appdpi` |
-| `luci-i18n-appdpi-zh-cn` | 中文翻译 | `luci-app-appdpi` |
+| `appdpi` | 完整版：引擎 + 采集服务 + 命令行 | 硬依赖见下；与 `appdpi-lite` 互斥 |
+| `appdpi-lite` | 精简版：零内核模块依赖 | 与 `appdpi` 互斥 |
+| `luci-app-appdpi` | 完整版 LuCI 面板（10 个页面） | `luci-base`、`appdpi`；与 `luci-app-appdpi-lite` 互斥 |
+| `luci-app-appdpi-lite` | 精简版 LuCI 面板 | `luci-base`、`appdpi-lite`；与 `luci-app-appdpi` 互斥 |
+| `luci-i18n-appdpi-zh-cn` | 中文翻译 | `luci-app-appdpi` 与 `luci-app-appdpi-lite` 共用 |
+
+> `appdpi` 与 `appdpi-lite` 互斥，`luci-app-appdpi` 与 `luci-app-appdpi-lite` 互斥；
+> 面板需与引擎版本对应。`luci-i18n-appdpi-zh-cn` 两版面板共用，安装任一版面板后
+> 都可以安装这一份中文翻译。
 
 `appdpi` 的硬依赖：
 
@@ -25,16 +31,31 @@ libpcap  zlib  libgcc1  tc-full  kmod-sched-core  ca-bundle  uclient-fetch  kmod
 | `ca-bundle` + `uclient-fetch` | 面板里「更新数据」要 HTTPS 下载 |
 | `appdpi-rulepack` | 规则库，**硬依赖**——没有它引擎不启动 |
 
-**可选增强**（不装也能跑，只是不标 CDN / 不标位置）：
+`appdpi-lite` 不引入 `tc-full`、`kmod-sched-core`、`kmod-sched-bpf` 等内核模块相关
+依赖，适合不便加载内核模块的设备。
+
+Release 除单独发布的 `.ipk` / `.apk` 外，还提供精简版离线依赖压缩包：
+
+- `appdpi-lite-<ver>-<arch>-ipk.zip`（OpenWrt 24.10）
+- `appdpi-lite-<ver>-<arch>-apk.zip`（OpenWrt 25.12）
+
+压缩包内包含 `appdpi-lite` + `libpcap1` + `zlib` + `libgcc1`，可一次传齐离线安装；
+规则库 `appdpi-rulepack` 仍需按上文单独安装。
+
+**可选增强**（不装也能跑，只是不标 CDN / OUI 厂商 / 位置）：
 
 | 包 | 作用 |
 |---|---|
 | `appdpi-urlpack` | 域名库：规则库判不出应用时按主域名补充归属 |
 | `appdpi-cdn` | CDN 服务商归属 |
+| `appdpi-oui` | OUI MAC 厂商库：按 MAC 前缀标注设备厂商 |
 | `appdpi-geoip-ip2region-v4` | IPv4 地理位置（ip2region 格式） |
 | `appdpi-geoip-ip2region-v6` | IPv6 地理位置 |
 | `appdpi-geoip-qqwry` | IPv4 地理位置（纯真格式） |
 | `appdpi-geoip-zxipv6wry` | IPv6 地理位置（ZX 格式） |
+
+`appdpi-cdn`、`appdpi-oui` 与 4 个 `appdpi-geoip-*` 共 6 个可选数据包已移除对
+`appdpi` 的运行时强依赖，完整版与 `appdpi-lite` 均可直接安装。
 
 ## 提前安装依赖
 
@@ -54,6 +75,10 @@ apk add libpcap zlib libgcc1 tc-full kmod-sched-core ca-bundle uclient-fetch kmo
 > 如果先装依赖，**不要**把 `appdpi-rulepack` 写进上面这条命令——它需要从
 > 本项目的产物里装（见下文「一次性传入并快速安装」）。
 
+> `appdpi-lite` 零内核模块依赖，不需要安装 `tc-full`、`kmod-sched-core`、
+> `kmod-sched-bpf`；其余基础依赖可按上述命令准备，或直接使用 Release 提供的
+> 精简版离线依赖压缩包。
+
 ## 一次性传入并快速安装
 
 把 Action 产物全部传到路由器（`scp` 或 LuCI 上传），然后一条命令装完：
@@ -71,6 +96,18 @@ cd /tmp && apk add --allow-untrusted ./*.apk
 ```
 
 包管理器会按依赖关系自动排序，**不需要手工指定顺序**。
+
+精简版离线依赖压缩包的使用方式（压缩包内是引擎与依赖库，规则库仍需单独安装）：
+
+```sh
+# 24.10
+unzip appdpi-lite-<ver>-<arch>-ipk.zip -d /tmp/appdpi-lite
+cd /tmp/appdpi-lite && opkg install ./*.ipk
+
+# 25.12
+unzip appdpi-lite-<ver>-<arch>-apk.zip -d /tmp/appdpi-lite
+cd /tmp/appdpi-lite && apk add --allow-untrusted ./*.apk
+```
 
 > 不想每次手工传包，也可以把本项目 Release 配置成签名软件源，让 `opkg` / `apk`
 > 直接发现和下载更新；配置方法见 [feed.md](feed.md)。
@@ -91,37 +128,41 @@ opkg install libpcap zlib libgcc1 tc-full kmod-sched-core ca-bundle uclient-fetc
 opkg install appdpi-rulepack_*.ipk
 # 25.12: apk add --allow-untrusted appdpi-rulepack-*-noarch.apk
 
-# 第 3 步：引擎本体
+# 第 3 步：引擎本体（完整版与精简版二选一）
 opkg install appdpi_*.ipk
+# 精简版: opkg install appdpi-lite_*.ipk
 # 25.12: apk add --allow-untrusted appdpi-[0-9]*-*.apk
+# 25.12 精简版: apk add --allow-untrusted appdpi-lite-*-*.apk
 
-# 第 4 步：面板（依赖 luci-base + appdpi）
+# 第 4 步：面板（与引擎版本对应，二选一）
 opkg install luci-app-appdpi_*.ipk
+# 精简版: opkg install luci-app-appdpi-lite_*.ipk
 # 25.12: apk add --allow-untrusted luci-app-appdpi-*-noarch.apk
+# 25.12 精简版: apk add --allow-untrusted luci-app-appdpi-lite-*-noarch.apk
 
-# 第 5 步：中文翻译（依赖 luci-app-appdpi）
+# 第 5 步：中文翻译（两版面板共用）
 opkg install luci-i18n-appdpi-zh-cn_*.ipk
 # 25.12: apk add --allow-untrusted luci-i18n-appdpi-zh-cn-*-noarch.apk
 
-# 可选：数据包（都依赖 appdpi，装完引擎后任意顺序）
-opkg install appdpi-urlpack_*.ipk appdpi-cdn_*.ipk appdpi-geoip-*.ipk
-# 25.12: apk add --allow-untrusted appdpi-urlpack-*-noarch.apk appdpi-cdn-*-noarch.apk appdpi-geoip-*-noarch.apk
+# 可选：数据包
+opkg install appdpi-urlpack_*.ipk appdpi-oui_*.ipk appdpi-cdn_*.ipk appdpi-geoip-*.ipk
+# 25.12: apk add --allow-untrusted appdpi-urlpack-*-noarch.apk appdpi-oui-*-noarch.apk appdpi-cdn-*-noarch.apk appdpi-geoip-*-noarch.apk
 ```
 
 **顺序依据**：
 
 ```text
-系统依赖（libpcap 等）
+系统依赖（完整版含 tc-full / kmod-sched-*；精简版无需内核模块相关依赖）
     ↓
 appdpi-rulepack          ← 引擎硬依赖
     ↓
-appdpi                   ← 引擎本体
+appdpi 或 appdpi-lite    ← 二选一
     ↓
-luci-app-appdpi          ← 依赖 luci-base + appdpi
+luci-app-appdpi 或 luci-app-appdpi-lite   ← 与引擎版本对应，二选一
     ↓
-luci-i18n-appdpi-zh-cn   ← 依赖 luci-app-appdpi
+luci-i18n-appdpi-zh-cn   ← 两版面板共用
     ↓
-appdpi-urlpack / appdpi-cdn / appdpi-geoip-*   ← 都依赖 appdpi，可并行
+appdpi-cdn / appdpi-oui / appdpi-geoip-*  ← 已不依赖 appdpi，完整版与 lite 均可直接安装
 ```
 
 ## 装完验证

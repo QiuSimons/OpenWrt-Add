@@ -294,9 +294,9 @@ function luciPage(json) {
 /* nftflow.js as LuCI evaluates it: a function of window, document, L and its requires */
 function loadFlow(json, luci) {
 	const src = fs.readFileSync(path.join(RES, 'vantage-theme/nftflow.js'), 'utf8');
-	const asked = [];
+	const asked = [], ran = [];
 	const L = { resolveDefault: (p, d) => Promise.resolve(p).catch(() => d), require: (name) => { asked.push(name); return luci instanceof Error ? Promise.reject(luci) : Promise.resolve(luci); } };
-	const deps = { baseclass: { extend: (proto) => proto }, fs: { exec_direct: () => Promise.resolve(json) }, 'vantage-theme.nftmodel': nft };
+	const deps = { baseclass: { extend: (proto) => proto }, fs: { exec_direct: (...args) => { ran.push(args); return json instanceof Error ? Promise.reject(json) : Promise.resolve(json); } }, 'vantage-theme.nftmodel': nft };
 	const params = [], values = [];
 	for (const m of src.matchAll(/^'require ([\w.-]+)(?: as (\w+))?';$/gm)) { params.push(m[2] || m[1]); values.push(deps[m[1]]); }
 	Object.assign(global, { E, _: (s) => s, N_: (n, a, b) => n === 1 ? a : b });
@@ -304,8 +304,43 @@ function loadFlow(json, luci) {
 		Object.defineProperty(String.prototype, 'format', { value: function(...a) { let i = 0; return this.replace(/%[sdh]/g, () => String(a[i++])); } });
 	const flow = new Function('window', 'document', 'L', 'localStorage', ...params, src)({ matchMedia: () => ({ matches: false }), getComputedStyle: (el) => ({ fontSize: el.fontSize }) },
 		{ createTextNode: textNode }, L, { getItem: () => null, setItem() {} }, ...values);
-	return { flow, asked };
+	return { flow, asked, ran };
 }
+
+/* the one program the theme asks for, as LuCI's own page runs it: the
+   exact line that page's ACL group grants (luci-mod-status, upstream) */
+const NFT_READ = [ '/usr/sbin/nft', [ '--terse', '--json', 'list', 'ruleset' ], 'json' ];
+
+test('nftflow: one fixed read of the ruleset, by LuCI\'s own grant, and no other program or file in the theme\'s scripts', async () => {
+	const json = snapshot(22, { accept: null }), page = luciPage(json);
+	const { flow, ran } = loadFlow(json, luciView());
+	flow.attach(page.view);
+	await new Promise((ok) => setImmediate(ok));
+	assert.deepEqual(ran, [ NFT_READ ]);
+	const uses = [];
+	for (const f of fs.readdirSync(RES, { recursive: true }).filter((x) => x.endsWith('.js')))
+		for (const m of fs.readFileSync(path.join(RES, f), 'utf8').matchAll(/'require fs\b.*|\bfs\s*[.[]\s*\w+/g)) uses.push(f + ': ' + m[0]);
+	assert.deepEqual(uses, [ "vantage-theme/nftflow.js: 'require fs';", 'vantage-theme/nftflow.js: fs.exec_direct' ]);
+});
+
+test('nftflow: no ruleset to read (no nft, no grant, nothing loaded): LuCI\'s page stays as it is, and nothing is asked again', async () => {
+	for (const [ json, why ] of [ [ new Error('Permission denied'), 'refused' ], [ null, 'no answer' ], [ {}, 'no list' ], [ { nftables: [] }, 'no chain' ] ]) {
+		const page = luciPage(snapshot(22, { accept: null })), before = page.root.textContent, kids = page.root.childNodes.slice();
+		const { flow, asked, ran } = loadFlow(json, luciView());
+		flow.attach(page.view);
+		await new Promise((ok) => setImmediate(ok));
+		assert.deepEqual(ran, [ NFT_READ ], why);
+		assert.deepEqual([ page.root.textContent, page.root.childNodes, page.root.className ], [ before, kids, '' ], why);
+		assert.deepEqual(asked, [], why);
+	}
+});
+
+const STATUS_ACL = path.join(path.resolve(process.env.VANTAGE_ROOTFS || path.join(__dirname, '../../vantage-rootfs')), 'usr/share/rpcd/acl.d/luci-mod-status.json');
+
+test('nftflow: the read is one LuCI\'s own status page is granted', { skip: !fs.existsSync(STATUS_ACL) && 'no LuCI ACL in the rootfs dump (set VANTAGE_ROOTFS)' }, () => {
+	const line = [ NFT_READ[0] ].concat(NFT_READ[1]).join(' ');
+	assert.ok(Object.values(JSON.parse(fs.readFileSync(STATUS_ACL, 'utf8'))).some((g) => (((g.read || {}).file || {})[line] || []).includes('exec')));
+});
 
 test('nftflow: the chart runs across while it fits, and is tried again when its width or its text\'s size changed', () => {
 	const { flow } = loadFlow({ nftables: [] }, {});

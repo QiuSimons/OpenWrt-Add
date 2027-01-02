@@ -21,6 +21,9 @@ struct collector_opts {
     const char *rules_file;  /* 规则库路径，可 NULL */
     int         snaplen;
     int         promisc;
+    /* 完整版在线抓包是否尝试 TCX eBPF 只读统计旁路。打开但打开失败时
+     * 会自动回退 libpcap；Lite 版恒为 0。离线回放不使用旁路。 */
+    int         ebpf_acct;
     int64_t     flow_idle_ms;      /* 兼容：统一老化 */
     int64_t     tcp_idle_ms;       /* tcpflow_ttl = 1200s */
     int64_t     udp_idle_ms;       /* udpflow_ttl = 200s */
@@ -130,6 +133,15 @@ int64_t collector_span_ms(struct collector *c);
  * 把回放数据全部判成过期。没有报文时返回 0。 */
 int64_t collector_last_ts(struct collector *c);
 struct flow_table *collector_flow_table(struct collector *c);
+
+/* 当前在线采集走的统计路径："ebpf" 或 "pcap"。只在 collector_run 打开
+ * 旁路成功之后返回 "ebpf"，失败回退后仍是 "pcap"。 */
+const char *collector_acct_mode(const struct collector *c);
+
+/* 把当前活跃且已旁路计量的流在 acct_map 里的新增字节/包数差值同步进
+ * flow 计数与后续结算用的统计。必须在采集线程调用（会做 bpf map 系统
+ * 调用并遍历活跃流）。 */
+void collector_acct_sync(struct collector *c);
 
 /* 接上日志投递器。传 NULL 就是断开。在 collector_new 之后调用一次 */
 void collector_set_logx(struct collector *c, struct logx *l);

@@ -32,7 +32,7 @@ add-ons to it) plus offline tooling. No npm, no
 |---|---|
 | `luci-theme-vantage/` | Theme: ucode templates (`ucode/template/themes/vantage/*.ut`), CSS and icons (`htdocs/luci-static/vantage/`), shell script (`htdocs/luci-static/resources/menu-vantage.js`, `vantage-theme/host.js`), `root/etc/uci-defaults/30_luci-theme-vantage`, `postrm` in the `Makefile` |
 | `luci-app-vantage/` | Dashboard at `admin/dashboard`: views (`htdocs/.../view/vantage/overview.js` coordinator/RPC/polling; `firewall.js`, the Network → Firewall → Overview tab), native LuCI `baseclass` modules (`htdocs/.../vantage/*.js`, including UI feature modules `kit.js`, `grid.js`, `hero.js`, `chart.js`, `clients.js`, `drawer.js`, `walk.js` exposing plain `.methods` maps), `app.css`, menu entry, rpcd ACL (`root/usr/share/rpcd/acl.d/`), rpcd ucode plugin `luci.vantage` (`root/usr/share/rpcd/ucode/luci.vantage`), executable rpcd plugin `luci.vantage.ports` (`root/usr/libexec/rpcd/luci.vantage.ports`: a DSA switch's own port counters, through `ethtool`), default `/etc/config/vantage`, `root/etc/uci-defaults/30_luci-app-vantage` (removes the packaged copy an upgrade leaves beside it) |
-| `luci-app-vantage-aps/` | Optional add-on: the access points a router's dashboard shows, read over SSH. Pairing page (`htdocs/.../view/vantage/aps.js`, Network → Access points), rpcd ucode plugin `luci.vantage.pair` (`root/usr/share/rpcd/ucode/luci.vantage-pair`), shared checks (`root/usr/share/ucode/vantage/aps.uc`), the collector daemon and the report command (`root/usr/libexec/vantage/`), init script, its own ACL groups and catalogue |
+| `luci-app-vantage-aps/` | Optional add-on: the access points a router's dashboard shows, read over SSH. Pairing page (`htdocs/.../view/vantage/aps.js`, Network → Access points), rpcd ucode plugin `luci.vantage.pair` (`root/usr/share/rpcd/ucode/luci.vantage-pair`), shared checks (`root/usr/share/ucode/vantage/aps.uc`), the collector daemon and the report command (`root/usr/libexec/vantage/`), init script, its removal script (`postrm` in the `Makefile`), its own ACL groups and catalogue |
 | `luci-app-vantage-traffic/` | Optional, experimental add-on: per-device traffic from the router's connection tracking. Executable rpcd plugin `luci.vantage.traffic` (`root/usr/libexec/rpcd/luci.vantage.traffic`, a ucode script rpcd runs as a process), its removal script (`postrm` in the `Makefile`), its own ACL group and catalogue; nothing in `htdocs/` (the dashboard draws it); `dev/traffic/bench.uc` measures a read on a device |
 | `luci-app-vantage-tailscale/` | Optional add-on: a provider tile (`docs/TILES.md`) with the router's tailnet. Its service (`root/usr/libexec/vantage/tailnet`, ucode under procd as root, `root/etc/init.d/vantage-tailnet`) publishes `vantage.tile.tailnet`; its module (`root/usr/share/ucode/vantage/tailnet.uc`) reads tailscaled's LocalAPI and makes the tile; the tile's ACL group (`vantage-tile-tailnet`), its removal script (`postrm` in the `Makefile`) and catalogue; no rule of ubusd's; nothing in `htdocs/` |
 | `luci-app-vantage-updater/` | Optional add-on: in-LuCI updater (`htdocs/.../view/vantage/updater.js`, System → Vantage Updates) for already-installed Vantage packages from the router's configured signed `apk`/`opkg` repository. Pure module (`root/usr/share/ucode/vantage/updater.uc`), executable rpcd plugin `luci.vantage.updater` (`root/usr/libexec/rpcd/luci.vantage.updater`), detached worker (`root/usr/libexec/vantage/updater-worker`), admin-only ACL group (`luci-app-vantage-updater`), `postrm` in the `Makefile` and catalogue |
@@ -123,10 +123,14 @@ add-ons to it) plus offline tooling. No npm, no
    `test_acl_policy.js`, and `luci.vantage` and every other file of the
    dashboard and the theme start nothing (but their two uci-defaults
    scripts, which the package manager runs at install; the dashboard's
-   only removes the packaged copy of its config, pinned there too). Apart from that, the add-on
-   (`luci-app-vantage-aps`) is the one place that runs programs, and it
-   writes files outside uci (as the traffic add-on does its counters'
-   state, below), each listed line by line in
+   only removes the packaged copy of its config, pinned there too). The
+   theme's scripts ask for one program, LuCI's own read of the ruleset on
+   Status → Firewall (`/usr/sbin/nft --terse --json list ruleset`), by
+   LuCI's grant for that page (`tests/nftflow.test.js`). What every
+   package runs and writes is one table in `docs/SPEC.md` ("What each
+   package runs and writes"): change it with the code. The access points
+   add-on (`luci-app-vantage-aps`) runs programs and
+   writes files outside uci, each listed line by line in
    `test_acl_policy.js` (the pairing plugin, the report, the collector):
    changing one of those lines means changing the test with it, and saying
    why. Its group (`luci-app-vantage-aps`) is for administrators; seeing
@@ -158,13 +162,14 @@ add-ons to it) plus offline tooling. No npm, no
    removal alone). The updater add-on (`luci-app-vantage-updater`) is for
    administrators only, behind its own group (`luci-app-vantage-updater`),
    and runs only `/usr/bin/apk` or `/bin/opkg` (never `--allow-untrusted`
-   or `--force-*`) for already-installed allowlisted `luci-(theme|app|i18n)-vantage*`
+   or `--force-*`), through one fixed shell script that limits their time
+   and output, for already-installed allowlisted `luci-(theme|app|i18n)-vantage*`
    packages. Only `upgrade` accepts a browser argument, the confirmation ID
    issued locally by the last successful check. No browser input reaches
    the command line. The updater keeps its state in
    `/var/run/vantage-updater` (root's, 0700, files 0600), and its worker
-   clears only regular files under `/tmp/luci-indexcache*` and
-   `/tmp/luci-modulecache`; `test_acl_policy.js` pins its ACL, menu, view,
+   clears only regular files named `luci-indexcache*` in `/tmp` itself;
+   `test_acl_policy.js` pins its ACL, menu, view,
    module, plugin, worker and `postrm`.
 7. **Theme and app stay independent.** The app is styled only through the
    theme's `--v-*` custom properties, each with a fallback, and its classes
@@ -212,6 +217,7 @@ Run `./dev/verify.sh` (or every check below) before you call a change done:
 ./dev/verify.sh               # runs unit tests, i18n check and all four security checks (--e2e adds browser checks)
 
 node --test tests/            # UCODE=/path/to/ucode also runs the real rpcd plugin
+                              # (dev/ci/build-ucode.sh builds one, with libuci)
 dev/i18n/update.sh --check    # translation templates match the sources
 node security-tests/check_dom_sinks.js
 node security-tests/test_templates.js

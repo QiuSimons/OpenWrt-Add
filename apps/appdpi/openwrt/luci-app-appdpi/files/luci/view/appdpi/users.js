@@ -33,9 +33,11 @@ function makeTable(heads, nowrap) {
 
 return view.extend({
 	load: function () {
-		/* 一起把 DHCP 租约读进来：主机名一列靠它才有内容 */
+		/* 一起把 DHCP 租约与 UCI 读进来：主机名一列靠租约、自定义备注名
+		 * 靠 UCI（loadUci 顺手把 alias 段同步进内存表） */
 		return Promise.all([
 			aui.loadSnapshot(fs),
+			aui.loadUci(),
 			aui.loadDhcp()
 		]).then(function (r) {
 			return r[0];

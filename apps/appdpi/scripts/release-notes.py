@@ -42,7 +42,7 @@ PACKAGES = [
     ("appdpi-geoip-zxipv6wry", "IPv6 地理位置库（ZX 格式），IPv6 地理位置主要靠它", "可选"),
     ("luci-app-appdpi", "appdpi 的 LuCI 只读面板，提供流量、应用、域名、设备、策略、日志等页面", "可选，需要 LuCI"),
     ("luci-app-appdpi-lite", "appdpi-lite 的精简监控面板，保留概况、设备、流量详情、历史趋势、规则库、日志外发与设置页面", "可选，与 `luci-app-appdpi` 互斥，需要 LuCI"),
-    ("luci-i18n-appdpi-zh-cn", "控制面板的简体中文翻译；主包默认英文，安装后才显示中文", "可选"),
+    ("luci-i18n-appdpi-zh-cn", "控制面板的简体中文翻译（luci-app-appdpi 与 luci-app-appdpi-lite 共用）；主包默认英文，安装后才显示中文", "可选"),
 ]
 GEO_PACKAGES = [
     "appdpi-geoip-ip2region-v4",

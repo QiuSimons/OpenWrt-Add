@@ -410,7 +410,15 @@ void hostinfo_refresh_ex(struct hostinfo *h, const char *arp_path,
     /* IPv6 邻居只能走 netlink，没有文件路径参数可传。先读邻居再读租约：
      * 邻居条目带 MAC，租约只补主机名；顺序反过来会先占槽，把 MAC 丢掉。 */
     load_neigh6(h);
-    load_odhcpd_leases(h, odhcpd_path ? odhcpd_path : "/tmp/odhcpd.leases");
+    /* odhcpd 的租约路径在不同 OpenWrt/ImmortalWrt 版本间不一致：
+     * OpenWrt 默认 /tmp/odhcpd.leases，部分 ImmortalWrt 写 /tmp/hosts/odhcpd。
+     * 没有显式指定时两个都读；同一地址只补空主机名，不会产生重复条目。 */
+    if (odhcpd_path) {
+        load_odhcpd_leases(h, odhcpd_path);
+    } else {
+        load_odhcpd_leases(h, "/tmp/odhcpd.leases");
+        load_odhcpd_leases(h, "/tmp/hosts/odhcpd");
+    }
     hi_reindex(h);
 }
 

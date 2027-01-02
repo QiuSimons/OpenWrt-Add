@@ -1,12 +1,12 @@
 'use strict';
 /* The static security checkers, run as part of `node --test tests/`:
-   DOM sinks in the app's and the theme's JavaScript, and private
-   addresses / real device identifiers in the app package and the
-   repository's own trees. */
+   DOM sinks in every package's JavaScript, and private addresses / real
+   device identifiers in the packages and the repository's own trees. */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { packageRoots } = require('../security-tests/check_dom_sinks');
 
 const ROOT = path.join(__dirname, '..');
 
@@ -15,10 +15,14 @@ function run(script, args) {
 	return { status: r.status, out: (r.stdout || '') + (r.stderr || '') };
 }
 
-test('check_dom_sinks: self-test, and 0 violations and 0 suppressions in the app, the add-on and the theme', () => {
+test('check_dom_sinks: self-test, and 0 violations and 0 suppressions in every package that ships JavaScript', () => {
 	let r = run('check_dom_sinks.js', [ '--self-test' ]);
 	assert.equal(r.status, 0, r.out);
-	for (const dir of [ 'luci-app-vantage/htdocs', 'luci-app-vantage-aps/htdocs', 'luci-theme-vantage/htdocs' ]) {
+	/* the checker's own list, so that neither can leave a package out */
+	const roots = packageRoots().map(p => path.relative(ROOT, p));
+	for (const pkg of [ 'luci-app-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-updater', 'luci-theme-vantage' ])
+		assert.ok(roots.includes(path.join(pkg, 'htdocs')), pkg);
+	for (const dir of roots) {
 		r = run('check_dom_sinks.js', [ dir ]);
 		assert.equal(r.status, 0, r.out);
 		assert.match(r.out, / 0 violation\(s\), 0 dom-safe suppression\(s\), 0 error\(s\)/, dir);

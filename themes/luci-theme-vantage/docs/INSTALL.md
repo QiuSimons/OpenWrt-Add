@@ -184,8 +184,8 @@ together, before dependencies. Overlay compression affects actual usage.
 
 | OpenWrt | Download | Installed |
 |---|---:|---:|
-| 25.12 | 428 KB | 1.39 MB |
-| 24.10 | 423 KB | 1.51 MB |
+| 25.12 | 429 KB | 1.40 MB |
+| 24.10 | 425 KB | 1.52 MB |
 
 ### Browser
 
@@ -790,6 +790,9 @@ Before removing the add-on:
   folder, and every access point keeps accepting the key until it is
   revoked there.
 
+The removal stops the service, deletes what the add-on kept in
+`/var/run` and reloads rpcd.
+
 ### Per-device traffic (optional, experimental)
 
 On a router, a device that shares a port with others (behind a switch,
@@ -1002,9 +1005,10 @@ How it works:
    for packages that were hash-pinned in `/etc/apk/world` by an earlier
    file install) on 25.12 or `opkg upgrade <pkgs>` on 24.10 in a detached
    background worker (one job at a time under `/var/run/vantage-updater/lock`),
-   verifies that the installed versions advanced, clears LuCI's
-   `/tmp/luci-indexcache*` and `/tmp/luci-modulecache/*` caches, and
-   prompts you to reload LuCI. A check is valid for 30 minutes. If the
+   verifies that the installed versions advanced, clears LuCI's index
+   cache (`/tmp/luci-indexcache*`), and prompts you to reload LuCI. A
+   package manager that takes longer than 5 minutes for a check, or 15
+   for an upgrade, is stopped. A check is valid for 30 minutes. If the
    router's clock moves back past the check time, check again.
    A new check in another tab replaces the previous confirmation ID.
    If a check has been replaced, an installed version has changed or
@@ -1022,6 +1026,11 @@ Check the feed URL and its public key, then run **Check for updates**
 again. On 24.10, opkg can list installed packages after it rejects an
 index. A bare installed version without the Vantage feed's description
 does not establish that the package is available.
+
+If the package database is too large or cannot be read in full, the page
+says so and offers no upgrade: use the package manager. If an upgrade
+ends without a saved result (the router restarted, or had no room left),
+the page asks you to look at the installed versions and check again.
 
 **Updated** means the package manager succeeded and every selected package
 reached at least the version shown. If only some packages changed, the page
@@ -1503,8 +1512,8 @@ Then reload the page. To remove Vantage entirely, see
   `/etc/config/vantage` (at most 512 station names, 64 port names and 512
   stations set not to warn about their signal). Details
   in the [spec](SPEC.md#6-security-requirements).
-- **The access point add-on.** `luci-app-vantage-aps` is the one Vantage
-  package that does more than read, behind its own permission group
+- **The access point add-on.** `luci-app-vantage-aps` changes more than
+  a config of its own, behind its own permission group
   (`luci-app-vantage-aps`, for administrators): it creates the router's
   SSH key, keeps the paired access points in `/etc/vantage`, runs the
   collector service, and on an access point adds or removes a router's
@@ -1538,9 +1547,8 @@ Then reload the page. To remove Vantage entirely, see
   or `--force-*`) for already-installed packages matching
   `^luci-(theme|app|i18n)-vantage(-[a-z0-9]+)*$`, keeps its lock and
   status in `/var/run/vantage-updater` (`0700`, files `0600`, root-only),
-  and clears only regular files in `/tmp/luci-indexcache*` and
-  `/tmp/luci-modulecache` without following symlinks. See
-  [In-LuCI updater](#in-luci-updater-optional).
+  and clears only LuCI's index cache, the `luci-indexcache*` files in
+  `/tmp`. See [In-LuCI updater](#in-luci-updater-optional).
 - **The theme's Appearance.** The theme's own permission group,
   `luci-theme-vantage`, may write `/etc/config/vantage_theme` and nothing
   else. It exists to save the colour mode, the Text size, the backgrounds, what shows next

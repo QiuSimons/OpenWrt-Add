@@ -35,6 +35,10 @@ struct dpi_ctx {
     uint32_t payload_len;
     int      to_server;
     uint32_t pkt_index;      /* 本方向已见报文序号（含当前包），0=未知 */
+    /* 中置信特征多流共识门控的输入：当前流 ID 与报文时间（毫秒）。
+     * collect.c 填充；直接构造 dpi_ctx 的调用点 memset 0 时保持默认。 */
+    uint64_t flow_id;
+    int64_t  now_ms;
 
     /* 输出 */
     uint16_t app_id;         /* 0 = 未识别 */
@@ -92,6 +96,14 @@ void matcher_register(struct dpi_matcher *m);
 
 /* 注册内置匹配器（幂等） */
 void matchers_init(void);
+
+/* 中置信特征多流共识门控开关（默认开启 1）。关闭时中置信结果一次命中即
+ * 采纳；开启时要求 120 秒内另一条 flow_id 不同的流在同一 (对端 IP, dport,
+ * proto, 候选 app_id) 上也命中过同一候选，否则先记录并跳过本次。 */
+extern int medium_consensus;
+void matcher_set_medium_consensus(int on);
+/* 清空共识表（测试与新采集器初始化用） */
+void matcher_reset_medium_consensus(void);
 
 /* 扫描：命中返回应用 ID（0 = 未识别），并填充 ctx->domain/ident */
 int 匹配扫描(struct dpi_ctx *ctx);
