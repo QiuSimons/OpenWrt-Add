@@ -24,18 +24,189 @@ static const char *const CLASS_NAMES[LOGX_NCLASS] = {
 /* HTTP 单文件硬上限；合并文件也不能超过它，否则 spool_send_one 会永久拒绝。 */
 #define LOGX_SPOOL_SEND_MAX_BYTES (16ULL * 1024 * 1024)
 
+/* 各能力字段及依赖的可选库：need 为 0 的字段恒有；厂家字段依赖 OUI 库，
+ * 地理字段依赖 GeoIP 库，url_live 依赖域名库。字段顺序即对外声明顺序。
+ * 字段名必须与 producer 实际写出的键一致；没有的字段（账号/NAT/策略）
+ * 不列，收集端据此区分缺失与零。 */
+enum cap_dep {
+    CAP_DEP_NONE = 0,
+    CAP_DEP_OUI = 1u,
+    CAP_DEP_GEO = 2u,
+    CAP_DEP_URL = 4u
+};
+
+struct cap_field {
+    const char *name;
+    unsigned need;
+};
+
+#define CAP_F(name)   { name, CAP_DEP_NONE }
+#define CAP_OUI(name) { name, CAP_DEP_OUI }
+#define CAP_GEO(name) { name, CAP_DEP_GEO }
+#define CAP_URL(name) { name, CAP_DEP_URL }
+
 /* ip 记录里我们能填的字段，名字与 docs/configuration.md 一致。
  *  43 字段里其余那些我们没有数据，不能列进来——
  * 收集端看到清单里有才认为该字段有效，虚报会让它把缺失当零去算 */
-static const char CAPABILITIES[] =
-    "\"dev\",\"ipver\",\"conns\",\"in_bytes\",\"out_bytes\","
-    "\"in_pkts\",\"out_pkts\","
-    "\"in_bps\",\"out_bps\",\"in_bps_1s\",\"out_bps_1s\","
-    "\"in_bps_max\",\"out_bps_max\","
-    "\"in_bps_60s\",\"out_bps_60s\",\"rate_1s_valid\","
-    "\"rate_60s_valid\",\"online_ms\",\"live\",\"top_app\","
-    "\"bridge\",\"vlan\",\"mac\",\"hostname\",\"manufacturer\","
-    "\"inblacklist\"";
+static const struct cap_field CAP_IP_FIELDS[] = {
+    CAP_F("dev"), CAP_F("ipver"), CAP_F("conns"),
+    CAP_F("in_bytes"), CAP_F("out_bytes"),
+    CAP_F("in_pkts"), CAP_F("out_pkts"),
+    CAP_F("in_bps"), CAP_F("out_bps"),
+    CAP_F("in_bps_1s"), CAP_F("out_bps_1s"),
+    CAP_F("in_bps_max"), CAP_F("out_bps_max"),
+    CAP_F("in_bps_60s"), CAP_F("out_bps_60s"),
+    CAP_F("rate_1s_valid"), CAP_F("rate_60s_valid"),
+    CAP_F("online_ms"), CAP_F("live"), CAP_F("top_app"),
+    CAP_F("bridge"), CAP_F("vlan"), CAP_F("mac"), CAP_F("hostname"),
+    CAP_OUI("manufacturer"), CAP_F("inblacklist"),
+    { NULL, CAP_DEP_NONE }
+};
+
+static const struct cap_field CAP_APP_FIELDS[] = {
+    CAP_F("dev"), CAP_F("ipver"), CAP_F("app_id"), CAP_F("app_name"),
+    CAP_F("app_name_zh"), CAP_F("app_category"), CAP_F("app_cat_id"),
+    CAP_F("flows"), CAP_F("conns"), CAP_F("bytes"), CAP_F("pkts"),
+    { NULL, CAP_DEP_NONE }
+};
+
+static const struct cap_field CAP_DOMAIN_FIELDS[] = {
+    CAP_F("domain"), CAP_F("app_id"), CAP_F("app_name"),
+    CAP_F("app_category"), CAP_F("app_cat_id"), CAP_F("hits"),
+    CAP_F("conns"), CAP_URL("url_live"), CAP_F("bytes"), CAP_F("trunc"),
+    { NULL, CAP_DEP_NONE }
+};
+
+static const struct cap_field CAP_PEER_FIELDS[] = {
+    CAP_F("dev"), CAP_F("peer"), CAP_F("ipver"), CAP_F("app_id"),
+    CAP_F("app_name"), CAP_F("app_category"), CAP_F("app_cat_id"),
+    CAP_F("flows"), CAP_F("conns"), CAP_F("in_bytes"), CAP_F("out_bytes"),
+    CAP_F("last_seen"), CAP_GEO("country"), CAP_GEO("province"),
+    CAP_GEO("city"), CAP_GEO("district"), CAP_GEO("isp"),
+    CAP_GEO("geo_iso"), CAP_GEO("geo_source"),
+    { NULL, CAP_DEP_NONE }
+};
+
+static const struct cap_field CAP_FLOW_FIELDS[] = {
+    CAP_F("flow_id"), CAP_F("dev"), CAP_F("peer"), CAP_F("ipver"),
+    CAP_F("proto"), CAP_F("sport"), CAP_F("dport"),
+    CAP_F("app_id"), CAP_F("app_name"), CAP_F("app_name_zh"),
+    CAP_F("app_category"), CAP_F("app_cat_id"), CAP_F("app_source"),
+    CAP_F("domain_source"), CAP_F("domain"), CAP_F("sni"), CAP_F("host"),
+    CAP_F("tls_version"), CAP_F("vlan"), CAP_F("pkts_c2s"),
+    CAP_F("pkts_s2c"), CAP_F("bytes_c2s"), CAP_F("bytes_s2c"),
+    CAP_F("bytes_total"), CAP_F("dur_ms"), CAP_F("first_seen_ms"),
+    CAP_F("last_seen_ms"), CAP_F("end_ts"), CAP_F("tcp_state"),
+    CAP_F("rtt_us"), CAP_F("clnt_us"), CAP_F("mss"),
+    CAP_F("retrans_c2s"), CAP_F("retrans_s2c"), CAP_F("close_reason"),
+    CAP_F("ifname"), CAP_F("mac"), CAP_OUI("manufacturer"),
+    CAP_GEO("country"), CAP_GEO("province"), CAP_GEO("city"),
+    CAP_GEO("district"), CAP_GEO("isp"),
+    { NULL, CAP_DEP_NONE }
+};
+
+static const struct cap_field CAP_DNS_FIELDS[] = {
+    CAP_F("dev"), CAP_F("peer"), CAP_F("qname"), CAP_F("qtype"),
+    CAP_F("direction"), CAP_F("dns_id"), CAP_F("query_ts"),
+    CAP_F("elapsed_ms"), CAP_F("status"), CAP_F("answers_count"),
+    CAP_F("min_ttl"), CAP_F("a"), CAP_F("aaaa"), CAP_F("cname"),
+    CAP_F("query_size"), CAP_F("response_size"), CAP_F("app_id"),
+    CAP_F("app_name"), CAP_F("app_name_zh"), CAP_F("app_category"),
+    CAP_F("app_cat_id"), CAP_F("rcode"), CAP_F("tc"), CAP_F("mac"),
+    CAP_F("answer_ips"), CAP_GEO("country"), CAP_GEO("province"),
+    CAP_GEO("city"), CAP_GEO("district"), CAP_GEO("isp"),
+    { NULL, CAP_DEP_NONE }
+};
+
+static const struct cap_field CAP_TRAFFIC_FIELDS[] = {
+    CAP_F("schema"), CAP_F("time"), CAP_F("phase"), CAP_F("hit_ts"),
+    CAP_F("flow_id"), CAP_F("type"), CAP_F("action"), CAP_F("mode"),
+    CAP_F("policy_id"), CAP_F("rule_desc"), CAP_F("sched"),
+    CAP_F("desc"), CAP_F("dev"), CAP_F("dst"), CAP_F("sport"),
+    CAP_F("dport"), CAP_F("proto"), CAP_F("ipver"), CAP_F("ifname"),
+    CAP_F("app_id"), CAP_F("app_name"), CAP_F("app_name_zh"),
+    CAP_F("app_category"), CAP_F("app_cat_id"), CAP_F("app_source"),
+    CAP_F("domain"), CAP_F("domain_source"), CAP_F("src_mac"),
+    CAP_F("src_host"), CAP_OUI("src_mfg"), CAP_OUI("src_mfg_raw"),
+    CAP_OUI("manufacturer"), CAP_GEO("country"), CAP_GEO("province"),
+    CAP_GEO("city"), CAP_GEO("district"), CAP_GEO("isp"),
+    CAP_GEO("geo_iso"), CAP_GEO("geo_source"), CAP_F("pipe"),
+    CAP_F("pipe_name"), CAP_F("ttl_s"), CAP_F("pri"), CAP_F("tos"),
+    CAP_F("duration_ms"), CAP_F("first_seen_ms"), CAP_F("last_seen_ms"),
+    CAP_F("bytes_c2s"), CAP_F("bytes_s2c"), CAP_F("pkts_c2s"),
+    CAP_F("pkts_s2c"), CAP_F("rtt_us"), CAP_F("clnt_us"), CAP_F("mss"),
+    CAP_F("retrans_c2s"), CAP_F("retrans_s2c"), CAP_F("ja3_known"),
+    CAP_F("tcp_state"), CAP_F("rulepack"),
+    { NULL, CAP_DEP_NONE }
+};
+
+#undef CAP_F
+#undef CAP_OUI
+#undef CAP_GEO
+#undef CAP_URL
+
+struct cap_type {
+    const char *name;
+    const struct cap_field *fields;
+};
+
+static const struct cap_type CAP_TYPES[] = {
+    { "ip", CAP_IP_FIELDS },
+    { "app", CAP_APP_FIELDS },
+    { "domain", CAP_DOMAIN_FIELDS },
+    { "peer", CAP_PEER_FIELDS },
+    { "flow", CAP_FLOW_FIELDS },
+    { "dns", CAP_DNS_FIELDS },
+    { "traffic", CAP_TRAFFIC_FIELDS },
+    { NULL, NULL }
+};
+
+/* 追加一段原始 JSON 文本并补 NUL；空间不足返回 -1。 */
+static int cap_append(char *buf, size_t cap, int off, const char *s)
+{
+    size_t n;
+
+    if (!buf || !s || off < 0)
+        return -1;
+    n = strlen(s);
+    if ((size_t)off + n >= cap)
+        return -1;
+    memcpy(buf + off, s, n);
+    buf[off + (int)n] = '\0';
+    return off + (int)n;
+}
+
+/* 输出一个 JSON 字符串数组的字段列表（不含方括号），半缺字段按依赖跳过。
+ * 逗号只出现在相邻字段之间，不会产生多余逗号。 */
+static int cap_build_fields(const struct cap_field *fields, int off,
+                            int has_oui, int has_geo, int has_url,
+                            char *buf, size_t cap)
+{
+    int first = 1;
+
+    for (const struct cap_field *f = fields; f->name; f++) {
+        if (((f->need & CAP_DEP_OUI) && !has_oui) ||
+            ((f->need & CAP_DEP_GEO) && !has_geo) ||
+            ((f->need & CAP_DEP_URL) && !has_url))
+            continue;
+        if (!first) {
+            off = cap_append(buf, cap, off, ",");
+            if (off < 0)
+                return -1;
+        }
+        off = cap_append(buf, cap, off, "\"");
+        if (off < 0)
+            return -1;
+        off = cap_append(buf, cap, off, f->name);
+        if (off < 0)
+            return -1;
+        off = cap_append(buf, cap, off, "\"");
+        if (off < 0)
+            return -1;
+        first = 0;
+    }
+    return off;
+}
 
 const char *logx_class_name(enum logx_class cls)
 {
@@ -44,10 +215,75 @@ const char *logx_class_name(enum logx_class cls)
     return CLASS_NAMES[cls];
 }
 
-const char *logx_capabilities(void) { return CAPABILITIES; }
+const char *logx_capabilities_ex(int has_oui, char *buf, size_t cap)
+{
+    if (!buf || cap == 0)
+        return NULL;
+    buf[0] = '\0';
+    if (cap_build_fields(CAP_IP_FIELDS, 0, has_oui, 1, 1, buf, cap) < 0)
+        return NULL;
+    return buf;
+}
 
-/* 按类型声明能力。字段名必须与 producer 实际写出的键一致；
- * 没有的字段（账号/NAT/策略）不列，收集端据此区分缺失与零。 */
+const char *logx_capabilities_by_type_ex(int has_geoip, int has_oui,
+                                         int has_url, char *buf, size_t cap)
+{
+    int off = 0;
+
+    if (!buf || cap == 0)
+        return NULL;
+    buf[0] = '\0';
+    off = cap_append(buf, cap, off, "{");
+    if (off < 0)
+        goto fail;
+    for (const struct cap_type *t = CAP_TYPES; t->name; t++) {
+        if (t != CAP_TYPES) {
+            off = cap_append(buf, cap, off, ",");
+            if (off < 0)
+                goto fail;
+        }
+        off = cap_append(buf, cap, off, "\"");
+        if (off < 0)
+            goto fail;
+        off = cap_append(buf, cap, off, t->name);
+        if (off < 0)
+            goto fail;
+        off = cap_append(buf, cap, off, "\":[");
+        if (off < 0)
+            goto fail;
+        off = cap_build_fields(t->fields, off, has_oui, has_geoip, has_url,
+                               buf, cap);
+        if (off < 0)
+            goto fail;
+        off = cap_append(buf, cap, off, "]");
+        if (off < 0)
+            goto fail;
+    }
+    if (cap_append(buf, cap, off, "}") < 0)
+        goto fail;
+    return buf;
+
+fail:
+    buf[0] = '\0';
+    return NULL;
+}
+
+/* 兼容旧调用：默认全部可选库都已加载。静态缓冲区非线程安全，
+ * 数据面只在主线程生成 meta；需要并发时调用方自行提供缓冲区。 */
+const char *logx_capabilities(void)
+{
+    static char buf[512];
+
+    return logx_capabilities_ex(1, buf, sizeof(buf));
+}
+
+const char *logx_capabilities_by_type(void)
+{
+    static char buf[4096];
+
+    return logx_capabilities_by_type_ex(1, 1, 1, buf, sizeof(buf));
+}
+
 /* 事件类环满时先落盘/写 spool，避免按批外发把明细顶掉。 */
 static void flush_class(struct logx *l, int cls, int64_t now_ms);
 /* 超大 DNS 记录走直接写出，不占固定槽位；处理函数定义在文件后部。 */
@@ -57,56 +293,6 @@ static int write_file(struct logx *l, const char *cls, const char *line);
 static int send_syslog_long(struct logx *l, const char *app, const char *msg);
 static int logx_write_direct(struct logx *l, int cls, int64_t now_ms,
                              const char *line, size_t len);
-
-static const char CAPABILITIES_BY_TYPE[] =
-    "{\"ip\":[\"dev\",\"ipver\",\"conns\",\"in_bytes\",\"out_bytes\","
-    "\"in_pkts\",\"out_pkts\",\"in_bps\",\"out_bps\",\"in_bps_1s\","
-    "\"out_bps_1s\",\"in_bps_max\",\"out_bps_max\","
-    "\"in_bps_60s\",\"out_bps_60s\","
-    "\"rate_1s_valid\",\"rate_60s_valid\",\"online_ms\","
-    "\"live\",\"top_app\",\"bridge\",\"vlan\",\"mac\","
-    "\"hostname\",\"manufacturer\",\"inblacklist\"],"
-    "\"app\":[\"dev\",\"ipver\",\"app_id\",\"app_name\",\"app_name_zh\","
-    "\"app_category\",\"app_cat_id\",\"flows\",\"conns\","
-    "\"bytes\",\"pkts\"],"
-    "\"domain\":[\"domain\",\"app_id\",\"app_name\",\"app_category\","
-    "\"app_cat_id\",\"hits\",\"conns\",\"url_live\",\"bytes\",\"trunc\"],"
-    "\"peer\":[\"dev\",\"peer\",\"ipver\",\"app_id\",\"app_name\","
-    "\"app_category\",\"app_cat_id\",\"flows\",\"conns\",\"in_bytes\","
-    "\"out_bytes\",\"last_seen\",\"country\",\"province\","
-    "\"city\",\"district\",\"isp\",\"geo_iso\",\"geo_source\"],"
-    "\"flow\":[\"flow_id\",\"dev\",\"peer\",\"ipver\",\"proto\","
-    "\"sport\",\"dport\","
-    "\"app_id\",\"app_name\",\"app_name_zh\",\"app_category\",\"app_cat_id\","
-    "\"app_source\",\"domain_source\",\"domain\",\"sni\",\"host\","
-    "\"tls_version\",\"vlan\",\"pkts_c2s\",\"pkts_s2c\","
-    "\"bytes_c2s\",\"bytes_s2c\","
-    "\"bytes_total\",\"dur_ms\",\"first_seen_ms\",\"last_seen_ms\","
-    "\"end_ts\",\"tcp_state\",\"rtt_us\",\"clnt_us\",\"mss\","
-    "\"retrans_c2s\",\"retrans_s2c\",\"close_reason\",\"ifname\",\"mac\","
-    "\"manufacturer\",\"country\",\"province\",\"city\",\"district\",\"isp\"],"
-    "\"dns\":[\"dev\",\"peer\",\"qname\",\"qtype\",\"direction\","
-    "\"dns_id\",\"query_ts\",\"elapsed_ms\",\"status\","
-    "\"answers_count\",\"min_ttl\",\"a\",\"aaaa\",\"cname\","
-    "\"query_size\",\"response_size\",\"app_id\","
-    "\"app_name\",\"app_name_zh\",\"app_category\",\"app_cat_id\",\"rcode\","
-    "\"tc\",\"mac\",\"answer_ips\","
-    "\"country\",\"province\",\"city\",\"district\",\"isp\"],"
-    "\"traffic\":[\"schema\",\"time\",\"phase\",\"hit_ts\",\"flow_id\","
-    "\"type\",\"action\",\"mode\",\"policy_id\",\"rule_desc\","
-    "\"sched\",\"desc\",\"dev\",\"dst\",\"sport\",\"dport\","
-    "\"proto\",\"ipver\",\"ifname\",\"app_id\",\"app_name\","
-    "\"app_name_zh\",\"app_category\",\"app_cat_id\","
-    "\"app_source\",\"domain\",\"domain_source\",\"src_mac\","
-    "\"src_host\",\"src_mfg\",\"src_mfg_raw\",\"manufacturer\","
-    "\"country\",\"province\",\"city\",\"district\",\"isp\","
-    "\"geo_iso\",\"geo_source\",\"pipe\",\"pipe_name\",\"ttl_s\","
-    "\"pri\",\"tos\",\"duration_ms\",\"first_seen_ms\","
-    "\"last_seen_ms\",\"bytes_c2s\",\"bytes_s2c\",\"pkts_c2s\","
-    "\"pkts_s2c\",\"rtt_us\",\"clnt_us\",\"mss\",\"retrans_c2s\","
-    "\"retrans_s2c\",\"ja3_known\",\"tcp_state\",\"rulepack\"]}";
-
-const char *logx_capabilities_by_type(void) { return CAPABILITIES_BY_TYPE; }
 
 int logx_json_add_str(char *buf, size_t cap, int off, const char *key,
                       const char *val)

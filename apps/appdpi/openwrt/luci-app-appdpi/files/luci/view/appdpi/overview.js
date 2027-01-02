@@ -636,22 +636,25 @@ return view.extend({
 	},
 
 	peersSection(doc, names) {
+		const showGeo = aui.geoLoaded(doc);
+		const heads = [
+			E('th', { 'class': 'th' }, [ _('Device') ]),
+			E('th', { 'class': 'th' }, [ _('Peer') ]),
+			E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Application') ]),
+			E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Active Connection Count') ]),
+			E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+			E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ])
+		];
+		if (showGeo)
+			heads.push(E('th', { 'class': 'th' }, [ _('Location') ]));
+		heads.push(E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ]));
 		const tbl = E('table', { 'class': 'table' }, [
-			E('tr', { 'class': 'tr table-titles' }, [
-				E('th', { 'class': 'th' }, [ _('Device') ]),
-				E('th', { 'class': 'th' }, [ _('Peer') ]),
-				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Application') ]),
-				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Active Connection Count') ]),
-				E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
-				E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
-				E('th', { 'class': 'th' }, [ _('Location') ]),
-				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
-			])
+			E('tr', { 'class': 'tr table-titles' }, heads)
 		]);
 
 		const peers = aui.trafficPeerItems(doc);
 		const rows = peers.map(function(p) {
-			return [
+			const row = [
 				cell(aui.deviceLink(p.dev)),
 				cell(aui.trafficPeerCell(doc, p.peer)),
 				/* 窄列里"腾讯"会被拆成上下两行，应用列表头也会竖排 */
@@ -659,10 +662,12 @@ return view.extend({
 					aui.trafficAppCell(doc, names, p.app_id) ])),
 				aui.num(String(p.conns || 0)),
 				aui.num(aui.fmtBytes(p.in_bytes), p.in_bytes),
-				aui.num(aui.fmtBytes(p.out_bytes), p.out_bytes),
-				cell(p.loc || '-'),
-				aui.num(aui.ago(p.last), p.last)
+				aui.num(aui.fmtBytes(p.out_bytes), p.out_bytes)
 			];
+			if (showGeo)
+				row.push(cell(p.loc || '-'));
+			row.push(aui.num(aui.ago(p.last), p.last));
+			return row;
 		});
 
 		aui.fillTable(tbl, rows.slice(0, aui.overviewRows()),

@@ -187,6 +187,20 @@ const char *logx_capabilities(void);
 /* v2：按记录类型声明字段，避免把"缺失"当"零"。
  * 旧 capabilities 仍保留 IP 类清单，老收集端忽略新键即可。 */
 const char *logx_capabilities_by_type(void);
+
+/* 按实际已加载的可选库动态生成能力声明：
+ *   has_oui  == 0 去掉厂家字段（manufacturer / src_mfg*）
+ *   has_geoip == 0 去掉地理字段（country/province/city/district/isp/
+ *                                geo_iso/geo_source）
+ *   has_url  == 0 去掉 domain.url_live
+ * 结果写入调用方缓冲区并返回 buf；缓冲区不足或参数非法返回 NULL。
+ * capabilities_ex 返回字段名片段（不含外层方括号），与原接口一致；
+ * capabilities_by_type_ex 返回完整 JSON 对象。字段名均为常量，无需转义；
+ * 输出保证无多余逗号。调用方缓冲区建议至少 512 / 4096 字节。
+ * 旧的两个无 _ex 接口使用内部静态缓冲区，非线程安全。 */
+const char *logx_capabilities_ex(int has_oui, char *buf, size_t cap);
+const char *logx_capabilities_by_type_ex(int has_geoip, int has_oui,
+                                         int has_url, char *buf, size_t cap);
 /* 在已经序列化的 JSON 对象末尾追加一个可选字符串字段。
  * val 为 NULL/空串时不追加（不写 "" 冒充未知）；返回新的偏移，
  * 空间不足或参数非法返回 -1。key 由调用方保证是常量字段名。 */

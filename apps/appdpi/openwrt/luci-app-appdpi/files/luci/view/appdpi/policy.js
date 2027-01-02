@@ -60,6 +60,9 @@ function run(args) {
 let QOS = { enabled: false, lan_iface: '', link_mbps: 0, wan_iface: '', wan_mbps: 0 };
 let STATE_DIR = '/etc/appdpi/state';
 let QOS_DEV = '';
+/* 最近一次渲染读到的快照 meta（含已加载地理库数量 geoip）。规则表单是
+ * 模块级函数，拿不到 render 里的局部变量，靠这份缓存判断是否显示地理条件。 */
+let execMeta = null;
 
 /* 保存后自动下发：参数没配齐就跳过，冲突时弹确认（确认才 --force）。
  * 返回 'applied' | 'forced' | 'cancel' | 'failed' | null。 */
@@ -608,6 +611,11 @@ function openRuleForm(dir, scheds, existing, chans, preset) {
 	const e = existing || preset || {};
 	/* 有 preset 时也按"已填"处理默认值，但标题仍是新建 */
 	const pre = editing || !!preset;
+	/* 地理条件依赖 GeoIP 库。没加载库时新建规则不画这三个控件；编辑一条
+	 * 本来就配了地理条件的规则仍保留，方便用户看到并删改。 */
+	const hasGeo = Boolean(execMeta && Number(execMeta.geoip) > 0);
+	const showGeoRule = hasGeo ||
+		(editing && Boolean(e.geo || e.geop || e.geo_not));
 	/* 规则文件里的 app 是数组，URL 带过来的是逗号分隔的字符串。两种都收，
 	 * 否则预填时对字符串调 .join 会直接抛错，而错误只出现在浏览器控制台。 */
 	const appCsv = function (v) {
@@ -631,7 +639,11 @@ function openRuleForm(dir, scheds, existing, chans, preset) {
 		const next = (preset && preset.nextId) || 0;
 		return next > 0 && next <= 65535 ? String(next) : '';
 	};
-	const val = id => document.getElementById(id).value.trim();
+	/* 按 id 取值；控件不存在（例如被隐藏的地理条件）按空值处理，保存不报错 */
+	const val = id => {
+		const el = document.getElementById(id);
+		return el && el.value != null ? String(el.value).trim() : '';
+	};
 	/* 勾中的时段按编号顺序拼成 "1,3"：与文件里的写法一致，空串表示全天 */
 	const pickedScheds = () => scheds.map(s => s.id).filter(function (id) {
 		const el = document.getElementById('appdpi-r-sched-' + id);
@@ -782,6 +794,22 @@ function openRuleForm(dir, scheds, existing, chans, preset) {
 	pipeBlock.style.display =
 		((pre ? actionKey(e.action) : 'permit') === 'pipe') ? '' : 'none';
 
+	/* 地理条件依赖地库（--geoip）。库里查不到的地址不算命中，
+	 * 所以规则配了不等于一定生效——说明里要讲清楚这一点 */
+	const geoFields = showGeoRule ? [
+		field(_('Country'), textInput('appdpi-r-geo',
+			pre && e.geo ? e.geo : '', _('CN / 中国')),
+		      _('Match the peer address country. Requires a geo database (--geoip); addresses the database does not know never match.')),
+		field(_('Province'), textInput('appdpi-r-geo-prov',
+			pre && e.geop ? e.geop : '', _('河北')),
+		      _('Match the peer address province as reported by the geo database.')),
+		field(_('Exclude Country'), E('input', {
+			'type': 'checkbox',
+			'id': 'appdpi-r-geo-not',
+			'checked': (pre && e.geo_not) ? '' : null
+		}), _('Invert the country/province condition: match everything except it.'))
+	] : [];
+
 	ui.showModal(editing ? _('Edit Rule') : _('New Rule'), [
 		E('p', { 'class': 'cbi-section-descr' }, [
 			_('A rule matches traffic by address, port or application, then permits it, blocks it or limits it by a strategy. Rules run in ascending ID order and stop at the first hit.')
@@ -814,21 +842,9 @@ function openRuleForm(dir, scheds, existing, chans, preset) {
 			pre && e.outport !== '0-65535' ? e.outport : '',
 			_('443 or 80-8080')),
 		      _('0 means any port. A single port or a range such as 80-8080 is also accepted.')),
+		...geoFields,
 		/* 源端口之前没有控件：只能靠命令行配。规则要区分「谁发起的」时
 		 * 必须能写这一项，否则同样的目的端口只能一刀切。 */
-		/* 地理条件依赖地库（--geoip）。库里查不到的地址不算命中，
-		 * 所以规则配了不等于一定生效——说明里要讲清楚这一点 */
-		field(_('Country'), textInput('appdpi-r-geo',
-			pre && e.geo ? e.geo : '', _('CN / 中国')),
-		      _('Match the peer address country. Requires a geo database (--geoip); addresses the database does not know never match.')),
-		field(_('Province'), textInput('appdpi-r-geo-prov',
-			pre && e.geop ? e.geop : '', _('河北')),
-		      _('Match the peer address province as reported by the geo database.')),
-		field(_('Exclude Country'), E('input', {
-			'type': 'checkbox',
-			'id': 'appdpi-r-geo-not',
-			'checked': (pre && e.geo_not) ? '' : null
-		}), _('Invert the country/province condition: match everything except it.')),
 		field(_('Source Port'), textInput('appdpi-r-inport',
 			pre && e.inport !== '0-65535' ? e.inport : '',
 			_('Empty for any')),
@@ -1681,7 +1697,7 @@ return view.extend({
 		const pol = parseLines(data[0]);
 		const chn = parseLines(data[1]);
 		const objs = Array.isArray(data[5]) ? data[5] : [];
-		let execMeta = null;
+		execMeta = null;
 		/* 通道的实时读数（当前速率）来自快照的 channels.items，
 		 * 与 channels.jsonl 里的配置按 id 合并。没有流量的通道后端不写条目，
 		 * 所以缺条目是正常状态，不是错误。 */

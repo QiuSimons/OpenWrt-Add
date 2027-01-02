@@ -3,7 +3,11 @@ set -e
 
 # Linux host test: use real bind mounts, never the host resolver or network.
 init="$(dirname "$0")/../luci-app-daeuniverse/root/etc/init.d/daeuniverse"
-exec unshare --user --map-root-user --mount --propagation private "${TEST_SHELL:-sh}" -e -s -- "$init" <<'TEST'
+set -- --mount --propagation private
+if [ "$(id -u)" -ne 0 ]; then
+    set -- --user --map-root-user "$@"
+fi
+exec unshare "$@" "${TEST_SHELL:-sh}" -e -s -- "$init" <<'TEST'
 extra_command() { :; }
 IPKG_INSTROOT=$(cd "$(dirname "$1")/../.." && pwd)
 . "$1"

@@ -352,13 +352,24 @@ function trafficModal(r) {
 			mfg_laa: srcMfg === 'Randomized MAC' ? 1 : 0
 		})));
 	}
+	/* 地理字段只在该条记录带地理信息或当前快照已加载地理库时显示；
+	 * 没装库时不再铺 6 行 '-'。弹窗本身不接收 doc 参数，但 lastDoc
+	 * 存的就是打开详情前页面持有的那份快照。 */
+	const hasAnyGeo = Boolean(g.country || g.geo_country || g.province ||
+		g.geo_province || g.city || g.geo_city || g.district ||
+		g.geo_district || g.isp || g.geo_isp || r.geo_iso);
+	const showGeo = hasAnyGeo || aui.geoLoaded(lastDoc);
+	if (showGeo) {
+		rows.push(
+			line(_('Country'), text(g.country || g.geo_country)),
+			line(_('Province'), text(g.province || g.geo_province)),
+			line(_('City'), text(g.city || g.geo_city)),
+			line(_('District'), text(g.district || g.geo_district)),
+			line(_('ISP'), text(g.isp || g.geo_isp)),
+			line(_('ISO'), text(r.geo_iso))
+		);
+	}
 	rows.push(
-		line(_('Country'), text(g.country || g.geo_country)),
-		line(_('Province'), text(g.province || g.geo_province)),
-		line(_('City'), text(g.city || g.geo_city)),
-		line(_('District'), text(g.district || g.geo_district)),
-		line(_('ISP'), text(g.isp || g.geo_isp)),
-		line(_('ISO'), text(r.geo_iso)),
 		line(_('Rule'), ruleNode(r)),
 		line(_('Action'), text(r.action || r.rule_action)),
 		line(_('Schedule'), text(r.sched)),

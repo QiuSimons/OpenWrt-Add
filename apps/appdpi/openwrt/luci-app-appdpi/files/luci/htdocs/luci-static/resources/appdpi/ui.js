@@ -816,6 +816,7 @@ function factAppBlocks(doc, list) {
 	const domains = factAgg(list, function(f) { return f.domain; });
 	const peers = factAgg(list, function(f) { return f.peer; });
 	const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
+	const showGeo = geoLoaded(doc);
 	blocks.push.apply(blocks, factTable(doc, _('Devices in use'),
 		factDeviceHeaders(doc),
 		devs, function(u) { return factDeviceCells(doc, u); }, limit));
@@ -825,9 +826,13 @@ function factAppBlocks(doc, list) {
 			return [ domainCell(doc, x.domain), num(fmtBytes(x.down), Number(x.down) || 0), num(fmtBytes(x.up), Number(x.up) || 0), num(fmtAgo(x.last), Number(x.last) || 0) ];
 		}, limit));
 	blocks.push.apply(blocks, factTable(doc, _('Peers'),
-		[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
+		[ _('Peer') ].concat(showGeo ? [ _('Location') ] : [], [ _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ]),
 		peers, function(p) {
-			return [ peerCell(doc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
+			const row = [ peerCell(doc, p.peer) ];
+			if (showGeo)
+				row.push(p.loc || '-');
+			row.push(num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0));
+			return row;
 		}, limit));
 	return blocks;
 }
@@ -970,10 +975,15 @@ function factDomainBlocks(doc, list) {
 	const apps = factAgg(list, factAppKey);
 	const names = buildAppNames(doc);
 	const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
+	const showGeo = geoLoaded(doc);
 	blocks.push.apply(blocks, factTable(doc, _('Peers for this domain'),
-		[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
+		[ _('Peer') ].concat(showGeo ? [ _('Location') ] : [], [ _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ]),
 		peers, function(p) {
-			return [ peerCell(doc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
+			const row = [ peerCell(doc, p.peer) ];
+			if (showGeo)
+				row.push(p.loc || '-');
+			row.push(num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0));
+			return row;
 		}, limit));
 	blocks.push.apply(blocks, factTable(doc, _('Devices that used this domain'),
 		factDeviceHeaders(doc),
@@ -1078,6 +1088,7 @@ function trafficPortDetailModal(doc, port) {
 			const list = res.list;
 			const tableDoc = res.doc;
 			const limit = factLimit(tableDoc);
+			const showGeo = geoLoaded(doc);
 			const apps = factAgg(list, factAppKey);
 			const peers = factAgg(list, function(f) { return f.peer; });
 			const devs = factAgg(list, function(f) { return f.mac || f.dev; });
@@ -1091,9 +1102,13 @@ function trafficPortDetailModal(doc, port) {
 					         num(fmtBytes(a.down), Number(a.down) || 0), num(fmtBytes(a.up), Number(a.up) || 0), num(fmtAgo(a.last), Number(a.last) || 0) ];
 				}, limit));
 			blocks.push.apply(blocks, factTable(tableDoc, _('Peers'),
-				[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
+				[ _('Peer') ].concat(showGeo ? [ _('Location') ] : [], [ _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ]),
 				peers, function(p) {
-					return [ peerCell(tableDoc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
+					const row = [ peerCell(tableDoc, p.peer) ];
+					if (showGeo)
+						row.push(p.loc || '-');
+					row.push(num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0));
+					return row;
 				}, limit));
 			blocks.push.apply(blocks, factTable(tableDoc, _('Devices in use'),
 				factDeviceHeaders(tableDoc),
@@ -1124,6 +1139,7 @@ function trafficProtoDetailModal(doc, proto, label) {
 			const list = res.list;
 			const tableDoc = res.doc;
 			const limit = factLimit(tableDoc);
+			const showGeo = geoLoaded(doc);
 			const names = buildAppNames(tableDoc);
 			const apps = factAgg(list, factAppKey);
 			const peers = factAgg(list, function(f) { return f.peer; });
@@ -1137,9 +1153,13 @@ function trafficProtoDetailModal(doc, proto, label) {
 					         num(fmtBytes(a.down), Number(a.down) || 0), num(fmtBytes(a.up), Number(a.up) || 0), num(fmtAgo(a.last), Number(a.last) || 0) ];
 				}, limit));
 			blocks.push.apply(blocks, factTable(tableDoc, _('Peers'),
-				[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
+				[ _('Peer') ].concat(showGeo ? [ _('Location') ] : [], [ _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ]),
 				peers, function(p) {
-					return [ peerCell(tableDoc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
+					const row = [ peerCell(tableDoc, p.peer) ];
+					if (showGeo)
+						row.push(p.loc || '-');
+					row.push(num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0));
+					return row;
 				}, limit));
 			blocks.push.apply(blocks, factTable(tableDoc, _('Devices in use'),
 				factDeviceHeaders(tableDoc),
@@ -1188,12 +1208,17 @@ function trafficGroupDetailModal(doc, label, kind) {
 			const list = res.list;
 			const tableDoc = res.doc;
 			const limit = factLimit(tableDoc);
+			const showGeo = geoLoaded(doc);
 			const peers = factAgg(list, function(f) { return f.peer; });
 			const blocks = [ E('p', { 'class': 'cbi-section-descr' }, [ factSummary(list) ]) ];
 			blocks.push.apply(blocks, factTable(tableDoc, _('Peers'),
-				[ _('Peer address'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
+				[ _('Peer address') ].concat(showGeo ? [ _('Location') ] : [], [ _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ]),
 				peers, function(p) {
-					return [ peerCell(tableDoc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
+					const row = [ peerCell(tableDoc, p.peer) ];
+					if (showGeo)
+						row.push(p.loc || '-');
+					row.push(num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0));
+					return row;
 				}, limit));
 			factModalReplace(modal, label, blocks);
 		});
@@ -2489,6 +2514,18 @@ function devLabelCell(dev) {
  * 让宽表更宽。 */
 function ouiLoaded(doc) {
 	return !!(doc && doc.meta && doc.meta.oui_lib === 'ok');
+}
+
+/* 是否加载了 CDN 域名库（cdn_lib）。未加载时所有「CDN」列都不画：
+ * 没有库时引擎不会给出 cdn 字段，画一列全是 '-' 只会让宽表更宽。 */
+function cdnLoaded(doc) {
+	return !!(doc && doc.meta && doc.meta.cdn_lib === 'ok');
+}
+
+/* 是否加载了 IP 地理位置库（geoip）。geoip 是已加载库的数量，
+ * 0 或缺失表示一个都没装，所有「Location」列都不画。 */
+function geoLoaded(doc) {
+	return !!(doc && doc.meta && Number(doc.meta.geoip) > 0);
 }
 
 /* 厂商的 title 文本。正常命中给「制造商 / 全名」两行；随机 MAC 只解释
@@ -4336,6 +4373,7 @@ function urlNameModal(doc, entry, opts) {
 			const list = res.list;
 			const tableDoc = res.doc;
 			const limit = factLimit(tableDoc);
+			const showGeo = geoLoaded(doc);
 			const domRows = [];
 			libDomains.forEach(function(d) {
 				const t = urlTrafficFor(tableDoc, live, d);
@@ -4368,9 +4406,13 @@ function urlNameModal(doc, entry, opts) {
 				factDeviceHeaders(tableDoc),
 				devs, function(u) { return factDeviceCells(tableDoc, u); }, limit));
 			blocks.push.apply(blocks, factTable(tableDoc, _('Peers'),
-				[ _('Peer'), _('Location'), _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ],
+				[ _('Peer') ].concat(showGeo ? [ _('Location') ] : [], [ _('Total Downstream Traffic'), _('Total Upstream Traffic'), _('Last Activity') ]),
 				peers, function(p) {
-					return [ peerCell(tableDoc, p.peer), p.loc || '-', num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0) ];
+					const row = [ peerCell(tableDoc, p.peer) ];
+					if (showGeo)
+						row.push(p.loc || '-');
+					row.push(num(fmtBytes(p.down), Number(p.down) || 0), num(fmtBytes(p.up), Number(p.up) || 0), num(fmtAgo(p.last), Number(p.last) || 0));
+					return row;
 				}, limit));
 			factModalReplace(modal, name, blocks);
 		});
@@ -4524,6 +4566,8 @@ return baseclass.extend({
 	dhcpHostByIp: dhcpHostByIp,
 	findDevice: findDevice,
 	ouiLoaded: ouiLoaded,
+	cdnLoaded: cdnLoaded,
+	geoLoaded: geoLoaded,
 	mfgTooltip: mfgTooltip,
 	mfgNode: mfgNode,
 	mfgCell: mfgCell,

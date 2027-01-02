@@ -113,6 +113,32 @@ return view.extend({
 			const bn = aui.banners(aui.health(doc));
 			if (bn)
 				root.appendChild(bn);
+
+			const showGeo = aui.geoLoaded(doc);
+			const showCdn = aui.cdnLoaded(doc);
+
+			/* 没有地理库时区域/归属两个子标签没有内容：隐藏它们；
+			 * 当前选中的正是被隐藏的页（旧书签或刷新后库被移除）时回退到应用页。 */
+			const tabHidden = function(t) {
+				return !showGeo && (t === 'regions' || t === 'isps');
+			};
+			if (tabHidden(cur)) {
+				cur = 'apps';
+				try {
+					const u = new URL(window.location.href);
+					u.searchParams.set('tab', cur);
+					window.history.replaceState(null, '', u.pathname + u.search + u.hash);
+				}
+				catch (e) { /* 老浏览器不支持就只影响返回定位 */ }
+			}
+			Array.prototype.forEach.call(bar.children, function(b, k) {
+				const t = TABS[k];
+				const visible = !tabHidden(t[0]);
+				b.style.display = visible ? '' : 'none';
+				const on = visible && t[0] === cur;
+				b.className = 'btn cbi-button' + (on ? ' cbi-button-action' : '');
+				b.style.opacity = on ? '1' : '.75';
+			});
 			if (!doc) {
 				root.appendChild(E('p', {}, [
 					_('Failed to read the status file. Check that the service is running:') + ' /etc/init.d/appdpi status'
@@ -181,8 +207,10 @@ return view.extend({
 				if (showSrc)
 					heads.push(E('th', { 'class': 'th', 'style': 'white-space:nowrap' },
 						[ _('Source') ]));
-				heads.push(E('th', { 'class': 'th', 'style': 'white-space:nowrap' },
-					[ _('CDN') ]));
+				/* CDN 列只在 CDN 库加载成功时存在 */
+				if (showCdn)
+					heads.push(E('th', { 'class': 'th', 'style': 'white-space:nowrap' },
+						[ _('CDN') ]));
 				heads.push(E('th', { 'class': 'th', 'style': 'white-space:nowrap' },
 					[ _('Applications') ]));
 				heads.push(E('th', { 'class': 'th', 'style': 'white-space:nowrap' },
@@ -211,7 +239,9 @@ return view.extend({
 							: null,
 						/* CDN 归属来自引擎的 URL/域名库；库没装、或域名不属于
 						 * 任何 CDN 时没有这个字段，印 "-" 而不是空着 */
-						E('td', { 'class': 'td' }, [ d.cdn || '-' ]),
+						showCdn
+							? E('td', { 'class': 'td' }, [ d.cdn || '-' ])
+							: null,
 						E('td', { 'class': 'td' }, [
 							d.url_name
 								? aui.trafficAppCell(doc, names, 0, d.url_name)
@@ -238,8 +268,11 @@ return view.extend({
 					E('th', { 'class': 'th' }, [ _('Peers') ]),
 					E('th', { 'class': 'th' }, [ _('Applications') ]),
 					E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
-					E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
-					E('th', { 'class': 'th' }, [ _('Location') ]),
+					E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ])
+				);
+				if (showGeo)
+					heads.push(E('th', { 'class': 'th' }, [ _('Location') ]));
+				heads.push(
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 				);
 				tbl.appendChild(E('tr', { 'class': 'tr table-titles' }, heads));
@@ -253,10 +286,11 @@ return view.extend({
 						E('td', { 'class': 'td' }, [ peerCell(doc, p.peer) ]),
 						E('td', { 'class': 'td' }, [ aui.trafficAppCell(doc, names, p.app_id) ]),
 						aui.num(aui.fmtBytes(p.in_bytes), p.in_bytes),
-						aui.num(aui.fmtBytes(p.out_bytes), p.out_bytes),
-						E('td', { 'class': 'td' }, [ p.loc || '-' ]),
-						aui.num(aui.ago(p.last), p.last)
+						aui.num(aui.fmtBytes(p.out_bytes), p.out_bytes)
 					);
+					if (showGeo)
+						row.push(E('td', { 'class': 'td' }, [ p.loc || '-' ]));
+					row.push(aui.num(aui.ago(p.last), p.last));
 					return row;
 				}), E('em', {}, [ _('No peer data yet.') ]));
 				tableFoot = foot(counts.peers, list.length);
@@ -358,8 +392,11 @@ return view.extend({
 					E('th', { 'class': 'th' }, [ _('Protocol') ]),
 					E('th', { 'class': 'th' }, [ _('Port') ]),
 					E('th', { 'class': 'th' }, [ _('Applications') ]),
-					E('th', { 'class': 'th' }, [ _('Domains') ]),
-					E('th', { 'class': 'th' }, [ _('CDN') ]),
+					E('th', { 'class': 'th' }, [ _('Domains') ])
+				);
+				if (showCdn)
+					heads.push(E('th', { 'class': 'th' }, [ _('CDN') ]));
+				heads.push(
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Total Downstream Traffic') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Total Upstream Traffic') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
@@ -383,8 +420,11 @@ return view.extend({
 							portCell(doc, f.dport)
 						])),
 						E('td', { 'class': 'td' }, [ aui.trafficAppCell(doc, names, f.app_id, f.url_name) ]),
-						E('td', { 'class': 'td' }, [ aui.trafficDomainCell(doc, f.domain) ]),
-						E('td', { 'class': 'td' }, [ f.cdn || '-' ]),
+						E('td', { 'class': 'td' }, [ aui.trafficDomainCell(doc, f.domain) ])
+					);
+					if (showCdn)
+						row.push(E('td', { 'class': 'td' }, [ f.cdn || '-' ]));
+					row.push(
 						aui.num(aui.fmtBytes(f.in_bytes), f.in_bytes),
 						aui.num(aui.fmtBytes(f.out_bytes), f.out_bytes),
 						aui.num(aui.ago(f.last), f.last)
@@ -398,12 +438,27 @@ return view.extend({
 				root.appendChild(tableFoot);
 		};
 
+		const parse = function(data) {
+			if (!data) return null;
+			/* aui.loadSnapshot 给的是对象，旧路径给字符串 */
+			if (typeof data === 'object') return data;
+			try {
+				return JSON.parse(data);
+			} catch (e) {
+				return null;
+			}
+		};
+
+		/* 先解析快照再决定初始标签：区域/归属页只在装了地理库时才存在。 */
+		doc = parse(raw);
+
 		/* 初始标签可由 ?tab= 指定：概览页各分类标题右边的 » 就是靠它跳进来的，
 		 * 否则点「域名分布 »」进来还停在应用页，等于白点。 */
 		(function () {
 			try {
 				const t = new URLSearchParams(window.location.search || '').get('tab');
-				if (t && TABS.some(function (x) { return x[0] === t; }))
+				if (t && TABS.some(function (x) { return x[0] === t; }) &&
+				    (aui.geoLoaded(doc) || (t !== 'regions' && t !== 'isps')))
 					cur = t;
 			}
 			catch (e) { /* 老浏览器没有 URLSearchParams：停在默认页即可 */ }
@@ -448,18 +503,6 @@ return view.extend({
 				}, [ t[1] ]);
 			}));
 
-		const parse = function(data) {
-			if (!data) return null;
-			/* aui.loadSnapshot 给的是对象，旧路径给字符串 */
-			if (typeof data === 'object') return data;
-			try {
-				return JSON.parse(data);
-			} catch (e) {
-				return null;
-			}
-		};
-
-		doc = parse(raw);
 		draw();
 
 				/* 手动刷新也保留横向滚动位置：与自动刷新同一条路径 */

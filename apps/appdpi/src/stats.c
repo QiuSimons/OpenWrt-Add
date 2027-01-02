@@ -41,6 +41,9 @@ struct live_kv {
  * 取固定值，表满时新关系不计数，不伪造设备数。 */
 #define PORT_DEV_CAP 32768u
 #define DOM_DEV_CAP  32768u
+/* 应用与域名的多对多关系表：应用判出来源与域名无关，不能再靠域名的
+ * app_id 反查。容量与应用/域名表同量级，满了只是不再计入新关系。 */
+#define APP_DOM_CAP  32768u
 
 struct dev_key {
     uint32_t key;           /* 端口+1 或 域名槽下标+1 */
@@ -51,6 +54,13 @@ struct dev_key {
 
 struct dev_key_table {
     struct dev_key *rows;
+    uint32_t cap;
+    uint32_t used;
+};
+
+/* (app_id, 域名槽下标) 去重表。键为 0 表示空槽。 */
+struct app_dom_table {
+    uint64_t *keys;
     uint32_t cap;
     uint32_t used;
 };
@@ -70,6 +80,7 @@ struct stats {
     struct app_stat *apps;
     uint32_t app_cap;
     uint32_t app_used;
+    struct app_dom_table app_doms;
 
     struct domain_stat *doms;
     uint32_t dom_cap;
@@ -387,6 +398,39 @@ static int devkey_add(struct dev_key_table *t, uint32_t key, uint8_t ipver,
     return -1;
 }
 
+/* 返回 1 = 已存在，0 = 新插入，-1 = 表满/参数错误。 */
+static int app_dom_add(struct app_dom_table *t, uint64_t key)
+{
+    if (!t || !t->keys || !t->cap || !key)
+        return -1;
+    uint32_t mask = t->cap - 1u;
+    uint32_t h = (uint32_t)((key * 11400714819323198485ull) >> 32);
+    for (uint32_t i = 0; i < t->cap; i++) {
+        uint64_t *k = &t->keys[(h + i) & mask];
+        if (!*k) {
+            *k = key;
+            t->used++;
+            return 0;
+        }
+        if (*k == key)
+            return 1;
+    }
+    return -1;
+}
+
+/* 记下「这个应用关联过这个域名」；关系表去重成功后累计到应用行。
+ * d 必须指向 s->doms 中的槽，di 加 1 避免 0 键。 */
+static void stats_note_app_dom(struct stats *s, struct app_stat *a,
+                               const struct domain_stat *d)
+{
+    if (!s || !a || !d || !s->app_doms.keys)
+        return;
+    uint32_t di = (uint32_t)(d - s->doms) + 1u;
+    uint64_t key = ((uint64_t)a->app_id << 32) | di;
+    if (app_dom_add(&s->app_doms, key) == 0)
+        a->dom_count++;
+}
+
 struct stats *stats_new(uint32_t max_devices)
 {
     struct stats *s = calloc(1, sizeof(*s));
@@ -403,6 +447,8 @@ struct stats *stats_new(uint32_t max_devices)
     s->dev_bit = calloc(s->dev_bit_words, sizeof(*s->dev_bit));
     s->app_cap = APP_SLOTS;
     s->apps = calloc(s->app_cap, sizeof(*s->apps));
+    s->app_doms.cap = APP_DOM_CAP;
+    s->app_doms.keys = calloc(s->app_doms.cap, sizeof(*s->app_doms.keys));
     s->dom_cap = DOMAIN_SLOTS;
     s->doms = calloc(s->dom_cap, sizeof(*s->doms));
     s->peer_cap = PEER_SLOTS;
@@ -419,9 +465,10 @@ struct stats *stats_new(uint32_t max_devices)
     s->ports = calloc(65536u, sizeof(*s->ports));
     devkey_init(&s->dom_devs, DOM_DEV_CAP);
     devkey_init(&s->port_devs, PORT_DEV_CAP);
-    if (!s->devs || !s->apps || !s->doms || !s->peers || !s->conns ||
-        !s->dev_apps || !s->port_live || !s->lkv || !s->live_flows || !s->facts ||
-        !s->ports || !s->dom_devs.rows || !s->port_devs.rows) {
+    if (!s->devs || !s->apps || !s->app_doms.keys || !s->doms || !s->peers ||
+        !s->conns || !s->dev_apps || !s->port_live || !s->lkv ||
+        !s->live_flows || !s->facts || !s->ports || !s->dom_devs.rows ||
+        !s->port_devs.rows) {
         stats_free(s);
         return NULL;
     }
@@ -487,6 +534,7 @@ void stats_free(struct stats *s)
     free(s->pcdn_pool);
     free(s->dev_bit);
     free(s->apps);
+    free(s->app_doms.keys);
     free(s->doms);
     free(s->peers);
     free(s->dev_apps);
@@ -917,8 +965,9 @@ void stats_flow_settle(struct stats *s, const struct flow *f)
         }
     }
 
+    struct app_stat *a = NULL;
     if (app != 0) {
-        struct app_stat *a = app_get(s, app);
+        a = app_get(s, app);
         if (a) {
             a->bytes += bytes;
             a->in_bytes += in_bytes;
@@ -971,6 +1020,8 @@ void stats_flow_settle(struct stats *s, const struct flow *f)
                     d->url_hits++;
                 }
             }
+            if (a)
+                stats_note_app_dom(s, a, d);
         }
     }
 
@@ -2025,6 +2076,11 @@ void stats_live_flow_sync(struct stats *s, struct flow *f)
         bits |= STATS_LIVE_APP_PEER;
     }
     if (app && dom[0] && !(bits & STATS_LIVE_APP_DOM)) {
+        struct app_stat *a = app_get(s, app);
+        struct domain_stat *d = dom_get(s, dom);
+
+        if (a && d)
+            stats_note_app_dom(s, a, d);
         stats_live_key_add(s, stats_live_key(STATS_LIVE_DIM_APP_DOMAIN, app,
                                              ipver, NULL, dom), 1);
         bits |= STATS_LIVE_APP_DOM;

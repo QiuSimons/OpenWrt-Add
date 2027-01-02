@@ -571,30 +571,36 @@ return view.extend({
 	},
 
 	peersSection(doc, names) {
+		const showGeo = aui.geoLoaded(doc);
+		const heads = [
+			E('th', { 'class': 'th' }, [ _('Peer') ]),
+			E('th', { 'class': 'th' }, [ _('Application') ]),
+			E('th', { 'class': 'th' }, [ _('Active Connection Count') ]),
+			E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+			E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ])
+		];
+		if (showGeo)
+			heads.push(E('th', { 'class': 'th' }, [ _('Location') ]));
+		heads.push(E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ]));
 		const tbl = E('table', { 'class': 'table' }, [
-			E('tr', { 'class': 'tr table-titles' }, [
-				E('th', { 'class': 'th' }, [ _('Peer') ]),
-				E('th', { 'class': 'th' }, [ _('Application') ]),
-				E('th', { 'class': 'th' }, [ _('Active Connection Count') ]),
-				E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
-				E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
-				E('th', { 'class': 'th' }, [ _('Location') ]),
-				E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
-			])
+			E('tr', { 'class': 'tr table-titles' }, heads)
 		]);
 
 		const rows = (doc.traffic_peers || []).filter(function(p) {
 			return rowMatches(this, p);
 		}, this).map(function(p) {
-			return [
+			const cols = [
 				cell(aui.trafficPeerCell(doc, p.peer)),
 				cell(aui.appCell(doc, names, p.app_id)),
 				aui.num(String(p.conns || 0)),
 				aui.num(aui.fmtBytes(p.in_bytes), p.in_bytes),
-				aui.num(aui.fmtBytes(p.out_bytes), p.out_bytes),
-				cell(p.loc || '-'),
-				aui.num(aui.ago(p.last), p.last)
+				aui.num(aui.fmtBytes(p.out_bytes), p.out_bytes)
 			];
+			/* 位置列只在加载了地理库时出现（与概览页同口径） */
+			if (showGeo)
+				cols.push(cell(p.loc || '-'));
+			cols.push(aui.num(aui.ago(p.last), p.last));
+			return cols;
 		});
 
 		aui.fillTable(tbl, rows, E('em', {}, [ _('No peer data') ]));
@@ -606,6 +612,7 @@ return view.extend({
 	},
 
 	flowsSection(doc, names, lite) {
+		const showGeo = aui.geoLoaded(doc);
 		const protoName = function(n) {
 			switch (Number(n)) {
 			case 6: return 'TCP';
@@ -622,12 +629,15 @@ return view.extend({
 			E('th', { 'class': 'th' }, [ _('Protocol') ]),
 			E('th', { 'class': 'th' }, [ _('Port') ]),
 			E('th', { 'class': 'th' }, [ _('Application') ]),
-			E('th', { 'class': 'th' }, [ _('Domain') ]),
-			E('th', { 'class': 'th' }, [ _('Location') ]),
+			E('th', { 'class': 'th' }, [ _('Domain') ])
+		];
+		if (showGeo)
+			heads.push(E('th', { 'class': 'th' }, [ _('Location') ]));
+		heads.push(
 			E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
 			E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
 			E('th', { 'class': 'th' }, [ _('Duration') ])
-		];
+		);
 		if (!lite)
 			heads.push(E('th', { 'class': 'th' }, [ _('Rule action') ]));
 		const tbl = E('table', { 'class': 'table' }, [
@@ -693,13 +703,16 @@ return view.extend({
 				 * 否则这里只有「-」，用户看不到「飞塔」这类识别结果。 */
 				cell(aui.appCell(doc, names, f.app_id,
 					f.url_name || aui.urlNameForDomain(doc, f.domain) || undefined)),
-				cell(aui.domainCell(doc, f.domain)),
-				/* 位置：对端地址的地理归属；没有 GeoIP 库或查不到时印 "-" */
-				cell(f.loc || '-'),
+				cell(aui.domainCell(doc, f.domain))
+			];
+			/* 位置：对端地址的地理归属；没有 GeoIP 库时整列不画 */
+			if (showGeo)
+				cols.push(cell(f.loc || '-'));
+			cols.push(
 				aui.num(aui.fmtBytes(f.in_bytes), f.in_bytes),
 				aui.num(aui.fmtBytes(f.out_bytes), f.out_bytes),
 				aui.num(aui.fmtDuration(f.dur_ms), f.dur_ms)
-			];
+			);
 			/* 动作列只在完整版存在：表头在 544-545 行同样按 !lite 决定
 			 * 是否追加。Lite 版少一列，数据行也必须少一列，否则整张表
 			 * 从行动作开始错位到别的列。 */

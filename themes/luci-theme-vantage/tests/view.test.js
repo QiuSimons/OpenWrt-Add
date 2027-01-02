@@ -7738,6 +7738,25 @@ test('presence: a clipped bridge keeps positive sightings and suppresses offline
 	}
 });
 
+test('older devices: a newer client whose last frames were legacy or HT ones is not marked as one', () => {
+	const model = load('vantage.model'), self = Object.create(view), A = '00:00:5E:00:53:01', B = '00:00:5E:00:53:02', C = '00:00:5E:00:53:03';
+	self.st = { bestStd: Object.create(null) };
+	const poll = (a, b) => {
+		const link = f => Object.assign({ rate: 13000, mhz: 20 }, f);
+		const m = model.build({ wifi: { radio0: { up: true, config: { band: '5g', htmode: 'HE80' }, interfaces: [
+			{ ifname: 'phy0-mesh0', config: { mesh_id: 'bh', mode: 'mesh' } } ] } },
+		iwinfo: { 'phy0-mesh0': { htmode: 'HE80' } },
+		assoc: { 'phy0-mesh0': [ { mac: A, signal: -60, rx: link(a), tx: link(a) }, { mac: B, signal: -60, rx: link(b), tx: link(b) } ] } });
+		/* as the model lists a paired access point's station */
+		m.clients.push({ mac: C, band: '5g', std: a.he ? 'HE' : 'HT', gen: a.he ? 'Wi-Fi 6' : 'Wi-Fi 4', legacyOnRadio: !a.he, ap: { radioGen: 'Wi-Fi 6' } });
+		self.stickyGen(m);
+		return [ [ A, B, C ].map(mac => m.clients.filter(c => c.mac.toUpperCase() === mac).map(c => [ c.gen, c.legacyOnRadio ])[0]), m.radios[0].legacy ];
+	};
+	assert.deepEqual(poll({ he: true }, { ht: true }), [ [ [ 'Wi-Fi 6', false ], [ 'Wi-Fi 4', true ], [ 'Wi-Fi 6', false ] ], 1 ]);
+	assert.deepEqual(poll({ ht: true }, {}), [ [ [ 'Wi-Fi 6', false ], [ 'Wi-Fi 4', true ], [ 'Wi-Fi 6', false ] ], 1 ],
+		'a Wi-Fi 4 device stays one');
+});
+
 test('presence: partial reads preserve the last baseline without growing unbounded client history', () => {
 	const self = Object.create(view), before = { firstSeen: { original: 10 } };
 	self.st = { presence: before, hist: { net: {} }, clientHist: { original: [] }, bestStd: { original: 'HE' } };

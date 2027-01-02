@@ -43,8 +43,25 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v7
 
-      - name: Run host regression tests before building
-        run: bash scripts/check.sh
+      - name: Check shell and JavaScript syntax
+        run: bash scripts/check.sh syntax
+
+      - name: Test LuCI behavior
+        run: bash scripts/check.sh luci
+
+      - name: Test Doona release selection
+        run: bash scripts/check.sh doona
+
+      - name: Test core cache and source checkout
+        run: bash scripts/check.sh core
+
+      - name: Test API round-trip when ucode is available
+        run: bash scripts/check.sh api
+
+      # Ubuntu runners may restrict unprivileged user namespaces. Only the
+      # mount test needs privileges; keep it in a private mount namespace.
+      - name: Test DNS snapshot lifecycle in an isolated mount namespace
+        run: sudo -n sh scripts/test_resolv_conf.sh
 
       - name: Generate version metadata
         id: meta

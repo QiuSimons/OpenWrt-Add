@@ -142,6 +142,7 @@ struct app_stat {
     uint16_t app_id;
     uint32_t flows;          /* 结算过的流数（累计） */
     uint32_t live;           /* 当前活跃连接数（按流表重算） */
+    uint32_t dom_count;      /* 关联的不同域名累计总数（跨流去重） */
     uint64_t bytes;          /* 上下行合计 */
     uint64_t in_bytes;       /* 下行：服务端→客户端（与 peer 同口径） */
     uint64_t out_bytes;      /* 上行：客户端→服务端 */

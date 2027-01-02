@@ -270,7 +270,21 @@ function render(data) {
 		else
 			while (tbody.children && tbody.children.length)
 				tbody.removeChild(tbody.children[0]);
-		orderedDbs().forEach(function (d) {
+		const list = orderedDbs();
+		/* 一个库文件都没有时，表格里每行都只能显示「未安装」，
+		 * 保留表头并给一行说明，比十来行重复的提示更好读。 */
+		const hasInstalled = list.some(function (d) { return d.installed; });
+		if (!hasInstalled) {
+			tbody.appendChild(E('tr', { 'class': 'tr' }, [
+				E('td', {
+					'class': 'td',
+					'colspan': '7',
+					'style': 'text-align:center; padding:1.2em 0; opacity:.75'
+				}, [ _('No IP geolocation database installed yet.') ])
+			]));
+			return;
+		}
+		list.forEach(function (d) {
 			tbody.appendChild(dbRow(d));
 		});
 	};

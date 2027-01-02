@@ -2717,3 +2717,6 @@ msgstr "eBPF 旁路统计"
 
 msgid "Use read-only TCX eBPF accounting bypass for classified flows to reduce CPU usage at high throughput. Automatically falls back to libpcap if unsupported; turn off to force libpcap."
 msgstr "对已分类的流使用只读 TCX eBPF 旁路统计，降低高吞吐时的 CPU 占用。不支持时自动回退到 libpcap；关闭则强制使用 libpcap。"
+
+msgid "No IP geolocation database installed yet."
+msgstr "还没有安装IP地理库"

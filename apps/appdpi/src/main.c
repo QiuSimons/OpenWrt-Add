@@ -1455,6 +1455,7 @@ struct app_row {
     uint16_t app_id;
     uint32_t flows;    /* 结算过的流数（累计） */
     uint32_t conns;    /* 当前活跃连接数（实时） */
+    uint32_t dom_count; /* 关联的不同域名累计总数 */
     uint64_t bytes, in_bytes, out_bytes, pkts;
     int64_t last_seen;
 };
@@ -1466,6 +1467,7 @@ static void collect_app(const struct app_stat *a, void *arg)
     g_approws[*n].app_id = a->app_id;
     g_approws[*n].flows = a->flows;
     g_approws[*n].conns = a->live;
+    g_approws[*n].dom_count = a->dom_count;
     g_approws[*n].bytes = a->bytes;
     g_approws[*n].in_bytes = a->in_bytes;
     g_approws[*n].out_bytes = a->out_bytes;
@@ -1488,7 +1490,6 @@ static int cmp_app_last(const void *a, const void *b)
 
 struct app_count_ctx {
     uint32_t *devs;
-    uint32_t *doms;
 };
 
 static void count_dev_app_cb(const struct dev_app_stat *a, void *arg)
@@ -1496,13 +1497,6 @@ static void count_dev_app_cb(const struct dev_app_stat *a, void *arg)
     struct app_count_ctx *c = arg;
     if (a && a->app_id)
         c->devs[a->app_id]++;
-}
-
-static void count_dom_app_cb(const struct domain_stat *d, void *arg)
-{
-    struct app_count_ctx *c = arg;
-    if (d && d->app_id)
-        c->doms[d->app_id]++;
 }
 
 /* 单 IP 视图的应用分布来自 dev_app 表；全局视图仍走 app_stat。
@@ -3083,12 +3077,18 @@ static void emit_domain_snapshot(struct stats *st)
         }
         /* 域名上限 96 字节，超了标记 trunc，不静默丢（docs/architecture.md） */
         int trunc = strlen(d->domain) >= 96 ? 1 : 0;
+        /* url_live 的数据来源是域名库；未加载域名库时不输出该字段，
+         * 避免把"没有数据源"写成 0。 */
+        char url_json[48] = "";
+        if (g_url)
+            snprintf(url_json, sizeof(url_json), "\"url_live\":%u,",
+                     d->url_live);
         int k = snprintf(buf, sizeof(buf),
                          "\"domain\":\"%s\",\"app_id\":%u,%s"
                          "\"hits\":%u,\"conns\":%u,"
-                         "\"url_live\":%u,\"bytes\":%llu,\"trunc\":%d",
+                         "%s\"bytes\":%llu,\"trunc\":%d",
                          d->domain, d->app_id, app_json, d->hits,
-                         d->live, d->url_live,
+                         d->live, url_json,
                          (unsigned long long)d->bytes, trunc);
         if (k > 0 && (size_t)k < sizeof(buf))
             logx_emit(g_logx, LOGX_DOMAIN, now_realtime_ms(), buf);
@@ -4255,15 +4255,12 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
         if (g_approws && n_approws) {
             struct app_row *sorted = malloc(n_approws * sizeof(*sorted));
             uint32_t *devc = calloc(65536u, sizeof(*devc));
-            uint32_t *domc = calloc(65536u, sizeof(*domc));
             if (sorted) {
                 memcpy(sorted, g_approws, n_approws * sizeof(*sorted));
                 qsort(sorted, n_approws, sizeof(*sorted), cmp_app_last);
-                struct app_count_ctx cc = { devc, domc };
+                struct app_count_ctx cc = { devc };
                 if (devc)
                     stats_foreach_dev_app(st, count_dev_app_cb, &cc);
-                if (domc)
-                    stats_foreach_domain(st, count_dom_app_cb, &cc);
                 opt->tc_apps = n_approws;
                 sec_open(f, "traffic_apps", doc, first);
                 uint32_t lim = (uint32_t)g_total_max < n_approws
@@ -4288,13 +4285,12 @@ static void report_fp(FILE *f, struct stats *st, const char *what, int topn,
                             (long long)(sorted[i].last_seen / 1000));
                     fprintf(f, ",\"devs\":%u,\"domains\":%u}",
                             devc ? devc[sorted[i].app_id] : 0,
-                            domc ? domc[sorted[i].app_id] : 0);
+                            sorted[i].dom_count);
                 }
                 sec_close(f, n_approws, doc);
                 free(sorted);
             }
             free(devc);
-            free(domc);
         }
         free(g_approws);
         g_approws = NULL;
@@ -5745,6 +5741,13 @@ static void report_meta_object(FILE *f, struct stats *st, uint64_t seq,
 
         fprintf(f, ",\"oui_lib\":\"%s\",\"oui_entries\":%d",
                 oui_n > 0 ? "ok" : "absent", oui_n);
+    }
+    /* CDN 库：与 OUI 库同样按实际加载结果上报。 */
+    {
+        int cdn_n = g_cdn ? cdn_db_count(g_cdn) : 0;
+
+        fprintf(f, ",\"cdn_lib\":\"%s\",\"cdn_entries\":%d",
+                cdn_n > 0 ? "ok" : "absent", cdn_n);
     }
     /* 累计包数与平均包率。系统状态页要判断"引擎是不是还活着、吞吐多少"，
      * 每秒快照带一次比让面板自己做差分离散值稳。 */
@@ -12822,9 +12825,18 @@ int main(int argc, char **argv)
                  * "字段没有"与"字段是零" */
                 {
                     char mb[LOGX_SLOT];
+                    char caps_buf[512];
+                    char caps_by_type_buf[4096];
+                    const char *caps;
+                    const char *caps_by_type;
+                    const int has_geoip =
+                        g_geoip && geoip_set_count(g_geoip) > 0;
+                    const int has_oui =
+                        g_oui && oui_db_count(g_oui) > 0;
+                    const int has_url = g_url != NULL;
                     char geo_ver[32] = "";
 
-                    if (g_geoip && geoip_set_count(g_geoip) > 0) {
+                    if (has_geoip) {
                         uint32_t created =
                             geoip_created_at(geoip_set_at(g_geoip, 0));
 
@@ -12844,6 +12856,17 @@ int main(int argc, char **argv)
                     if (geo_ver[0])
                         snprintf(geo_json, sizeof(geo_json),
                                  "\"geoip\":\"%s\",", geo_ver);
+                    /* 能力清单按实际已加载的可选库裁剪，缺库的字段不声明，
+                     * 避免收集端把"没有数据源"当成"值为零"。 */
+                    caps = logx_capabilities_ex(has_oui, caps_buf,
+                                                sizeof(caps_buf));
+                    caps_by_type = logx_capabilities_by_type_ex(
+                        has_geoip, has_oui, has_url, caps_by_type_buf,
+                        sizeof(caps_by_type_buf));
+                    if (!caps)
+                        caps = "";
+                    if (!caps_by_type)
+                        caps_by_type = "{}";
                     snprintf(mb, sizeof(mb),
                              "\"schema\":2,\"engine\":\"%s\","
                              "\"rulepack\":\"%s\",\"apps_loaded\":%d,"
@@ -12860,8 +12883,7 @@ int main(int argc, char **argv)
                              rs ? rs->source_version : "",
                              rs && rs->db.n_apps ? rs->db.n_apps : 0,
                              rs ? rs->n_rules : 0, LOG_TOP_N,
-                             geo_json, logx_capabilities(),
-                             logx_capabilities_by_type(),
+                             geo_json, caps, caps_by_type,
                              ip_meta, app_meta, domain_meta, peer_meta);
                     logx_emit(g_logx, LOGX_META, now_realtime_ms(), mb);
                     logx_flush(g_logx, 0);
