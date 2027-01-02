@@ -25,6 +25,8 @@ const BUILTIN_DBS = [
 	  desc: '全球 IPv4，中英混合，Apache-2.0' },
 	{ key: 'ip2region_v6', size: '约 37MB',
 	  desc: '全球 IPv6，中英混合，Apache-2.0' },
+	{ key: 'ip2region_lite', size: '约 2.7MB',
+	  desc: '全球 IPv4+IPv6 精简版（国内省+运营商，海外国家），Apache-2.0' },
 	{ key: 'qqwry', size: '约 27MB',
 	  desc: '国内 IPv4 更细，GBK，免费' },
 	{ key: 'zxipv6wry', size: '约 2.6MB',
@@ -36,13 +38,14 @@ const BUILTIN_DBS = [
 const DB_FILES = {
 	ip2region_v4: 'ip2region_v4.xdb',
 	ip2region_v6: 'ip2region_v6.xdb',
+	ip2region_lite: 'ip2region_lite.aglt',
 	qqwry: 'qqwry.dat',
 	zxipv6wry: 'zxipv6wry.db'
 };
 const DB_DIR = '/etc/appdpi/geoip';
 
 function load() {
-	/* 4 个库文件并发 stat：装没装得看盘上；2.5 秒内没回来就不拖死设置页 */
+	/* 所有库文件并发 stat：装没装得看盘上；2.5 秒内没回来就不拖死设置页 */
 	const dbs = BUILTIN_DBS.map(function (b) {
 		return {
 			key: b.key,
@@ -133,12 +136,12 @@ function render(data) {
 
 	/* 新增库的插入位置：按建议级别找第一个比它更靠后的库，插到那里。
 	 * 只看扩展名——覆盖表 .txt 最前，纯真/zxinc 的 .dat/.db 次之，
-	 * ip2region 的 .xdb 最后。这样「启用 qqwry」不会默默排到 ip2region
+	 * ip2region 的 .xdb/.aglt 最后。这样「启用 qqwry」不会默默排到 ip2region
 	 * 后面去，用户不动箭头时就还是以前那个权威次序。 */
 	const dbRank = function (path) {
 		if (/\.txt$/i.test(path))
 			return 0;
-		if (/\.xdb$/i.test(path))
+		if (/\.(xdb|aglt)$/i.test(path))
 			return 2;
 		return 1;
 	};

@@ -84,6 +84,21 @@ grep '^APPLOG_INGEST_TOKEN=' .env
 - appdpi 自动为记录添加 `sender` 标识：优先使用 `/etc/appdpi/device-id`，否则使用硬件序列号或生成随机 ID。applog 按该标识区分采集端；多台设备应保持各自 ID 唯一，重刷固件前可备份此文件。
 - 安装 `appdpi-oui` 且 MAC 非随机并命中 OUI 厂商库时，设备相关外发记录会附带 `manufacturer` 字段（OUI 厂商名称）；未安装或未命中时不输出。
 
+### 记录字段与能力声明
+
+`meta` 记录除 schema、引擎版本与各类型间隔外，还声明当前可提供的字段：
+
+- `capabilities`：IP 记录的可用字段清单（保留给旧收集端）。
+- `capabilities_by_type`：按 `ip`、`app`、`domain`、`peer`、`flow`、`dns`、`traffic` 分组的字段清单对象。
+
+记录字段按实际安装并加载的可选库动态裁剪，上述清单与实际发送的字段保持一致：
+
+- 未安装地理库时，`country`、`province`、`city`、`district`、`isp`、`geo_iso`、`geo_source` 等地理字段不声明、不发送。
+- 未安装 OUI 厂商库时，`manufacturer`、`src_mfg`、`src_mfg_raw` 等厂商字段不声明、不发送。
+- 未安装域名库时，`domain.url_live` 不声明、不发送。
+
+收集端应以字段清单为准，把未声明的字段视为「没有数据源」，不要按 `0` 统计；安装对应可选库并重启引擎后，字段声明与记录内容会自动恢复。
+
 ## 4. 验证与排查
 
 保存并应用后，在 LuCI 的「日志外发」页面查看各类别状态；也可以读取状态快照：

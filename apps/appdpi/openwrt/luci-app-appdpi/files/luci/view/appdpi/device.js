@@ -90,6 +90,46 @@ function cell(content, cls) {
 	return E('td', { 'class': cls || 'td' }, [ content ]);
 }
 
+/* 表格筛选：只对指定列做大小写不敏感的子串匹配。调用方列出有意义的
+ * 标识列，数值列（流量、连接数、时长、最后活动时间）不参与。 */
+function filterRows(rows, cols, keyword) {
+	const q = String(keyword || '').trim().toLowerCase();
+	if (!q)
+		return rows;
+	return rows.filter(function(row) {
+		return cols.some(function(i) {
+			const td = row[i];
+			return String((td && td.textContent) || '')
+				.toLowerCase().indexOf(q) >= 0;
+		});
+	});
+}
+
+/* 表头右侧的筛选框。filters 跨重画保留关键词；inputs 收集本次重画的
+ * 输入框引用，供 render() 在自动刷新后恢复焦点与光标。 */
+function sectionFilter(key, placeholder, filters, inputs, onInput) {
+	const input = E('input', {
+		'type': 'text',
+		'class': 'cbi-input-text appdpi-search',
+		'placeholder': placeholder,
+		'value': filters[key] || '',
+		'input': function() {
+			filters[key] = String(input.value || '');
+			onInput();
+		},
+		'keyup': function(ev) {
+			if (ev && ev.key === 'Escape') {
+				input.value = '';
+				filters[key] = '';
+				onInput();
+			}
+		}
+	});
+	if (inputs)
+		inputs[key] = input;
+	return input;
+}
+
 function queryArg(name) {
 	const m = new RegExp('[?&]' + name + '=([^&]*)').exec(window.location.search);
 	return m ? decodeURIComponent(m[1]) : null;
@@ -477,7 +517,9 @@ return view.extend({
 		]);
 	},
 
-	appsSection(doc, names, facts) {
+	appsSection(doc, names, facts, filters, inputs) {
+		filters = filters || {};
+		inputs = inputs || {};
 		const tbl = E('table', { 'class': 'table' }, [
 			E('tr', { 'class': 'tr table-titles' }, [
 				E('th', { 'class': 'th' }, [ _('Application') ]),
@@ -562,26 +604,39 @@ return view.extend({
 			];
 		});
 
-		aui.fillTable(tbl, rows, E('em', {}, [ _('No application data') ]));
+		const emptyMsg = E('em', {}, [ _('No application data') ]);
+		const apply = function() {
+			aui.fillTable(tbl, filterRows(rows, [ 0 ], filters.apps), emptyMsg);
+		};
+		const filterIn = sectionFilter('apps',
+			_('Filter in Application Distribution'), filters, inputs, apply);
+		apply();
 
 		return E('div', { 'class': 'cbi-section' }, [
-			E('h3', {}, [ _('Application Distribution') ]),
+			E('div', { 'class': 'appdpi-section-head' }, [
+				E('h3', {}, [ _('Application Distribution') ]),
+				filterIn
+			]),
 			aui.scrollX(tbl)
 		]);
 	},
 
-	peersSection(doc, names) {
+	peersSection(doc, names, filters, inputs) {
+		filters = filters || {};
+		inputs = inputs || {};
 		const showGeo = aui.geoLoaded(doc);
 		const heads = [
 			E('th', { 'class': 'th' }, [ _('Peer') ]),
-			E('th', { 'class': 'th' }, [ _('Application') ]),
-			E('th', { 'class': 'th' }, [ _('Active Connection Count') ]),
-			E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
-			E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ])
+			E('th', { 'class': 'th' }, [ _('Application') ])
 		];
 		if (showGeo)
 			heads.push(E('th', { 'class': 'th' }, [ _('Location') ]));
-		heads.push(E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ]));
+		heads.push(
+			E('th', { 'class': 'th' }, [ _('Active Connection Count') ]),
+			E('th', { 'class': 'th' }, [ _('Total Downstream Traffic') ]),
+			E('th', { 'class': 'th' }, [ _('Total Upstream Traffic') ]),
+			E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
+		);
 		const tbl = E('table', { 'class': 'table' }, [
 			E('tr', { 'class': 'tr table-titles' }, heads)
 		]);
@@ -591,27 +646,41 @@ return view.extend({
 		}, this).map(function(p) {
 			const cols = [
 				cell(aui.trafficPeerCell(doc, p.peer)),
-				cell(aui.appCell(doc, names, p.app_id)),
-				aui.num(String(p.conns || 0)),
-				aui.num(aui.fmtBytes(p.in_bytes), p.in_bytes),
-				aui.num(aui.fmtBytes(p.out_bytes), p.out_bytes)
+				cell(aui.appCell(doc, names, p.app_id))
 			];
-			/* 位置列只在加载了地理库时出现（与概览页同口径） */
+			/* 位置列只在加载了地理库时出现（与概览页同口径），排在应用之后 */
 			if (showGeo)
 				cols.push(cell(p.loc || '-'));
-			cols.push(aui.num(aui.ago(p.last), p.last));
+			cols.push(
+				aui.num(String(p.conns || 0)),
+				aui.num(aui.fmtBytes(p.in_bytes), p.in_bytes),
+				aui.num(aui.fmtBytes(p.out_bytes), p.out_bytes),
+				aui.num(aui.ago(p.last), p.last)
+			);
 			return cols;
 		});
 
-		aui.fillTable(tbl, rows, E('em', {}, [ _('No peer data') ]));
+		const emptyMsg = E('em', {}, [ _('No peer data') ]);
+		const searchCols = showGeo ? [ 0, 1, 2 ] : [ 0, 1 ];
+		const apply = function() {
+			aui.fillTable(tbl, filterRows(rows, searchCols, filters.peers), emptyMsg);
+		};
+		const filterIn = sectionFilter('peers',
+			_('Filter in Peer Overview'), filters, inputs, apply);
+		apply();
 
 		return E('div', { 'class': 'cbi-section' }, [
-			E('h3', {}, [ _('Peer Overview') ]),
+			E('div', { 'class': 'appdpi-section-head' }, [
+				E('h3', {}, [ _('Peer Overview') ]),
+				filterIn
+			]),
 			aui.scrollX(tbl)
 		]);
 	},
 
-	flowsSection(doc, names, lite) {
+	flowsSection(doc, names, lite, filters, inputs) {
+		filters = filters || {};
+		inputs = inputs || {};
 		const showGeo = aui.geoLoaded(doc);
 		const protoName = function(n) {
 			switch (Number(n)) {
@@ -733,10 +802,20 @@ return view.extend({
 			return cols;
 		});
 
-		aui.fillTable(tbl, rows, E('em', {}, [ _('No connections') ]));
+		const emptyMsg = E('em', {}, [ _('No connections') ]);
+		const searchCols = showGeo ? [ 0, 1, 2, 3, 4, 5 ] : [ 0, 1, 2, 3, 4 ];
+		const apply = function() {
+			aui.fillTable(tbl, filterRows(rows, searchCols, filters.flows), emptyMsg);
+		};
+		const filterIn = sectionFilter('flows',
+			_('Filter in Connection Info'), filters, inputs, apply);
+		apply();
 
 		return E('div', { 'class': 'cbi-section' }, [
-			E('h3', {}, [ _('Connection Details') ]),
+			E('div', { 'class': 'appdpi-section-head' }, [
+				E('h3', {}, [ _('Connection Details') ]),
+				filterIn
+			]),
 			/* 这张表列最多（对端/协议/端口/应用/流量/时长/动作），窄屏上
 			 * 比视口宽出一大截——不包容器时右侧几列直接被裁掉。 */
 			aui.scrollX(tbl)
@@ -852,10 +931,33 @@ return view.extend({
 		const self = this;
 		const facts = (data && data.facts) || [];
 		const root = E('div', {});
+		const filters = { apps: '', peers: '', flows: '' };
+		let filterInputs = {};
 
 		const draw = function(data) {
+			/* 自动刷新会整块重画：先记下正在输入的筛选框与光标位置，
+			 * 画完再恢复，否则每轮刷新都会打断打字。 */
+			const active = (typeof document !== 'undefined' && document)
+				? document.activeElement : null;
+			let focusKey = null;
+			let caret = null;
+			if (active) {
+				Object.keys(filterInputs).forEach(function(k) {
+					if (filterInputs[k] === active) {
+						focusKey = k;
+						caret = {
+							start: (typeof active.selectionStart === 'number')
+								? active.selectionStart : null,
+							end: (typeof active.selectionEnd === 'number')
+								? active.selectionEnd : null
+						};
+					}
+				});
+			}
+
 			while (root.firstChild)
 				root.removeChild(root.firstChild);
+			filterInputs = {};
 
 			const doc = this.parse(data);
 			const bn = aui.banners(aui.health(doc));
@@ -902,9 +1004,20 @@ return view.extend({
 
 			const names = aui.buildAppNames(doc);
 			root.appendChild(this.profileSection(dev, iprow, doc));
-			root.appendChild(this.appsSection(doc, names, facts));
-			root.appendChild(this.peersSection(doc, names));
-			root.appendChild(this.flowsSection(doc, names, lite));
+			root.appendChild(this.appsSection(doc, names, facts, filters, filterInputs));
+			root.appendChild(this.peersSection(doc, names, filters, filterInputs));
+			root.appendChild(this.flowsSection(doc, names, lite, filters, filterInputs));
+
+			/* 重画完成：把焦点与光标放回原来那个筛选框 */
+			if (focusKey && filterInputs[focusKey]) {
+				const el = filterInputs[focusKey];
+				try {
+					el.focus();
+					if (caret && caret.start != null &&
+					    typeof el.setSelectionRange === 'function')
+						el.setSelectionRange(caret.start, caret.end);
+				} catch (e) { /* 恢复失败不影响数据渲染 */ }
+			}
 		}.bind(this);
 
 		const ctl = aui.control(null, function() { timer.restart(); });

@@ -6589,7 +6589,14 @@ static int cmd_geoip(int argc, char **argv)
             else
                 printf("文件      %s\n", db_paths[i]);
             printf("格式      %s\n", geoip_format_name(db));
-            printf("IP 版本   v%d\n", geoip_ip_version(db));
+            {
+                int v4 = geoip_db_supports_v4(db);
+                int v6 = geoip_db_supports_v6(db);
+
+                printf("IP 版本   %s%s%s\n",
+                       v4 ? "v4" : "", (v4 && v6) ? "+" : "",
+                       v6 ? "v6" : "");
+            }
             if (geoip_entries(db))
                 printf("条目      %u\n", geoip_entries(db));
             else
@@ -6631,9 +6638,13 @@ static int cmd_geoip(int argc, char **argv)
         int ndistinct = 0;
 
         for (int i = 0; i < n; i++) {
-            if ((int)geoip_ip_version(geoip_set_at(set, i)) != family) {
-                snprintf(texts[i], sizeof(texts[i]), "跳过（v%d 库）",
-                         (int)geoip_ip_version(geoip_set_at(set, i)));
+            const struct geoip_db *db = geoip_set_at(set, i);
+            int supported = (family == 4) ? geoip_db_supports_v4(db)
+                                          : geoip_db_supports_v6(db);
+
+            if (!supported) {
+                snprintf(texts[i], sizeof(texts[i]), "跳过（无 v%d 库）",
+                         family);
                 continue;
             }
             if (!hits[i].hit) {
@@ -12534,8 +12545,12 @@ int main(int argc, char **argv)
         } else {
             for (int i = 0; i < geoip_set_count(g_geoip); i++) {
                 const struct geoip_db *db = geoip_set_at(g_geoip, i);
-                LOGI("地理源 #%d：%s（%s，v%d）", i + 1, g_geoip_paths[i],
-                     geoip_format_name(db), geoip_ip_version(db));
+                int v4 = geoip_db_supports_v4(db);
+                int v6 = geoip_db_supports_v6(db);
+
+                LOGI("地理源 #%d：%s（%s，%s）", i + 1, g_geoip_paths[i],
+                     geoip_format_name(db),
+                     (v4 && v6) ? "v4+v6" : v4 ? "v4" : v6 ? "v6" : "v?");
             }
         }
     }

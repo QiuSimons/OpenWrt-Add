@@ -590,6 +590,21 @@
 	margin: 0;
 }
 
+/* 表格标题 + 右侧筛选框（设备详情页的应用分布/对端概况/连接信息）。
+ * 标题与筛选框同一行，筛选框靠右；窄屏换行后由媒体查询让筛选框占满宽度。 */
+.appdpi-page .appdpi-section-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: .5em;
+	margin-bottom: .5em;
+}
+
+.appdpi-page .appdpi-section-head h3 {
+	margin: 0;
+}
+
 /* 流量日志的「查看详情」：绿色描边。主题的 cbi-button-add 在 Footstrap 下是
  * 中性灰（浅色底 + 深字），看不出这是"看"这个动作；删除那侧本来就是红的，
  * 两个按钮放一起要有区分。深色模式换一档更亮的绿。 */
@@ -681,6 +696,27 @@ html[data-darkmode="true"] .appdpi-page .appdpi-btn-view {
 	padding-block: .5em;
 }
 
+/* 带筛选框的标签栏：按钮组在左、筛选框靠右。按钮之间的间距由按钮组的
+ * gap 统一给出，按钮自己不再写 margin-right；窄屏下筛选框落到下一行并
+ * 占满宽度（见下方媒体查询）。 */
+.appdpi-page .appdpi-tabs-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: .5em;
+}
+
+.appdpi-page .appdpi-tabs-btns {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: .5em;
+}
+
+.appdpi-page .appdpi-tabs-bar .appdpi-search {
+	margin-left: auto;
+}
+
 .appdpi-page .appdpi-trend-cards {
 	margin-top: 1.2em;
 	margin-bottom: 1.6em;
@@ -695,9 +731,10 @@ html[data-darkmode="true"] .appdpi-page .appdpi-btn-view {
 
 /* 表格上方的搜索框（应用库 / 设备详情 / 在线用户三页共用）。
  *
- * 桌面端靠右、固定 18em：它不是主内容，只是过滤下面那张表的手段，占满
- * 整行会把表格挤下去。移动端反过来——18em 在 400px 的屏上比容器还宽，
- * 靠右对齐后左右各留一截空隙，看着像没对齐。所以窄屏改成占满宽度，
+ * 桌面端靠右、固定 18em：它不是主内容，只是过滤下面那张表的手段，
+ * 占满整行会把表格挤下去；筛选提示词已统一为「在 xxx 中筛选」的短句，
+ * 18em 足以完整显示。移动端反过来——固定宽度在 400px 的屏上比容器还
+ * 宽，靠右对齐后左右各留一截空隙，看着像没对齐。所以窄屏改成占满宽度，
  * 与表格左右边缘齐平。 */
 .appdpi-page .appdpi-search-row {
 	width: 100%;
@@ -750,6 +787,18 @@ html[data-darkmode="true"] .appdpi-page .appdpi-btn-view {
 		 * .9em 并居中，与输入框的圆角留出余量。 */
 		font-size: .9em;
 		text-align: center;
+	}
+	/* 标签栏里的筛选框单独占一行：按钮组后面换行并撑满宽度，与下方表格
+	 * 左右边缘齐平；桌面的 margin-left:auto 在这里不再需要。 */
+	.appdpi-page .appdpi-tabs-bar .appdpi-search {
+		margin-left: 0;
+		flex: 1 0 100%;
+		width: 100%;
+	}
+	/* 区块标题右侧的筛选框同理：窄屏上落到标题下一行，占满整行 */
+	.appdpi-page .appdpi-section-head .appdpi-search {
+		width: 100%;
+		flex: 1 0 100%;
 	}
 	/* 输入文字本身仍靠左：居中只针对占位提示，真输入内容居中会让人
 	 * 找不到光标在哪。 */
@@ -889,8 +938,8 @@ html[data-darkmode="true"] .appdpi-tip {
  * 高度翻倍（380），缩放后是 152px。 */
 
 /* 每张图上方一个标题，和概览里的分类标题保持同一套观感 */
-.appdpi-chart-block { margin: 1em 0 .4em; }
-.appdpi-chart-block + .appdpi-chart-block { margin-top: 1.4em; }
+.appdpi-chart-block { margin: .15em 0 .4em; }
+.appdpi-chart-block + .appdpi-chart-block { margin-top: 1em; }
 
 /* 图表标题右边的色标：不移动鼠标也能知道每条柱代表什么 */
 .appdpi-chart-key {
@@ -1263,8 +1312,8 @@ html[data-darkmode="true"] .appdpi-tip {
 .appdpi-tip-val { margin-left: auto; font-variant-numeric: tabular-nums; }
 
 /* 每张图上方一个标题，和概览里的分类标题保持同一套观感 */
-.appdpi-chart-block { margin: 1em 0 .4em; }
-.appdpi-chart-block + .appdpi-chart-block { margin-top: 1.4em; }
+.appdpi-chart-block { margin: .15em 0 .4em; }
+.appdpi-chart-block + .appdpi-chart-block { margin-top: 1em; }
 
 /* 图表标题右边的色标：不移动鼠标也能知道每条柱代表什么 */
 .appdpi-chart-key {
@@ -1345,6 +1394,15 @@ html[data-darkmode="true"] .appdpi-tip {
 	border-left-color: #95a5a6;
 	background: #f4f6f7;
 	color: #4d5656;
+}
+
+/* 去掉主题给 h3 加的顶部留白，把图表标题与图例整体往上提，
+ * 同时给下方曲线图留出一点呼吸间距 */
+.appdpi-page .appdpi-chart-block > h3,
+.appdpi-page h3.appdpi-chart-head {
+	margin-top: 0;
+	padding-top: 0;
+	margin-bottom: .6em;
 }
 
 /* 弹窗表单的标签列。

@@ -28,8 +28,7 @@ APK 的包路径统一为 `<name>-<version>-<arch>.apk`，通用包使用 `noarc
 `appdpi` 与 `appdpi-lite` 互斥，`luci-app-appdpi` 与 `luci-app-appdpi-lite` 互斥，
 面板需与引擎版本对应；`luci-i18n-appdpi-zh-cn` 为两版面板共用。
 
-`appdpi-oui`、`appdpi-cdn` 与 4 个 `appdpi-geoip-*` 共 6 个可选数据包已移除对
-`appdpi` 的运行时强依赖，完整版与 `appdpi-lite` 均可直接安装。
+`appdpi-oui`、`appdpi-cdn` 与 5 个 `appdpi-geoip-*` 共 7 个可选数据包不依赖具体引擎版本，完整版与 `appdpi-lite` 均可直接安装。
 
 ## OpenWrt 24.10（opkg）
 

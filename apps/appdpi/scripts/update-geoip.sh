@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# 下载并安装地理库：ip2region v4/v6、纯真 qqwry、ZX IPv6。
+# 下载并安装地理库：ip2region v4/v6/精简双栈、纯真 qqwry、ZX IPv6。
 #
 # 数据来自 appdpi-data 的 Release。每个库是一个独立的数据包
 # （appdpi-geoip-ip2region-v4 等），脚本只做三件事：下载包文件、交给
@@ -62,12 +62,13 @@ fi
 . "$_sdir/pkg-install.sh"
 
 # 库清单。顺序即「-l」的显示顺序，也是「-a」的安装顺序。
-DB_ALL="ip2region_v4 ip2region_v6 qqwry zxipv6wry"
+DB_ALL="ip2region_v4 ip2region_v6 ip2region_lite qqwry zxipv6wry"
 
 db_file() {
     case "$1" in
     ip2region_v4) echo "ip2region_v4.xdb" ;;
     ip2region_v6) echo "ip2region_v6.xdb" ;;
+    ip2region_lite) echo "ip2region_lite.aglt" ;;
     qqwry) echo "qqwry.dat" ;;
     zxipv6wry) echo "zxipv6wry.db" ;;
     esac
@@ -78,6 +79,7 @@ db_pkg() {
     case "$1" in
     ip2region_v4) echo "appdpi-geoip-ip2region-v4" ;;
     ip2region_v6) echo "appdpi-geoip-ip2region-v6" ;;
+    ip2region_lite) echo "appdpi-geoip-ip2region-lite" ;;
     qqwry) echo "appdpi-geoip-qqwry" ;;
     zxipv6wry) echo "appdpi-geoip-zxipv6wry" ;;
     esac
@@ -87,6 +89,7 @@ db_size() {
     case "$1" in
     ip2region_v4) echo "约 11MB" ;;
     ip2region_v6) echo "约 37MB" ;;
+    ip2region_lite) echo "约 2.7MB" ;;
     qqwry) echo "约 27MB" ;;
     # 和别的库同口径：只写装好之后占多大。包体积（约 600KB）不写进这一栏——
     # 它是「下载多大」，不是「这个库多大」，混在体积栏里会让用户以为要下 2.6MB，
@@ -99,6 +102,7 @@ db_what() {
     case "$1" in
     ip2region_v4) echo "全球 IPv4，中英混合，Apache-2.0" ;;
     ip2region_v6) echo "全球 IPv6，中英混合，Apache-2.0" ;;
+    ip2region_lite) echo "全球 IPv4+IPv6 精简版（国内省+运营商，海外国家），Apache-2.0" ;;
     qqwry) echo "国内 IPv4 更细，GBK，免费" ;;
     zxipv6wry) echo "ZX IPv6 库，IPv6 归属最细" ;;
     esac

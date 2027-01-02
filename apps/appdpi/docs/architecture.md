@@ -57,20 +57,29 @@ TCX 统计旁路 ─┐
 - **持久历史**：`series` 趋势、流量日志与 applog spool，保持既有格式；跨重启保存。
 - **静态规则数据**：规则库、`apps.json`、配置、GeoIP/CDN/URL 库；不是流量统计。
 
-流量详情总表每类最多 `total_max` 行，按最近活动排序；弹窗按 `detail_max` 行截断，并在弹窗内显示匹配总数。快照文档的 `traffic_*` 小节（含 `traffic_dev_apps`、`traffic_urls`）是设备详情、在线用户、规则库域名列表与流量详情的唯一状态来源；不再输出旧 `apps`/`app_detail`/`domains`/`url`/`peers`/`flows`/`live_flows`/`port_stat`/`cc_stat`/`isp_stat` 段。
+流量详情总表每类最多 `total_max` 行，按最近活动排序；弹窗按 `detail_max` 行截断，并在弹窗内显示匹配总数。快照文档的 `traffic_*` 小节（含 `traffic_dev_apps`、`traffic_urls`）是设备详情、在线用户、规则库域名列表与流量详情的唯一状态来源。
 
 applog 的六类日志字段与触发算法不因数据分层改变；日志序列化仍由累计集供给，格式保持兼容。
 
 ## 快照与查询路径
 
-在线 `capture` 模式不再定时写入 `status.json`、`devices.json` 与 `ips.json`。LuCI 与 CLI 统一经 `/var/run/appdpi/ctl.sock` 按需调用 `appdpi snapshot [--section all|meta]` 获取状态快照、调用 `appdpi facts query` 获取完整事实集；查询线程空闲时无限阻塞，不引入定时唤醒或磁盘写入。仅离线 `--pcap` 回放保留 `--out` 落盘输出。事实集仅保留在内存，不写入快照文件（控制套接字仅在在线抓包且 `--report > 0` 时启动，权限 0600）。
+在线 `capture` 模式不写 `status.json`、`devices.json` 与 `ips.json`。LuCI 与 CLI 统一经 `/var/run/appdpi/ctl.sock` 按需调用 `appdpi snapshot [--section all|meta]` 获取状态快照、调用 `appdpi facts query` 获取完整事实集；查询线程空闲时无限阻塞，不引入定时唤醒或磁盘写入。仅离线 `--pcap` 回放使用 `--out` 落盘输出。事实集仅保留在内存，不写入快照文件（控制套接字仅在在线抓包且 `--report > 0` 时启动，权限 0600）。
+
+快照 `meta` 同时报告可选库的加载状态：`url_lib`、`oui_lib`、`cdn_lib`（`ok` / `absent` 及条目数）与 `geoip`、`geo_rules`，面板据此隐藏未安装数据对应的列、标签与设置项。
 
 ## 流表与统计
 
 - 流表容量可由 `max_flows` 指定，`0` 表示按系统可用内存自动估算。
 - TCP 连接按握手、建立、关闭等阶段选择老化时间；UDP/ICMP 使用独立默认值。
 - 设备统计包含地址、应用分布、域名分布、对端分布、握手时延与重传样本。
-- 历史趋势按天存储采样点，可配置采样间隔与保留天数。
+- 应用与域名的关联由 `app_doms` 哈希集合按 `(app_id, 域名槽)` 去重；同一关系重复出现只计一次，`app_stat.dom_count` 与快照 `traffic_apps[].domains` 输出的是去重后的关联域名总数。
+- 历史趋势按天存储采样点，可配置采样间隔与保留天数。`series_sample` 在每次采样时按与「在线用户」页相同的在线判定重新统计在线设备数，写入 `devs` 与 `devs4`/`devs6`，不依赖设备段是否输出。
+
+## 地理库
+
+`src/geoip.c` 只读打开并自动识别 xdb、纯真、ZX 与 `AGLT` 等格式。`AGLT` 是面向小 ROM 设备的紧凑双栈格式：24 字节头、字符串偏移表、去重字符串池、IPv4 表（6 字节/项，`/32` 起点 + 字符串索引）与 IPv6 表（10 字节/项，`/64` 起点 + 字符串索引），全部小端、mmap 只读，按文件魔数 `AGLT` 识别。
+
+`scripts/build-geoip-lite.py` 从 ip2region v4/v6 xdb 生成 `ip2region_lite.aglt`（约 2.7MB）：国内保留省与运营商，海外保留中文国家名，并为内网、回环、链路本地、CGNAT、组播等网段写入标注。
 
 ## 策略、阻断与限速
 
@@ -99,7 +108,7 @@ applog 的六类日志字段与触发算法不因数据分层改变；日志序�
 ## 配置与状态
 
 - 引擎读取 UCI 配置（由 `/etc/init.d/appdpi` 转为命令行参数）或直接使用命令行参数。
-- 实时状态不再由采集进程定时写入 `status.json`、`devices.json` 与 `ips.json`；LuCI 与 CLI 经 `/var/run/appdpi/ctl.sock` 按需请求 `appdpi snapshot [--section all|meta]`。仅离线 `--pcap` 回放保留 `--out` 落盘输出。
+- 实时状态由采集进程保存在内存；LuCI 与 CLI 经 `/var/run/appdpi/ctl.sock` 按需请求 `appdpi snapshot [--section all|meta]`。仅离线 `--pcap` 回放使用 `--out` 落盘输出。
 - 持久化目录默认 `/etc/appdpi/state`，可按配置拆分趋势目录与流量日志目录。
 
 ## LuCI 面板

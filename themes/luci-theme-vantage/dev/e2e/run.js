@@ -1054,6 +1054,37 @@ async function runSuite(driver, baseUrl) {
 		} finally { await page.close(); }
 	});
 
+	await run('an MLO network on two radios (?scenario=mld): its clients are listed once, without a band, and filter from either radio (#425)', async () => {
+		const page = await driver.newPage({ viewport: { width: 1440, height: 900 } });
+		try {
+			await page.goto(baseUrl + '/?scenario=mld');
+			await waitReady(page);
+			await checkGeometry(page, 'MLO network desktop 1440x900');
+			const info = await page.evaluate(() => {
+				const text = (el, s) => ((el && el.querySelector(s)) || {}).textContent;
+				const rows = () => Array.from(document.querySelectorAll('#vt-clients tbody tr.vt-row'));
+				const label = r => text(r, '.vt-who-label');
+				const names = rows().map(label);
+				const row = rows().find(r => label(r) === 'doc-speaker');
+				const tile = Array.from(document.querySelectorAll('.vt-ssid')).find(n => text(n, '.vt-ssid-name') === 'DocMLO');
+				const nodes = Array.from(document.querySelectorAll('.vt-node-ssid')).filter(n => text(n, '.vt-ssid-name') === 'DocMLO');
+				const out = { names, band: text(row, '.vt-band'), tileN: text(tile, '.vt-ssid-n'), nodes: nodes.length,
+					radios: Array.from(document.querySelectorAll('.vt-radio')).map(r => text(r, '.vt-stats dd')) };
+				nodes[1].click();
+				out.scoped = rows().filter(r => r.getClientRects().length).map(label).sort();
+				return out;
+			});
+			assert.deepEqual([ 'doc-speaker', 'doc-cam' ].map(n => info.names.filter(x => x === n).length), [ 1, 1 ], 'no client twice: ' + JSON.stringify(info.names));
+			assert.equal(info.band, '—', 'no single band');
+			assert.equal(info.tileN, '2');
+			assert.equal(info.nodes, 2, 'the network under each of its radios');
+			assert.deepEqual(info.radios, [ '0', '0', '2' ]);
+			assert.equal(info.scoped.length, 2, 'the second radio\'s node lists both: ' + JSON.stringify(info.scoped));
+			assert.deepEqual(page.consoleErrors, []);
+			assert.deepEqual(page.pageErrors, []);
+		} finally { await page.close(); }
+	});
+
 	await run('wired-only router (?scenario=wired, payload-free [0] wireless reply): shows wired layout, lan + wg0 on path, and no incomplete warning (#265, #271)', async () => {
 		const page = await driver.newPage({ viewport: { width: 1280, height: 900 } });
 		try {

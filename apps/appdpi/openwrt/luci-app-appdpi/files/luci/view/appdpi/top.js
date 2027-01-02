@@ -36,6 +36,28 @@ const TABS = [
  * 不一定是运营商——`美国 Microsoft`、`澳大利亚 APNIC` 这种是机构。 */
 const PROTO = { 1: 'ICMP', 6: 'TCP', 17: 'UDP', 47: 'GRE', 50: 'ESP', 58: 'ICMPv6' };
 
+/* 搜索框的占位提示跟着当前标签与已装库变：同一页七张表能筛的列不同，
+ * 固定写一句「筛选」会让人不知道这里认哪些字段。 */
+function placeholderFor(tab) {
+	switch (tab) {
+	case 'apps':
+		return _('Filter in Application Details');
+	case 'domains':
+		return _('Filter in Domain Details');
+	case 'peers':
+		return _('Filter in Peer Details');
+	case 'regions':
+		return _('Filter in Region Details');
+	case 'isps':
+		return _('Filter in Ownership Details');
+	case 'ports':
+		return _('Filter in Port Details');
+	case 'flows':
+		return _('Filter in Connection Details');
+	}
+	return '';
+}
+
 /* 设备 IP 直接链到设备详情页：限速、阻断、在线时长都在那边，
  * 在这里弹窗再抄一份等于同一件事两个入口。 */
 function devCell(ip) {
@@ -105,6 +127,7 @@ return view.extend({
 		const root = E('div', {});
 		let cur = 'apps';
 		let doc = null;
+		let keyword = '';
 
 		const draw = function() {
 			while (root.firstChild)
@@ -124,6 +147,8 @@ return view.extend({
 			};
 			if (tabHidden(cur)) {
 				cur = 'apps';
+				keyword = '';
+				search.value = '';
 				try {
 					const u = new URL(window.location.href);
 					u.searchParams.set('tab', cur);
@@ -131,7 +156,8 @@ return view.extend({
 				}
 				catch (e) { /* 老浏览器不支持就只影响返回定位 */ }
 			}
-			Array.prototype.forEach.call(bar.children, function(b, k) {
+			search.placeholder = placeholderFor(cur);
+			tabBtns.forEach(function(b, k) {
 				const t = TABS[k];
 				const visible = !tabHidden(t[0]);
 				b.style.display = visible ? '' : 'none';
@@ -149,7 +175,23 @@ return view.extend({
 			const names = aui.buildAppNames(doc);
 			const totalCap = Number(doc.meta && doc.meta.total_max) || 200;
 			const counts = (doc && doc.traffic_counts) || {};
+			const kw = keyword.toLowerCase();
+			const match = function(parts) {
+				if (!kw)
+					return true;
+				return parts.join(' ').toLowerCase().indexOf(kw) >= 0;
+			};
+			const empty = function(msg) {
+				return E('em', {}, [
+					keyword
+						? _('No entries matching "') + keyword + _('".')
+						: msg
+				]);
+			};
 			const foot = function(count, shown) {
+				/* 筛选后显示的是子集，拿它和总数比会误报「截断」 */
+				if (keyword)
+					return null;
 				if (!(Number(count) > Number(shown)))
 					return null;
 				return E('p', { 'class': 'cbi-section-descr' }, [
@@ -173,7 +215,12 @@ return view.extend({
 				/* 规则库应用与域名库条目已按名称合并（同名只留一行），
 				 * 二者渲染成同一种链接：样式一致、都能点，点开同一个详情
 				 * 弹窗。合并行的设备/域名/对端在各表里合并展示。 */
-				const items = aui.trafficAppItems(doc).slice(0, totalCap);
+				const items = aui.trafficAppItems(doc).slice(0, totalCap)
+					.filter(function(it) {
+						return match([
+							it.label, it.url_name, names[it.app_id], it.app_id
+						]);
+					});
 				aui.fillTable(tbl, items.map(function(it) {
 					const open = function() {
 						if (it.app_id)
@@ -194,7 +241,7 @@ return view.extend({
 						aui.num(aui.fmtBytes(it.up), it.up),
 						aui.num(aui.ago(it.last), it.last)
 					];
-				}), E('em', {}, [ _('No application statistics yet.') ]));
+				}), empty(_('No application statistics yet.')));
 				tableFoot = foot(counts.apps, items.length);
 			}
 			else if (cur === 'domains') {
@@ -225,7 +272,12 @@ return view.extend({
 					[ _('Last Activity') ]));
 				tbl.appendChild(E('tr', { 'class': 'tr table-titles' }, heads));
 				/* 清单 = traffic_domains（累计域名 + 域名库归属 url_name）。 */
-				const list = aui.trafficDomainItems(doc);
+				const list = aui.trafficDomainItems(doc).filter(function(d) {
+					const parts = [ d.domain, d.url_name, names[d.app_id] ];
+					if (showCdn)
+						parts.push(d.cdn);
+					return match(parts);
+				});
 				aui.fillTable(tbl, list.map(function(d) {
 					return [
 						E('td', { 'class': 'td appdpi-domain' }, [ aui.trafficDomainCell(doc, d.domain) ]),
@@ -253,10 +305,10 @@ return view.extend({
 						aui.num(aui.fmtBytes(d.up), d.up),
 						aui.num(aui.ago(d.last), d.last)
 					].filter(function(x) { return x !== null; });
-				}), E('em', {}, [
+				}), empty(
 					_('No domain data yet. Domain statistics come from DNS and TLS SNI,') + ' '
 					+ _('and only such traffic passing through this device appears here.')
-				]));
+				));
 				tableFoot = foot(counts.domains, list.length);
 			}
 			else if (cur === 'peers') {
@@ -276,7 +328,23 @@ return view.extend({
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 				);
 				tbl.appendChild(E('tr', { 'class': 'tr table-titles' }, heads));
-				const list = aui.trafficPeerItems(doc).slice(0, totalCap);
+				const list = aui.trafficPeerItems(doc).slice(0, totalCap)
+					.filter(function(p) {
+						const d = aui.findDevice(doc, p.dev);
+						const parts = [
+							p.peer,
+							p.dev,
+							d ? aui.devAlias(d) : '',
+							aui.getAlias('', p.dev),
+							d ? aui.devRawHost(d) : '',
+							aui.dhcpHostByIp(doc, p.dev),
+							names[p.app_id],
+							p.url_name
+						];
+						if (showGeo)
+							parts.push(p.loc, p.cc, p.cp, p.isp);
+						return match(parts);
+					});
 				aui.fillTable(tbl, list.map(function(p) {
 					const row = [
 						E('td', { 'class': 'td' }, [ devCell(p.dev) ]),
@@ -292,7 +360,7 @@ return view.extend({
 						row.push(E('td', { 'class': 'td' }, [ p.loc || '-' ]));
 					row.push(aui.num(aui.ago(p.last), p.last));
 					return row;
-				}), E('em', {}, [ _('No peer data yet.') ]));
+				}), empty(_('No peer data yet.')));
 				tableFoot = foot(counts.peers, list.length);
 			}
 			else if (cur === 'regions') {
@@ -306,7 +374,10 @@ return view.extend({
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Total Upstream Traffic') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 				]));
-				const list = aui.trafficGroupItems(doc, 'region') || [];
+				const list = (aui.trafficGroupItems(doc, 'region') || [])
+					.filter(function(r) {
+						return match([ r.name ]);
+					});
 				aui.fillTable(tbl, list.map(function(r) {
 					return [
 						E('td', { 'class': 'td' }, [
@@ -318,7 +389,7 @@ return view.extend({
 						aui.num(aui.fmtBytes(r.up), r.up),
 						aui.num(aui.ago(r.last), r.last)
 					];
-				}), E('em', {}, [ _('No peer data yet.') ]));
+				}), empty(_('No peer data yet.')));
 				/* 只有一行「未知」= 引擎没挂地理库，说清楚怎么开，
 				 * 否则用户会以为这一页坏了 */
 				if (list.length === 1 && list[0].name === _('Unknown'))
@@ -340,7 +411,10 @@ return view.extend({
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Total Upstream Traffic') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 				]));
-				const rows = aui.trafficGroupItems(doc, 'isp') || [];
+				const rows = (aui.trafficGroupItems(doc, 'isp') || [])
+					.filter(function (r) {
+						return match([ r.name ]);
+					});
 				aui.fillTable(tbl, rows.map(function (r) {
 					return [
 						E('td', { 'class': 'td' }, [
@@ -352,9 +426,9 @@ return view.extend({
 						aui.num(aui.fmtBytes(r.up), r.up),
 						aui.num(aui.ago(r.last), r.last)
 					];
-				}), E('em', {}, [
+				}), empty(
 					_('No location data. Attach a geolocation database in the GeoIP page and restart the engine.')
-				]));
+				));
 				tableFoot = foot(counts.isps, rows.length);
 			}
 			else if (cur === 'ports') {
@@ -365,7 +439,9 @@ return view.extend({
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Total Upstream Traffic') ]),
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 				]));
-				const plist = aui.trafficPortItems(doc);
+				const plist = aui.trafficPortItems(doc).filter(function (r) {
+					return match([ String(r.port) ]);
+				});
 				aui.fillTable(tbl, plist.map(function (r) {
 					return [
 						/* 端口是标识不是数量：左对齐，与其它表的首列一致。
@@ -377,9 +453,7 @@ return view.extend({
 						aui.num(aui.fmtBytes(r.up), r.up),
 						aui.num(aui.ago(r.last), r.last)
 					];
-				}), E('em', {}, [
-					_('No active connections yet.')
-				]));
+				}), empty(_('No active connections yet.')));
 				tableFoot = foot(counts.ports, plist.length);
 			}
 			else {
@@ -402,7 +476,26 @@ return view.extend({
 					E('th', { 'class': 'th', 'style': 'white-space:nowrap' }, [ _('Last Activity') ])
 				);
 				tbl.appendChild(E('tr', { 'class': 'tr table-titles' }, heads));
-				const list = (doc.traffic_live_flows || []).slice(0, totalCap);
+				const list = (doc.traffic_live_flows || []).slice(0, totalCap)
+					.filter(function(f) {
+						const d = aui.findDevice(doc, f.dev);
+						const parts = [
+							f.dev,
+							d ? aui.devAlias(d) : '',
+							aui.getAlias('', f.dev),
+							d ? aui.devRawHost(d) : '',
+							aui.dhcpHostByIp(doc, f.dev),
+							f.peer,
+							String(f.dport || ''),
+							PROTO[f.proto],
+							names[f.app_id],
+							f.url_name,
+							f.domain
+						];
+						if (showCdn)
+							parts.push(f.cdn);
+						return match(parts);
+					});
 				aui.fillTable(tbl, list.map(function(f) {
 					const row = [
 						E('td', { 'class': 'td' }, [ devCell(f.dev) ]),
@@ -430,7 +523,7 @@ return view.extend({
 						aui.num(aui.ago(f.last), f.last)
 					);
 					return row;
-				}), E('em', {}, [ _('No active connections yet.') ]));
+				}), empty(_('No active connections yet.')));
 			}
 
 			root.appendChild(aui.scrollX(tbl));
@@ -475,33 +568,54 @@ return view.extend({
 		}
 		catch (e) { /* 老浏览器不支持就只影响返回定位 */ }
 
-		const bar = E('div', { 'class': 'cbi-section appdpi-tabs' },
-			TABS.map(function(t, i) {
-				return E('button', {
-					'class': 'btn cbi-button' +
-						(t[0] === cur ? ' cbi-button-action' : ''),
-					'style': 'margin-right:.5em' +
-						(t[0] === cur ? '' : '; opacity:.75'),
-					'click': function(ev) {
-						ev.preventDefault();
-						cur = t[0];
-						/* 设备页返回要靠当前 URL 记录来源；切 tab 时同步到
-						 * 地址栏，否则从「应用」点进设备页再返回会丢掉 tab。 */
-						try {
-							const u = new URL(window.location.href);
-							u.searchParams.set('tab', cur);
-							window.history.replaceState(null, '', u.pathname + u.search + u.hash);
-						}
-						catch (e) { /* 老浏览器不支持就只影响返回定位 */ }
-						Array.prototype.forEach.call(bar.children, function(b, k) {
-							const on = (TABS[k][0] === cur);
-							b.className = 'btn cbi-button' + (on ? ' cbi-button-action' : '');
-							b.style.opacity = on ? '1' : '.75';
-						});
-						draw();
+		const search = E('input', {
+			'type': 'text',
+			'class': 'cbi-input-text appdpi-search',
+			'placeholder': placeholderFor(cur),
+			'input': function(ev) {
+				keyword = ev.target.value.trim();
+				draw();
+			},
+			'keyup': function(ev) {
+				if (ev.key === 'Escape') {
+					ev.target.value = '';
+					keyword = '';
+					draw();
+				}
+			}
+		});
+
+		const tabBtns = TABS.map(function(t, i) {
+			return E('button', {
+				'class': 'btn cbi-button' +
+					(t[0] === cur ? ' cbi-button-action' : ''),
+				'style': t[0] === cur ? '' : 'opacity:.75',
+				'click': function(ev) {
+					ev.preventDefault();
+					cur = t[0];
+					keyword = '';
+					search.value = '';
+					/* 设备页返回要靠当前 URL 记录来源；切 tab 时同步到
+					 * 地址栏，否则从「应用」点进设备页再返回会丢掉 tab。 */
+					try {
+						const u = new URL(window.location.href);
+						u.searchParams.set('tab', cur);
+						window.history.replaceState(null, '', u.pathname + u.search + u.hash);
 					}
-				}, [ t[1] ]);
-			}));
+					catch (e) { /* 老浏览器不支持就只影响返回定位 */ }
+					tabBtns.forEach(function(b, k) {
+						const on = (TABS[k][0] === cur);
+						b.className = 'btn cbi-button' + (on ? ' cbi-button-action' : '');
+						b.style.opacity = on ? '1' : '.75';
+					});
+					draw();
+				}
+			}, [ t[1] ]);
+		});
+		const btnsWrap = E('div', { 'class': 'appdpi-tabs-btns' }, tabBtns);
+		const bar = E('div', {
+			'class': 'cbi-section appdpi-tabs appdpi-tabs-bar'
+		}, [ btnsWrap, search ]);
 
 		draw();
 

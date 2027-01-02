@@ -1204,6 +1204,30 @@ test('groupSsids: same name and security across radios is one network', () => {
 	assert.equal(g[0].clients, 3);
 });
 
+test('build: an MLO interface under two radios lists its stations once, on no single radio (#425)', () => {
+	const cfg = { mode: 'ap', ssid: 'DocMLO', encryption: 'sae', network: [ 'lan' ] };
+	const mld = { section: 'mld', ifname: 'ap-mld0', config: cfg }, own = { section: 'own', ifname: 'phy0-ap0', config: { mode: 'ap', ssid: 'DocNet', encryption: 'sae' } };
+	const sta = (mac, std) => ({ mac, signal: -50, rx: { rate: 300000, bytes: 10, [std]: true }, tx: { rate: 300000, bytes: 20, [std]: true } });
+	const m = model.build({
+		wifi: {
+			radio0: { up: true, config: { band: '2g', htmode: 'EHT20' }, interfaces: [ own, mld ] },
+			radio1: { up: true, config: { band: '5g', htmode: 'EHT80' }, interfaces: [ mld ] }
+		},
+		iwinfo: {},
+		assoc: { 'ap-mld0': [ sta('00:00:5E:00:53:01', 'eht'), sta('00:00:5E:00:53:02', 'ht') ], 'phy0-ap0': [ sta('00:00:5E:00:53:03', 'he') ] }
+	});
+	assert.deepEqual(m.clients.map(c => c.mac), [ '00:00:5e:00:53:03', '00:00:5e:00:53:01', '00:00:5e:00:53:02' ]);
+	assert.deepEqual(m.clients.map(c => [ c.ssid, c.radio, c.radios, c.band, c.legacyOnRadio ]), [
+		[ 'DocNet', 'radio0', null, '2g', false ],
+		[ 'DocMLO', null, [ 'radio0', 'radio1' ], null, false ],
+		[ 'DocMLO', null, [ 'radio0', 'radio1' ], null, false ] ]);
+	assert.deepEqual(m.radios.map(r => [ r.id, r.clients, r.legacy ]), [ [ 'radio0', 1, 0 ], [ 'radio1', 0, 0 ] ]);
+	assert.deepEqual(m.ssids.map(s => [ s.id, s.radio, s.mlo, s.clients ]),
+		[ [ 'phy0-ap0', 'radio0', false, 1 ], [ 'ap-mld0', 'radio0', true, 2 ], [ 'ap-mld0', 'radio1', true, 2 ] ], 'the network keeps its place under each radio');
+	assert.deepEqual(model.groupSsids(m.ssids).map(g => [ g.ssid, g.ids, g.bands, g.radios, g.clients ]),
+		[ [ 'DocNet', [ 'phy0-ap0' ], [ '2g' ], [ 'radio0' ], 1 ], [ 'DocMLO', [ 'ap-mld0' ], [ '2g', '5g' ], [ 'radio0', 'radio1' ], 2 ] ]);
+});
+
 /* 'psk2+tkip+ccmp': WPA2 that still takes TKIP clients */
 test('Wi-Fi security: a cipher list that lets TKIP in is weak whatever the protocol, and not grouped with the same network without it', () => {
 	const wifi = load('vantage.wifi');

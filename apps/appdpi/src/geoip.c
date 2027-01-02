@@ -37,10 +37,20 @@
 #define XDB_SEG_V4          14u /* 4 起始 + 4 结束 + 2 长度 + 4 偏移 */
 #define XDB_SEG_V6          38u /* 16 + 16 + 2 + 4 */
 
-#define GEOIP_FMT_XDB  1
-#define GEOIP_FMT_TEXT 2
-#define GEOIP_FMT_QQWRY 3
-#define GEOIP_FMT_ZXINC 4
+/* AGLT（小尺寸双栈地理位置库）：Header 24B + 字符串偏移表 + 字符串池 +
+ * IPv4 表（6B/项，/32 起点的 uint32 + 字符串索引）+ IPv6 表（10B/项，
+ * /64 起点的 uint64 + 字符串索引），全部小端、查询时 mmap 只读。 */
+#define AGLT_HDR_LEN        24u
+#define AGLT_REC_V4         6u
+#define AGLT_REC_V6         10u
+
+enum geoip_fmt {
+    GEOIP_FMT_XDB   = 1,
+    GEOIP_FMT_TEXT  = 2,
+    GEOIP_FMT_QQWRY = 3,
+    GEOIP_FMT_ZXINC = 4,
+    GEOIP_FMT_AGLT  = 5,
+};
 
 /* 文本覆盖表的一个条目。IP 与描述都以网络序/偏移形式存放，
  * 描述本身集中在 pool 里，避免每行一次分配。 */
@@ -52,7 +62,7 @@ struct text_entry {
 };
 
 struct geoip_db {
-    int      format; /* GEOIP_FMT_XDB / GEOIP_FMT_TEXT */
+    int      format; /* enum geoip_fmt */
 
     /* xdb 专用 */
     uint8_t *base;
@@ -81,6 +91,16 @@ struct geoip_db {
     uint32_t           n_entries;
     char              *pool;
     size_t             pool_len;
+
+    /* AGLT 专用：各段在 mmap 中的字节偏移与条目数 */
+    size_t   aglt_str_off;
+    size_t   aglt_pool_off;
+    size_t   aglt_v4_off;
+    size_t   aglt_v6_off;
+    uint32_t aglt_str_count;
+    uint32_t aglt_pool_size;
+    uint32_t aglt_v4_count;
+    uint32_t aglt_v6_count;
 };
 
 static uint16_t le16(const uint8_t *p)
@@ -92,6 +112,11 @@ static uint32_t le32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
            ((uint32_t)p[3] << 24);
+}
+
+static uint64_t le64(const uint8_t *p)
+{
+    return (uint64_t)le32(p) | ((uint64_t)le32(p + 4) << 32);
 }
 
 void geoip_region_reset(struct geoip_region *r)
@@ -154,6 +179,156 @@ static void parse_region(const char *s, size_t slen, struct geoip_region *out)
         copy_field(out->isp, sizeof(out->isp), fields[3], lens[3]);
     if (nf > 4)
         copy_field(out->iso, sizeof(out->iso), fields[4], lens[4]);
+}
+
+/* ---- AGLT 小尺寸双栈库 ---- */
+
+/* AGLT 的字符串是 "国家|省|运营商|ISO" 四段（不再带城市）。字段为 "0"
+ * 时按 copy_field 的约定留空，城市恒为空。 */
+static void parse_aglt_region(const char *s, size_t slen,
+                              struct geoip_region *out)
+{
+    char *fields[4];
+    size_t lens[4];
+    size_t nf = 0;
+    size_t begin = 0;
+
+    geoip_region_reset(out);
+    for (size_t i = 0; i <= slen && nf < 4; i++) {
+        if (i == slen || s[i] == '|') {
+            fields[nf] = (char *)s + begin;
+            lens[nf] = i - begin;
+            nf++;
+            begin = i + 1;
+        }
+    }
+    if (nf > 0)
+        copy_field(out->country, sizeof(out->country), fields[0], lens[0]);
+    if (nf > 1)
+        copy_field(out->province, sizeof(out->province), fields[1], lens[1]);
+    if (nf > 2)
+        copy_field(out->isp, sizeof(out->isp), fields[2], lens[2]);
+    if (nf > 3)
+        copy_field(out->iso, sizeof(out->iso), fields[3], lens[3]);
+}
+
+/* 按字符串索引取记录并填字段。返回 1 命中、0 未命中。 */
+static int aglt_fill(const struct geoip_db *db, uint16_t str_idx,
+                     struct geoip_region *out)
+{
+    const char *pool;
+    const char *s;
+    const char *nul;
+    uint32_t off;
+
+    if (str_idx == 0 || str_idx >= db->aglt_str_count || !out)
+        return 0;
+    off = le32(db->base + db->aglt_str_off + (size_t)str_idx * 4u);
+    if ((size_t)off >= db->aglt_pool_size)
+        return 0;
+    pool = (const char *)db->base + db->aglt_pool_off;
+    s = pool + off;
+    nul = memchr(s, '\0', db->aglt_pool_size - off);
+    if (!nul)
+        return 0;
+    parse_aglt_region(s, (size_t)(nul - s), out);
+    return geoip_region_is_empty(out) ? 0 : 1;
+}
+
+/* IPv4 表：每项 6 字节 <IH，按 start 升序，查最后一个 start <= ip 的项。
+ * 返回 1 命中、0 未命中。ip 为主机字节序的 IPv4 整数。 */
+static int lookup_aglt_v4(const struct geoip_db *db, uint32_t ip,
+                          struct geoip_region *out)
+{
+    const uint8_t *base;
+    size_t off;
+    uint32_t lo = 0, hi;
+
+    if (!db || db->format != GEOIP_FMT_AGLT || !out)
+        return 0;
+    geoip_region_reset(out);
+    base = db->base + db->aglt_v4_off;
+    hi = db->aglt_v4_count;
+    while (lo < hi) {
+        uint32_t mid = lo + ((hi - lo) >> 1);
+        const uint8_t *p = base + (size_t)mid * AGLT_REC_V4;
+
+        if (le32(p) <= ip)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo == 0)
+        return 0;
+    off = (size_t)(lo - 1) * AGLT_REC_V4;
+    return aglt_fill(db, le16(base + off + 4), out);
+}
+
+/* IPv6 表：每项 10 字节 <QH，key 为地址高 64 位（/64 量化）。
+ * 返回 1 命中、0 未命中。addr16 为网络序的 16 字节地址。 */
+static int lookup_aglt_v6(const struct geoip_db *db, const uint8_t *addr16,
+                          struct geoip_region *out)
+{
+    const uint8_t *base;
+    uint64_t key;
+    size_t off;
+    uint32_t lo = 0, hi;
+
+    if (!db || db->format != GEOIP_FMT_AGLT || !addr16 || !out)
+        return 0;
+    geoip_region_reset(out);
+    key = ((uint64_t)addr16[0] << 56) | ((uint64_t)addr16[1] << 48) |
+          ((uint64_t)addr16[2] << 40) | ((uint64_t)addr16[3] << 32) |
+          ((uint64_t)addr16[4] << 24) | ((uint64_t)addr16[5] << 16) |
+          ((uint64_t)addr16[6] << 8) | (uint64_t)addr16[7];
+    base = db->base + db->aglt_v6_off;
+    hi = db->aglt_v6_count;
+    while (lo < hi) {
+        uint32_t mid = lo + ((hi - lo) >> 1);
+        const uint8_t *p = base + (size_t)mid * AGLT_REC_V6;
+
+        if (le64(p) <= key)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo == 0)
+        return 0;
+    off = (size_t)(lo - 1) * AGLT_REC_V6;
+    return aglt_fill(db, le16(base + off + 8), out);
+}
+
+/* 双栈 AGLT 按 family 选表。family 为 0 时（旧调用方没有族信息）
+ * 优先按 v4 解释，只有没有 v4 表时才按 v6 解释，避免 4 字节输入被当
+ * 16 字节读的越界。返回 0 命中、-1 未命中。 */
+static int geoip_lookup_aglt(const struct geoip_db *db, const uint8_t *ip,
+                             int family, struct geoip_region *out)
+{
+    if (!db || db->format != GEOIP_FMT_AGLT || !ip || !out)
+        return -1;
+    if (family == 0) {
+        if (db->aglt_v4_count > 0)
+            family = 4;
+        else if (db->aglt_v6_count > 0)
+            family = 6;
+        else
+            return -1;
+    }
+    if (family == 4) {
+        uint32_t key;
+
+        if (db->aglt_v4_count == 0)
+            return -1;
+        key = ((uint32_t)ip[0] << 24) | ((uint32_t)ip[1] << 16) |
+              ((uint32_t)ip[2] << 8) | (uint32_t)ip[3];
+        return lookup_aglt_v4(db, key, out) ? 0 : -1;
+    }
+    if (family == 6) {
+        if (db->aglt_v6_count == 0)
+            return -1;
+        return lookup_aglt_v6(db, ip, out) ? 0 : -1;
+    }
+    return -1;
 }
 
 /* ---- 文本覆盖表 ---- */
@@ -933,6 +1108,137 @@ static int looks_like_qqwry(const char *path)
     return ok;
 }
 
+/* 文件是否像 AGLT：前 4 字节魔数 "AGLT"。判据最硬，放在嗅探最前。 */
+static int looks_like_aglt(const char *path)
+{
+    uint8_t hdr[4];
+    FILE *f;
+    int ok = 0;
+
+    f = fopen(path, "rb");
+    if (!f)
+        return 0;
+    if (fread(hdr, 1, sizeof(hdr), f) == sizeof(hdr) &&
+        memcmp(hdr, "AGLT", 4) == 0)
+        ok = 1;
+    fclose(f);
+    return ok;
+}
+
+/* 打开并校验 AGLT。所有多字节字段都是小端；长度计算用 64 位，
+ * 防止恶意 header 的 count 相乘溢出后绕过边界校验。 */
+static int open_aglt(struct geoip_db *db, const char *path, char *err,
+                     size_t errlen)
+{
+    struct stat st;
+    uint8_t *h;
+    uint16_t version, v6_bits;
+    uint32_t v4_count, v6_count, str_count, pool_size;
+    uint64_t pool_off, v4_off, v6_off, expected;
+    int fd;
+
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        if (err && errlen)
+            snprintf(err, errlen, "打开 %s 失败: %s", path, strerror(errno));
+        return -1;
+    }
+    if (fstat(fd, &st) != 0 || st.st_size <= 0) {
+        if (err && errlen)
+            snprintf(err, errlen, "无法获取 %s 大小: %s", path, strerror(errno));
+        close(fd);
+        return -1;
+    }
+    if ((uint64_t)st.st_size < AGLT_HDR_LEN) {
+        if (err && errlen)
+            snprintf(err, errlen, "%s 不是有效的 aglt（仅 %lld 字节）",
+                     path, (long long)st.st_size);
+        close(fd);
+        return -1;
+    }
+    db->len = (size_t)st.st_size;
+    db->base = mmap(NULL, db->len, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (db->base == MAP_FAILED) {
+        db->base = NULL;
+        if (err && errlen)
+            snprintf(err, errlen, "映射 %s 失败: %s", path, strerror(errno));
+        return -1;
+    }
+
+    h = db->base;
+    if (memcmp(h, "AGLT", 4) != 0) {
+        if (err && errlen)
+            snprintf(err, errlen, "%s 不是有效的 aglt（魔数不符）", path);
+        goto fail;
+    }
+    version = le16(h + 4);
+    v6_bits = le16(h + 6);
+    v4_count = le32(h + 8);
+    v6_count = le32(h + 12);
+    str_count = le32(h + 16);
+    pool_size = le32(h + 20);
+
+    if (version != 1) {
+        if (err && errlen)
+            snprintf(err, errlen, "不支持的 aglt 版本 %u", version);
+        goto fail;
+    }
+    if (v6_bits != 64) {
+        if (err && errlen)
+            snprintf(err, errlen, "不支持的 aglt v6_bits %u（只支持 64）",
+                     v6_bits);
+        goto fail;
+    }
+    if (str_count < 1 || pool_size < 1) {
+        if (err && errlen)
+            snprintf(err, errlen, "%s 的 aglt 字符串表为空", path);
+        goto fail;
+    }
+    /* 段内字符串索引是 uint16，超过 65535 的文件无法表示。 */
+    if (str_count > 65535u) {
+        if (err && errlen)
+            snprintf(err, errlen, "%s 的 aglt 字符串数过多（%u）",
+                     path, str_count);
+        goto fail;
+    }
+
+    pool_off = (uint64_t)AGLT_HDR_LEN + (uint64_t)str_count * 4u;
+    v4_off = pool_off + pool_size;
+    v6_off = v4_off + (uint64_t)v4_count * AGLT_REC_V4;
+    expected = v6_off + (uint64_t)v6_count * AGLT_REC_V6;
+    if (expected != (uint64_t)db->len) {
+        if (err && errlen)
+            snprintf(err, errlen,
+                     "%s 的 aglt 长度不符（期望 %llu，实际 %zu）", path,
+                     (unsigned long long)expected, db->len);
+        goto fail;
+    }
+    if (h[pool_off + pool_size - 1] != '\0') {
+        if (err && errlen)
+            snprintf(err, errlen, "%s 的 aglt 字符串池未以 NUL 结尾", path);
+        goto fail;
+    }
+
+    db->aglt_str_off = AGLT_HDR_LEN;
+    db->aglt_pool_off = (size_t)pool_off;
+    db->aglt_v4_off = (size_t)v4_off;
+    db->aglt_v6_off = (size_t)v6_off;
+    db->aglt_str_count = str_count;
+    db->aglt_pool_size = pool_size;
+    db->aglt_v4_count = v4_count;
+    db->aglt_v6_count = v6_count;
+    db->format = GEOIP_FMT_AGLT;
+    db->ip_version = 0; /* 双栈：由 supports_v4/v6 描述实际覆盖 */
+    db->segments = v4_count + v6_count;
+    return 0;
+
+fail:
+    munmap(db->base, db->len);
+    db->base = NULL;
+    return -1;
+}
+
 struct geoip_db *geoip_open(const char *path, char *err, size_t errlen)
 {
     struct geoip_db *db;
@@ -947,11 +1253,24 @@ struct geoip_db *geoip_open(const char *path, char *err, size_t errlen)
         return NULL;
     }
 
-    /* 嗅探顺序：xdb → zxinc → qqwry → 文本。
-     * zxinc 有 4 字节魔数 "IPDB"，判据最硬，放在 xdb 之后、qqwry 之前。
-     * 先试 xdb，因为它的头部校验最严（版本号 + 索引偏移 + 长度关系），
-     * 误判概率最低；qqwry 的判据（两个递增偏移 + 7 的倍数）稍弱，放第二；
-     * 都不像就当文本覆盖表。 */
+    /* 嗅探顺序：aglt → xdb → zxinc → qqwry → 文本。
+     * aglt 与 zxinc 都有 4 字节硬魔数，先判；aglt 只支持 AGLT 魔数，
+     * 不存在误判，命中后直接走 mmap 路径。xdb 的头部校验最严（版本号 +
+     * 索引偏移 + 长度关系），误判概率最低；qqwry 的判据（两个递增偏移 +
+     * 7 的倍数）稍弱；都不像就当文本覆盖表。 */
+    if (looks_like_aglt(path)) {
+        db = calloc(1, sizeof(*db));
+        if (!db) {
+            if (err && errlen)
+                snprintf(err, errlen, "内存不足");
+            return NULL;
+        }
+        if (open_aglt(db, path, err, errlen) != 0) {
+            free(db);
+            return NULL;
+        }
+        return db;
+    }
     if (!looks_like_xdb(path)) {
         if (looks_like_zxinc(path)) {
             db = calloc(1, sizeof(*db));
@@ -1085,7 +1404,8 @@ void geoip_close(struct geoip_db *db)
 {
     if (!db)
         return;
-    if ((db->format == GEOIP_FMT_XDB || db->format == GEOIP_FMT_QQWRY) &&
+    if ((db->format == GEOIP_FMT_XDB || db->format == GEOIP_FMT_QQWRY ||
+         db->format == GEOIP_FMT_AGLT) &&
         db->base && db->base != MAP_FAILED)
         munmap(db->base, db->len);
     free(db->entries);
@@ -1130,6 +1450,9 @@ int geoip_lookup(const struct geoip_db *db, const uint8_t *ip,
         geoip_region_reset(out);
     if (!db || !ip || !out)
         return -1;
+
+    if (db->format == GEOIP_FMT_AGLT)
+        return geoip_lookup_aglt(db, ip, 0, out);
 
     if (db->format == GEOIP_FMT_QQWRY) {
         uint32_t key;
@@ -1245,6 +1568,20 @@ int geoip_lookup(const struct geoip_db *db, const uint8_t *ip,
     return -1;
 }
 
+/* 带地址族的单库查询。AGLT 是双栈单文件，必须由调用方给出 family 才能
+ * 选对 v4/v6 表；其他格式仍沿用各自库内固化的地址族。 */
+static int db_lookup_family(const struct geoip_db *db, const uint8_t *ip,
+                            int family, struct geoip_region *out)
+{
+    if (out)
+        geoip_region_reset(out);
+    if (!db || !ip || !out)
+        return -1;
+    if (db->format == GEOIP_FMT_AGLT)
+        return geoip_lookup_aglt(db, ip, family, out);
+    return geoip_lookup(db, ip, out);
+}
+
 /* 数据源内嵌的版本串。目前只有纯真 qqwry 有：库格式把发布信息放在
  * 255.255.255.255 的末条记录里，geoip_lookup 按业务语义把该地址过滤掉，
  * 所以这里直接查索引末条再解析，绕过那层过滤。其他格式返回 -1。 */
@@ -1295,6 +1632,24 @@ int geoip_ip_version(const struct geoip_db *db)
     return db ? (int)db->ip_version : 0;
 }
 
+int geoip_db_supports_v4(const struct geoip_db *db)
+{
+    if (!db)
+        return 0;
+    if (db->format == GEOIP_FMT_AGLT)
+        return db->aglt_v4_count > 0;
+    return db->ip_version == 4;
+}
+
+int geoip_db_supports_v6(const struct geoip_db *db)
+{
+    if (!db)
+        return 0;
+    if (db->format == GEOIP_FMT_AGLT)
+        return db->aglt_v6_count > 0;
+    return db->ip_version == 6;
+}
+
 const char *geoip_format_name(const struct geoip_db *db)
 {
     if (!db)
@@ -1306,6 +1661,8 @@ const char *geoip_format_name(const struct geoip_db *db)
         return "qqwry";
     case GEOIP_FMT_ZXINC:
         return "zxinc";
+    case GEOIP_FMT_AGLT:
+        return "aglt";
     default:
         return "xdb";
     }
@@ -1570,7 +1927,7 @@ static int db_default_rank(const struct geoip_db *db)
 {
     if (db->format == GEOIP_FMT_QQWRY)
         return 1;
-    if (db->format == GEOIP_FMT_XDB)
+    if (db->format == GEOIP_FMT_XDB || db->format == GEOIP_FMT_AGLT)
         return 2;
     return 0;
 }
@@ -1595,7 +1952,7 @@ int geoip_set_lookup(const struct geoip_set *set, const uint8_t *ip,
     /* 第一个命中的源胜出。与 nali 的「全部查完再并列展示」不同，
      * 因为采集输出里一个 IP 只能有一个位置串。 */
     for (i = 0; i < set->n; i++) {
-        if (geoip_lookup(set->dbs[i], ip, out) == 0)
+        if (db_lookup_family(set->dbs[i], ip, 0, out) == 0)
             return 0;
     }
     return -1;
@@ -1632,9 +1989,11 @@ int geoip_set_lookup_all_v(const struct geoip_set *set, const uint8_t *ip,
     for (i = 0; i < n; i++) {
         hits[i].name = set->names[i] ? set->names[i] : "";
         hits[i].hit = 0;
-        if (family && (int)geoip_ip_version(set->dbs[i]) != family)
+        if (family && !((family == 4) ? geoip_db_supports_v4(set->dbs[i])
+                                      : geoip_db_supports_v6(set->dbs[i])))
             continue;
-        hits[i].hit = geoip_lookup(set->dbs[i], ip, &hits[i].region) == 0;
+        hits[i].hit = db_lookup_family(set->dbs[i], ip, family,
+                                       &hits[i].region) == 0;
     }
     return n;
 }
@@ -1664,9 +2023,10 @@ int geoip_set_lookup_authority_v(const struct geoip_set *set, const uint8_t *ip,
      * 写得对不对，代价是用户没法调整——面板给了上下箭头，就必须让顺序真的算数。
      * 默认的「qqwry 在 ip2region 之前」改由插入位置保证（见 db_default_rank）。 */
     for (i = 0; i < set->n; i++) {
-        if (family && (int)geoip_ip_version(set->dbs[i]) != family)
+        if (family && !((family == 4) ? geoip_db_supports_v4(set->dbs[i])
+                                      : geoip_db_supports_v6(set->dbs[i])))
             continue;
-        if (geoip_lookup(set->dbs[i], ip, out) == 0)
+        if (db_lookup_family(set->dbs[i], ip, family, out) == 0)
             return i;
     }
     return -1;

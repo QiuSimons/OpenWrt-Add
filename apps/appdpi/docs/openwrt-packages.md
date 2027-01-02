@@ -6,8 +6,8 @@
 |---|---|---|
 | `appdpi` | 完整版：引擎 + 采集服务 + 命令行 | 硬依赖见下；与 `appdpi-lite` 互斥 |
 | `appdpi-lite` | 精简版：零内核模块依赖 | 与 `appdpi` 互斥 |
-| `luci-app-appdpi` | 完整版 LuCI 面板（10 个页面） | `luci-base`、`appdpi`；与 `luci-app-appdpi-lite` 互斥 |
-| `luci-app-appdpi-lite` | 精简版 LuCI 面板 | `luci-base`、`appdpi-lite`；与 `luci-app-appdpi` 互斥 |
+| `luci-app-appdpi` | 完整版 LuCI 面板（9 个菜单页与单设备内页） | `luci-base`、`appdpi`；与 `luci-app-appdpi-lite` 互斥 |
+| `luci-app-appdpi-lite` | 精简版 LuCI 面板（7 个菜单页与单设备内页） | `luci-base`、`appdpi-lite`；与 `luci-app-appdpi` 互斥 |
 | `luci-i18n-appdpi-zh-cn` | 中文翻译 | `luci-app-appdpi` 与 `luci-app-appdpi-lite` 共用 |
 
 > `appdpi` 与 `appdpi-lite` 互斥，`luci-app-appdpi` 与 `luci-app-appdpi-lite` 互斥；
@@ -51,11 +51,11 @@ Release 除单独发布的 `.ipk` / `.apk` 外，还提供精简版离线依赖�
 | `appdpi-oui` | OUI MAC 厂商库：按 MAC 前缀标注设备厂商 |
 | `appdpi-geoip-ip2region-v4` | IPv4 地理位置（ip2region 格式） |
 | `appdpi-geoip-ip2region-v6` | IPv6 地理位置 |
+| `appdpi-geoip-ip2region-lite` | IPv4+IPv6 精简地理位置（约 2.7MB，国内省+运营商、海外中文国家名、内网段标注），兼容 `appdpi` 与 `appdpi-lite`，适合小 ROM 设备 |
 | `appdpi-geoip-qqwry` | IPv4 地理位置（纯真格式） |
 | `appdpi-geoip-zxipv6wry` | IPv6 地理位置（ZX 格式） |
 
-`appdpi-cdn`、`appdpi-oui` 与 4 个 `appdpi-geoip-*` 共 6 个可选数据包已移除对
-`appdpi` 的运行时强依赖，完整版与 `appdpi-lite` 均可直接安装。
+`appdpi-cdn`、`appdpi-oui` 与 5 个 `appdpi-geoip-*` 共 7 个可选数据包不依赖具体引擎版本，完整版与 `appdpi-lite` 均可直接安装。
 
 ## 提前安装依赖
 
@@ -162,7 +162,7 @@ luci-app-appdpi 或 luci-app-appdpi-lite   ← 与引擎版本对应，二选一
     ↓
 luci-i18n-appdpi-zh-cn   ← 两版面板共用
     ↓
-appdpi-cdn / appdpi-oui / appdpi-geoip-*  ← 已不依赖 appdpi，完整版与 lite 均可直接安装
+appdpi-cdn / appdpi-oui / appdpi-geoip-*  ← 可选数据包，不依赖具体引擎版本，完整版与 lite 均可直接安装
 ```
 
 ## 装完验证

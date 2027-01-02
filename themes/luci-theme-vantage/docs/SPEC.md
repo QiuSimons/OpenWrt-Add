@@ -1833,6 +1833,11 @@ percent smaller than the text around it so it looks the same size.
   and not in the client counts of the Signal check, where a weak one
   still warns as any weak link does. An older one still counts among
   the radio's older devices: it slows the radio as a client would.
+  An MLO network is one interface that netifd lists under each of its
+  radios (#425). Its stations and its traffic count once, for the
+  network; nothing read here says which of the radios a station uses, so
+  its clients show no band, name all of the network's radios in their
+  details, and are in no radio's client count or rate.
   `survey({device})` returns the channel survey of one Wi-Fi interface,
   for the noise floor: `{ mhz, noise }` for each channel the driver gives
   a noise value (dBm, a signed byte), at most 256, from one read-only

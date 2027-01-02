@@ -1983,8 +1983,13 @@ return view.extend(Object.assign({
 			});
 			return ok ? { rx: rx, tx: tx } : null;
 		}
+		/* an MLO network's traffic can't be split between its radios: in
+		   the network's rate only (#425) */
+		var mlo = Object.create(null);
+		m.ssids.forEach(function(s) { if (s.mlo) mlo[s.id] = true; });
+		function ofRadio(id) { return !mlo[id]; }
 		st.radioRates = Object.create(null);
-		m.radios.forEach(function(r) { var v = sum(r.ifnames, r.ssids); if (v) st.radioRates[r.id] = v; });
+		m.radios.forEach(function(r) { var v = sum(r.ifnames.filter(ofRadio), r.ssids.filter(ofRadio)); if (v) st.radioRates[r.id] = v; });
 		st.ssidRates = Object.create(null);
 		m.ssids.forEach(function(s) { var v = s.ifname ? sum([ s.ifname ], [ s.id ]) : null; if (v) st.ssidRates[s.id] = v; });
 		/* the uplink: the fast lane's own while it samples this uplink's
@@ -4329,7 +4334,9 @@ return view.extend(Object.assign({
 			n.clients += clients;
 		}
 		if (this.el.clients.getClientRects().length) {
-			m.ssids.forEach(function(s) { net(s.ssid, s.band, s.clients, s.mode); });
+			/* an MLO network's entries share one interface's clients */
+			var counted = Object.create(null);
+			m.ssids.forEach(function(s) { net(s.ssid, s.band, s.mlo && counted[s.id] ? 0 : s.clients, s.mode); counted[s.id] = true; });
 			this.aps().forEach(function(a) { a.nodes.forEach(function(n) { net(n.ssid, n.band, n.clients); }); });
 		}
 		give('ssid', nets.map(function(n) {

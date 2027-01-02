@@ -4,12 +4,12 @@
 
 - 应用识别：域名、TLS SNI、HTTP Host、URL、User-Agent、Referer、TLS 证书、JA3/JA3S、QUIC、载荷特征、IP/端口、协议特征与自定义规则；可选中置信特征（`[hookers_medium]`，默认关闭），并通过中置信特征多流投票门控（默认开启）降低偶发误判
 - 流量统计：按设备、应用、域名、对端聚合，支持历史趋势与流量日志
-- 实时状态与历史明细：在线采集通过 `ctl.sock` 按需提供 `appdpi snapshot` 状态快照与 `appdpi facts query` 事实明细，不再定时写入状态文件；事实集按关系聚合、按应用公平淘汰
+- 实时状态与历史明细：在线采集通过 `ctl.sock` 按需提供 `appdpi snapshot` 状态快照与 `appdpi facts query` 事实明细；事实集按关系聚合、按应用公平淘汰
 - 策略与限速：策略规则、时段、对象组、带宽通道与 tc/HTB 限速
-- 控制能力：nftables 阻断、eBPF/tc 分类器、DNS/连接日志外发（syslog、JSON Lines、HTTP 批量投递）
+- 控制能力：nftables 阻断、eBPF/tc 分类器、DNS/连接日志外发（syslog、JSON Lines、HTTP 批量投递）；日志字段按已安装的地理库、OUI 与域名库动态裁剪
 - 数据面：完整版支持 TCX 只读 eBPF 统计旁路（`appdpi_acct.o`），与 `dae`、`honk`、`FlowCone` 共存，环境不支持时自动回退 `libpcap`；在线抓包采用 `poll` + `eventfd` 事件驱动低功耗采集，空闲时不轮询
-- 数据增强：可选 CDN 服务商库、OUI MAC 厂商库（`appdpi-oui`）与地理库（ip2region、纯真库、IPv6 库等）
-- 管理界面：LuCI 只读面板，展示流量概况、应用、域名、设备、策略与日志；设备支持自定义备注名（UCI `alias` 段，MAC 优先、IP 兜底），流量详情弹窗支持搜索与 CSV 导出，自定义应用支持 JSON 导入导出，后台标签页自动暂停轮询
+- 数据增强：可选 CDN 服务商库、OUI MAC 厂商库（`appdpi-oui`）、地理库（ip2region、纯真库、IPv6 库等），以及约 2.7MB 的双栈精简地理库 `appdpi-geoip-ip2region-lite`（国内省+运营商、海外中文国家名、内网段标注，适合小 ROM 设备）
+- 管理界面：LuCI 只读面板，展示流量概况、应用、域名、设备、策略与日志；在线用户支持简洁/详细视图切换（详细视图显示握手时延等列，并可按列排序），流量详情与单设备内页提供筛选框；未安装可选库时自动隐藏对应区域、列与标签；设备支持自定义备注名（UCI `alias` 段，MAC 优先、IP 兜底），流量详情弹窗支持搜索与 CSV 导出，自定义应用支持 JSON 导入导出，后台标签页自动暂停轮询
 - 发行变体：完整版（`appdpi` + `luci-app-appdpi`）提供全部控制面与数据面能力；精简监控版（`appdpi-lite` + `luci-app-appdpi-lite`）零内核模块依赖，发布产物提供包含 `libpcap1`、`zlib`、`libgcc1` 的离线依赖压缩包；`luci-i18n-appdpi-zh-cn` 由完整版与精简版共用
 
 ## 快速开始
@@ -71,6 +71,8 @@ make
 ### 3. 编译进 OpenWrt 固件
 
 介绍如何将本仓库作为本地软件包接入 OpenWrt 源码树、生成 LuCI 应用清单、在 menuconfig 中选为内置软件包并编译固件。详见 [docs/openwrt-firmware.md](docs/openwrt-firmware.md)。
+
+注意：编译固件时需要保留本仓库的完整目录结构，使 `openwrt/`、`rules/`、`scripts/`、`tools/` 等目录保持同级；不要只复制 `openwrt/` 子目录，因为规则库、域名库和辅助脚本会通过相对路径查找仓库根目录。
 
 ## 界面截图
 

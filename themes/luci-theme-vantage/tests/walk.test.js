@@ -154,6 +154,9 @@ test('walk: its lists from the router and from the checked reports', () => {
 	const src = { ap: '', name: '', band: '5g', channel: 36, ssid: 'Home' };
 	assert.deepEqual(walk.localCands(MAC, m, { 'phy0-ap0': [ sta, null, {} ], 'phy9-ap0': [ sta ] }, T0), [ { at: T0, began: T0 - 30000, signal: -51, src } ]);
 	assert.equal(walk.localCands(MAC, m, { 'phy0-ap0': null, 'phy0-ap0-v7': [ sta ] }, T0).length, 1, 'on a VLAN of it');
+	const mld = { ifname: 'ap-mld0', vlans: [], ssid: 'Home', mlo: true };
+	const two = { radios: m.radios, ssids: [ Object.assign({ radio: 'radio1', band: '2g' }, mld), Object.assign({ radio: 'radio0', band: '5g' }, mld) ] };
+	assert.deepEqual(walk.localCands(MAC, two, { 'ap-mld0': [ sta ] }, T0).map(c => c.src), [ { ap: '', name: '', band: null, channel: null, ssid: 'Home' } ], 'on an MLO network: once, on no one band (#425)');
 	const aps = model.collectorAps({ aps: [ { id: A, name: 'ap-hall', addr: '192.0.2.10', state: 'ok', error: null, age: 4, report: { mac: '02:00:5e:10:00:01',
 		ssids: [ { ifname: 'phy1-ap0', ssid: 'Home', freq: 5220, channel: 44, band: '5g' } ], stations: [ { mac: MAC, ifname: 'phy1-ap0', signal: -60, connected: 20 } ] } },
 		{ id: B, name: 'ap-den', state: 'offline', error: 'timeout', age: 90 } ] });

@@ -2720,3 +2720,38 @@ msgstr "对已分类的流使用只读 TCX eBPF 旁路统计，降低高吞吐�
 
 msgid "No IP geolocation database installed yet."
 msgstr "还没有安装IP地理库"
+
+# ---- 筛选框提示词（设备详情页 / 流量详情页） ----
+
+msgid "Filter in Application Distribution"
+msgstr "在应用分布中筛选"
+
+msgid "Filter in Peer Overview"
+msgstr "在对端概况中筛选"
+
+msgid "Filter in Connection Info"
+msgstr "在连接信息中筛选"
+
+msgid "Filter in Application Details"
+msgstr "在应用详情中筛选"
+
+msgid "Filter in Domain Details"
+msgstr "在域名详情中筛选"
+
+msgid "Filter in Peer Details"
+msgstr "在对端详情中筛选"
+
+msgid "Filter in Region Details"
+msgstr "在区域详情中筛选"
+
+msgid "Filter in Ownership Details"
+msgstr "在归属详情中筛选"
+
+msgid "Filter in Port Details"
+msgstr "在端口详情中筛选"
+
+msgid "Filter in Connection Details"
+msgstr "在连接详情中筛选"
+
+msgid "No entries matching \""
+msgstr "没有匹配 \""

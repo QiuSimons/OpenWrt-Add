@@ -172,7 +172,8 @@ build_common() {
 
     # 数据包都是 PKGARCH:=all；各自独立，不编核心包。
     for p in appdpi-rulepack appdpi-urlpack appdpi-cdn appdpi-oui \
-             geoip-ip2region-v4 geoip-ip2region-v6 geoip-qqwry geoip-zxipv6wry; do
+             geoip-ip2region-v4 geoip-ip2region-v6 geoip-ip2region-lite \
+             geoip-qqwry geoip-zxipv6wry; do
         echo "    $p"
         make "package/appdpi/$p/clean" >/dev/null 2>&1 || true
         make "package/appdpi/$p/compile" -j"$(nproc)" NO_DEPS=1 APPDFI_SRC_DIR="$SRC" \

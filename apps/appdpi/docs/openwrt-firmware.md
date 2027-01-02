@@ -13,7 +13,7 @@ cd /path/to/openwrt
 ln -s /path/to/appdpi/openwrt package/appdpi
 ```
 
-注意：需要保留本仓库的完整目录结构，使 `openwrt/`、`rules/`、`tools/` 等目录同级存在；不要只复制 `openwrt/` 子目录，规则库、域名库和辅助脚本会通过相对路径查找仓库根目录。
+注意：编译固件时需要保留本仓库的完整目录结构，使 `openwrt/`、`rules/`、`scripts/`、`tools/` 等目录保持同级；不要只复制 `openwrt/` 子目录，因为规则库、域名库和辅助脚本会通过相对路径查找仓库根目录。
 
 ### 2. 生成 LuCI 应用清单
 
@@ -42,7 +42,8 @@ make menuconfig
 | `Network -> Traffic Control -> appdpi-urlpack` | 可选 `*` | 域名库 |
 | `Network -> Traffic Control -> appdpi-oui` | 可选 `*` | OUI MAC 厂商库 |
 | `Network -> Traffic Control -> appdpi-cdn` | 可选 `*` | CDN 服务商库 |
-| `Network -> Traffic Control -> appdpi-geoip-*` | 可选 `*` | 四个地理库 |
+| `Network -> Traffic Control -> appdpi-geoip-ip2region-lite` | 可选 `*` | 双栈精简地理库（约 2.7MB），适合小 ROM 设备 |
+| `Network -> Traffic Control -> appdpi-geoip-*` | 可选 `*` | 其余地理库 |
 | `LuCI -> Applications -> luci-app-appdpi` | `*` | 完整版 LuCI 管理面板；与 `luci-app-appdpi-lite` 互斥 |
 | `LuCI -> Applications -> luci-app-appdpi-lite` | `*` | 精简版 LuCI 管理面板；与 `luci-app-appdpi` 互斥 |
 | `LuCI -> Translations -> luci-i18n-appdpi-zh-cn` | `*` | 中文翻译，两版面板共用 |
@@ -89,7 +90,7 @@ make -j"$(nproc)" APPDFI_SRC_DIR=/path/to/appdpi \
     CDN_PREBUILT=/tmp/appdpi-cdn/cdn.txt V=s
 ```
 
-- 地理库包在编译阶段下载数据，需要构建机可访问网络；其中 `appdpi-geoip-zxipv6wry` 还需要 `7z`（或通过 `ZXIPV6WRY_PREBUILT=<ipv6wry.db 路径>` 提供已解开的库）。不需要地理位置时可全部不选。
+- 地理库包在编译阶段下载数据，需要构建机可访问网络；`appdpi-geoip-ip2region-lite` 由 `scripts/build-geoip-lite.py` 从 v4/v6 xdb 生成约 2.7MB 的 `ip2region_lite.aglt`，适合小 ROM 设备。`appdpi-geoip-zxipv6wry` 还需要 `7z`（或通过 `ZXIPV6WRY_PREBUILT=<ipv6wry.db 路径>` 提供已解开的库）。不需要地理位置时可全部不选。
 
 首次刷入固件后，如服务未自动启动，可在设备上执行：
 

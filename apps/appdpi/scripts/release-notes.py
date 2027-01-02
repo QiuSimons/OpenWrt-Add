@@ -38,15 +38,17 @@ PACKAGES = [
     ("appdpi-oui", "可选 OUI 厂商库，用于按 MAC 地址前缀标注设备厂商", "可选"),
     ("appdpi-geoip-ip2region-v4", "IPv4 地理位置库（ip2region 格式），按对端 IP 标注省市", "可选"),
     ("appdpi-geoip-ip2region-v6", "IPv6 地理位置库（ip2region 格式），覆盖较粗、体积较大", "可选"),
+    ("appdpi-geoip-ip2region-lite", "IPv4+IPv6 精简地理位置库（约 2.7MB，国内省+运营商、海外中文国家名与内网标注），适合小 ROM 设备", "可选"),
     ("appdpi-geoip-qqwry", "IPv4 地理位置库（纯真格式），国内地址比 ip2region 更细", "可选"),
     ("appdpi-geoip-zxipv6wry", "IPv6 地理位置库（ZX 格式），IPv6 地理位置主要靠它", "可选"),
-    ("luci-app-appdpi", "appdpi 的 LuCI 只读面板，提供流量、应用、域名、设备、策略、日志等页面", "可选，需要 LuCI"),
-    ("luci-app-appdpi-lite", "appdpi-lite 的精简监控面板，保留概况、设备、流量详情、历史趋势、规则库、日志外发与设置页面", "可选，与 `luci-app-appdpi` 互斥，需要 LuCI"),
+    ("luci-app-appdpi", "appdpi 的 LuCI 只读面板：概览、在线用户、流量详情、历史趋势、规则库、策略与通道、流量日志、日志外发与设置；设备详情为单设备内页，不占一级菜单", "可选，需要 LuCI"),
+    ("luci-app-appdpi-lite", "appdpi-lite 的精简监控面板：概览、在线用户、流量详情、历史趋势、规则库、日志外发与设置，不含策略与通道、流量日志；设备详情为单设备内页，不占一级菜单", "可选，与 `luci-app-appdpi` 互斥，需要 LuCI"),
     ("luci-i18n-appdpi-zh-cn", "控制面板的简体中文翻译（luci-app-appdpi 与 luci-app-appdpi-lite 共用）；主包默认英文，安装后才显示中文", "可选"),
 ]
 GEO_PACKAGES = [
     "appdpi-geoip-ip2region-v4",
     "appdpi-geoip-ip2region-v6",
+    "appdpi-geoip-ip2region-lite",
     "appdpi-geoip-qqwry",
     "appdpi-geoip-zxipv6wry",
 ]
@@ -347,11 +349,12 @@ def build_body(packages: list[Package], tag: str, repo: str) -> str:
         "",
         "## 空间建议",
         "",
-        "- **空间充足**：建议安装全部地理位置库软件包（4 个 `appdpi-geoip-*`），IPv4/IPv6 地理位置信息会更完整。",
+        "- **空间充足**：建议安装全部地理位置库软件包（5 个 `appdpi-geoip-*`），IPv4/IPv6 地理位置信息会更完整。",
         (
             "- **空间紧张**：地理位置库只安装 `appdpi-geoip-zxipv6wry` 和 `appdpi-geoip-qqwry` 即可。"
-            f"这两个包安装后合计约 **{mib(geo_minimal, 1)}**，比四个地理位置库全部安装少占约 **{mib(savings, 1)}**。"
+            f"这两个包安装后合计约 **{mib(geo_minimal, 1)}**，比五个地理位置库全部安装少占约 **{mib(savings, 1)}**。"
         ),
+        "- **小 ROM 设备**：只需安装 `appdpi-geoip-ip2region-lite`（约 2.7MB，IPv4+IPv6 双栈），即可获得国内省/运营商、海外中文国家名与内网段标注。",
         "- 注意：空间紧张只是少装地理位置库，`appdpi`、`appdpi-rulepack` 以及你需要的面板包仍需正常安装。",
         "",
         (

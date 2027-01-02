@@ -2,11 +2,15 @@
  *
  * IP 地理位置：多数据源的顺序查询。
  *
- * 支持的两种格式（按文件内容嗅探，不靠扩展名）：
+ * 支持的格式（按文件内容嗅探，不靠扩展名）：
  *
  *   1. ip2region xdb —— 二进制，公开规范，格式见下方说明
- *   2. 文本覆盖表 —— 每行「IP 或 CIDR 后跟位置描述」，用于纠正库的偏差
- *      或标注库未收录的地址。是本项目的自定义格式，不是私有格式。
+ *   2. qqwry / zxinc —— 只读查询，各自格式在 geoip.c 中解析
+ *   3. 文本覆盖表 —— 每行「IP 或 CIDR 后跟位置描述」，用于纠正库的偏差
+ *      或标注库未收录的地址。是本项目的自定义格式，不是私有格式
+ *   4. AGLT —— 小尺寸双栈库（scripts/build-geoip-lite.py 生成）：Header 24B
+ *      + 字符串偏移表 + 字符串池 + IPv4 6B/项 + IPv6 10B/项，全部小端，
+ *      IPv6 按地址高 64 位（/64）量化，整文件只读 mmap。
  *
  * 多源语义与 nali（zu1k/nali）一致：全部查完，每个库留一条结果，
  * 按传入顺序列出，**第一个命中的作为权威结果**（`--query` 里标「权威」，
@@ -85,8 +89,9 @@ int geoip_fill_fields(const struct geoip_set *set, int ipver,
 /* ---- 单源 ---- */
 
 /* 打开并校验一个数据源。格式按内容嗅探：
+ *   - 魔数 "AGLT"                           → aglt
  *   - 长度 >= 524544 且头部 version 为 2/3  → xdb
- *   - 否则                                  → 文本覆盖表
+ *   - 其余 qqwry / zxinc / 文本覆盖表按各自判据识别
  * 成功返回句柄，失败返回 NULL 并把原因写入 err。 */
 struct geoip_db *geoip_open(const char *path, char *err, size_t errlen);
 
@@ -102,7 +107,15 @@ int geoip_lookup(const struct geoip_db *db, const uint8_t *ip,
 
 uint32_t geoip_created_at(const struct geoip_db *db);
 uint32_t geoip_segments(const struct geoip_db *db);
+
+/* 单族库返回 4/6；双栈 AGLT 同时覆盖两族时返回 0。判断某族是否可用
+ * 请用 geoip_db_supports_v4/v6，不要拿这里和 family 直接比较。 */
 int      geoip_ip_version(const struct geoip_db *db);
+
+/* 该数据源是否覆盖指定地址族。AGLT 按 v4_count/v6_count 判断，其他格式
+ * 按库固化的地址族判断。用于多源查询时的地址族筛选。 */
+int      geoip_db_supports_v4(const struct geoip_db *db);
+int      geoip_db_supports_v6(const struct geoip_db *db);
 
 /* 数据源内嵌的版本串（如纯真库末条记录里的发布日期）。
  * 成功写入 out 并返回 0；该格式没有内嵌版本或取不到时把 out 置空并返回 -1。
@@ -110,7 +123,8 @@ int      geoip_ip_version(const struct geoip_db *db);
  * 这里直接读索引末条，不受查询侧的过滤影响。 */
 int geoip_db_version(const struct geoip_db *db, char *out, size_t cap);
 
-/* 源的格式名："xdb" 或 "text"，用于日志与 --info 输出。 */
+/* 源的格式名："xdb"、"aglt"、"text"、"qqwry" 或 "zxinc"，用于日志与
+ * --info 输出。 */
 const char *geoip_format_name(const struct geoip_db *db);
 
 /* 文本覆盖表的条目数；xdb 源返回 0。 */

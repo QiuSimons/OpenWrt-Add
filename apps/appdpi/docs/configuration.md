@@ -24,7 +24,7 @@ OpenWrt 下引擎由 `/etc/config/appdpi` 配置，修改后执行：
 | `traffic_max` | `20000` | 流量日志条数上限，`0` 不限 |
 | `async_ctl` | `1` | 控制面在独立线程执行报告与下发 |
 | `idle` | `0` | 流空闲老化秒数；`0` 按协议默认值（TCP 1200 / UDP 200） |
-| `output` | `/var/run/appdpi/status.json` | 在线模式仅用于推导 `ctl.sock` 所在运行目录（默认 `/var/run/appdpi/ctl.sock`），不再定时落盘 `status.json`/`devices.json`/`ips.json`；该项已从 LuCI 设置页移除 |
+| `output` | `/var/run/appdpi/status.json` | 在线模式仅用于推导 `ctl.sock` 所在运行目录（默认 `/var/run/appdpi/ctl.sock`）；实时状态通过 `ctl.sock` 按需获取，不写状态文件 |
 | `fact_cap` | `4096` | 事实集容量，范围 256–65536；结算期按关系聚合，容量满时按应用公平淘汰（每个应用保底 2 条已结算关系）；影响关系明细弹窗与设备页域名库应用行可取的历史关系，不是显示上限。明细统一通过 `appdpi facts query` 按需查询 |
 | `total_max` | `200` | 流量详情每张总表最多显示行数，范围 1–1000 |
 | `memory_max` | `0` | 内存软上限（MB），0=关闭；用于自动流表容量，超限时回收 GeoIP 文件页缓存与闲置重组块，不丢活跃流或规则 |
@@ -94,6 +94,17 @@ uci set appdpi.geoip.db='/etc/appdpi/geoip/qqwry.dat /etc/appdpi/geoip/ip2region
 uci commit appdpi
 /etc/init.d/appdpi restart
 ```
+
+`ip2region_lite.aglt` 是 `AGLT` 紧凑双栈格式，同一个文件即可查询 IPv4 与 IPv6；它由 `scripts/build-geoip-lite.py` 从 ip2region v4/v6 xdb 生成，约 2.7MB，国内保留省与运营商，海外保留中文国家名，并标注内网、回环、链路本地、CGNAT 与组播等网段，适合小 ROM 设备。只使用该库时可直接启用：
+
+```sh
+uci set appdpi.geoip.enabled=1
+uci set appdpi.geoip.db='/etc/appdpi/geoip/ip2region_lite.aglt'
+uci commit appdpi
+/etc/init.d/appdpi restart
+```
+
+多个库按 `db` 中路径的顺序逐个查询，命中即止。
 
 地理库可通过脚本查看和更新：
 
@@ -183,7 +194,7 @@ appdpi custom rm --id 3000
 
 ## 状态与持久化文件
 
-- `/var/run/appdpi/`：在线模式仅包含 `appdpi.conf`（`0600`）与 `ctl.sock`（`0600`），不再产生 `status.json`/`devices.json`/`ips.json`。
+- `/var/run/appdpi/`：在线模式包含 `appdpi.conf`（`0600`）与 `ctl.sock`（`0600`）。
 - `/etc/appdpi/state/`：策略、通道、对象组、时段与运行期日志。
 - `<persist>/series/`：按天存储的趋势采样点。
 - `<persist>/traffic/`：按天存储的流量日志 JSON Lines。

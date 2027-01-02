@@ -45,6 +45,8 @@ function makeFixtures(state, opts) {
 	const sibling = opts.scenario === 'sibling';
 	const mlo = opts.scenario === 'mlo';
 	const wiredOnly = opts.scenario === 'wired';
+	/* an MLO network as netifd lists it: one interface under both radios (#425) */
+	const mld = opts.scenario === 'mld';
 	const rx = (base, step) => base + tick * step;
 
 	const board = {
@@ -211,6 +213,12 @@ function makeFixtures(state, opts) {
 		}
 	};
 
+	if (mld) {
+		wifi.radio0.interfaces[0].ifname = wifi.radio1.interfaces[0].ifname = 'ap-mld0';
+		wifi.radio0.interfaces[0].config.ssid = wifi.radio1.interfaces[0].config.ssid = 'DocMLO';
+		wifi.radio1.interfaces[0].config.encryption = wifi.radio0.interfaces[0].config.encryption = 'sae';
+	}
+
 	const iwinfo = mlo ? {
 		'phy0-ap0': { ssid: 'DocMLO', bssid: '02:00:5E:20:00:01', channel: 7, frequency: 2442, htmode: 'NOHT', txpower: 20, noise: -92 },
 		'phy1-ap0': { ssid: 'DocMLO', bssid: '02:00:5E:20:00:02', channel: 64, frequency: 6250, htmode: 'NOHT', txpower: 23, noise: -94 },
@@ -245,6 +253,12 @@ function makeFixtures(state, opts) {
 	};
 
 	if (mlo) assoc['phy3-ap0'] = null;
+	if (mld) {
+		assoc['ap-mld0'] = assoc['phy0-ap0'];
+		iwinfo['ap-mld0'] = Object.assign({}, iwinfo['phy0-ap0'], { ssid: 'DocMLO', htmode: 'NOHT' });
+		devs['ap-mld0'] = devs['phy0-ap0'];
+		[ assoc, iwinfo, devs ].forEach(o => { delete o['phy0-ap0']; delete o['phy1-ap0']; });
+	}
 
 	const fdbHosts = [
 		/* lan1: shared port holding ap-hall + two hosts (VLAN 3 and VLAN 30) */

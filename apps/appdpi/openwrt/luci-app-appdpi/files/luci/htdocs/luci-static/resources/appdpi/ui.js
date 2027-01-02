@@ -24,7 +24,7 @@ const MAX_MS = 300000;
 /* 静态资源版本号：打包安装时由 openwrt/luci-app-appdpi/Makefile 按
  * $(PKG_VERSION)-$(PKG_RELEASE) 改写。改用"发版即换 URL"而不是每次
  * 加载换时间戳：同一版本内静态文件不变，浏览器可以正常复用缓存。 */
-const ASSET_VER = '20270102';
+const ASSET_VER = '20270102f';
 
 /* ---------- 快照读取 ---------- */
 
@@ -683,7 +683,21 @@ function factTable(doc, label, headers, list, cells, limit) {
 	};
 	redraw();
 
-	/* 输入即过滤：按所有单元格的纯文本做大小写不敏感的子串匹配。
+	/* 总下行 / 总上行 / 最后活动时间这三列是纯数值，筛选这些列既没有
+	 * 意义也容易误命中（流量和时间的数字只是碰巧包含关键词）。按表头
+	 * 建排除集合，只对剩下的标识列做匹配。 */
+	const skipHeads = {};
+	[ _('Total Downstream Traffic'), _('Total Upstream Traffic'),
+	  _('Last Activity') ].forEach(function(h) {
+		skipHeads[String(h)] = true;
+	});
+	const searchCols = [];
+	headers.forEach(function(h, i) {
+		if (!skipHeads[String(h)])
+			searchCols.push(i);
+	});
+
+	/* 输入即过滤：对可筛选列的纯文本做大小写不敏感的子串匹配。
 	 * 过滤后的行仍然交给 fillTable，排序与分页沿用原有实现；排序重画
 	 * 用的是传入的 visible，因此不会把过滤结果冲掉。 */
 	const filterIn = E('input', {
@@ -693,8 +707,10 @@ function factTable(doc, label, headers, list, cells, limit) {
 		'input': function() {
 			const q = String(filterIn.value || '').trim().toLowerCase();
 			visible = q ? rows.filter(function(r) {
-				return r.some(function(td) {
-					return String(td.textContent || '').toLowerCase().indexOf(q) >= 0;
+				return searchCols.some(function(i) {
+					const td = r[i];
+					return String((td && td.textContent) || '')
+						.toLowerCase().indexOf(q) >= 0;
 				});
 			}) : rows;
 			/* 过滤后回到第一页：停在旧页码时结果可能落在页外，看起来像

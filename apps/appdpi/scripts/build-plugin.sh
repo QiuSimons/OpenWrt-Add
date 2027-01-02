@@ -6,7 +6,7 @@
 #   25.12.2        → x86_64, apk/.apk
 #   24.10.6-armsr  → aarch64, opkg/.ipk
 #   25.12.2-armsr  → aarch64, apk/.apk
-#   --skip-geoip   → 不重建四个地理库（只改引擎/面板/规则等包时用，省几分钟）
+#   --skip-geoip   → 不重建地理库（只改引擎/面板/规则等包时用，省几分钟）
 #
 # 压缩包与解出来的目录统一按 "sdk-<参数>.tar.zst" / "sdk-<参数>" 命名，
 # 这样同一个脚本能编四个组合。
@@ -221,16 +221,17 @@ else
     echo "==> 跳过 OUI 厂商库（拿不到 master_oui.tsv；设备上会沿用已装的版本）"
 fi
 
-# 四个地理库。与 sdk-build.sh 的循环对齐——此前这里漏了，本地构建只出
+# 地理库（含精简双栈）。与 sdk-build.sh 的循环对齐——此前这里漏了，本地构建只出
 # rulepack 与 cdn，geoip 包要么是上一轮残留、要么根本没有，而产物列表
 # 看起来"有包"，很容易误判成"全编了"。
 # zxipv6wry 的来源是 7z 包，本机没有 7z 时跳过（CI 里由 prepare-ci-data.sh 解开）。
-# 地理库数据量很大、重编一次几分钟；只改引擎/面板/规则时用 --skip-geoip，
+# 地理库数据量大、重编一次几分钟；只改引擎/面板/规则时用 --skip-geoip，
 # 别为无关改动反复编它们（设备上会沿用已安装版本）。
 if [ "$SKIP_GEOIP" = 1 ]; then
     echo "==> 跳过 geoip 包（--skip-geoip）"
 else
-    for p in geoip-ip2region-v4 geoip-ip2region-v6 geoip-qqwry geoip-zxipv6wry; do
+    for p in geoip-ip2region-v4 geoip-ip2region-v6 geoip-ip2region-lite \
+             geoip-qqwry geoip-zxipv6wry; do
         echo "==> 编译 $p"
         make "package/appdpi/$p/clean" >/dev/null 2>&1 || true
         make "package/appdpi/$p/compile" -j"$(nproc)" V=w NO_DEPS=1 \
